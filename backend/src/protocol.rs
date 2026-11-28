@@ -984,6 +984,9 @@ pub enum BackendMessage {
         // sending the IDs asks the frontend to revalidate the account.
         #[serde(skip_serializing_if = "Option::is_none")]
         your_color: Option<&'static str>,
+        // Inferring mode from a delta can mislabel legacy games. Omitting a known mode can retain a stale delta.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        archive_rated: Option<bool>,
         // The same export can recover a rating after a missed account event.
         // Waiting for that event can leave it blank, and a separate lookup adds latency.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1472,6 +1475,7 @@ mod tests {
             clock_ms: vec![],
             analysis: vec![],
             your_color: Some("black"),
+            archive_rated: Some(true),
             rating_diff: Some(0),
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(), unidentified_sides: None,
@@ -1485,6 +1489,7 @@ mod tests {
         assert!(json.contains(r#""moves":["e4","e5"]"#));
         assert!(json.contains(r#""initial_in_check":false"#));
         assert!(json.contains(r#""rating_diff":0"#));
+        assert!(json.contains(r#""archive_rated":true"#));
         assert!(json.contains(r#""your_color":"black""#));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_outcome"],
                    serde_json::json!({"result": "loss", "termination": "Resignation"}));
@@ -1548,6 +1553,7 @@ mod tests {
                 judgment_comment: Some("Blunder. Nxg6 was best.".into()),
             }],
             your_color: None,
+            archive_rated: None,
             rating_diff: None,
             archive_outcome: None,
         })
@@ -1555,6 +1561,7 @@ mod tests {
         assert!(!json.contains("request_id"));
         assert!(!json.contains("archive_outcome"));
         assert!(!json.contains("your_color"));
+        assert!(!json.contains("archive_rated"));
         assert!(json.contains(r#""initial_in_check":true"#));
         assert!(json.contains(r#""clock_ms":[4294967300,null,29900]"#));
         assert!(json.contains(r#""mate_in":3"#));

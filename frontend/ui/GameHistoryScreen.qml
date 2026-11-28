@@ -91,11 +91,13 @@ Rectangle {
             if (updated.pgn_fallback === true) updated.pgn_fallback = false
             return updated
         })
-        if (archiveFields && archiveFields.your_color && filterColor !== "all" &&
-                filterColor !== archiveFields.your_color) {
+        if (archiveFields &&
+                ((archiveFields.your_color && filterColor !== "all" && filterColor !== archiveFields.your_color) ||
+                 (typeof archiveFields.rated === "boolean" && filterRated !== "all" &&
+                  archiveFields.rated !== (filterRated === "rated")))) {
             var removed = updatedGames.findIndex(function(game) { return game.game_id === reviewedGameId })
             if (removed >= 0) {
-                // Keep the closest surviving anchor when a corrected side excludes the row.
+                // Keep the closest surviving anchor when corrected metadata excludes the row.
                 updatedGames.splice(removed, 1)
                 if (position) {
                     if (removed < position.index) position.index -= 1
@@ -491,7 +493,7 @@ Rectangle {
                                 id: ratingChange
                                 objectName: "historyRatingChange"
                                 width: Math.ceil(implicitWidth)
-                                visible: modelData.result !== "aborted" &&
+                                visible: modelData.result !== "aborted" && modelData.rated !== false &&
                                     modelData.rating_diff !== null && modelData.rating_diff !== undefined
                                 text: visible ? (modelData.rating_diff > 0 ? "+" : "") + modelData.rating_diff : ""
                                 font.pixelSize: theme.fontBody

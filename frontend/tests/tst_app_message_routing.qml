@@ -3012,6 +3012,67 @@ TestCase {
         }
     }
 
+    function test_reviewAppliesVerifiedArchiveRatingMode_data() {
+        return [
+            {tag: "casual clears old rating", prior: true, exact: false, delta: 9,
+             mode: false, change: null, filter: "all", restored: true},
+            {tag: "casual correction excludes rated row", prior: true, exact: false,
+             mode: false, change: null, filter: "rated", restored: false},
+            {tag: "rated correction excludes casual row", prior: false, exact: true, delta: 0,
+             mode: true, change: 0, filter: "casual", restored: false},
+            {tag: "known casual suppresses legacy delta", prior: false, delta: 9,
+             mode: false, change: null, filter: "all", restored: true},
+            {tag: "rated correction discards contradictory earlier delta", prior: false, exact: true,
+             mode: true, change: null, filter: "all", restored: true},
+            {tag: "legacy mode keeps verified zero", prior: null, delta: 0,
+             mode: null, change: 0, filter: "all", restored: true}
+        ]
+    }
+
+    function test_reviewAppliesVerifiedArchiveRatingMode(data) {
+        var history = screen.item
+        if (data.filter !== "all") {
+            history.openFilters()
+            history.draftRated = data.filter
+            history.applyFilters()
+        }
+        var game = {game_id: "rating01", result: "win", your_color: "white", rated: data.prior, rating_diff: 6}
+        var peer = {game_id: "peer0001", result: "draw"}
+        var cursor = {until_ms: 1765526400001}
+        endpoint.reply({type: "GameHistory", request_id: history.pendingHistoryRequest, games: [game, peer],
+                        next_cursor: cursor})
+        var card = archiveRows(history)[0]
+        compare(findChild(card, "historyRatingChange").visible, data.prior !== false)
+        history.selectGameForReview(game)
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, game.game_id)
+        endpoint.reply({type: "RatingDiff", game_id: game.game_id, rating_diff: 19})
+        var packet = {type: "GameMoves", request_id: request.request_id, game_id: game.game_id,
+                      moves: [], fens: [startFen], archive_rated: data.exact, rating_diff: data.delta}
+        endpoint.reply(packet)
+        var review = screen.item
+        compare(review.game.rated, data.mode)
+        compare(review.game.rating_diff, data.change)
+        if (data.mode === false) {
+            endpoint.reply({type: "RatingDiff", game_id: game.game_id, rating_diff: 22})
+            compare(review.game.rating_diff, null)
+        }
+        compare(findChild(review, "reviewRatingChange").visible, data.change !== null)
+        var count = historyRequests().length
+        findChild(review, "reviewBackButton").clicked()
+        var returned = screen.item
+        compare(returned.filterRated, data.filter)
+        compare(returned.nextHistoryCursor, cursor)
+        compare(historyRequests().length, count)
+        compare(returned.games.length, data.restored ? 2 : 1)
+        compare(returned.games[returned.games.length - 1], peer)
+        if (data.restored) {
+            compare(returned.games[0].rated, data.mode)
+            compare(returned.games[0].rating_diff, data.change)
+            compare(findChild(archiveRows(returned)[0], "historyRatingChange").visible, data.change !== null)
+        }
+    }
+
     function test_removingACorrectedSideKeepsTheRestoredArchivePage() {
         var requestId = openReviewFromPagedArchive(true, false)
         var requested = gameMoveRequests().slice(-1)[0].game_id

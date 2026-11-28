@@ -567,8 +567,11 @@ Rectangle {
                     var side = exactGame && (msg.your_color === "white" || msg.your_color === "black")
                         ? msg.your_color : null
                     var prior = game && game.game_id === request.gameId ? game : null
+                    var archiveRated = exactGame && typeof msg.archive_rated === "boolean" ? msg.archive_rated : null
+                    var rated = archiveRated !== null ? archiveRated : (prior ? prior.rated : null)
                     var archiveFields = null
-                    if (outcome || side || (game && typeof msg.rating_diff === "number")) {
+                    if (outcome || side || rated === false || archiveRated !== null ||
+                            (game && typeof msg.rating_diff === "number")) {
                         archiveFields = {}
                         if (side) {
                             archiveFields.your_color = side
@@ -596,7 +599,10 @@ Rectangle {
                             if (typeof outcome.termination === "string" && outcome.termination.length > 0)
                                 archiveFields.termination = outcome.termination
                         }
-                        if (typeof msg.rating_diff === "number") archiveFields.rating_diff = msg.rating_diff
+                        if (archiveRated !== null) archiveFields.rated = archiveRated
+                        if (rated === false) archiveFields.rating_diff = null
+                        else if (typeof msg.rating_diff === "number") archiveFields.rating_diff = msg.rating_diff
+                        else if (archiveRated === true && prior && prior.rated === false) archiveFields.rating_diff = null
                         game = Object.assign({game_id: request.gameId}, game || {}, archiveFields)
                     }
                     root.reviewGame = game
@@ -654,7 +660,7 @@ Rectangle {
             } else if (msg.type === "RatingDiff") {
                 if (!root.hasToken || typeof msg.rating_diff !== "number") return
                 var pending = root.pendingReview
-                if (pending && pending.game && pending.gameId === msg.game_id) {
+                if (pending && pending.game && pending.gameId === msg.game_id && pending.game.rated !== false) {
                     pending.game = Object.assign({}, pending.game, {rating_diff: msg.rating_diff})
                 }
                 if (screenLoader.item && screenLoader.item.handleMessage) {
