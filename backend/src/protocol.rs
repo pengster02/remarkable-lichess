@@ -1138,7 +1138,7 @@ pub enum BackendMessage {
         fen: String,
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        retry_after_ms: Option<u32>,
+        retry_after_ms: Option<u64>,
     },
     AnalysisPosition {
         #[serde(skip_serializing_if = "Option::is_none")]
