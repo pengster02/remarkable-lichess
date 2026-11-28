@@ -472,11 +472,23 @@ impl ParticipantPerspective {
 
 #[cfg(feature = "transport")]
 impl GamePlayers {
+    fn user_id(&self, color: Color) -> Option<&str> {
+        self.player(color).user.as_ref()?.id.as_deref().filter(|id| !id.is_empty())
+    }
+
     pub(crate) fn perspective(&self, account_id: &str) -> ParticipantPerspective {
-        fn user_id(player: &GamePlayerUser) -> Option<&str> {
-            player.user.as_ref()?.id.as_deref()
+        ParticipantPerspective::from_ids(account_id, self.user_id(Color::White), self.user_id(Color::Black))
+    }
+
+    pub(crate) fn allows_history_side(&self, account_id: &str, side: Color) -> bool {
+        match self.perspective(account_id) {
+            ParticipantPerspective::Known(color) => color == side,
+            ParticipantPerspective::Unverified => match self.user_id(side) {
+                Some(id) => id == account_id,
+                None => self.player(side).ai_level.is_none(),
+            },
+            ParticipantPerspective::Foreign => false,
         }
-        ParticipantPerspective::from_ids(account_id, user_id(&self.white), user_id(&self.black))
     }
 
     pub(crate) fn player(&self, color: Color) -> &GamePlayerUser {

@@ -26,7 +26,7 @@ use crate::qr::QrMatrix;
 use crate::variations::{self, ReviewVariations};
 use appload_client::{AppLoadBackend, BackendReplier, Message, MSG_SYSTEM_NEW_COORDINATOR, MSG_SYSTEM_TERMINATE};
 use async_trait::async_trait;
-use shakmaty::Position;
+use shakmaty::{Color, Position};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -1214,10 +1214,18 @@ impl LichessBackend {
             }
             let reply = match client.get_game_history_page(&my_id, &filters, cursor).await {
                 Ok((games, next_cursor)) => {
+                    let side = match filters.color.as_deref() {
+                        Some("white") => Some(Color::White),
+                        Some("black") => Some(Color::Black),
+                        _ => None,
+                    };
+                    // The remote filter can return contradictory identities.
+                    // Rechecking raw rows before paging would lose the cutoff.
                     // Keep the first eligible summary. Deduplicating before
                     // pagination could move the cursor, and merging rows could mix participants.
                     let mut seen = HashSet::new();
                     let games = games.into_iter()
+                        .filter(|game| side.is_none_or(|side| game.players.allows_history_side(&my_id, side)))
                         .filter_map(|game| history_game_to_summary(game, &my_id))
                         .filter(|game| seen.insert(game.game_id.clone()))
                         .collect();
@@ -4393,6 +4401,27 @@ mod history_summary_tests {
     fn a_confirmed_foreign_game_has_no_history_card() {
         let archived = game(human("alice", "Alice", 1500), human("bob", "Bob", 1480));
         assert!(history_game_to_summary(archived, "myuser").is_none());
+    }
+
+    #[test]
+    fn history_side_filters_drop_only_explicitly_incompatible_participants() {
+        let us = human("myuser", "MyUser", 1500);
+        let other = human("other", "Other", 1480);
+        let missing = human("", "Missing id", 1480);
+        for (white, black, allow_white, allow_black) in [
+            (us.clone(), other.clone(), true, false),
+            (missing.clone(), us.clone(), false, true),
+            (other.clone(), missing.clone(), false, true),
+            (missing.clone(), other.clone(), true, false),
+            (other.clone(), other, false, false),
+            (missing.clone(), ai(3, 1450), true, false),
+            (missing.clone(), missing, true, true),
+            (us.clone(), us, true, true),
+        ] {
+            let players = GamePlayers { white, black };
+            assert_eq!(players.allows_history_side("myuser", Color::White), allow_white, "{players:?}");
+            assert_eq!(players.allows_history_side("myuser", Color::Black), allow_black, "{players:?}");
+        }
     }
 
     #[test]
