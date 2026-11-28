@@ -118,23 +118,32 @@ struct BoardReadCooldowns {
 #[derive(Default)]
 struct AccountProfile {
     read_lock: Mutex<()>,
-    cooldown: RateLimitCooldown,
+    cooldown: std::sync::Mutex<Option<ReadCooldown>>,
 }
 
 enum AccountProfileError {
-    RateLimited(Instant),
+    RateLimited(ReadCooldown),
     Read(anyhow::Error),
 }
 
 impl AccountProfile {
+    fn pending_cooldown(&self) -> Option<ReadCooldown> {
+        self.cooldown.lock().expect("profile retry lock poisoned")
+            .filter(|wait| wait.remaining_duration().is_some())
+    }
+
     async fn read(&self, client: &LichessClient) -> Result<Account, AccountProfileError> {
         let _guard = self.read_lock.lock().await;
-        if let Some(deadline) = self.cooldown.pending_deadline() {
-            return Err(AccountProfileError::RateLimited(deadline));
+        if let Some(wait) = self.pending_cooldown() {
+            return Err(AccountProfileError::RateLimited(wait));
         }
         match client.get_account().await {
             Ok(account) => Ok(account),
-            Err(error) if is_rate_limited(&error) => Err(AccountProfileError::RateLimited(self.cooldown.start())),
+            Err(error) if is_rate_limited(&error) => {
+                let wait = ReadCooldown::rate_limited(&error);
+                *self.cooldown.lock().expect("profile retry lock poisoned") = Some(wait);
+                Err(AccountProfileError::RateLimited(wait))
+            }
             Err(error) => Err(AccountProfileError::Read(error)),
         }
     }
@@ -601,7 +610,7 @@ enum SignInError {
     Rejected,
     MissingBoardScope,
     RateLimited(Duration),
-    ProfileRateLimited(Instant),
+    ProfileRateLimited(ReadCooldown),
     Qr(String),
 }
 
@@ -621,19 +630,20 @@ impl SignInRequest {
     fn failure(self, error: SignInError) -> BackendMessage {
         let reason = match error {
             SignInError::Qr(reason) => reason,
-            SignInError::ProfileRateLimited(deadline) => return self.failure(SignInError::RateLimited(
-                deadline.saturating_duration_since(Instant::now()),
-            )),
+            SignInError::ProfileRateLimited(wait) =>
+                return self.failure(SignInError::RateLimited(wait.remaining_duration().unwrap_or_default())),
             SignInError::RateLimited(remaining) => {
-                let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-                let reason = format!("Lichess is limiting sign-in requests. Wait {seconds}s before trying again.");
+                let reason = "Lichess limited sign-in requests.".into();
+                let retry_after_ms = Some(retry_wait_ms(remaining));
                 if self.method == SignInMethod::Saved {
-                    return BackendMessage::AuthenticationCheckFailed { message: reason };
+                    return BackendMessage::AuthenticationCheckFailed { message: reason, retry_after_ms };
                 }
                 if self.method == SignInMethod::Token && self.request_id.is_none() {
+                    let seconds = remaining.as_secs().saturating_add(u64::from(remaining.subsec_nanos() > 0));
+                    let reason = format!("Lichess is limiting sign-in requests. Wait {seconds}s before trying again.");
                     return BackendMessage::TokenInvalid { reason };
                 }
-                reason
+                return BackendMessage::LoginFailed { reason, request_id: self.request_id, retry_after_ms };
             }
             SignInError::Rejected => {
                 if self.method == SignInMethod::Saved || self.request_id.is_none() {
@@ -651,6 +661,7 @@ impl SignInRequest {
             SignInError::Verification if self.method == SignInMethod::Saved => {
                 return BackendMessage::AuthenticationCheckFailed {
                     message: "Could not verify your saved Lichess sign-in. Check your connection and try again.".into(),
+                    retry_after_ms: None,
                 };
             }
             SignInError::Verification if self.request_id.is_none() && self.method == SignInMethod::Token => {
@@ -658,7 +669,7 @@ impl SignInRequest {
             }
             SignInError::Verification => "Could not verify your sign-in. Check your connection and try again.".into(),
         };
-        BackendMessage::LoginFailed { reason, request_id: self.request_id }
+        BackendMessage::LoginFailed { reason, request_id: self.request_id, retry_after_ms: None }
     }
 }
 
@@ -952,6 +963,7 @@ impl LichessBackend {
                 self.send(replier, &BackendMessage::LoginFailed {
                     request_id: request.request_id,
                     reason: "Could not save the verified sign-in on this device.".into(),
+                    retry_after_ms: None,
                 });
                 return;
             }
@@ -971,10 +983,11 @@ impl LichessBackend {
     }
 
     fn sign_in_allowed(&self, replier: &BackendReplier<Self>, request: SignInRequest) -> bool {
-        let deadline = (*self.sign_in_retry_after.lock().expect("sign-in retry deadline lock poisoned"))
-            .max(self.account_profile.cooldown.pending_deadline());
-        let Some(remaining) = deadline.and_then(|deadline| deadline.checked_duration_since(Instant::now()))
-            .filter(|remaining| !remaining.is_zero()) else {
+        let sign_in_wait = self.sign_in_retry_after.lock().expect("sign-in retry deadline lock poisoned")
+            .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
+            .filter(|remaining| !remaining.is_zero());
+        let profile_wait = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining_duration());
+        let Some(remaining) = sign_in_wait.max(profile_wait) else {
             return true;
         };
         self.send(replier, &request.failure(SignInError::RateLimited(remaining)));
@@ -992,7 +1005,7 @@ impl LichessBackend {
         }
         if token.is_empty() {
             self.send(replier, &BackendMessage::LoginFailed {
-                request_id, reason: "Enter a personal access token.".into(),
+                request_id, reason: "Enter a personal access token.".into(), retry_after_ms: None,
             });
             return;
         }
@@ -1036,6 +1049,7 @@ impl LichessBackend {
             self.send(replier, &BackendMessage::LoginFailed {
                 request_id,
                 reason: "Use a personal access token to sign in with the emulator.".into(),
+                retry_after_ms: None,
             });
             return;
         }
@@ -1052,7 +1066,7 @@ impl LichessBackend {
             Ok(pending) => pending,
             Err(e) => {
                 log::warn!("start_login: {e}");
-                self.send(replier, &BackendMessage::LoginFailed { request_id, reason: e.to_string() });
+                self.send(replier, &BackendMessage::LoginFailed { request_id, reason: e.to_string(), retry_after_ms: None });
                 return;
             }
         };
@@ -1060,7 +1074,7 @@ impl LichessBackend {
             Ok(qr) => qr,
             Err(e) => {
                 log::warn!("start_login: {e}");
-                self.send(replier, &BackendMessage::LoginFailed { request_id, reason: e.to_string() });
+                self.send(replier, &BackendMessage::LoginFailed { request_id, reason: e.to_string(), retry_after_ms: None });
                 return;
             }
         };
@@ -1126,6 +1140,7 @@ impl LichessBackend {
                 log::warn!("could not read saved sign-in: {error}");
                 self.send(replier, &BackendMessage::AuthenticationCheckFailed {
                     message: "Could not read your saved Lichess sign-in.".into(),
+                    retry_after_ms: None,
                 });
             }
         }
@@ -2304,7 +2319,7 @@ mod challenge_board_support_tests {
 async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<VerifiedSignIn, SignInError> {
     let client = LichessClient::new(token.clone());
     let account = profile.read(&client).await.map_err(|error| match error {
-        AccountProfileError::RateLimited(deadline) => SignInError::ProfileRateLimited(deadline),
+        AccountProfileError::RateLimited(wait) => SignInError::ProfileRateLimited(wait),
         AccountProfileError::Read(error) => error.into(),
     })?;
     // Account access needs no scope. A live Board stream needs a game, and
@@ -2683,6 +2698,7 @@ impl ReadWaitReason {
 
 // A shared gate would block unrelated reads, and duplicated wait calculations
 // could disagree on the same hint.
+#[derive(Clone, Copy)]
 struct ReadCooldown {
     // An absolute Instant can overflow on a large hint. A SystemTime
     // deadline can end the wait early after a clock correction.
@@ -2709,9 +2725,13 @@ impl ReadCooldown {
         Some(Self { started: tokio::time::Instant::now(), duration, reason: ReadWaitReason::Unavailable })
     }
 
-    fn remaining(&self) -> Option<(Duration, ReadWaitReason)> {
+    fn remaining_duration(&self) -> Option<Duration> {
         let remaining = self.duration.checked_sub(self.started.elapsed())?;
-        (!remaining.is_zero()).then_some((remaining, self.reason))
+        (!remaining.is_zero()).then_some(remaining)
+    }
+
+    fn remaining(&self) -> Option<(Duration, ReadWaitReason)> {
+        self.remaining_duration().map(|remaining| (remaining, self.reason))
     }
 }
 
@@ -2901,8 +2921,8 @@ async fn refresh_home_ratings(
             *cache.lock().expect("home ratings lock poisoned") = ratings.clone();
             (ratings, None, None)
         }
-        Err(AccountProfileError::RateLimited(deadline)) => {
-            let ms = deadline.saturating_duration_since(Instant::now()).as_millis().max(1) as u32;
+        Err(AccountProfileError::RateLimited(wait)) => {
+            let ms = retry_wait_ms(wait.remaining_duration().unwrap_or_default());
             (cache.lock().expect("home ratings lock poisoned").clone(),
                 Some("Lichess is limiting rating requests. Trying again shortly.".into()), Some(ms))
         }

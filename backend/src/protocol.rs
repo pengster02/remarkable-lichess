@@ -636,7 +636,11 @@ pub enum BackendMessage {
     // as a placeholder while a saved token is still being checked. Alternatives:
     // infer this from LoginFailed, or let the frontend start OAuth immediately.
     AuthenticationRequired,
-    AuthenticationCheckFailed { message: String },
+    AuthenticationCheckFailed {
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
+    },
     LogoutFailed { message: String },
     TokenVerified {
         username: String,
@@ -661,6 +665,8 @@ pub enum BackendMessage {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
     },
     // Separate replies let the game list appear while ratings load. One
     // combined reply blocks resume, and unscoped replies can replace newer data.
@@ -677,7 +683,7 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        retry_after_ms: Option<u32>,
+        retry_after_ms: Option<u64>,
     },
     ConnectivityState {
         online: bool,
