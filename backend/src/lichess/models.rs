@@ -644,16 +644,16 @@ pub struct GameExport {
     // The JSON contract requires an ID. An optional ID leaves the replay
     // unverified, and copying the request ID cannot detect a mismatched reply.
     pub id: String,
-    #[serde(default, deserialize_with = "deserialize_export_variant")]
-    pub variant: ExportVariant,
+    #[serde(default, deserialize_with = "deserialize_export_text")]
+    pub variant: ExportText,
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     players: Option<ReviewPlayers>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     status: ArchiveStatus,
     #[serde(default, deserialize_with = "deserialize_archive_winner")]
     winner: ArchiveWinner,
-    #[serde(rename = "initialFen")]
-    pub initial_fen: Option<String>,
+    #[serde(default, rename = "initialFen", deserialize_with = "deserialize_nullable_export_text")]
+    pub initial_fen: ExportText,
     // A missing sequence cannot be replayed. Defaulting it invents a board,
     // while rejecting an explicit empty string loses legitimate no-move games.
     pub moves: String,
@@ -663,24 +663,38 @@ pub struct GameExport {
     pub analysis: Vec<GameMoveAnalysis>,
 }
 
-// Malformed variants still allow a scoped PGN export. Strict JSON rejection
-// loses that action, while folding them into Missing can replay the wrong rules.
+// Malformed replay data still allows a scoped PGN export. Strict JSON rejection
+// loses that action, while defaulting can replay the wrong starting position.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub enum ExportVariant {
+pub enum ExportText {
     #[default]
     Missing,
-    Key(String),
+    Value(String),
     Invalid,
 }
 
-fn deserialize_export_variant<'de, D>(deserializer: D) -> Result<ExportVariant, D::Error>
+impl From<ArchiveText> for ExportText {
+    fn from(text: ArchiveText) -> Self {
+        match text {
+            ArchiveText::Name(value) if !value.trim().is_empty() => Self::Value(value),
+            _ => Self::Invalid,
+        }
+    }
+}
+
+fn deserialize_export_text<'de, D>(deserializer: D) -> Result<ExportText, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    Ok(match ArchiveText::deserialize(deserializer)? {
-        ArchiveText::Name(key) if !key.trim().is_empty() => ExportVariant::Key(key),
-        _ => ExportVariant::Invalid,
-    })
+    ArchiveText::deserialize(deserializer).map(ExportText::from)
+}
+
+fn deserialize_nullable_export_text<'de, D>(deserializer: D) -> Result<ExportText, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // A legacy export can use null for an absent FEN.
+    Ok(Option::<ArchiveText>::deserialize(deserializer)?.map(ExportText::from).unwrap_or_default())
 }
 
 #[cfg(any(feature = "transport", test))]
@@ -1145,21 +1159,41 @@ mod tests {
     fn exact_review_distinguishes_missing_and_invalid_variant_keys() {
         let row = serde_json::json!({"id": "abcd1234", "moves": "d4 d5"});
         let absent: GameExport = serde_json::from_value(row.clone()).unwrap();
-        assert_eq!(absent.variant, ExportVariant::Missing);
+        assert_eq!(absent.variant, ExportText::Missing);
         for (value, expected) in [
-            (serde_json::json!("standard"), ExportVariant::Key("standard".into())),
-            (serde_json::json!("someFutureVariant"), ExportVariant::Key("someFutureVariant".into())),
-            (serde_json::json!({"key": "standard"}), ExportVariant::Invalid),
-            (serde_json::json!(["standard"]), ExportVariant::Invalid),
-            (serde_json::json!(false), ExportVariant::Invalid),
-            (serde_json::Value::Null, ExportVariant::Invalid),
-            (serde_json::json!(" "), ExportVariant::Invalid),
+            (serde_json::json!("standard"), ExportText::Value("standard".into())),
+            (serde_json::json!("someFutureVariant"), ExportText::Value("someFutureVariant".into())),
+            (serde_json::json!({"key": "standard"}), ExportText::Invalid),
+            (serde_json::json!(["standard"]), ExportText::Invalid),
+            (serde_json::json!(false), ExportText::Invalid),
+            (serde_json::Value::Null, ExportText::Invalid),
+            (serde_json::json!(" "), ExportText::Invalid),
         ] {
             let mut game = row.clone();
             game["variant"] = value;
             let parsed: GameExport = serde_json::from_value(game).unwrap();
             assert_eq!(parsed.variant, expected);
             assert_eq!(parsed.moves, "d4 d5");
+        }
+    }
+
+    #[test]
+    fn exact_review_preserves_legacy_null_and_rejects_invalid_position_shapes() {
+        let row = serde_json::json!({"id": "abcd1234", "moves": "d4 d5"});
+        let absent: GameExport = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(absent.initial_fen, ExportText::Missing);
+        for (value, expected) in [
+            (serde_json::Value::Null, ExportText::Missing),
+            (serde_json::json!("startpos"), ExportText::Value("startpos".into())),
+            (serde_json::json!({"fen": "startpos"}), ExportText::Invalid),
+            (serde_json::json!(["startpos"]), ExportText::Invalid),
+            (serde_json::json!(true), ExportText::Invalid),
+            (serde_json::json!(" "), ExportText::Invalid),
+        ] {
+            let mut game = row.clone();
+            game["initialFen"] = value;
+            let parsed: GameExport = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.initial_fen, expected);
         }
     }
 
