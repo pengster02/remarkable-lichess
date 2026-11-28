@@ -107,7 +107,10 @@ Rectangle {
     // The two streams can finish in either order. Appending text repeats
     // duplicate events, and a bare delta can leak across game selections.
     property var gameRatingChange: null
-    readonly property var resultRatingDiff: boardScreen.gameRatingChange !== null &&
+    property var gameRatingMode: null
+    readonly property var resultRated: boardScreen.gameRatingMode !== null &&
+        boardScreen.gameRatingMode.gameId === boardScreen.gameId ? boardScreen.gameRatingMode.rated : null
+    readonly property var resultRatingDiff: boardScreen.resultRated !== false && boardScreen.gameRatingChange !== null &&
         boardScreen.gameRatingChange.gameId === boardScreen.gameId
         ? boardScreen.gameRatingChange.diff : null
     readonly property string statusText: {
@@ -2118,9 +2121,7 @@ Rectangle {
             boardScreen.opponentRating = typeof opponent.rating === "number" ? opponent.rating : null
         }
         if (color) boardScreen.yourColor = color
-        if (typeof outcome.rating_diff === "number") {
-            boardScreen.gameRatingChange = {gameId: msg.game_id, diff: outcome.rating_diff}
-        }
+        boardScreen.applyGameRating(msg.game_id, msg.rated, outcome.rating_diff)
         boardScreen.streamFailure = null
         boardScreen.finalPositionUnavailable = true
         if (gameChanged || !boardScreen.gameOver || msg.review_supported === false)
@@ -2153,8 +2154,24 @@ Rectangle {
             result: boardScreen.gameResult,
             termination: boardScreen.gameReason,
             your_color: boardScreen.resultPerspective,
+            rated: boardScreen.resultRated,
             rating_diff: boardScreen.resultRatingDiff
         })
+    }
+
+    function applyGameRating(gameId, rated, diff) {
+        var mode = boardScreen.gameRatingMode
+        // A late event cannot reverse a known Casual flag for the same game.
+        if (typeof rated === "boolean" && (!mode || mode.gameId !== gameId || (mode.rated && !rated))) {
+            mode = {gameId: gameId, rated: rated}
+            boardScreen.gameRatingMode = mode
+        }
+        var previous = boardScreen.gameRatingChange
+        if (mode && mode.gameId === gameId && mode.rated === false) {
+            if (previous && previous.gameId === gameId) boardScreen.gameRatingChange = null
+        } else if (typeof diff === "number") {
+            boardScreen.gameRatingChange = {gameId: gameId, diff: diff}
+        }
     }
 
     function handleMessage(msg) {
@@ -2166,9 +2183,7 @@ Rectangle {
                 (boardScreen.finalPositionGameId.length > 0 && boardScreen.finalPositionGameId === nextGameId))
             var awaitingStart = !awaitingFinal && msg.awaiting_game_start === true
             var startChanged = boardScreen.awaitingGameStart !== awaitingStart
-            if (msg.outcome && typeof msg.outcome.rating_diff === "number") {
-                boardScreen.gameRatingChange = {gameId: nextGameId, diff: msg.outcome.rating_diff}
-            }
+            boardScreen.applyGameRating(nextGameId, msg.rated, msg.outcome ? msg.outcome.rating_diff : null)
             if (!gameChanged && boardScreen.gameOver && (!boardScreen.finalPositionUnavailable || !msg.outcome)) return
             boardScreen.finalPositionUnavailable = false
             if (gameChanged) boardScreen.finishedPgnFallback = false
@@ -2199,6 +2214,9 @@ Rectangle {
                 if (boardScreen.gameRatingChange !== null &&
                         boardScreen.gameRatingChange.gameId !== nextGameId) {
                     boardScreen.gameRatingChange = null
+                }
+                if (boardScreen.gameRatingMode !== null && boardScreen.gameRatingMode.gameId !== nextGameId) {
+                    boardScreen.gameRatingMode = null
                 }
                 boardScreen.pendingActionRequest = null
                 boardScreen.captureHistory = null
@@ -2332,12 +2350,16 @@ Rectangle {
             }
         } else if (msg.type === "GameFinished") {
             if (msg.game_id === (boardScreen.requestedGameId || boardScreen.gameId)) {
+                boardScreen.applyGameRating(msg.game_id, msg.rated)
                 boardScreen.waitForFinalPosition(msg.game_id)
                 boardScreen.finishAfterStreamRefusal()
             }
         } else if (msg.type === "FinalPositionUnavailable") {
-            if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId) ||
-                    (boardScreen.gameId === msg.game_id && boardScreen.gameOver && boardScreen.gameResult)) return
+            if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId)) return
+            if (boardScreen.gameId === msg.game_id && boardScreen.gameOver && boardScreen.gameResult) {
+                boardScreen.applyGameRating(msg.game_id, msg.rated)
+                return
+            }
             boardScreen.showOutcomeWithoutFinalPosition(msg)
         } else if (msg.type === "GameOver") {
             if (msg.game_id !== boardScreen.gameId || (boardScreen.gameOver && boardScreen.gameResult)) return
@@ -2345,7 +2367,7 @@ Rectangle {
                 boardScreen.finalPositionUnavailable ? boardScreen.resultPerspective : undefined)
         } else if (msg.type === "RatingDiff") {
             if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId)) return
-            boardScreen.gameRatingChange = {gameId: msg.game_id, diff: msg.rating_diff}
+            boardScreen.applyGameRating(msg.game_id, undefined, msg.rating_diff)
         } else if (msg.type === "GameActionCompleted" || msg.type === "GameActionFailed") {
             var pendingAction = boardScreen.pendingActionRequest
             if (msg.game_id !== boardScreen.gameId || boardScreen.awaitingBoard ||

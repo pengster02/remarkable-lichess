@@ -733,13 +733,20 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         home_game: Option<Box<OngoingGameSummary>>,
     },
-    GameFinished { game_id: String },
+    GameFinished {
+        game_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rated: Option<bool>,
+    },
     // Keep preview refreshes away from matchmaking. Reusing GameStarted can
     // open a board twice, and sending a full list repeats unchanged cards.
     HomeGameUpdated { game: Box<OngoingGameSummary> },
     AccountEventsResumed,
     BoardState {
         game_id: String,
+        // A typed mode can clear buffered deltas. Parsing the description is locale-sensitive,
+        // and a finish-only flag can miss the first snapshot or arrive out of order.
+        rated: bool,
         position_id: PositionId,
         game_stream_connected: bool,
         // A connected flag is also copied into cached and predicted positions.
@@ -851,6 +858,7 @@ pub enum BackendMessage {
     // BoardState would mislabel the previous position and a stream error loses the result.
     FinalPositionUnavailable {
         game_id: String,
+        rated: bool,
         outcome: Box<GameOutcome>,
         // Use the same verdict as Review. A UI allowlist could drift, while
         // treating all failed positions as unsupported would hide valid reviews.
@@ -1659,6 +1667,7 @@ mod tests {
     fn backend_message_serializes_with_type_tag() {
         let msg = BackendMessage::BoardState {
             game_id: "g1".into(),
+            rated: false,
             position_id: PositionId(4_294_967_294),
             game_stream_connected: false,
             from_game_stream: None,
@@ -1715,6 +1724,7 @@ mod tests {
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"BoardState""#));
         assert!(json.contains(r#""game_id":"g1""#));
+        assert!(json.contains(r#""rated":false"#));
         assert!(json.contains(r#""position_id":4294967294"#));
         assert!(json.contains(r#""game_stream_connected":false"#));
         assert!(json.contains(r#""captured_by_white":["bP"]"#));

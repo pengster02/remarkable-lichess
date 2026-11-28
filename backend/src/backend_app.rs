@@ -2349,13 +2349,21 @@ async fn read_account_events(
                     Some(EventStreamMessage::GameFinish { game }) => {
                         announced_games.remove(&game.id);
                         let mut board = board_session.lock().await;
-                        if let Some(session) = board.as_mut().filter(|session| session.game_id == game.id) {
-                            session.wait_for_final_position();
-                        }
-                        if report_game_finish(replier, write_lock, &games.list, &game.id) {
+                        let board_rated = board.as_mut().filter(|session| session.game_id == game.id)
+                            .map(|session| {
+                                session.wait_for_final_position();
+                                session.rated
+                            });
+                        // Trusting only the event can contradict the Board. Defaulting missing mode to Casual loses legacy deltas.
+                        let rated = if game.rated == Some(false) || board_rated == Some(false) {
+                            Some(false)
+                        } else {
+                            game.rated.or(board_rated)
+                        };
+                        if report_game_finish(replier, write_lock, &games.list, &game.id, rated) {
                             games.finish_observed.notify_one();
                         }
-                        if let Some(rating_diff) = game.rating_diff {
+                        if let Some(rating_diff) = game.rating_diff.filter(|_| rated != Some(false)) {
                             send_locked(replier, write_lock, &BackendMessage::RatingDiff {
                                 game_id: game.id,
                                 rating_diff,
@@ -2378,12 +2386,13 @@ fn report_game_finish(
     write_lock: &Arc<std::sync::Mutex<()>>,
     game_list: &std::sync::Mutex<HomeGameList>,
     game_id: &str,
+    rated: Option<bool>,
 ) -> bool {
     // Serialize the first notice with Home snapshots. Sending after unlocking
     // can reorder them, and publishing both stream notices can repeat the read.
     let mut list = game_list.lock().expect("home game list lock poisoned");
     if list.finish(game_id) {
-        send_locked(replier, write_lock, &BackendMessage::GameFinished { game_id: game_id.to_owned() });
+        send_locked(replier, write_lock, &BackendMessage::GameFinished { game_id: game_id.to_owned(), rated });
         true
     } else {
         false
@@ -3260,7 +3269,7 @@ fn spawn_game_stream(
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
         let mut awaiting_final_position = false;
-        let finish = || report_game_finish(&replier, &write_lock, &account.home_games.list, &game_id);
+        let finish = |rated| report_game_finish(&replier, &write_lock, &account.home_games.list, &game_id, Some(rated));
         // Waiting inline stalls moves. A detached lookup can retry after the Board closes.
         let mut player_status_requests = tokio::task::JoinSet::new();
         while !stream_finished {
@@ -3335,7 +3344,7 @@ fn spawn_game_stream(
                                 GameStreamMessage::Full(full) => {
                                     let is_over = full.state.is_terminal();
                                     if is_over {
-                                        finish();
+                                        finish(full.rated);
                                     }
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, mut board_msg)) => {
@@ -3412,7 +3421,7 @@ fn spawn_game_stream(
                                             }
                                         };
                                         if is_over {
-                                            finish();
+                                            finish(s.rated);
                                             stream_finished = true;
                                             *guard = None;
                                         } else if result.is_none() {
