@@ -6876,11 +6876,14 @@ TestCase {
         endpoint.reply(incoming)
         screen.item.submitChallengeAction("accept", "invite01")
         var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var before = Date.now()
+        var delay = 5000000000
         endpoint.reply({type: "ChallengeActionFailed", challenge_id: "invite01", request_id: request.request_id,
-                        message: "Wait", retry_after_ms: 60000})
+                        message: "Wait", retry_after_ms: delay})
         compare(screen.item.pendingChallengeId, "")
         compare(screen.item.actionError, "")
         var deadline = app.challengeActionRetryAt
+        verify(deadline >= before + delay && deadline <= Date.now() + delay)
 
         app.navigateTo("SeekScreen.qml")
         verify(findChild(screen.item, "findOpponentButton").enabled)

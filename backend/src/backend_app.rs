@@ -118,16 +118,16 @@ struct BoardReadCooldowns {
 #[derive(Default)]
 struct AccountProfile {
     read_lock: Mutex<()>,
-    cooldown: std::sync::Mutex<Option<ReadCooldown>>,
+    cooldown: std::sync::Mutex<Option<RetryWait>>,
 }
 
 enum AccountProfileError {
-    RateLimited(ReadCooldown),
+    RateLimited(RetryWait),
     Read(anyhow::Error),
 }
 
 impl AccountProfile {
-    fn pending_cooldown(&self) -> Option<ReadCooldown> {
+    fn pending_cooldown(&self) -> Option<RetryWait> {
         self.cooldown.lock().expect("profile retry lock poisoned")
             .filter(|wait| wait.remaining_duration().is_some())
     }
@@ -140,7 +140,7 @@ impl AccountProfile {
         match client.get_account().await {
             Ok(account) => Ok(account),
             Err(error) if is_rate_limited(&error) => {
-                let wait = ReadCooldown::rate_limited(&error);
+                let wait = RetryWait::rate_limited(&error);
                 *self.cooldown.lock().expect("profile retry lock poisoned") = Some(wait);
                 Err(AccountProfileError::RateLimited(wait))
             }
@@ -609,15 +609,15 @@ enum SignInError {
     Verification,
     Rejected,
     MissingBoardScope,
-    RateLimited(ReadCooldown),
-    ProfileRateLimited(ReadCooldown),
+    RateLimited(RetryWait),
+    ProfileRateLimited(RetryWait),
     Qr(String),
 }
 
 impl From<anyhow::Error> for SignInError {
     fn from(error: anyhow::Error) -> Self {
         if is_rate_limited(&error) {
-            Self::RateLimited(ReadCooldown::rate_limited(&error))
+            Self::RateLimited(RetryWait::rate_limited(&error))
         } else if is_auth_rejection(&error) {
             Self::Rejected
         } else {
@@ -691,14 +691,15 @@ impl ChallengeRequest {
         self.failed_reply(message, None)
     }
 
-    fn rate_limited(&self, retry_after_ms: u32) -> BackendMessage {
+    fn rate_limited(&self, remaining: Duration) -> BackendMessage {
+        let retry_after_ms = retry_wait_ms(remaining);
         let seconds = retry_after_ms.div_ceil(1000);
         self.failed_reply(
             format!("Lichess is limiting challenge responses. Try again in {seconds}s."), Some(retry_after_ms),
         )
     }
 
-    fn failed_reply(&self, message: String, retry_after_ms: Option<u32>) -> BackendMessage {
+    fn failed_reply(&self, message: String, retry_after_ms: Option<u64>) -> BackendMessage {
         match self.request_id {
             Some(request_id) => BackendMessage::ChallengeActionFailed {
                 challenge_id: self.challenge_id.clone(), request_id, message, retry_after_ms,
@@ -806,34 +807,36 @@ pub struct LichessBackend {
     pending_challenge_action: Option<GameRequest>,
     // Per-invitation deadlines let the next response bypass the wait. Sharing
     // this deadline with list reads would also prevent Home from refreshing.
-    challenge_action_cooldown: RateLimitCooldown,
-    challenge_list_cooldown: ChallengeListCooldown,
+    // Per-action waits allow a switch to submit early. A single wait for
+    // responses and reads would also pause the incoming list.
+    challenge_action_cooldown: HeaderRateLimitCooldown,
+    challenge_list_cooldown: HeaderRateLimitCooldown,
     home_games: Option<tokio::task::JoinHandle<()>>,
     home_ratings: Option<tokio::task::JoinHandle<()>>,
-    home_games_cooldown: Arc<Mutex<Option<ReadCooldown>>>,
+    home_games_cooldown: Arc<Mutex<Option<RetryWait>>>,
     account_profile: Arc<AccountProfile>,
     history_load: Option<GameRequest>,
     // A screen-local timer loses the History wait on reentry, while an
     // API-wide gate would also block independent game reads.
-    history_retry_after: Arc<Mutex<Option<ReadCooldown>>>,
+    history_retry_after: Arc<Mutex<Option<RetryWait>>>,
     pgn_export: Option<GameRequest>,
     // Serialize both formats of the same export route. Per-format gates allow
     // bypasses, while an API-wide gate could interrupt live moves.
-    game_export_retry_after: Arc<Mutex<Option<ReadCooldown>>>,
+    game_export_retry_after: Arc<Mutex<Option<RetryWait>>>,
     review_export: Option<GameRequest>,
     review_scope: Option<ReviewScope>,
     opening_explorer: Option<tokio::task::JoinHandle<()>>,
     // Switching databases must retain the Explorer wait. Per-database waits
     // would allow more requests, while sharing with cloud would block evaluations.
-    opening_retry_after: Arc<Mutex<Option<ReadCooldown>>>,
+    opening_retry_after: Arc<Mutex<Option<RetryWait>>>,
     cloud_evaluations: Option<CloudEvaluationQueue>,
     // A per-review wait could be bypassed by opening another game. Sharing
     // it with other analysis would also stop unrelated requests.
-    cloud_retry_after: Arc<Mutex<Option<ReadCooldown>>>,
+    cloud_retry_after: Arc<Mutex<Option<RetryWait>>>,
     // A screen timer misses reloads and separate timers let method switches bypass the wait.
     // A profile-wide gate would hold back Home ratings. Separate grant and
     // OAuth gates would let a different sign-in method repeat a throttled attempt.
-    sign_in_retry_after: Arc<std::sync::Mutex<Option<ReadCooldown>>>,
+    sign_in_retry_after: Arc<std::sync::Mutex<Option<RetryWait>>>,
     pending_sign_in: Option<SignInAttempt>,
     move_submission: Option<tokio::task::JoinHandle<()>>,
     // Per-game waits let a Board change repeat the limit. Sharing this wait
@@ -873,8 +876,8 @@ impl LichessBackend {
             account_stream_cooldown: RateLimitCooldown::default(),
             board_read_cooldowns: BoardReadCooldowns::default(),
             pending_challenge_action: None,
-            challenge_action_cooldown: RateLimitCooldown::default(),
-            challenge_list_cooldown: ChallengeListCooldown::default(),
+            challenge_action_cooldown: HeaderRateLimitCooldown::default(),
+            challenge_list_cooldown: HeaderRateLimitCooldown::default(),
             home_games: None,
             home_ratings: None,
             home_games_cooldown: Arc::new(Mutex::new(None)),
@@ -992,7 +995,7 @@ impl LichessBackend {
 
     fn sign_in_allowed(&self, replier: &BackendReplier<Self>, request: SignInRequest) -> bool {
         let sign_in_wait = self.sign_in_retry_after.lock().expect("sign-in retry deadline lock poisoned")
-            .as_ref().and_then(ReadCooldown::remaining_duration);
+            .as_ref().and_then(RetryWait::remaining_duration);
         let profile_wait = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining_duration());
         let Some(remaining) = sign_in_wait.max(profile_wait) else {
             return true;
@@ -1246,7 +1249,7 @@ impl LichessBackend {
         let write_lock = self.write_lock.clone();
         let retry_after = self.history_retry_after.clone();
         let task = tokio::spawn(async move {
-            let pending = retry_after.lock().await.as_ref().and_then(ReadCooldown::remaining);
+            let pending = retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
             if let Some((remaining, reason)) = pending {
                 let reply = history_wait_reply(request_id, remaining, reason);
                 send_locked(&replier, &write_lock, &reply);
@@ -1284,7 +1287,7 @@ impl LichessBackend {
                     return;
                 }
                 Err(error) => {
-                    if let Some(cooldown) = ReadCooldown::after_error(&error) {
+                    if let Some(cooldown) = RetryWait::after_error(&error) {
                         let reply = history_wait_reply(request_id, cooldown.duration, cooldown.reason);
                         *retry_after.lock().await = Some(cooldown);
                         reply
@@ -1386,7 +1389,7 @@ impl LichessBackend {
         request: GameReviewRequest,
         replier: BackendReplier<Self>,
         write_lock: Arc<std::sync::Mutex<()>>,
-        retry_after: Arc<Mutex<Option<ReadCooldown>>>,
+        retry_after: Arc<Mutex<Option<RetryWait>>>,
     ) {
         let GameReviewRequest {
             game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
@@ -1654,9 +1657,9 @@ impl LichessBackend {
     async fn fetch_cloud_evaluation(
         client: &LichessClient,
         request: CloudEvaluationRequest,
-        retry_after: &Mutex<Option<ReadCooldown>>,
+        retry_after: &Mutex<Option<RetryWait>>,
     ) -> BackendMessage {
-        let remaining = retry_after.lock().await.as_ref().and_then(ReadCooldown::remaining_duration);
+        let remaining = retry_after.lock().await.as_ref().and_then(RetryWait::remaining_duration);
         if let Some(remaining) = remaining {
             return request.failed(CLOUD_RATE_LIMIT_MESSAGE.into(), Some(remaining));
         }
@@ -1699,7 +1702,7 @@ impl LichessBackend {
             }
             Ok(None) => request.unavailable(),
             Err(error) if is_rate_limited(&error) => {
-                let wait = ReadCooldown::rate_limited(&error);
+                let wait = RetryWait::rate_limited(&error);
                 *retry_after.lock().await = Some(wait);
                 request.failed(CLOUD_RATE_LIMIT_MESSAGE.into(), Some(wait.duration))
             }
@@ -2100,7 +2103,7 @@ impl LichessBackend {
             // Both futures drop together when the account is replaced or signed out.
             let refresh = async {
                 let mut retry_queued = false;
-                while list_cooldown.wait_for_refresh(&mut refreshes, retry_queued).await {
+                while wait_for_challenge_refresh(&list_cooldown, &mut refreshes, retry_queued).await {
                     let result = client.get_challenges().await;
                     // Report before mapping to a list failure. A generic error
                     // keeps a revoked session active, and treating 403 as global loses Board access.
@@ -2182,8 +2185,8 @@ impl LichessBackend {
             }
         }
         stop_game_request(&mut self.pending_challenge_action).await;
-        if let Some(retry_after_ms) = self.challenge_action_cooldown.remaining_ms() {
-            self.send(replier, &request.rate_limited(retry_after_ms));
+        if let Some(remaining) = self.challenge_action_cooldown.remaining() {
+            self.send(replier, &request.rate_limited(remaining));
             return;
         }
         let request_id = request.request_id;
@@ -2204,8 +2207,7 @@ impl LichessBackend {
             }
             let failure = result.err().map(|error| {
                 if is_rate_limited(&error) {
-                    cooldown.start();
-                    request.rate_limited(LICHESS_RATE_LIMIT_DELAY.as_millis() as u32)
+                    request.rate_limited(cooldown.start(&error))
                 } else {
                     request.failure(format!("{error:#}"))
                 }
@@ -2700,7 +2702,7 @@ impl ReadWaitReason {
 // A shared gate would block unrelated reads, and duplicated wait calculations
 // could disagree on the same hint.
 #[derive(Clone, Copy)]
-struct ReadCooldown {
+struct RetryWait {
     // An absolute Instant can overflow on a large hint. A SystemTime
     // deadline can end the wait early after a clock correction.
     started: tokio::time::Instant,
@@ -2708,7 +2710,7 @@ struct ReadCooldown {
     reason: ReadWaitReason,
 }
 
-impl ReadCooldown {
+impl RetryWait {
     fn rate_limited(error: &anyhow::Error) -> Self {
         let hint = http_retry_after(error, reqwest::StatusCode::TOO_MANY_REQUESTS).unwrap_or_default();
         Self {
@@ -2737,51 +2739,53 @@ impl ReadCooldown {
 }
 
 #[derive(Clone, Default)]
-struct ChallengeListCooldown(Arc<std::sync::Mutex<Option<ReadCooldown>>>);
+struct HeaderRateLimitCooldown(Arc<std::sync::Mutex<Option<RetryWait>>>);
 
-impl ChallengeListCooldown {
+impl HeaderRateLimitCooldown {
     fn start(&self, error: &anyhow::Error) -> Duration {
-        let wait = ReadCooldown::rate_limited(error);
-        *self.0.lock().expect("challenge list retry lock poisoned") = Some(wait);
+        let wait = RetryWait::rate_limited(error);
+        *self.0.lock().expect("rate limit retry lock poisoned") = Some(wait);
         wait.duration
     }
 
     fn remaining(&self) -> Option<Duration> {
-        self.0.lock().expect("challenge list retry lock poisoned")
-            .as_ref().and_then(ReadCooldown::remaining_duration)
-    }
-
-    async fn wait_for_refresh(&self, refreshes: &mut mpsc::Receiver<()>, retry_queued: bool) -> bool {
-        if !retry_queued && refreshes.recv().await.is_none() {
-            return false;
-        }
-        let mut coalesce = retry_queued;
-        while let Some(remaining) = self.remaining() {
-            // Adding the full hint to an Instant can overflow. A short
-            // polling interval would repeatedly wake the tablet.
-            tokio::time::sleep(remaining.min(Duration::from_secs(24 * 60 * 60))).await;
-            coalesce = true;
-        }
-        if coalesce {
-            // The fresh snapshot also covers the event queued during the wait.
-            let _ = refreshes.try_recv();
-        }
-        true
+        self.0.lock().expect("rate limit retry lock poisoned")
+            .as_ref().and_then(RetryWait::remaining_duration)
     }
 }
 
+async fn wait_for_challenge_refresh(
+    cooldown: &HeaderRateLimitCooldown, refreshes: &mut mpsc::Receiver<()>, retry_queued: bool,
+) -> bool {
+    if !retry_queued && refreshes.recv().await.is_none() {
+        return false;
+    }
+    let mut coalesce = retry_queued;
+    while let Some(remaining) = cooldown.remaining() {
+        // Adding the full hint to an Instant can overflow. A short
+        // polling interval would repeatedly wake the tablet.
+        tokio::time::sleep(remaining.min(Duration::from_secs(24 * 60 * 60))).await;
+        coalesce = true;
+    }
+    if coalesce {
+        // The fresh snapshot also covers the event queued during the wait.
+        let _ = refreshes.try_recv();
+    }
+    true
+}
+
 async fn request_game_export<T>(
-    retry_after: &Mutex<Option<ReadCooldown>>, request: impl Future<Output = anyhow::Result<T>>,
+    retry_after: &Mutex<Option<RetryWait>>, request: impl Future<Output = anyhow::Result<T>>,
 ) -> Result<T, GameExportFailure> {
     let mut deadline = retry_after.lock().await;
-    if let Some((remaining, reason)) = deadline.as_ref().and_then(ReadCooldown::remaining) {
+    if let Some((remaining, reason)) = deadline.as_ref().and_then(RetryWait::remaining) {
         return Err(GameExportFailure::CoolingDown { remaining, reason });
     }
     let error = match request.await {
         Ok(result) => return Ok(result),
         Err(error) => error,
     };
-    let Some(cooldown) = ReadCooldown::after_error(&error) else {
+    let Some(cooldown) = RetryWait::after_error(&error) else {
         return Err(GameExportFailure::Request(error));
     };
     let failure = GameExportFailure::CoolingDown { remaining: cooldown.duration, reason: cooldown.reason };
@@ -2804,7 +2808,7 @@ fn pgn_export_failure(game_id: &str, request_id: u32, message: &str, delay: Opti
 // the authentication status, and verifying the profile again adds another read.
 async fn export_pgn(
     client: &LichessClient, config_dir: &Path, game_id: &str, request_id: u32,
-    retry_after: &Mutex<Option<ReadCooldown>>,
+    retry_after: &Mutex<Option<RetryWait>>,
 ) -> Result<BackendMessage, GameExportFailure> {
     let Some(valid_id) = PgnGameId::parse(game_id.to_owned()) else {
         return Ok(pgn_export_failure(game_id, request_id, "This game does not have a valid Lichess ID.", None));
@@ -2824,14 +2828,14 @@ async fn export_pgn(
 async fn fetch_opening_explorer(
     client: &LichessClient,
     request: OpeningExplorerRequest,
-    retry_after: &Mutex<Option<ReadCooldown>>,
+    retry_after: &Mutex<Option<RetryWait>>,
 ) -> BackendMessage {
     let OpeningExplorerRequest { request_id, review_id, database, fen, root_fen, played_san } = request;
     let failed = |message: &str, delay: Option<Duration>| BackendMessage::OpeningExplorerFailed {
         review_id, request_id, database, fen: fen.clone(), message: message.into(),
         retry_after_ms: delay.map(retry_wait_ms),
     };
-    let remaining = retry_after.lock().await.as_ref().and_then(ReadCooldown::remaining_duration);
+    let remaining = retry_after.lock().await.as_ref().and_then(RetryWait::remaining_duration);
     if let Some(remaining) = remaining {
         return failed(OPENING_RATE_LIMIT_MESSAGE, Some(remaining));
     }
@@ -2851,7 +2855,7 @@ async fn fetch_opening_explorer(
             }
         },
         Err(error) if is_rate_limited(&error) => {
-            let wait = ReadCooldown::rate_limited(&error);
+            let wait = RetryWait::rate_limited(&error);
             *retry_after.lock().await = Some(wait);
             failed(OPENING_RATE_LIMIT_MESSAGE, Some(wait.duration))
         }
@@ -2882,7 +2886,7 @@ async fn refresh_home_games(
     client: LichessClient,
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
-    cooldown: Arc<Mutex<Option<ReadCooldown>>>,
+    cooldown: Arc<Mutex<Option<RetryWait>>>,
     game_list: Arc<AccountGames>,
     credential_rejected: Arc<AtomicBool>,
     request_id: Option<u32>,
@@ -2897,7 +2901,7 @@ async fn refresh_home_games(
             cached_games: list.replay(Instant::now()),
         });
     };
-    let pending = cooldown.lock().await.as_ref().and_then(ReadCooldown::remaining);
+    let pending = cooldown.lock().await.as_ref().and_then(RetryWait::remaining);
     if let Some((remaining, _)) = pending {
         send_limited(remaining);
         return;
@@ -2913,7 +2917,7 @@ async fn refresh_home_games(
             send_locked(&replier, &write_lock, &BackendMessage::HomeState { request_id, wifi_connected, ongoing_games });
         }
         Err(error) if is_rate_limited(&error) => {
-            let wait = ReadCooldown::rate_limited(&error);
+            let wait = RetryWait::rate_limited(&error);
             let duration = wait.duration;
             *cooldown.lock().await = Some(wait);
             send_limited(duration);
@@ -3855,8 +3859,8 @@ impl AppLoadBackend for LichessBackend {
             if let Some(retry_after_ms) = self.match_creation_cooldown.remaining_ms() {
                 self.send(replier, &BackendMessage::MatchCreationCooldown { retry_after_ms });
             }
-            if let Some(retry_after_ms) = self.challenge_action_cooldown.remaining_ms() {
-                self.send(replier, &BackendMessage::ChallengeActionCooldown { retry_after_ms });
+            if let Some(remaining) = self.challenge_action_cooldown.remaining() {
+                self.send(replier, &BackendMessage::ChallengeActionCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
             if let Some(remaining) = self.challenge_list_cooldown.remaining() {
                 self.send(replier, &challenge_list_rate_limited(remaining));
@@ -4251,11 +4255,11 @@ mod retry_wait_tests {
             drop(mock);
 
             tokio::time::pause();
-            let cooldown = ChallengeListCooldown::default();
+            let cooldown = HeaderRateLimitCooldown::default();
             assert_eq!(cooldown.start(&error), Duration::from_secs(expected));
             let (send, mut receive) = mpsc::channel(1);
             {
-                let scheduled = cooldown.wait_for_refresh(&mut receive, true);
+                let scheduled = wait_for_challenge_refresh(&cooldown, &mut receive, true);
                 tokio::pin!(scheduled);
                 assert!(futures_util::poll!(&mut scheduled).is_pending());
                 send.try_send(()).unwrap();
@@ -4277,7 +4281,7 @@ mod retry_wait_tests {
             if expected != u64::MAX {
                 assert!(matches!(receive.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
                 send.try_send(()).unwrap();
-                assert!(cooldown.wait_for_refresh(&mut receive, false).await);
+                assert!(wait_for_challenge_refresh(&cooldown, &mut receive, false).await);
             }
             tokio::time::resume();
         }
