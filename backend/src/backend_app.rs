@@ -1406,6 +1406,7 @@ impl LichessBackend {
             return;
         };
         let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
+        let archive_opponent = export.review_opponent(&player_id);
         let rating_diff = export.rating_diff(&player_id);
         let archive_outcome = export.review_outcome(&player_id);
         let exported_moves: Vec<&str> = moves.split_whitespace().collect();
@@ -1440,7 +1441,7 @@ impl LichessBackend {
             .collect();
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
-            clock_ms, analysis, your_color, archive_rated: export.rated, rating_diff, archive_outcome,
+            clock_ms, analysis, your_color, archive_opponent, archive_rated: export.rated, rating_diff, archive_outcome,
             variation_storage: request_id.map(|_| true),
         };
         let Some(json) = encode_review_reply(&mut reply) else {
@@ -2452,6 +2453,12 @@ fn encode_bounded_reply(reply: &BackendMessage) -> Option<String> {
 fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(reply) {
         return Some(json);
+    }
+    let BackendMessage::GameMoves { archive_opponent, .. } = reply else { return None; };
+    if archive_opponent.take().is_some() {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
     }
     // Dropping optional data keeps every ply. Truncating the replay hides the
     // ending, while splitting it requires a different frontend protocol.
@@ -3951,14 +3958,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
     let your_color = color.map(|color| color.fold_wb("white", "black"));
     let you = color.map(|color| game.players.player(color));
     let opponent = color.map(|color| game.players.player(color.other()));
-    let opponent_name = opponent.and_then(|player| {
-        let user = player.user.as_ref();
-        user.and_then(|user| user.name.clone())
-            .or_else(|| player.ai_level.map(|level| format!("Stockfish level {level}")))
-            .or_else(|| player.stored_name.clone())
-            .or_else(|| user?.id.as_deref().map(str::trim)
-                .filter(|id| !id.is_empty()).map(str::to_owned))
-    });
+    let opponent_name = opponent.and_then(|player| player.archive_name());
     let (result, termination) = game.history_outcome(color);
     let rating_diff = you.and_then(|player| player.rating_diff)
         .filter(|_| game.rated != Some(false) && !game.status.is_aborted());
@@ -4204,13 +4204,14 @@ mod pending_seek_tests {
 #[cfg(test)]
 mod review_packet_tests {
     use super::{encode_review_reply, BackendMessage, MAX_APPLOAD_REPLY_BYTES};
-    use crate::protocol::{MoveAnalysis, ReviewOutcome};
+    use crate::protocol::{MoveAnalysis, ReviewOpponent, ReviewOutcome};
 
     #[test]
     fn review_packet_checks_the_encoded_byte_boundary() {
         let mut reply = BackendMessage::GameMoves {
             game_id: "scope001".into(), request_id: Some(1), moves: vec![], fens: vec![String::new()],
             initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
+            archive_opponent: None,
             archive_rated: Some(false), rating_diff: None, archive_outcome: None,
             variation_storage: Some(true),
         };
@@ -4261,6 +4262,7 @@ mod review_packet_tests {
             }],
             rating_diff: Some(-6),
             your_color: Some("black"),
+            archive_opponent: None,
             archive_rated: Some(true),
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(),
@@ -4268,6 +4270,19 @@ mod review_packet_tests {
             }),
             variation_storage: Some(true),
         };
+        let mut expected = full.clone();
+        let padding = MAX_APPLOAD_REPLY_BYTES - serde_json::to_string(&expected).unwrap().len();
+        let BackendMessage::GameMoves { fens, .. } = &mut expected else { unreachable!() };
+        fens[0] = "a".repeat(padding);
+        let mut with_opponent = expected.clone();
+        let BackendMessage::GameMoves { archive_opponent, .. } = &mut with_opponent else { unreachable!() };
+        *archive_opponent = Some(ReviewOpponent {
+            name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false,
+        });
+        let json = encode_review_reply(&mut with_opponent).unwrap();
+        assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert_eq!(with_opponent, expected);
+
         for (keep_analysis, keep_clocks) in [(true, true), (false, true), (false, false)] {
             let mut expected = full.clone();
             let BackendMessage::GameMoves { analysis, clock_ms, .. } = &mut expected else { unreachable!() };

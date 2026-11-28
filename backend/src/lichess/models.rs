@@ -455,6 +455,25 @@ pub struct GamePlayerUser {
     pub analysis: Option<PlayerAnalysisSummary>,
 }
 
+#[cfg(any(feature = "transport", test))]
+impl GamePlayerUser {
+    #[cfg(feature = "transport")]
+    pub(crate) fn archive_name(&self) -> Option<String> {
+        self.archive_display_name().or_else(|| self.archive_id_label())
+    }
+
+    fn archive_display_name(&self) -> Option<String> {
+        self.user.as_ref().and_then(|user| user.name.clone())
+            .or_else(|| self.ai_level.map(|level| format!("Stockfish level {level}")))
+            .or_else(|| self.stored_name.clone())
+    }
+
+    fn archive_id_label(&self) -> Option<String> {
+        self.user.as_ref()?.id.as_deref().map(str::trim)
+            .filter(|id| !id.is_empty()).map(str::to_owned)
+    }
+}
+
 // Confirmed against lichess-org/api's GamePlayers.yaml.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct GamePlayers {
@@ -485,7 +504,7 @@ impl ParticipantPerspective {
     }
 }
 
-#[cfg(feature = "transport")]
+#[cfg(any(feature = "transport", test))]
 impl GamePlayers {
     fn user_id(&self, color: Color) -> Option<&str> {
         self.player(color).user.as_ref()?.id.as_deref().filter(|id| !id.is_empty())
@@ -495,6 +514,7 @@ impl GamePlayers {
         ParticipantPerspective::from_ids(account_id, self.user_id(Color::White), self.user_id(Color::Black))
     }
 
+    #[cfg(feature = "transport")]
     pub(crate) fn allows_history_side(&self, account_id: &str, side: Color) -> bool {
         match self.perspective(account_id) {
             ParticipantPerspective::Known(color) => color == side,
@@ -680,7 +700,7 @@ pub struct GameExport {
     #[serde(default, deserialize_with = "deserialize_export_text")]
     pub variant: ExportText,
     #[serde(default, deserialize_with = "deserialize_optional_named_object")]
-    players: Option<ReviewPlayers>,
+    players: Option<GamePlayers>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     status: ArchiveStatus,
     #[serde(default, deserialize_with = "deserialize_archive_winner")]
@@ -733,17 +753,13 @@ where
 #[cfg(any(feature = "transport", test))]
 impl GameExport {
     fn participant_ids(&self) -> (Option<&str>, Option<&str>) {
-        fn user_id(player: Option<&ReviewPlayer>) -> Option<&str> {
-            player?.user.as_ref()?.id.as_deref().filter(|id| !id.is_empty())
-        }
         self.players.as_ref().map_or((None, None), |players| {
-            (user_id(players.white.as_ref()), user_id(players.black.as_ref()))
+            (players.user_id(Color::White), players.user_id(Color::Black))
         })
     }
 
     pub(crate) fn participant_color(&self, account_id: &str) -> Option<Color> {
-        let (white, black) = self.participant_ids();
-        match ParticipantPerspective::from_ids(account_id, white, black) {
+        match self.players.as_ref()?.perspective(account_id) {
             ParticipantPerspective::Known(color) => Some(color),
             _ => None,
         }
@@ -753,11 +769,17 @@ impl GameExport {
         if self.rated == Some(false) || self.status.is_aborted() {
             return None;
         }
-        let players = self.players.as_ref()?;
-        match self.participant_color(account_id)? {
-            Color::White => players.white.as_ref()?.rating_diff,
-            Color::Black => players.black.as_ref()?.rating_diff,
-        }
+        self.players.as_ref()?.player(self.participant_color(account_id)?).rating_diff
+    }
+
+    pub(crate) fn review_opponent(&self, account_id: &str) -> Option<crate::protocol::ReviewOpponent> {
+        let opponent = self.players.as_ref()?.player(self.participant_color(account_id)?.other());
+        let display_name = opponent.archive_display_name();
+        let name_is_fallback = display_name.is_none();
+        let name = display_name.or_else(|| opponent.archive_id_label());
+        let name_is_fallback = name_is_fallback && name.is_some();
+        (name.is_some() || opponent.rating.is_some())
+            .then_some(crate::protocol::ReviewOpponent { name, rating: opponent.rating, name_is_fallback })
     }
 
     pub(crate) fn review_outcome(&self, account_id: &str) -> Option<crate::protocol::ReviewOutcome> {
@@ -890,30 +912,6 @@ impl From<TextValue> for GameWinner {
             _ => Self::Invalid,
         }
     }
-}
-
-// Review only needs account IDs and rating changes. The History model lets
-// unused fields block replay, and discarding both players can lose a valid change.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-struct ReviewPlayers {
-    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
-    white: Option<ReviewPlayer>,
-    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
-    black: Option<ReviewPlayer>,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-struct ReviewPlayer {
-    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
-    user: Option<ReviewPlayerUser>,
-    #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
-    rating_diff: Option<i32>,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-struct ReviewPlayerUser {
-    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
-    id: Option<String>,
 }
 
 fn deserialize_optional_metadata<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -1622,6 +1620,42 @@ mod tests {
             assert_eq!(export.analysis[0].score, Some(ArchivedScore::Centipawns(25)));
             assert_eq!(export.analysis[1].score, Some(ArchivedScore::Mate(-2)));
         }
+    }
+
+    #[test]
+    fn exact_archive_opponent_requires_a_unique_account_seat() {
+        use serde_json::json;
+
+        let account = json!({"user": {"id": "player"}, "rating": 1430, "ratingDiff": 0});
+        let display = json!({"user": {"id": "owl", "name": " Archive Owl "}, "rating": 1611});
+        for (players, name, rating) in [
+            (json!({"white": display, "black": account}), Some("Archive Owl"), Some(1611)),
+            (json!({"white": account, "black": {"name": " Guest ", "rating": false}}), Some("Guest"), None),
+            (json!({"white": account, "black": {"rating": 1790}}), None, Some(1790)),
+            (json!({"white": account, "black": {"aiLevel": 4}}), Some("Stockfish level 4"), None),
+            (json!({"white": account, "black": {"user": {"id": "owl", "name": []}}}), Some("owl"), None),
+            (json!({"white": account, "black": [null, "False name", 1700]}), None, None),
+            (json!({"white": account, "black": account}), None, None),
+            (json!({"white": display, "black": {"user": ["player"]}}), None, None),
+            (json!({"white": display, "black": {"user": {"id": "foreign"}}}), None, None),
+        ] {
+            let export: GameExport = serde_json::from_value(json!({
+                "id": "abcd1234", "moves": "e4 e5", "players": players,
+            })).unwrap();
+            let opponent = export.review_opponent("player");
+            assert_eq!(opponent.is_some(), name.is_some() || rating.is_some(), "{players}");
+            assert_eq!(opponent.as_ref().and_then(|player| player.name.as_deref()), name);
+            assert_eq!(opponent.as_ref().is_some_and(|player| player.name_is_fallback), name == Some("owl"));
+            assert_eq!(opponent.and_then(|player| player.rating), rating);
+            assert_eq!(export.moves.as_deref(), Some("e4 e5"));
+        }
+        let duplicate: GameExport = serde_json::from_str(r#"{
+            "id":"abcd1234","moves":"e4 e5",
+            "players":{"white":{"rating":1400,"rating":2000},"black":{"user":{"id":"player"},"ratingDiff":0}}
+        }"#).unwrap();
+        assert_eq!(duplicate.review_opponent("player"), None);
+        assert_eq!(duplicate.participant_color("player"), Some(Color::Black));
+        assert_eq!(duplicate.rating_diff("player"), Some(0));
     }
 
     #[test]
