@@ -4593,20 +4593,25 @@ TestCase {
         review.goNext()
         review.requestCloudEvaluation()
         var limited = endpoint.sentMessages.slice(-1)[0]
+        var waitStarted = Date.now()
+        var delay = 5000000000
         endpoint.reply({type: "CloudEvaluationFailed", request_id: limited.request_id,
                         requested_fen: afterE4, message: "Lichess is limiting cloud evaluations.",
-                        retry_after_ms: 60000})
+                        retry_after_ms: delay})
         verify(!review.canRequestCloudEvaluation, "the rate-limited position should wait before retry")
         var deadline = app.cloudEvaluationRetryAt
+        verify(deadline >= waitStarted + delay && deadline <= Date.now() + delay)
+        review.goPrev()
         endpoint.reply({type: "CloudEvaluationFailed", request_id: limited.request_id,
                         requested_fen: afterE4, message: "Try again later.", retry_after_ms: 1})
         compare(app.cloudEvaluationRetryAt, deadline)
+        compare(review.currentCloudEvaluation().depth, 24)
 
         var count = endpoint.sentMessages.length
         review.requestCloudEvaluation()
         compare(endpoint.sentMessages.length, count)
-        review.goPrev()
-        compare(review.currentCloudEvaluation().depth, 24)
+        review.requestOpeningStatistics()
+        compare(endpoint.sentMessages.slice(-1)[0].type, "RequestOpeningExplorer")
 
         findChild(review, "reviewBackButton").clicked()
         reviewId = choose("another-cloud-review")

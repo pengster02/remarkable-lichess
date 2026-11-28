@@ -556,7 +556,7 @@ impl CloudEvaluationRequest {
             request_id: self.request_id,
             requested_fen: self.requested_fen,
             message,
-            retry_after_ms: retry_after.map(|remaining| remaining.as_millis().max(1) as u32),
+            retry_after_ms: retry_after.map(retry_wait_ms),
         }
     }
 }
@@ -825,7 +825,9 @@ pub struct LichessBackend {
     opening_explorer: Option<tokio::task::JoinHandle<()>>,
     opening_retry_after: Arc<Mutex<Option<Instant>>>,
     cloud_evaluations: Option<CloudEvaluationQueue>,
-    cloud_retry_after: Arc<Mutex<Option<Instant>>>,
+    // A per-review wait could be bypassed by opening another game. Sharing
+    // it with other analysis would also stop unrelated requests.
+    cloud_retry_after: Arc<Mutex<Option<ReadCooldown>>>,
     // A screen timer misses reloads and separate timers let method switches bypass the wait.
     // A profile-wide gate would hold back Home ratings. Separate grant and
     // OAuth gates would let a different sign-in method repeat a throttled attempt.
@@ -1650,10 +1652,9 @@ impl LichessBackend {
     async fn fetch_cloud_evaluation(
         client: &LichessClient,
         request: CloudEvaluationRequest,
-        retry_after: &Mutex<Option<Instant>>,
+        retry_after: &Mutex<Option<ReadCooldown>>,
     ) -> BackendMessage {
-        let remaining = retry_after.lock().await
-            .and_then(|until| until.checked_duration_since(Instant::now()));
+        let remaining = retry_after.lock().await.as_ref().and_then(ReadCooldown::remaining_duration);
         if let Some(remaining) = remaining {
             return request.failed(CLOUD_RATE_LIMIT_MESSAGE.into(), Some(remaining));
         }
@@ -1696,8 +1697,9 @@ impl LichessBackend {
             }
             Ok(None) => request.unavailable(),
             Err(error) if is_rate_limited(&error) => {
-                *retry_after.lock().await = Some(Instant::now() + LICHESS_RATE_LIMIT_DELAY);
-                request.failed(CLOUD_RATE_LIMIT_MESSAGE.into(), Some(LICHESS_RATE_LIMIT_DELAY))
+                let wait = ReadCooldown::rate_limited(&error);
+                *retry_after.lock().await = Some(wait);
+                request.failed(CLOUD_RATE_LIMIT_MESSAGE.into(), Some(wait.duration))
             }
             Err(error) => {
                 // Raw provider errors can overflow Review. A silent failure hides the retry.
@@ -4212,7 +4214,7 @@ mod retry_wait_tests {
 mod cloud_evaluation_tests {
     use super::{CloudEvaluationRequest, LichessBackend, LichessClient, Mutex};
     use serde_json::json;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -4319,11 +4321,14 @@ mod cloud_evaluation_tests {
         let server = MockServer::start().await;
         let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         let after_e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
-        for (fen, status) in [(start, 429), (after_e4, 404)] {
+        for (fen, response) in [
+            (start, ResponseTemplate::new(429).insert_header("Retry-After", "120")),
+            (after_e4, ResponseTemplate::new(404)),
+        ] {
             Mock::given(method("GET"))
                 .and(path("/api/cloud-eval"))
                 .and(query_param("fen", fen))
-                .respond_with(ResponseTemplate::new(status))
+                .respond_with(response)
                 .expect(1)
                 .mount(&server)
                 .await;
@@ -4340,15 +4345,19 @@ mod cloud_evaluation_tests {
 
         let limited = serde_json::to_value(fetch(1, start).await).unwrap();
         assert_eq!(limited["type"], "CloudEvaluationFailed");
-        assert_eq!(limited["retry_after_ms"], 60_000);
+        assert_eq!(limited["retry_after_ms"], 120_000);
 
+        tokio::time::pause();
+        let remaining = cooldown.lock().await.as_ref().unwrap().remaining_duration().unwrap();
+        tokio::time::advance(remaining - Duration::from_millis(1)).await;
         let blocked = serde_json::to_value(fetch(2, after_e4).await).unwrap();
         assert_eq!(blocked["type"], "CloudEvaluationFailed");
         assert_eq!(blocked["request_id"], 2);
         assert_eq!(blocked["requested_fen"], after_e4);
-        assert!((1..=60_000).contains(&blocked["retry_after_ms"].as_u64().unwrap()));
+        assert_eq!(blocked["retry_after_ms"], 1);
 
-        *cooldown.lock().await = Some(Instant::now() - Duration::from_millis(1));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::time::resume();
         let resumed = serde_json::to_value(fetch(3, after_e4).await).unwrap();
         assert_eq!(resumed["type"], "CloudEvaluationUnavailable");
         assert_eq!(resumed["request_id"], 3);
