@@ -258,6 +258,7 @@ fn to_board_state(
         });
     BackendMessage::BoardState {
         game_id: session.game_id.clone(),
+        rated: session.rated,
         position_id: session.position_id,
         game_stream_connected: session.game_stream_connected,
         from_game_stream: None,
@@ -368,7 +369,7 @@ impl GameSession {
             captured_by_black: replay.captured_by_black,
             your_player: player_identity(local_player),
             opponent_player: player_identity(opp),
-            your_rating_diff: local_player.rating_diff.filter(|_| local_player.id.as_deref() == Some(my_id)),
+            your_rating_diff: local_player.rating_diff.filter(|_| full.rated && local_player.id.as_deref() == Some(my_id)),
             player_statuses: None,
             game_description: game_description(full),
             rated: full.rated,
@@ -392,9 +393,10 @@ impl GameSession {
     pub fn full_outcome_without_position(full: &GameFull, my_id: &str) -> BackendMessage {
         let your_color = known_player_color(full, my_id);
         let mut result = outcome(&full.state.status, full.state.winner.as_deref());
-        result.rating_diff = your_color.and_then(|color| you(full, color).rating_diff);
+        result.rating_diff = your_color.filter(|_| full.rated).and_then(|color| you(full, color).rating_diff);
         BackendMessage::FinalPositionUnavailable {
             game_id: full.id.clone(),
+            rated: full.rated,
             outcome: Box::new(result),
             review_supported: supports_variant(&full.variant.key),
             your_color,
@@ -407,6 +409,7 @@ impl GameSession {
         result.rating_diff = your_color.and(self.your_rating_diff);
         BackendMessage::FinalPositionUnavailable {
             game_id: self.game_id.clone(),
+            rated: self.rated,
             outcome: Box::new(result),
             review_supported: true,
             your_color,
@@ -826,6 +829,7 @@ mod tests {
     #[test]
     fn unreadable_final_position_keeps_outcome_but_never_guesses_the_player() {
         let mut full = sample_full("e2e4 e7e5 invalid");
+        full.rated = true;
         full.state.status = "resign".into();
         full.state.winner = Some("black".into());
         full.white.rating_diff = Some(-7);
@@ -839,13 +843,14 @@ mod tests {
             ("unknown", None, None, None),
         ] {
             let message = GameSession::full_outcome_without_position(&full, id);
-            let BackendMessage::FinalPositionUnavailable { game_id, outcome, your_color, opponent, review_supported } = message else {
+            let BackendMessage::FinalPositionUnavailable { game_id, outcome, your_color, opponent, review_supported, rated } = message else {
                 panic!("expected outcome without position");
             };
             assert_eq!(game_id, "g1");
             assert_eq!(outcome.result, "black");
             assert_eq!(outcome.reason, "Resignation");
             assert!(review_supported);
+            assert!(rated);
             assert_eq!(outcome.rating_diff, expected_diff);
             assert_eq!(your_color, expected_color);
             assert_eq!(opponent.as_deref().and_then(|player| player.name.as_deref()), expected_opponent);
@@ -853,6 +858,31 @@ mod tests {
         full.variant.key = "atomic".into();
         assert!(matches!(GameSession::full_outcome_without_position(&full, "my-id"),
             BackendMessage::FinalPositionUnavailable { review_supported: false, .. }));
+    }
+
+    #[test]
+    fn casual_board_and_position_fallbacks_keep_the_result_without_a_rating_delta() {
+        let mut full = sample_full("e2e4 e7e5");
+        full.rated = false;
+        full.white.rating_diff = Some(14);
+        full.state.status = "resign".into();
+        full.state.winner = Some("white".into());
+        let (session, board) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let BackendMessage::BoardState { rated: false, outcome: Some(result), .. } = board else {
+            panic!("expected a Casual finished board");
+        };
+        assert_eq!(result.result, "white");
+        assert_eq!(result.rating_diff, None);
+        for message in [
+            GameSession::full_outcome_without_position(&full, "my-id"),
+            session.outcome_without_position(outcome(&full.state.status, full.state.winner.as_deref()), "my-id"),
+        ] {
+            let BackendMessage::FinalPositionUnavailable { rated: false, outcome, .. } = message else {
+                panic!("expected a Casual outcome without a position");
+            };
+            assert_eq!(outcome.result, "white");
+            assert_eq!(outcome.rating_diff, None);
+        }
     }
 
     #[test]

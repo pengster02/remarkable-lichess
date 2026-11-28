@@ -6874,6 +6874,62 @@ TestCase {
         compare(screen.item.game.rating_diff, -7)
     }
 
+    function test_casualBoardClearsBufferedAndLateRatingChanges_data() {
+        return [{tag: "terminal snapshot", source: "snapshot"},
+                {tag: "unavailable position", source: "fallback"},
+                {tag: "account finish before mode-less snapshot", source: "finish"}]
+    }
+
+    function test_casualBoardClearsBufferedAndLateRatingChanges(data) {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("casual01")
+        var board = screen.item
+        var delta = {type: "RatingDiff", game_id: "casual01", rating_diff: 14}
+        endpoint.reply(delta)
+        endpoint.reply({type: "GameFinished", game_id: "different", rated: false})
+        compare(board.gameRatingChange.diff, 14)
+
+        var result = {result: "white", reason: "Resignation", rating_diff: 14}
+        var snapshot = boardState("casual01")
+        snapshot.outcome = result
+        if (data.source === "finish") endpoint.reply({type: "GameFinished", game_id: "casual01", rated: false})
+        else snapshot.rated = false
+        if (data.source === "fallback") {
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: "casual01", rated: false,
+                            your_color: "white", outcome: result, review_supported: true})
+        } else endpoint.reply(snapshot)
+
+        verify(board.gameOver)
+        compare(board.resultRated, false)
+        compare(board.resultRatingDiff, null)
+        compare(board.statusText, "You won · Resignation")
+        endpoint.reply(delta)
+        compare(board.gameRatingChange, null)
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", game_id: "casual01", request_id: request.request_id,
+                        moves: [], fens: [startFen], rating_diff: 14})
+        compare(screen.item.game.rated, false)
+        compare(screen.item.game.rating_diff, null)
+    }
+
+    function test_casualSnapshotClearsTheRatingInAnAlreadyPendingReview() {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("casual01")
+        var snapshot = boardState("casual01")
+        snapshot.outcome = {result: "white", reason: "Resignation", rating_diff: 14}
+        endpoint.reply(snapshot)
+        findChild(screen.item, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply(Object.assign({}, snapshot, {rated: false}))
+        compare(screen.item.resultRatingDiff, null)
+        endpoint.reply({type: "RatingDiff", game_id: "casual01", rating_diff: 15})
+        endpoint.reply({type: "GameMoves", game_id: "casual01", request_id: request.request_id,
+                        moves: [], fens: [startFen]})
+        compare(screen.item.game.rated, false)
+        compare(screen.item.game.rating_diff, null)
+    }
+
     function test_terminalSnapshotCanFillInAZeroRatingChange() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("finished")

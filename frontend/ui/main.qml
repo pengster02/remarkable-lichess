@@ -141,6 +141,12 @@ Rectangle {
         if (root.hasToken) screenLoader.setSource("GameHistoryScreen.qml", visit || {})
     }
 
+    function applyCasualModeToPendingReview(msg) {
+        var pending = root.pendingReview
+        if (msg.rated === false && pending && pending.game && pending.gameId === msg.game_id)
+            pending.game = Object.assign({}, pending.game, {rated: false, rating_diff: null})
+    }
+
     function openPgnExport(gameId, saveNow) {
         if (!root.hasToken || !gameId) return
         // A late Review can change the page under the PGN dialog. Hiding the
@@ -511,6 +517,7 @@ Rectangle {
                 var accountScreen = screenLoader.item
                 if (root.hasToken && accountScreen && (accountScreen.acceptsHomeReply ||
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
+                    if (msg.type === "GameFinished") root.applyCasualModeToPendingReview(msg)
                     accountScreen.handleMessage(msg)
                 }
             } else if (msg.type === "MatchCreationCooldown") {
@@ -650,6 +657,7 @@ Rectangle {
                        msg.type === "GameActionCompleted" || msg.type === "GameActionFailed") {
                 if (msg.type === "GameActionFailed") gameActionCooldown.extend(msg.retry_after_ms)
                 if (!root.hasToken || !root.selectedGameId || msg.game_id !== root.selectedGameId) return
+                if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") root.applyCasualModeToPendingReview(msg)
                 if (msg.type === "BoardState" && msg.from_game_stream === true &&
                         (!root.connectivityKnown || !root.online)) {
                     root.applyConnectivity({type: "ConnectivityState", online: true})

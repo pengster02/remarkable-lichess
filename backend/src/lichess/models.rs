@@ -271,7 +271,7 @@ pub struct ChallengeResult {
 
 // The `game` payload of the account event stream's `gameFinish` event
 // (confirmed against lichess-org/api's GameEventInfo.yaml -- a much larger
-// schema shared with `gameStart`, only `id`/`ratingDiff` are modeled here
+// schema shared with `gameStart`, only `id`/`rated`/`ratingDiff` are modeled here
 // since that's all this needs). Deliberately a separate struct from
 // `EventGame` rather than adding `rating_diff` there: `gameStart`'s own real
 // payload (per that same schema's `stream-gameStart.json.yaml` example) never
@@ -289,10 +289,9 @@ pub struct ChallengeResult {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct GameFinishInfo {
     pub id: String,
-    // Confirmed against GameEventInfo.yaml: absent on casual (unrated) games,
-    // not just omitted-defaults-to-zero -- #[serde(default)] so a missing key
-    // deserializes to None rather than failing the whole event to parse.
-    #[serde(default, rename = "ratingDiff")]
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub rated: Option<bool>,
+    #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
     pub rating_diff: Option<i32>,
 }
 
@@ -1091,7 +1090,9 @@ mod tests {
         let msg: EventStreamMessage = serde_json::from_str(json).unwrap();
         assert_eq!(
             msg,
-            EventStreamMessage::GameFinish { game: GameFinishInfo { id: "0FgNPGRz".into(), rating_diff: Some(-9) } }
+            EventStreamMessage::GameFinish { game: GameFinishInfo {
+                id: "0FgNPGRz".into(), rated: Some(true), rating_diff: Some(-9),
+            } }
         );
     }
 
@@ -1101,8 +1102,22 @@ mod tests {
         let msg: EventStreamMessage = serde_json::from_str(json).unwrap();
         assert_eq!(
             msg,
-            EventStreamMessage::GameFinish { game: GameFinishInfo { id: "abcd1234".into(), rating_diff: None } }
+            EventStreamMessage::GameFinish { game: GameFinishInfo {
+                id: "abcd1234".into(), rated: Some(false), rating_diff: None,
+            } }
         );
+    }
+
+    #[test]
+    fn game_finish_keeps_its_identity_when_optional_rating_metadata_is_unusable() {
+        for (body, rated, rating_diff) in [
+            (r#"{"id":"abcd1234","rated":false,"ratingDiff":[]}"#, Some(false), None),
+            (r#"{"id":"abcd1234","rated":"false","ratingDiff":0}"#, None, Some(0)),
+            (r#"{"id":"abcd1234","ratingDiff":-3}"#, None, Some(-3)),
+        ] {
+            let game: GameFinishInfo = serde_json::from_str(body).unwrap();
+            assert_eq!(game, GameFinishInfo { id: "abcd1234".into(), rated, rating_diff });
+        }
     }
 
     #[test]
