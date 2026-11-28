@@ -258,6 +258,7 @@ Rectangle {
     property bool finishedReviewSupported: true
     property string reviewInitialFenGameId: ""
     property string reviewInitialFen: ""
+    property string reviewTerminalLineHash: ""
     property bool finishedPgnFallback: false
     readonly property bool finishedGameSelected: boardScreen.gameOver && boardScreen.gameId.length > 0 &&
         (!boardScreen.requestedGameId || boardScreen.requestedGameId === boardScreen.gameId)
@@ -2107,6 +2108,7 @@ Rectangle {
         var outcome = msg.outcome || {}
         if (gameChanged) {
             boardScreen.reviewInitialFen = ""
+            boardScreen.reviewTerminalLineHash = ""
             boardScreen.clearGameInput()
             boardScreen.fen = ""
             boardScreen.liveFen = ""
@@ -2161,6 +2163,7 @@ Rectangle {
             game_id: boardScreen.gameId,
             review_requires_initial_fen: boardScreen.reviewInitialFenGameId === boardScreen.gameId,
             review_initial_fen: boardScreen.reviewInitialFen,
+            review_terminal_line_hash: boardScreen.reviewTerminalLineHash,
             opponent_name: side ? boardScreen.opponentName : null,
             opponent_rating: side ? boardScreen.opponentRating : null,
             result: boardScreen.gameResult,
@@ -2207,6 +2210,8 @@ Rectangle {
             // position need not be the start.
             var initialFen = chessDisplay.boardInitialFen(msg)
             if (gameChanged || initialFen) boardScreen.reviewInitialFen = initialFen || ""
+            var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
+            if (gameChanged || terminalLineHash) boardScreen.reviewTerminalLineHash = terminalLineHash || ""
             if (nextGameId && msg.review_requires_initial_fen === true)
                 boardScreen.reviewInitialFenGameId = nextGameId
             var awaitingFinal = !msg.outcome && (msg.awaiting_final_position === true ||

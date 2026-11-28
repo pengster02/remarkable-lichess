@@ -405,6 +405,7 @@ struct GameReviewRequest {
     request_id: Option<u32>,
     requires_initial_fen: bool,
     expected_initial_fen: Option<String>,
+    expected_line_hash: Option<String>,
     player_id: String,
     credential_rejected: Arc<AtomicBool>,
     archive_fens: Option<Arc<OnceLock<Vec<String>>>>,
@@ -1322,6 +1323,7 @@ impl LichessBackend {
         request_id: Option<u32>,
         requires_initial_fen: bool,
         expected_initial_fen: Option<String>,
+        expected_line_hash: Option<String>,
     ) {
         let (Some(client), Some(player_id), Some(account)) =
             (self.client.clone(), self.my_id.clone(), self.account_stream.as_ref())
@@ -1345,7 +1347,7 @@ impl LichessBackend {
             review_id, game_id: game_id.clone(), archive_fens: Arc::new(OnceLock::new()), loaded_variations: false,
         });
         let request = GameReviewRequest {
-            game_id, request_id, requires_initial_fen, expected_initial_fen, player_id, credential_rejected,
+            game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash, player_id, credential_rejected,
             archive_fens: self.review_scope.as_ref().map(|scope| scope.archive_fens.clone()),
         };
         let task = tokio::spawn(Self::fetch_game_review(
@@ -1362,7 +1364,8 @@ impl LichessBackend {
         retry_after: Arc<Mutex<Option<Instant>>>,
     ) {
         let GameReviewRequest {
-            game_id, request_id, requires_initial_fen, expected_initial_fen, player_id, credential_rejected, archive_fens,
+            game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
+            player_id, credential_rejected, archive_fens,
         } = request;
         // Raw errors can overflow History, and truncating them can hide the recovery action.
         let fail = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback| {
@@ -1435,6 +1438,11 @@ impl LichessBackend {
             fail("The export's starting position differs from the Board. Try again or export its PGN.", None, None, Some(true));
             return;
         }
+        let line_hash = crate::game::replay::review_line_hash(&replay.fens[0], &replay.moves);
+        if expected_line_hash.is_some_and(|expected| expected != line_hash) {
+            fail("The export's moves differ from the finished Board. Try again or export its PGN.", None, None, Some(true));
+            return;
+        }
         let details = ReviewGameDetails {
             variant: variant.map(str::to_owned),
             speed: export.speed,
@@ -1464,6 +1472,7 @@ impl LichessBackend {
             .collect();
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
+            line_hash,
             initial_fen_inferred: initial_fen.is_none().then_some(true),
             clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_details, archive_rated: export.rated,
             rating_diff, archive_outcome,
@@ -3922,8 +3931,12 @@ impl AppLoadBackend for LichessBackend {
                     kind: MatchKind::Open { rated }, minutes, increment, request_id,
                 }).await;
             }
-            FrontendMessage::RequestGameMoves { game_id, request_id, requires_initial_fen, expected_initial_fen } => {
-                self.start_game_review_export(replier, game_id, request_id, requires_initial_fen, expected_initial_fen).await
+            FrontendMessage::RequestGameMoves {
+                game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
+            } => {
+                self.start_game_review_export(
+                    replier, game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
+                ).await
             }
             FrontendMessage::CancelGameReview { request_id } => {
                 cancel_game_request(&mut self.review_export, request_id).await;
@@ -4242,6 +4255,7 @@ mod review_packet_tests {
         let mut reply = BackendMessage::GameMoves {
             game_id: "scope001".into(), request_id: Some(1), moves: vec![], fens: vec![String::new()],
             initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
+            line_hash: "b".repeat(64),
             initial_fen_inferred: Some(true),
             archive_opponent: None,
             archive_analysis: None,
@@ -4278,6 +4292,7 @@ mod review_packet_tests {
         assert!(!exact.contains("archive_outcome"));
         assert!(!exact.contains("your_color"));
         assert!(exact.contains(r#""initial_fen_inferred":true"#));
+        assert!(exact.contains(r#""line_hash":"#));
         let BackendMessage::GameMoves { fens, .. } = &mut reply else { unreachable!() };
         fens[0].push('é');
         assert!(encode_review_reply(&mut reply).is_none());
@@ -4291,6 +4306,7 @@ mod review_packet_tests {
             moves: vec!["d4".into()],
             fens: vec![String::new(), "next position".into()],
             initial_in_check: false,
+            line_hash: "b".repeat(64),
             initial_fen_inferred: None,
             clock_ms: vec![Some(12_345)],
             analysis: vec![MoveAnalysis {

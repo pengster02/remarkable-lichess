@@ -7042,6 +7042,66 @@ TestCase {
         }
     }
 
+    function test_terminalBoardLineConstrainsReview_data() {
+        return [
+            {tag: "late full line before archive", loaded: false},
+            {tag: "late full line after archive", loaded: true},
+            {tag: "late terminal delta after archive", loaded: true, delta: true},
+            {tag: "matching full line", loaded: true, matching: true},
+            {tag: "outcome without a verified line", loaded: false, unavailable: true}
+        ]
+    }
+
+    function test_terminalBoardLineConstrainsReview(data) {
+        app.openGame("finished")
+        if (data.delta) endpoint.reply(boardState("finished"))
+        endpoint.reply({type: "GameFinished", game_id: "finished", rated: false})
+        endpoint.reply({type: "GameStreamFailed", game_id: "finished"})
+        var board = screen.item
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var first = gameMoveRequests().slice(-1)[0]
+        compare(first.expected_line_hash, undefined)
+        var archive = {type: "GameMoves", game_id: "finished", request_id: first.request_id,
+                       moves: [], fens: [startFen], line_hash: data.matching ? "terminal" : "different",
+                       variation_storage: true}
+        if (data.loaded) endpoint.reply(archive)
+
+        var late = boardState("finished")
+        late.rated = false
+        late.outcome = {result: "black", reason: "Resignation"}
+        late.terminal_line_hash = "terminal"
+        if (data.delta) {
+            late.move_history = null
+            late.position_history = null
+        }
+        if (data.unavailable) late.type = "FinalPositionUnavailable"
+        var view = screen.item
+        endpoint.reply(Object.assign({}, late, {game_id: "other001"}))
+        compare(screen.item, view)
+        endpoint.reply(late)
+        if (!data.loaded) endpoint.reply(archive)
+        var cancels = endpoint.sentMessages.filter(function(message) { return message.type === "CancelGameReview" })
+        if (data.matching || data.unavailable) {
+            compare(cancels.length, 0)
+            compare(screen.item.pgnGameId, "finished")
+            return
+        }
+
+        compare(cancels, [{type: "CancelGameReview", request_id: first.request_id}])
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        board = screen.item
+        compare(board.finalPositionUnavailable, !!data.delta)
+        verify(findChild(board, "finishedReviewError").text.indexOf("moves differ") >= 0)
+        verify(findChild(board, "exportFinishedGameButton").visible)
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        compare(retry.expected_line_hash, "terminal")
+        endpoint.reply(archive)
+        compare(screen.item, board)
+        endpoint.reply(Object.assign({}, archive, {request_id: retry.request_id, line_hash: "terminal"}))
+        compare(screen.item.archiveLineHash, "terminal")
+    }
+
     function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {
         return [
             {tag: "snapshot before replay", loaded: false, fallback: false, archiveResult: false},

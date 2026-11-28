@@ -249,6 +249,9 @@ fn to_board_state(
         game_id: session.game_id.clone(),
         rated: session.rated,
         review_requires_initial_fen: session.review_requires_initial_fen.then_some(true),
+        terminal_line_hash: state.is_terminal().then(|| {
+            super::replay::review_line_hash(&session.position_history[0], &session.move_history).into_boxed_str()
+        }),
         position_id: session.position_id,
         game_stream_connected: session.game_stream_connected,
         from_game_stream: None,
@@ -943,6 +946,30 @@ mod tests {
         assert_eq!(result.result, "aborted");
         assert_eq!(result.reason, "Aborted");
         assert_eq!(result.rating_diff, None);
+    }
+
+    #[test]
+    fn terminal_delta_carries_the_full_canonical_line_hash() {
+        use crate::game::replay::{replay_export, review_line_hash};
+
+        let mut full = sample_full("g1f3 g8f6 b1c3");
+        let (mut session, opening) = GameSession::from_game_full(&full, "my-id").unwrap();
+        assert!(matches!(opening, BackendMessage::BoardState { terminal_line_hash: None, .. }));
+        full.state.moves.push_str(" b8c6");
+        full.state.status = "resign".into();
+        let terminal = session.apply_state_update(full.state).unwrap();
+        let BackendMessage::BoardState {
+            terminal_line_hash: Some(hash), position_history: None, appended_move: Some(last_move), fen, ..
+        } = terminal else { panic!("expected a terminal delta with the full line hash"); };
+        assert_eq!(&*last_move, "Nc6");
+        let exact = replay_export(None, None, &["Nf3", "Nf6", "Nc3", "Nc6"]).unwrap();
+        let prefix = replay_export(None, None, &["Nf3", "Nf6", "Nc3"]).unwrap();
+        let transposed = replay_export(None, None, &["Nc3", "Nc6", "Nf3", "Nf6"]).unwrap();
+        assert_eq!(exact.fens.last(), Some(&fen));
+        assert_eq!(transposed.fens.last(), Some(&fen));
+        assert_eq!(&*hash, review_line_hash(&exact.fens[0], &exact.moves));
+        assert_ne!(&*hash, review_line_hash(&prefix.fens[0], &prefix.moves));
+        assert_ne!(&*hash, review_line_hash(&transposed.fens[0], &transposed.moves));
     }
 
     #[test]

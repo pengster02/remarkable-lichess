@@ -51,6 +51,7 @@ Rectangle {
     property var pendingBoardOutcome: null
     property bool boardOrigin: false
     property bool initialFenInferred: false
+    property string archiveLineHash: ""
     property int reviewRequestId: 0
     // Index into `fens` currently displayed -- 0 is the start, fens.length-1 is
     // the final position. Deliberately independent of `moves`' own indexing
