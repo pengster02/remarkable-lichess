@@ -70,6 +70,9 @@ Rectangle {
         return Array.from(byGame.values()).sort(function(a, b) { return b.revision - a.revision })
     }
     readonly property var recoverableVariationDraft: recoverableVariationGames[0] || null
+    // Derive this from the scoped request. A timer can outlive cancellation,
+    // and a shared Review flag would label ordinary archive opens as recovery.
+    readonly property bool openingVariationDraft: pendingReview !== null && pendingReview.recoveringDraft
     readonly property bool canReopenVariationDraft: hasToken && recoverableVariationGames.length > 0 &&
         !gameExportCooldown.running && pendingReview === null
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
@@ -1332,10 +1335,11 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             highlighted: true
-            visible: root.hasToken && !!root.recoverableVariationDraft &&
+            visible: root.hasToken && (root.openingVariationDraft || !!root.recoverableVariationDraft) &&
                 (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft"))
             enabled: root.canReopenVariationDraft
-            text: root.recoverableVariationGames.length > 1
+            text: root.openingVariationDraft ? "Opening draft…"
+                : root.recoverableVariationGames.length > 1
                 ? "Unsaved variations (" + root.recoverableVariationGames.length + ")"
                 : "Unsaved variations · Reopen"
             onClicked: {
