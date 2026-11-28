@@ -47,6 +47,7 @@ const CLOUD_QUEUE_CAPACITY: usize = 4;
 const LICHESS_RATE_LIMIT_DELAY: Duration = Duration::from_secs(60);
 const CLOUD_RATE_LIMIT_MESSAGE: &str = "Lichess is limiting cloud evaluations. Try again shortly.";
 const HISTORY_RATE_LIMIT_MESSAGE: &str = "Lichess limited game history requests.";
+const HISTORY_UNAVAILABLE_MESSAGE: &str = "Lichess game history is temporarily unavailable.";
 const OPENING_RATE_LIMIT_MESSAGE: &str = "Lichess limited opening statistics requests.";
 const GAME_EXPORT_RATE_LIMIT_MESSAGE: &str = "Lichess limited game export requests.";
 const GAME_EXPORT_UNAVAILABLE_MESSAGE: &str = "Lichess game exports are temporarily unavailable. Try again shortly.";
@@ -801,11 +802,11 @@ pub struct LichessBackend {
     history_load: Option<GameRequest>,
     // A screen-local timer loses the History wait on reentry, while an
     // API-wide gate would also block independent game reads.
-    history_retry_after: Arc<Mutex<Option<RetryWait>>>,
+    history_retry_after: Arc<Mutex<Option<ReadCooldown>>>,
     pgn_export: Option<GameRequest>,
     // Serialize both formats of the same export route. Per-format gates allow
     // bypasses, while an API-wide gate could interrupt live moves.
-    game_export_retry_after: Arc<Mutex<Option<GameExportCooldown>>>,
+    game_export_retry_after: Arc<Mutex<Option<ReadCooldown>>>,
     review_export: Option<GameRequest>,
     review_scope: Option<ReviewScope>,
     opening_explorer: Option<tokio::task::JoinHandle<()>>,
@@ -1223,9 +1224,9 @@ impl LichessBackend {
         let write_lock = self.write_lock.clone();
         let retry_after = self.history_retry_after.clone();
         let task = tokio::spawn(async move {
-            let remaining = retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
-            if let Some(remaining) = remaining {
-                let reply = history_rate_limit_reply(request_id, remaining);
+            let pending = retry_after.lock().await.as_ref().and_then(ReadCooldown::remaining);
+            if let Some((remaining, reason)) = pending {
+                let reply = history_wait_reply(request_id, remaining, reason);
                 send_locked(&replier, &write_lock, &reply);
                 return;
             }
@@ -1260,16 +1261,16 @@ impl LichessBackend {
                     report_account_rejection(&replier, &credential_rejected);
                     return;
                 }
-                Err(error) if is_rate_limited(&error) => {
-                    let duration = lichess_rate_limit_delay(&error);
-                    *retry_after.lock().await = Some(RetryWait::new(duration));
-                    history_rate_limit_reply(request_id, duration)
-                }
                 Err(error) => {
-                    // Keep the diagnosis available without putting raw HTTP details
-                    // on screen or losing the cause behind a generic error.
-                    log::warn!("could not load game history: {error:#}");
-                    history_failure(request_id, "Could not load games from Lichess. Try again.".into(), None)
+                    if let Some(cooldown) = ReadCooldown::after_error(&error) {
+                        let reply = history_wait_reply(request_id, cooldown.duration, cooldown.reason);
+                        *retry_after.lock().await = Some(cooldown);
+                        reply
+                    } else {
+                        // Retain the cause in the log without displaying raw HTTP details.
+                        log::warn!("could not load game history: {error:#}");
+                        history_failure(request_id, "Could not load games from Lichess. Try again.".into(), None)
+                    }
                 }
             };
             if let Some(json) = encode_bounded_reply(&reply) {
@@ -1302,7 +1303,7 @@ impl LichessBackend {
             let reply = match export_pgn(&client, &config_dir, &game_id, request_id, &retry_after).await {
                 Ok(reply) => reply,
                 Err(GameExportFailure::CoolingDown { remaining, reason }) => {
-                    pgn_export_failure(&game_id, request_id, reason.message(), Some(remaining))
+                    pgn_export_failure(&game_id, request_id, reason.export_message(), Some(remaining))
                 }
                 Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
                     report_account_rejection(&replier, &credential_rejected);
@@ -1363,7 +1364,7 @@ impl LichessBackend {
         request: GameReviewRequest,
         replier: BackendReplier<Self>,
         write_lock: Arc<std::sync::Mutex<()>>,
-        retry_after: Arc<Mutex<Option<GameExportCooldown>>>,
+        retry_after: Arc<Mutex<Option<ReadCooldown>>>,
     ) {
         let GameReviewRequest {
             game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
@@ -1383,7 +1384,7 @@ impl LichessBackend {
         let export = match request_game_export(&retry_after, client.export_game(&game_id)).await {
             Ok(export) => export,
             Err(GameExportFailure::CoolingDown { remaining, reason }) => {
-                fail(reason.message(), Some(remaining), None, None);
+                fail(reason.export_message(), Some(remaining), None, None);
                 return;
             }
             Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
@@ -2654,76 +2655,79 @@ fn challenge_list_rate_limited(retry_after_ms: u32) -> BackendMessage {
 }
 
 enum GameExportFailure {
-    CoolingDown { remaining: Duration, reason: GameExportWaitReason },
+    CoolingDown { remaining: Duration, reason: ReadWaitReason },
     Request(anyhow::Error),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GameExportWaitReason {
+enum ReadWaitReason {
     RateLimited,
     Unavailable,
 }
 
-impl GameExportWaitReason {
-    fn message(self) -> &'static str {
+impl ReadWaitReason {
+    fn export_message(self) -> &'static str {
         match self {
             Self::RateLimited => GAME_EXPORT_RATE_LIMIT_MESSAGE,
             Self::Unavailable => GAME_EXPORT_UNAVAILABLE_MESSAGE,
         }
     }
+
+    fn history_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => HISTORY_RATE_LIMIT_MESSAGE,
+            Self::Unavailable => HISTORY_UNAVAILABLE_MESSAGE,
+        }
+    }
 }
 
-// Elapsed time keeps wall-clock changes out of the wait. An absolute Instant
-// can overflow on a large header, and using SystemTime directly can end it early.
-struct RetryWait {
+// Separate instances keep History and exports independent. A shared gate
+// would block unrelated reads, and duplicated rules could disagree on the same hint.
+struct ReadCooldown {
+    // An absolute Instant can overflow on a large hint. A SystemTime
+    // deadline can end the wait early after a clock correction.
     started: tokio::time::Instant,
     duration: Duration,
+    reason: ReadWaitReason,
 }
 
-impl RetryWait {
-    fn new(duration: Duration) -> Self {
-        Self { started: tokio::time::Instant::now(), duration }
+impl ReadCooldown {
+    fn after_error(error: &anyhow::Error) -> Option<Self> {
+        use reqwest::StatusCode;
+
+        let (duration, reason) = if is_rate_limited(error) {
+            let hint = http_retry_after(error, StatusCode::TOO_MANY_REQUESTS).unwrap_or_default();
+            (hint.max(LICHESS_RATE_LIMIT_DELAY), ReadWaitReason::RateLimited)
+        } else {
+            let hint = http_retry_after(error, StatusCode::SERVICE_UNAVAILABLE)?;
+            (hint, ReadWaitReason::Unavailable)
+        };
+        Some(Self { started: tokio::time::Instant::now(), duration, reason })
     }
 
-    fn remaining(&self) -> Option<Duration> {
+    fn remaining(&self) -> Option<(Duration, ReadWaitReason)> {
         let remaining = self.duration.checked_sub(self.started.elapsed())?;
-        (!remaining.is_zero()).then_some(remaining)
+        (!remaining.is_zero()).then_some((remaining, self.reason))
     }
-}
-
-struct GameExportCooldown {
-    wait: RetryWait,
-    reason: GameExportWaitReason,
 }
 
 async fn request_game_export<T>(
-    retry_after: &Mutex<Option<GameExportCooldown>>, request: impl Future<Output = anyhow::Result<T>>,
+    retry_after: &Mutex<Option<ReadCooldown>>, request: impl Future<Output = anyhow::Result<T>>,
 ) -> Result<T, GameExportFailure> {
     let mut deadline = retry_after.lock().await;
-    if let Some((remaining, reason)) = deadline.as_ref().and_then(|cooldown| {
-        cooldown.wait.remaining().map(|remaining| (remaining, cooldown.reason))
-    }) {
+    if let Some((remaining, reason)) = deadline.as_ref().and_then(ReadCooldown::remaining) {
         return Err(GameExportFailure::CoolingDown { remaining, reason });
     }
     let error = match request.await {
         Ok(result) => return Ok(result),
         Err(error) => error,
     };
-    let (duration, reason) = if is_rate_limited(&error) {
-        (lichess_rate_limit_delay(&error), GameExportWaitReason::RateLimited)
-    } else if let Some(duration) = http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE) {
-        (duration, GameExportWaitReason::Unavailable)
-    } else {
+    let Some(cooldown) = ReadCooldown::after_error(&error) else {
         return Err(GameExportFailure::Request(error));
     };
-    *deadline = Some(GameExportCooldown { wait: RetryWait::new(duration), reason });
-    Err(GameExportFailure::CoolingDown { remaining: duration, reason })
-}
-
-fn lichess_rate_limit_delay(error: &anyhow::Error) -> Duration {
-    http_retry_after(error, reqwest::StatusCode::TOO_MANY_REQUESTS)
-        .unwrap_or_default()
-        .max(LICHESS_RATE_LIMIT_DELAY)
+    let failure = GameExportFailure::CoolingDown { remaining: cooldown.duration, reason: cooldown.reason };
+    *deadline = Some(cooldown);
+    Err(failure)
 }
 
 fn retry_wait_ms(remaining: Duration) -> u64 {
@@ -2741,7 +2745,7 @@ fn pgn_export_failure(game_id: &str, request_id: u32, message: &str, delay: Opti
 // the authentication status, and verifying the profile again adds another read.
 async fn export_pgn(
     client: &LichessClient, config_dir: &Path, game_id: &str, request_id: u32,
-    retry_after: &Mutex<Option<GameExportCooldown>>,
+    retry_after: &Mutex<Option<ReadCooldown>>,
 ) -> Result<BackendMessage, GameExportFailure> {
     let Some(valid_id) = PgnGameId::parse(game_id.to_owned()) else {
         return Ok(pgn_export_failure(game_id, request_id, "This game does not have a valid Lichess ID.", None));
@@ -2802,8 +2806,8 @@ async fn fetch_opening_explorer(
     }
 }
 
-fn history_rate_limit_reply(request_id: Option<u32>, remaining: Duration) -> BackendMessage {
-    history_failure(request_id, HISTORY_RATE_LIMIT_MESSAGE.into(), Some(retry_wait_ms(remaining)))
+fn history_wait_reply(request_id: Option<u32>, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
+    history_failure(request_id, reason.history_message().into(), Some(retry_wait_ms(remaining)))
 }
 
 fn history_failure(request_id: Option<u32>, message: String, retry_after_ms: Option<u64>) -> BackendMessage {
@@ -4112,7 +4116,7 @@ mod retry_wait_tests {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
 
-        use GameExportWaitReason::{RateLimited, Unavailable};
+        use ReadWaitReason::{RateLimited, Unavailable};
         for (status, pgn_first, header_value, expected) in [
             (429, true, Some("120"), Some((120, RateLimited))),
             (429, false, Some("120"), Some((120, RateLimited))),
@@ -4169,7 +4173,7 @@ mod retry_wait_tests {
         assert_eq!(retry_wait_ms(Duration::from_micros(1001)), 2);
         assert_eq!(retry_wait_ms(Duration::from_secs(5_000_000)), 5_000_000_000);
         assert_eq!(retry_wait_ms(Duration::from_secs(u64::MAX)), (1u64 << 53) - 1);
-        assert!(matches!(history_rate_limit_reply(Some(42), Duration::from_secs(5_000_000)),
+        assert!(matches!(history_wait_reply(Some(42), Duration::from_secs(5_000_000), ReadWaitReason::RateLimited),
             BackendMessage::GameHistoryFailed { request_id: 42, retry_after_ms: Some(5_000_000_000), .. }));
     }
 }

@@ -92,13 +92,19 @@ Rectangle {
         }
 
         function extend(delay) {
-            if (delay > 0) cooldown.retryAt = Math.max(cooldown.retryAt,
-                Math.min(Number.MAX_SAFE_INTEGER, Date.now() + delay))
+            if (!(delay > 0)) return false
+            var deadline = Math.min(Number.MAX_SAFE_INTEGER, Date.now() + delay)
+            if (deadline <= cooldown.retryAt) return false
+            cooldown.retryAt = deadline
+            return true
         }
     }
 
     RequestCooldown { id: cloudCooldown }
-    RequestCooldown { id: historyCooldown }
+    RequestCooldown {
+        id: historyCooldown
+        property string message: ""
+    }
     RequestCooldown { id: openingCooldown }
     RequestCooldown { id: matchCreationCooldown }
     RequestCooldown { id: challengeActionCooldown }
@@ -849,7 +855,9 @@ Rectangle {
                        msg.type === "ChallengesLoadFailed" ||
                        msg.type === "GameHistory" || msg.type === "GameHistoryFailed") {
                 if (msg.type === "GameStarted" && !root.hasToken) return
-                if (msg.type === "GameHistoryFailed") historyCooldown.extend(msg.retry_after_ms)
+                if (msg.type === "GameHistoryFailed" && historyCooldown.extend(msg.retry_after_ms)) {
+                    historyCooldown.message = msg.message || ""
+                }
                 if (msg.type === "ChallengesLoadFailed") challengeListCooldown.extend(msg.retry_after_ms)
                 if (msg.type === "SeekFailed" || msg.type === "ChallengeCreateFailed" ||
                         msg.type === "MatchCreationFailed") {
@@ -1127,6 +1135,7 @@ Rectangle {
             }
             if (item.hasOwnProperty("historyRetryAt")) {
                 item.historyRetryAt = Qt.binding(function() { return root.historyRetryAt })
+                item.historyCooldownMessage = Qt.binding(function() { return historyCooldown.message })
             }
             if (item.hasOwnProperty("backendSender")) {
                 item.backendSender = root.sendToBackend
