@@ -79,7 +79,7 @@ Rectangle {
         return null
     }
 
-    function captureHistoryVisit(reviewedGameId) {
+    function captureHistoryVisit(reviewedGameId, archiveFields) {
         // Keep the loaded visit and a row-relative position. Refetching can reorder
         // the list, and keeping the whole screen alive leaves its UI mounted.
         return {
@@ -87,8 +87,11 @@ Rectangle {
             filterSpeed: filterSpeed,
             filterColor: filterColor,
             games: games.map(function(game) {
-                return game.game_id === reviewedGameId && game.pgn_fallback === true
-                    ? Object.assign({}, game, {pgn_fallback: false}) : game
+                if (game.game_id !== reviewedGameId || (!archiveFields && game.pgn_fallback !== true))
+                    return game
+                var updated = Object.assign({}, game, archiveFields)
+                if (updated.pgn_fallback === true) updated.pgn_fallback = false
+                return updated
             }),
             loading: loading,
             loadError: loadError,
