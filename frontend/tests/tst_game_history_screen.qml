@@ -378,6 +378,12 @@ TestCase {
         compare(findChild(history, "historyGameDetails").text, data.details)
     }
 
+    function test_cardShowsAnExplicitEpochDate() {
+        loadGames([{game_id: "epoch001", speed: "rapid", created_at_ms: 0}])
+        var date = new Date(0).toLocaleDateString()
+        compare(findChild(history, "historyGameDetails").text, "Rapid · " + date)
+    }
+
     function test_shorterResultsRemoveOldPageStops() {
         var pager = findChild(history, "historyList")
         var next = findChild(pager, "pageDownButton")

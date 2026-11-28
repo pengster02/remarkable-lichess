@@ -105,7 +105,7 @@ QtObject {
         var finishReason = archiveTerminationLabel(game.result, game.termination)
         if (finishReason) parts.push(finishReason)
         if (game.opening_name) parts.push(game.opening_name)
-        if (game.created_at_ms) parts.push(new Date(game.created_at_ms).toLocaleDateString())
+        if (typeof game.created_at_ms === "number") parts.push(new Date(game.created_at_ms).toLocaleDateString())
         return parts.join(" · ")
     }
 
