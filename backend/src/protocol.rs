@@ -759,9 +759,9 @@ pub enum BackendMessage {
         request_id: u32,
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        retry_after_ms: Option<u32>,
+        retry_after_ms: Option<u64>,
     },
-    ChallengeActionCooldown { retry_after_ms: u32 },
+    ChallengeActionCooldown { retry_after_ms: u64 },
     ComputerGameCreated {
         game_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
