@@ -2878,6 +2878,8 @@ TestCase {
              rating: 0, result: "Loss", reason: "Resignation", change: "0"},
             {tag: "reason only", exact: true, outcome: {termination: "Time forfeit"},
              rating: null, result: "Win", reason: "Time forfeit", change: "+6"},
+            {tag: "aborted", exact: true, outcome: {result: "aborted", termination: "Aborted"},
+             rating: null, result: "Aborted", reason: "", change: ""},
             {tag: "legacy unscoped metadata", exact: false, outcome: {result: "loss", termination: "Resignation"},
              rating: 0, result: "Win", reason: "Checkmate", change: "+6"}
         ]
@@ -2907,6 +2909,11 @@ TestCase {
         endpoint.reply(packet)
         var review = screen.item
         compare(review.pgnGameId, game.game_id)
+        compare(findChild(review, "reviewResult").text, data.result)
+        if (!data.reason) {
+            verify(review.gameDetailsLabel().indexOf(data.result) < 0)
+            verify(!findChild(review, "reviewRatingChange").visible)
+        }
         var requestsBefore = historyRequests().length
         findChild(review, "reviewBackButton").clicked()
         var returned = screen.item
@@ -2918,7 +2925,9 @@ TestCase {
         compare(returned.games[1], peer)
         var restoredCard = archiveRows(returned)[0]
         compare(findChild(restoredCard, "historyResult").text, data.result)
-        verify(findChild(restoredCard, "historyGameDetails").text.indexOf(data.reason) >= 0)
+        var details = findChild(restoredCard, "historyGameDetails").text
+        if (data.reason) verify(details.indexOf(data.reason) >= 0)
+        else verify(details.indexOf(data.result) < 0)
         compare(findChild(restoredCard, "historyRatingChange").text, data.change)
     }
 

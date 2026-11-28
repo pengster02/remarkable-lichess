@@ -697,7 +697,11 @@ fn project_archive_outcome(status: &str, winner: ArchiveWinner, player_color: Op
     }
     let settled = crate::game::outcome::outcome(status, winner.map(color_name));
     let result = winner.map(|winner| winner_result(winner, player_color))
-        .or_else(|| (settled.result == "draw").then_some("draw"));
+        .or(match settled.result.as_str() {
+            "draw" => Some("draw"),
+            "aborted" => Some("aborted"),
+            _ => None,
+        });
     ArchiveOutcome::Verified(crate::protocol::ReviewOutcome { result, termination: settled.reason })
 }
 
@@ -1263,7 +1267,7 @@ mod tests {
             ("draw", Some("draw"), "Draw"),
             ("outoftime", Some("draw"), "Time expired"),
             ("resign", None, "Resignation"),
-            ("aborted", None, "Aborted"),
+            ("aborted", Some("aborted"), "Aborted"),
         ] {
             let outcome = export(serde_json::json!({"status": status})).review_outcome("white-user").unwrap();
             assert_eq!(outcome.result, result, "{status}");
@@ -1274,6 +1278,7 @@ mod tests {
             serde_json::json!({"status": false, "winner": "black"}),
             serde_json::json!({"status": "started", "winner": "black"}),
             serde_json::json!({"status": "draw", "winner": "black"}),
+            serde_json::json!({"status": "aborted", "winner": "black"}),
             serde_json::json!({"status": "outoftime", "winner": null}),
             serde_json::json!({"status": "outoftime", "winner": {"color": "black"}}),
             serde_json::json!({"status": "outoftime", "winner": "red"}),

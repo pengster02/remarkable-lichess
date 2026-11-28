@@ -435,8 +435,8 @@ pub struct GameOutcome {
     pub rating_diff: Option<i32>,
 }
 
-// The archive can establish a finish reason without a result. A required
-// result would guess a winner, and separate top-level fields can drift.
+// An explicit "aborted" result replaces a stale winner. Omitting the result
+// preserves it for incomplete exports, while a separate flag can conflict.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ReviewOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
