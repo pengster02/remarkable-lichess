@@ -4059,7 +4059,7 @@ TestCase {
 
     function test_variationRecoveryChooser_data() {
         return [{tag: "group and reopen", action: "choose"}, {tag: "account changes", action: "signout"},
-                {tag: "short viewport", action: "page"}]
+                {tag: "short viewport", action: "page"}, {tag: "dismiss during cooldown", action: "dismiss"}]
     }
 
     function test_variationRecoveryChooser(data) {
@@ -4102,6 +4102,28 @@ TestCase {
             var next = findChild(pager, "pageDownButton")
             for (var page = 1; page < pager.pageCount; page++) next.clicked()
             compare(pager.currentPage, pager.pageCount)
+        }
+        if (data.action === "page" || data.action === "dismiss") {
+            var notice = findChild(chooser, "variationRecoveryCooldownNotice")
+            verify(!notice.visible)
+            var pageBefore = data.action === "page" ? pager.currentPage : 1
+            endpoint.reply({type: "PgnExportFailed", request_id: 1, game_id: oldest, retry_after_ms: 5000})
+            verify(notice.visible && !row.enabled)
+            compare(recover.text, "Draft retry available shortly")
+            if (data.action === "dismiss") {
+                var close = findChild(chooser, "closeVariationRecoveryButton")
+                verify(close.enabled && waitForRendering(close))
+                mouseClick(close, close.width / 2, close.height / 2)
+                verify(!chooser.visible)
+                compare(gameMoveRequests().length, before)
+                return
+            }
+            verify(waitForRendering(notice))
+            verify(!notice.truncated && notice.contentWidth <= notice.width)
+            compare(pager.currentPage, pageBefore)
+            app.gameExportRetryAt = 0
+            verify(!notice.visible && row.enabled)
+            compare(pager.currentPage, pageBefore)
         }
         verify(waitForRendering(row))
         mouseClick(row, row.width / 2, row.height / 2)
@@ -4226,6 +4248,10 @@ TestCase {
         verify(recover.visible && !recover.enabled)
         compare(recover.text, "Opening draft…")
 
+        if (data.finish === "cooldown") {
+            endpoint.reply({type: "PgnExportFailed", request_id: 1, game_id: game, retry_after_ms: 5000})
+            compare(recover.text, "Opening draft…")
+        }
         if (data.finish === "saved") {
             endpoint.reply({type: "ReviewVariationsSaved", review_id: first, request_id: save.request_id})
             verify(!app.recoverableVariationDraft)
@@ -4243,12 +4269,13 @@ TestCase {
         endpoint.reply({type: "GameMovesFailed", request_id: request.request_id,
                         message: "Could not open this game. Try again.",
                         retry_after_ms: data.finish === "cooldown" ? 5000 : 0})
-        compare(recover.text, "Unsaved variations · Reopen")
+        compare(recover.text, data.finish === "cooldown" ? "Draft retry available shortly" : "Unsaved variations · Reopen")
         compare(recover.visible, data.finish === "cancel" || data.finish === "cooldown")
         if (data.finish === "cooldown") {
             verify(!recover.enabled)
             app.gameExportRetryAt = 0
             verify(recover.enabled)
+            compare(recover.text, "Unsaved variations · Reopen")
         }
     }
 
