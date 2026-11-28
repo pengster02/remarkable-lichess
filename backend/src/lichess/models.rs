@@ -540,8 +540,10 @@ pub struct GameHistoryFilters {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct HistoryGame {
     pub id: String,
-    #[serde(default)]
-    pub rated: bool,
+    // Defaulting to false invents Casual. Strict bool parsing rejects the page
+    // when an otherwise usable row has malformed metadata.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub rated: Option<bool>,
     pub variant: Option<String>,
     pub speed: Option<String>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
@@ -631,7 +633,7 @@ pub struct GameExport {
     // unverified, and copying the request ID cannot detect a mismatched reply.
     pub id: String,
     pub variant: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_review_metadata")]
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     players: Option<ReviewPlayers>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     status: ArchiveStatus,
@@ -803,17 +805,17 @@ where
 // unused fields block replay, and discarding both players can lose a valid change.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct ReviewPlayers {
-    #[serde(default, deserialize_with = "deserialize_review_metadata")]
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     white: Option<ReviewPlayer>,
-    #[serde(default, deserialize_with = "deserialize_review_metadata")]
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     black: Option<ReviewPlayer>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct ReviewPlayer {
-    #[serde(default, deserialize_with = "deserialize_review_metadata")]
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     user: Option<ReviewPlayerUser>,
-    #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_review_metadata")]
+    #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
     rating_diff: Option<i32>,
 }
 
@@ -822,7 +824,7 @@ struct ReviewPlayerUser {
     id: Option<String>,
 }
 
-fn deserialize_review_metadata<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+fn deserialize_optional_metadata<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -1072,12 +1074,32 @@ mod tests {
         let json = r#"{"id":"abcd1234","rated":true,"variant":"standard","speed":"rapid","perf":"rapid","createdAt":1700000000000,"lastMoveAt":1700000600000,"status":"mate","players":{"white":{"user":{"id":"myuser","name":"MyUser"},"rating":1600},"black":{"user":{"id":"bob","name":"Bob"},"rating":1580}},"winner":"white","opening":{"eco":"C50","name":"Italian Game","ply":4}}"#;
         let game: HistoryGame = serde_json::from_str(json).unwrap();
         assert_eq!(game.id, "abcd1234");
-        assert!(game.rated);
+        assert_eq!(game.rated, Some(true));
         assert_eq!(game.variant.as_deref(), Some("standard"));
         assert_eq!(game.speed.as_deref(), Some("rapid"));
         assert_eq!(game.winner, ArchiveWinner::Color(Color::White));
         assert_eq!(game.players.white.user.as_ref().unwrap().id.as_deref(), Some("myuser"));
         assert_eq!(game.opening.unwrap().name, "Italian Game");
+    }
+
+    #[test]
+    fn history_games_preserve_only_explicit_rating_booleans() {
+        let row = serde_json::json!({"id": "abcd1234", "players": {"white": {}, "black": {}}});
+        let missing: HistoryGame = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(missing.rated, None);
+        for (flag, expected) in [
+            (serde_json::json!(true), Some(true)),
+            (serde_json::json!(false), Some(false)),
+            (serde_json::Value::Null, None),
+            (serde_json::json!(0), None),
+            (serde_json::json!("false"), None),
+            (serde_json::json!({"flag": true}), None),
+        ] {
+            let mut game = row.clone();
+            game["rated"] = flag;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.rated, expected);
+        }
     }
 
     #[test]

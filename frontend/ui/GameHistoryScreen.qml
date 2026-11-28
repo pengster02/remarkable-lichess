@@ -412,7 +412,6 @@ Rectangle {
                 readonly property bool canReview: modelData.review_supported !== false
                 readonly property bool canExport: !!gameHistoryScreen.openPgnExport && !!modelData.game_id
                 readonly property bool showReviewActions: modelData.pgn_fallback === true && canReview && canExport
-                readonly property string variantLabel: chessDisplay.variantLabel(modelData.variant)
                 readonly property real headingTop: y + rowContent.y + gameHeading.y - historyList.contentY
                 readonly property bool headingOnPage: headingTop >= -historyList.positionTolerance &&
                     headingTop + gameHeading.height <= historyList.visiblePageHeight + historyList.positionTolerance
@@ -525,14 +524,8 @@ Rectangle {
 
                     Text {
                         objectName: "historyGameDetails"
-                        readonly property string finishReason: chessDisplay.archiveTerminationLabel(
-                            modelData.result, modelData.termination)
-                        text: (modelData.rated ? "Rated" : "Casual") +
-                              (modelData.speed ? " · " + chessDisplay.speedLabel(modelData.speed) : "") +
-                              (gameCard.variantLabel ? " · " + gameCard.variantLabel : "") +
-                              (finishReason ? " · " + finishReason : "") +
-                              (modelData.opening_name ? " · " + modelData.opening_name : "") +
-                              (modelData.created_at_ms ? " · " + new Date(modelData.created_at_ms).toLocaleDateString() : "")
+                        text: chessDisplay.archiveDetailsLabel(modelData)
+                        visible: text.length > 0
                         textFormat: Text.PlainText
                         font.pixelSize: theme.fontSmall
                         wrapMode: Text.WordWrap
