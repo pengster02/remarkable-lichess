@@ -2947,6 +2947,90 @@ TestCase {
         compare(findChild(restoredCard, "historyRatingChange").text, data.change)
     }
 
+    function test_reviewUsesTheSideVerifiedByTheExactExport_data() {
+        return [
+            {tag: "new side with outcome", prior: null, result: "black", filter: "all", exact: true,
+             outcome: {result: "win", termination: "Resignation"}, restored: true, label: "Win"},
+            {tag: "side alone resolves a neutral result", prior: null, result: "white", filter: "black", exact: true,
+             outcome: null, restored: true, label: "Loss"},
+            {tag: "correction removes a mismatch from the filtered visit", prior: "white", result: "loss",
+             filter: "white", exact: true, outcome: {result: "win", termination: "Resignation"},
+             restored: false, label: "Win"},
+            {tag: "correction invalidates prior seat metadata", prior: "white", result: "loss", filter: "all",
+             exact: true, outcome: null, restored: true, label: "Unknown"},
+            {tag: "unscoped reply cannot set the side", prior: "white", result: "loss", filter: "white",
+             exact: false, outcome: null, restored: true, label: "Loss"}
+        ]
+    }
+
+    function test_reviewUsesTheSideVerifiedByTheExactExport(data) {
+        var history = screen.item
+        if (data.filter !== "all") {
+            history.openFilters()
+            history.draftColor = data.filter
+            history.applyFilters()
+        }
+        var selected = {game_id: "seat0001", your_color: data.prior, result: data.result, termination: "Resignation"}
+        if (data.prior) Object.assign(selected, {opponent_name: "Stale seat", opponent_rating: 1500, rating_diff: -6})
+        var peer = {game_id: "peer0001", your_color: data.filter, result: "draw"}
+        var cursor = {until_ms: 1765526400001}
+        endpoint.reply({type: "GameHistory", request_id: history.pendingHistoryRequest, games: [selected, peer],
+                        next_cursor: cursor})
+        var card = archiveRows(history)[0]
+        verify(card && waitForRendering(history))
+        mouseClick(card, card.width / 2, card.height / 2)
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, selected.game_id)
+        var packet = {type: "GameMoves", request_id: request.request_id, moves: [], fens: [startFen],
+                      your_color: "black", archive_outcome: data.outcome}
+        if (data.exact) packet.game_id = selected.game_id
+        endpoint.reply(packet)
+
+        var review = screen.item
+        var side = data.exact ? "black" : data.prior
+        compare(review.game.your_color, side)
+        compare(review.filesRanks().files[0], side === "black" ? "h" : "a")
+        compare(findChild(review, "reviewResult").text, data.label)
+        if (data.exact) {
+            verify(findChild(review, "reviewOpponentName").text.indexOf("Side unavailable") < 0)
+            verify(!findChild(review, "reviewRatingChange").visible)
+        }
+        review.manualFlip = true
+        compare(review.filesRanks().files[0], side === "black" ? "a" : "h")
+
+        var count = historyRequests().length
+        findChild(review, "reviewBackButton").clicked()
+        var returned = screen.item
+        compare(historyRequests().length, count)
+        compare(returned.filterColor, data.filter)
+        compare(returned.nextHistoryCursor, cursor)
+        compare(returned.games.length, data.restored ? 2 : 1)
+        compare(returned.games[returned.games.length - 1], peer)
+        if (data.restored) {
+            compare(returned.games[0].your_color, side)
+            compare(findChild(archiveRows(returned)[0], "historyResult").text, data.label)
+        }
+    }
+
+    function test_removingACorrectedSideKeepsTheRestoredArchivePage() {
+        var requestId = openReviewFromPagedArchive(true, false)
+        var requested = gameMoveRequests().slice(-1)[0].game_id
+        var archive = screen.item
+        verify(findChild(archive, "historyList").contentY > 0)
+        var count = historyRequests().length
+        endpoint.reply({type: "GameMoves", request_id: requestId, game_id: requested,
+                        moves: [], fens: [startFen], your_color: "white"})
+        findChild(screen.item, "reviewBackButton").clicked()
+        var returned = screen.item
+        compare(historyRequests().length, count)
+        compare(returned.filterColor, "black")
+        compare(returned.games.length, 29)
+        verify(!returned.games.some(function(game) { return game.game_id === requested }))
+        var pager = findChild(returned, "historyList")
+        tryVerify(function() { return pager.contentY > 0 })
+        verify(findChild(pager, "pageUpButton").enabled)
+    }
+
     function test_backFromFinishedBoardReviewStartsAFreshArchive_data() {
         return [{tag: "same account", signOut: false}, {tag: "new account", signOut: true}]
     }
@@ -2967,7 +3051,10 @@ TestCase {
         findChild(screen.item, "reviewFinishedGameButton").clicked()
         var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         compare(request.type, "RequestGameMoves")
-        replyWithMoves(request.request_id, "e4")
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                        moves: ["e4"], fens: [startFen, startFen], your_color: "black"})
+        compare(screen.item.game.your_color, "black")
+        compare(screen.item.filesRanks().files[0], "h")
         var leaves = endpoint.sentMessages.filter(function(message) {
             return message.type === "LeaveGame"
         })

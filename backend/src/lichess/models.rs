@@ -647,12 +647,17 @@ impl GameExport {
         })
     }
 
+    pub(crate) fn participant_color(&self, account_id: &str) -> Option<Color> {
+        let (white, black) = self.participant_ids();
+        match ParticipantPerspective::from_ids(account_id, white, black) {
+            ParticipantPerspective::Known(color) => Some(color),
+            _ => None,
+        }
+    }
+
     pub(crate) fn rating_diff(&self, account_id: &str) -> Option<i32> {
         let players = self.players.as_ref()?;
-        let (white, black) = self.participant_ids();
-        let ParticipantPerspective::Known(color) = ParticipantPerspective::from_ids(account_id, white, black)
-            else { return None; };
-        match color {
+        match self.participant_color(account_id)? {
             Color::White => players.white.as_ref()?.rating_diff,
             Color::Black => players.black.as_ref()?.rating_diff,
         }

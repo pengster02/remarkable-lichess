@@ -1356,6 +1356,7 @@ impl LichessBackend {
                 return;
             }
         };
+        let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
         let rating_diff = export.rating_diff(&player_id);
         let archive_outcome = export.review_outcome(&player_id);
         let exported_moves: Vec<&str> = export.moves.split_whitespace().collect();
@@ -1390,7 +1391,7 @@ impl LichessBackend {
             .collect();
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
-            clock_ms, analysis, rating_diff, archive_outcome,
+            clock_ms, analysis, your_color, rating_diff, archive_outcome,
             variation_storage: request_id.map(|_| true),
         };
         let Some(json) = encode_review_reply(&mut reply) else {
@@ -2418,8 +2419,21 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     }
     // Dropping the outcome early can restore stale results. Requiring it at
     // the byte limit can reject an otherwise playable replay.
-    let BackendMessage::GameMoves { archive_outcome, .. } = reply else { return None; };
+    let BackendMessage::GameMoves { your_color, .. } = reply else { return None; };
+    let side = your_color.take();
+    if side.is_some() {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
+    }
+    let BackendMessage::GameMoves { archive_outcome, your_color, .. } = reply else { return None; };
     archive_outcome.take()?;
+    *your_color = side;
+    if let Some(json) = encode_bounded_reply(reply) {
+        return Some(json);
+    }
+    let BackendMessage::GameMoves { your_color, .. } = reply else { return None; };
+    your_color.take()?;
     encode_bounded_reply(reply)
 }
 
@@ -4116,20 +4130,34 @@ mod review_packet_tests {
     fn review_packet_checks_the_encoded_byte_boundary() {
         let mut reply = BackendMessage::GameMoves {
             game_id: "scope001".into(), request_id: Some(1), moves: vec![], fens: vec![String::new()],
-            initial_in_check: false, clock_ms: vec![], analysis: vec![], rating_diff: None, archive_outcome: None,
+            initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
+            rating_diff: None, archive_outcome: None,
             variation_storage: Some(true),
         };
         let overhead = serde_json::to_string(&reply).unwrap().len();
         let BackendMessage::GameMoves { fens, .. } = &mut reply else { unreachable!() };
         fens[0] = "a".repeat(MAX_APPLOAD_REPLY_BYTES - overhead);
         assert_eq!(encode_review_reply(&mut reply).unwrap().len(), MAX_APPLOAD_REPLY_BYTES);
-        let BackendMessage::GameMoves { archive_outcome, .. } = &mut reply else { unreachable!() };
+        let BackendMessage::GameMoves { archive_outcome, your_color, .. } = &mut reply else { unreachable!() };
+        *your_color = Some("black");
         *archive_outcome = Some(ReviewOutcome {
             result: Some("loss"), termination: "Resignation".into(), unidentified_sides: None,
         });
+        let mut outcome_only = reply.clone();
+        let BackendMessage::GameMoves { your_color, .. } = &mut outcome_only else { unreachable!() };
+        *your_color = None;
+        let extra = serde_json::to_string(&outcome_only).unwrap().len() - MAX_APPLOAD_REPLY_BYTES;
+        let mut with_room_for_outcome = reply.clone();
+        let BackendMessage::GameMoves { fens, .. } = &mut with_room_for_outcome else { unreachable!() };
+        fens[0].truncate(MAX_APPLOAD_REPLY_BYTES - overhead - extra);
+        let prioritized = encode_review_reply(&mut with_room_for_outcome).unwrap();
+        assert_eq!(prioritized.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert!(prioritized.contains("archive_outcome"));
+        assert!(!prioritized.contains("your_color"));
         let exact = encode_review_reply(&mut reply).unwrap();
         assert_eq!(exact.len(), MAX_APPLOAD_REPLY_BYTES);
         assert!(!exact.contains("archive_outcome"));
+        assert!(!exact.contains("your_color"));
         let BackendMessage::GameMoves { fens, .. } = &mut reply else { unreachable!() };
         fens[0].push('é');
         assert!(encode_review_reply(&mut reply).is_none());
@@ -4149,6 +4177,7 @@ mod review_packet_tests {
                 judgment_comment: Some("Développer le cavalier.".into()),
             }],
             rating_diff: Some(-6),
+            your_color: Some("black"),
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(), unidentified_sides: None,
             }),

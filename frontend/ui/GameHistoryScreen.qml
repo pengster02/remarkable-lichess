@@ -82,23 +82,42 @@ Rectangle {
     function captureHistoryVisit(reviewedGameId, archiveFields) {
         // Keep the loaded visit and a row-relative position. Refetching can reorder
         // the list, and keeping the whole screen alive leaves its UI mounted.
+        var position = captureHistoryPosition(reviewedGameId)
+        var updatedGames = games.map(function(game) {
+            if (game.game_id !== reviewedGameId || (!archiveFields && game.pgn_fallback !== true))
+                return game
+            var updated = Object.assign({}, game, archiveFields)
+            if (updated.pgn_fallback === true) updated.pgn_fallback = false
+            return updated
+        })
+        if (archiveFields && archiveFields.your_color && filterColor !== "all" &&
+                filterColor !== archiveFields.your_color) {
+            var removed = updatedGames.findIndex(function(game) { return game.game_id === reviewedGameId })
+            if (removed >= 0) {
+                // Keep the closest surviving anchor when a corrected side excludes the row.
+                updatedGames.splice(removed, 1)
+                if (position) {
+                    if (removed < position.index) position.index -= 1
+                    else if (removed === position.index) {
+                        if (removed === updatedGames.length && !nextHistoryCursor)
+                            position.index = Math.max(0, removed - 1)
+                        position.inset = 0
+                    }
+                    position.reviewedIndex = -1
+                }
+            }
+        }
         return {
             filterRated: filterRated,
             filterSpeed: filterSpeed,
             filterColor: filterColor,
-            games: games.map(function(game) {
-                if (game.game_id !== reviewedGameId || (!archiveFields && game.pgn_fallback !== true))
-                    return game
-                var updated = Object.assign({}, game, archiveFields)
-                if (updated.pgn_fallback === true) updated.pgn_fallback = false
-                return updated
-            }),
+            games: updatedGames,
             loading: loading,
             loadError: loadError,
             olderLoadError: olderLoadError,
             olderPageEmpty: olderPageEmpty,
             nextHistoryCursor: nextHistoryCursor,
-            restoredPosition: captureHistoryPosition(reviewedGameId)
+            restoredPosition: position
         }
     }
 
