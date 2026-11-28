@@ -162,6 +162,17 @@ Rectangle {
                 }
                 if (prior && (prior.result === "white" || prior.result === "black"))
                     archiveFields.result = prior.result === side ? "win" : "loss"
+                var opponent = msg.archive_opponent
+                if (opponent) {
+                    var priorName = archiveFields.opponent_name !== undefined ? archiveFields.opponent_name :
+                        (prior ? prior.opponent_name : null)
+                    if (typeof opponent.name === "string" && opponent.name.trim() &&
+                            (opponent.name_is_fallback !== true || typeof priorName !== "string" || !priorName.trim())) {
+                        archiveFields.opponent_name = opponent.name
+                    }
+                    if (typeof opponent.rating === "number")
+                        archiveFields.opponent_rating = opponent.rating
+                }
             }
             if (outcome && !knownAbort) {
                 var result = outcome.result
@@ -710,6 +721,7 @@ Rectangle {
                         pendingBoardOutcome: request.awaitingBoardOutcome ? {
                             game: request.game,
                             archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,
+                                      archive_opponent: msg.archive_opponent,
                                       archive_rated: msg.archive_rated, your_color: msg.your_color,
                                       rating_diff: msg.rating_diff}
                         } : null,

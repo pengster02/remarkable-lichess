@@ -2903,6 +2903,25 @@ TestCase {
             {tag: "verified equivalent outcome keeps the reason", exact: true, priorResult: "black", side: "black",
              archiveSide: "black", outcome: {result: "win"},
              rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "exact opponent and rating update the matching row", exact: true, side: "black", archiveSide: "black",
+             archiveOpponent: {name: "Archive Owl", rating: 1611}, expectedOpponent: "Archive Owl", expectedOpponentRating: 1611,
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "archive rating without a name keeps the prior opponent", exact: true, side: "black", archiveSide: "black",
+             archiveOpponent: {rating: 1611}, expectedOpponentRating: 1611,
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "archive ID does not replace a display name", exact: true, side: "black", archiveSide: "black",
+             archiveOpponent: {name: "owl", name_is_fallback: true, rating: 1611}, expectedOpponentRating: 1611,
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "corrected side clears old rating and uses the exact name", exact: true, side: "white", archiveSide: "black",
+             priorOpponentRating: 1495, archiveOpponent: {name: "Archive Owl"},
+             expectedOpponent: "Archive Owl", expectedOpponentRating: null,
+             outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "0"},
+            {tag: "archive opponent needs exact scope", exact: false, side: "black", archiveSide: "black",
+             priorOpponentRating: 1495, archiveOpponent: {name: "Wrong reply", rating: 2000}, expectedOpponentRating: 1495,
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "archive opponent needs a verified archive side", exact: true, side: "black",
+             archiveOpponent: {name: "Unverified name", rating: 2000}, priorOpponentRating: 1495, expectedOpponentRating: 1495,
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
             {tag: "verified clock draw revises its reason", exact: true, priorResult: "draw",
              priorReason: "Stalemate", outcome: {result: "draw", termination: "Time expired"},
              rating: 0, result: "Draw", reason: "Time expired", change: "0"},
@@ -2938,6 +2957,7 @@ TestCase {
                     termination: data.priorReason !== undefined ? data.priorReason : "Checkmate",
                     rating_diff: 6, pgn_fallback: true}
         if (data.side !== undefined) game.your_color = data.side
+        if (data.priorOpponentRating !== undefined) game.opponent_rating = data.priorOpponentRating
         var peer = {game_id: "peer0001", opponent_name: "Fox", result: "draw", pgn_fallback: true}
         var cursor = {until_ms: 1765526400001}
         endpoint.reply({type: "GameHistory", request_id: historyRequest, games: [game, peer], next_cursor: cursor})
@@ -2950,6 +2970,7 @@ TestCase {
         var packet = {type: "GameMoves", request_id: request.request_id, moves: [], fens: [startFen],
                       archive_outcome: data.outcome, rating_diff: data.rating}
         if (data.archiveSide) packet.your_color = data.archiveSide
+        if (data.archiveOpponent) packet.archive_opponent = data.archiveOpponent
         endpoint.reply(Object.assign({}, packet, {game_id: peer.game_id}))
         endpoint.reply(Object.assign({}, packet, {game_id: game.game_id, request_id: historyRequest}))
         compare(screen.item, history)
@@ -2958,6 +2979,9 @@ TestCase {
         endpoint.reply(packet)
         var review = screen.item
         compare(review.pgnGameId, game.game_id)
+        var opponent = data.expectedOpponent !== undefined ? data.expectedOpponent : game.opponent_name
+        compare(review.game.opponent_name, opponent)
+        if (data.expectedOpponentRating !== undefined) compare(review.game.opponent_rating, data.expectedOpponentRating)
         compare(findChild(review, "reviewResult").text, data.result)
         if (data.reason) verify(review.gameDetailsLabel().indexOf(data.reason) >= 0)
         if (data.expectedTermination !== undefined) compare(review.game.termination, data.expectedTermination)
@@ -2971,7 +2995,8 @@ TestCase {
         compare(returned.filterSummary(), "Rated · Rapid · Played Black")
         compare(returned.nextHistoryCursor, cursor)
         compare(historyRequests().length, requestsBefore)
-        compare(returned.games[0].opponent_name, game.opponent_name)
+        compare(returned.games[0].opponent_name, opponent)
+        if (data.expectedOpponentRating !== undefined) compare(returned.games[0].opponent_rating, data.expectedOpponentRating)
         verify(returned.games[0].pgn_fallback === false)
         compare(returned.games[1], peer)
         var restoredCard = archiveRows(returned)[0]
