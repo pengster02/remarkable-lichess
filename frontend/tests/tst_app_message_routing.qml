@@ -2397,10 +2397,13 @@ TestCase {
 
     function test_historyCooldownSurvivesReturningThroughHome() {
         var request = historyRequests().slice(-1)[0]
+        var delay = 5000000000
+        var beforeReply = Date.now()
         endpoint.reply({type: "GameHistoryFailed", request_id: request.request_id,
-                        message: "Lichess limited game history requests.", retry_after_ms: 60000})
+                        message: "Lichess limited game history requests.", retry_after_ms: delay})
         var count = historyRequests().length
         var deadline = screen.item.historyRetryAt
+        verify(deadline >= beforeReply + delay && deadline <= Date.now() + delay)
         app.navigateTo("HomeScreen.qml")
         app.navigateTo("GameHistoryScreen.qml")
         compare(historyRequests().length, count, "opening history again should keep waiting")

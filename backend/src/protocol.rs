@@ -1011,7 +1011,7 @@ pub enum BackendMessage {
         request_id: u32,
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        retry_after_ms: Option<u32>,
+        retry_after_ms: Option<u64>,
     },
     PgnExported { game_id: String, request_id: u32, path: String },
     PgnExportFailed {

@@ -799,9 +799,9 @@ pub struct LichessBackend {
     home_games_cooldown: RateLimitCooldown,
     account_profile: Arc<AccountProfile>,
     history_load: Option<GameRequest>,
-    // Keep the export cooldown across screen visits. A QML-only timer misses
-    // reentry, while an API-wide gate could interrupt live play.
-    history_retry_after: Arc<Mutex<Option<Instant>>>,
+    // A screen-local timer loses the History wait on reentry, while an
+    // API-wide gate would also block independent game reads.
+    history_retry_after: Arc<Mutex<Option<RetryWait>>>,
     pgn_export: Option<GameRequest>,
     // Serialize both formats of the same export route. Per-format gates allow
     // bypasses, while an API-wide gate could interrupt live moves.
@@ -1223,8 +1223,7 @@ impl LichessBackend {
         let write_lock = self.write_lock.clone();
         let retry_after = self.history_retry_after.clone();
         let task = tokio::spawn(async move {
-            let remaining = retry_after.lock().await
-                .and_then(|until| until.checked_duration_since(Instant::now()));
+            let remaining = retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
             if let Some(remaining) = remaining {
                 let reply = history_rate_limit_reply(request_id, remaining);
                 send_locked(&replier, &write_lock, &reply);
@@ -1262,8 +1261,9 @@ impl LichessBackend {
                     return;
                 }
                 Err(error) if is_rate_limited(&error) => {
-                    *retry_after.lock().await = Some(Instant::now() + LICHESS_RATE_LIMIT_DELAY);
-                    history_rate_limit_reply(request_id, LICHESS_RATE_LIMIT_DELAY)
+                    let duration = lichess_rate_limit_delay(&error);
+                    *retry_after.lock().await = Some(RetryWait::new(duration));
+                    history_rate_limit_reply(request_id, duration)
                 }
                 Err(error) => {
                     // Keep the diagnosis available without putting raw HTTP details
@@ -1374,7 +1374,7 @@ impl LichessBackend {
             let message = message.into();
             let reply = match request_id {
                 Some(request_id) => BackendMessage::GameMovesFailed {
-                    request_id, message, retry_after_ms: delay.map(export_wait_ms), review_supported, pgn_fallback,
+                    request_id, message, retry_after_ms: delay.map(retry_wait_ms), review_supported, pgn_fallback,
                 },
                 None => BackendMessage::ErrorMsg { message },
             };
@@ -2675,9 +2675,24 @@ impl GameExportWaitReason {
 
 // Elapsed time keeps wall-clock changes out of the wait. An absolute Instant
 // can overflow on a large header, and using SystemTime directly can end it early.
-struct GameExportCooldown {
+struct RetryWait {
     started: tokio::time::Instant,
     duration: Duration,
+}
+
+impl RetryWait {
+    fn new(duration: Duration) -> Self {
+        Self { started: tokio::time::Instant::now(), duration }
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        let remaining = self.duration.checked_sub(self.started.elapsed())?;
+        (!remaining.is_zero()).then_some(remaining)
+    }
+}
+
+struct GameExportCooldown {
+    wait: RetryWait,
     reason: GameExportWaitReason,
 }
 
@@ -2685,9 +2700,8 @@ async fn request_game_export<T>(
     retry_after: &Mutex<Option<GameExportCooldown>>, request: impl Future<Output = anyhow::Result<T>>,
 ) -> Result<T, GameExportFailure> {
     let mut deadline = retry_after.lock().await;
-    if let Some((remaining, reason)) = deadline.as_ref().and_then(|wait| {
-        let remaining = wait.duration.checked_sub(wait.started.elapsed())?;
-        (!remaining.is_zero()).then_some((remaining, wait.reason))
+    if let Some((remaining, reason)) = deadline.as_ref().and_then(|cooldown| {
+        cooldown.wait.remaining().map(|remaining| (remaining, cooldown.reason))
     }) {
         return Err(GameExportFailure::CoolingDown { remaining, reason });
     }
@@ -2695,27 +2709,31 @@ async fn request_game_export<T>(
         Ok(result) => return Ok(result),
         Err(error) => error,
     };
-    use reqwest::StatusCode;
     let (duration, reason) = if is_rate_limited(&error) {
-        let hint = http_retry_after(&error, StatusCode::TOO_MANY_REQUESTS).unwrap_or_default();
-        (hint.max(LICHESS_RATE_LIMIT_DELAY), GameExportWaitReason::RateLimited)
-    } else if let Some(duration) = http_retry_after(&error, StatusCode::SERVICE_UNAVAILABLE) {
+        (lichess_rate_limit_delay(&error), GameExportWaitReason::RateLimited)
+    } else if let Some(duration) = http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE) {
         (duration, GameExportWaitReason::Unavailable)
     } else {
         return Err(GameExportFailure::Request(error));
     };
-    *deadline = Some(GameExportCooldown { started: tokio::time::Instant::now(), duration, reason });
+    *deadline = Some(GameExportCooldown { wait: RetryWait::new(duration), reason });
     Err(GameExportFailure::CoolingDown { remaining: duration, reason })
 }
 
-fn export_wait_ms(remaining: Duration) -> u64 {
+fn lichess_rate_limit_delay(error: &anyhow::Error) -> Duration {
+    http_retry_after(error, reqwest::StatusCode::TOO_MANY_REQUESTS)
+        .unwrap_or_default()
+        .max(LICHESS_RATE_LIMIT_DELAY)
+}
+
+fn retry_wait_ms(remaining: Duration) -> u64 {
     remaining.as_nanos().div_ceil(1_000_000).clamp(1, (1u128 << 53) - 1) as u64
 }
 
 fn pgn_export_failure(game_id: &str, request_id: u32, message: &str, delay: Option<Duration>) -> BackendMessage {
     BackendMessage::PgnExportFailed {
         game_id: game_id.to_owned(), request_id, message: message.into(),
-        retry_after_ms: delay.map(export_wait_ms),
+        retry_after_ms: delay.map(retry_wait_ms),
     }
 }
 
@@ -2785,10 +2803,10 @@ async fn fetch_opening_explorer(
 }
 
 fn history_rate_limit_reply(request_id: Option<u32>, remaining: Duration) -> BackendMessage {
-    history_failure(request_id, HISTORY_RATE_LIMIT_MESSAGE.into(), Some(remaining.as_millis().max(1) as u32))
+    history_failure(request_id, HISTORY_RATE_LIMIT_MESSAGE.into(), Some(retry_wait_ms(remaining)))
 }
 
-fn history_failure(request_id: Option<u32>, message: String, retry_after_ms: Option<u32>) -> BackendMessage {
+fn history_failure(request_id: Option<u32>, message: String, retry_after_ms: Option<u64>) -> BackendMessage {
     match request_id {
         Some(request_id) => BackendMessage::GameHistoryFailed {
             request_id, message, retry_after_ms,
@@ -4084,7 +4102,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
 }
 
 #[cfg(test)]
-mod game_export_cooldown_tests {
+mod retry_wait_tests {
     use super::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -4146,11 +4164,13 @@ mod game_export_cooldown_tests {
     }
 
     #[test]
-    fn export_wait_rounds_up_and_fits_a_javascript_number() {
-        assert_eq!(export_wait_ms(Duration::ZERO), 1);
-        assert_eq!(export_wait_ms(Duration::from_micros(1001)), 2);
-        assert_eq!(export_wait_ms(Duration::from_secs(3_000_000)), 3_000_000_000);
-        assert_eq!(export_wait_ms(Duration::from_secs(u64::MAX)), (1u64 << 53) - 1);
+    fn retry_wait_rounds_up_and_fits_a_javascript_number() {
+        assert_eq!(retry_wait_ms(Duration::ZERO), 1);
+        assert_eq!(retry_wait_ms(Duration::from_micros(1001)), 2);
+        assert_eq!(retry_wait_ms(Duration::from_secs(5_000_000)), 5_000_000_000);
+        assert_eq!(retry_wait_ms(Duration::from_secs(u64::MAX)), (1u64 << 53) - 1);
+        assert!(matches!(history_rate_limit_reply(Some(42), Duration::from_secs(5_000_000)),
+            BackendMessage::GameHistoryFailed { request_id: 42, retry_after_ms: Some(5_000_000_000), .. }));
     }
 }
 
