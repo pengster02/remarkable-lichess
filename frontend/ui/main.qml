@@ -147,10 +147,10 @@ Rectangle {
         var archiveRated = exactGame && typeof msg.archive_rated === "boolean" ? msg.archive_rated : null
         var rated = archiveRated !== null ? archiveRated : (prior ? prior.rated : null)
         var knownAbort = prior && prior.result === "aborted"
-        var archiveFields = null
-        if (outcome || side || knownAbort || rated === false || archiveRated !== null ||
+        var archiveFields = exactGame ? chessDisplay.archiveDetailsFields(msg.archive_details) : null
+        if (archiveFields || outcome || side || knownAbort || rated === false || archiveRated !== null ||
                 (game && typeof msg.rating_diff === "number")) {
-            archiveFields = {}
+            archiveFields = archiveFields || {}
             if (side) {
                 archiveFields.your_color = side
                 if (prior && (prior.your_color === "white" || prior.your_color === "black") &&
@@ -726,6 +726,7 @@ Rectangle {
                             archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,
                                       archive_opponent: msg.archive_opponent,
                                       archive_analysis: msg.archive_analysis,
+                                      archive_details: msg.archive_details,
                                       archive_rated: msg.archive_rated, your_color: msg.your_color,
                                       rating_diff: msg.rating_diff}
                         } : null,

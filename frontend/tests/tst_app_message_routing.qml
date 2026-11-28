@@ -3043,6 +3043,65 @@ TestCase {
         compare(findChild(restoredCard, "historyRatingChange").text, data.change)
     }
 
+    function test_reviewArchiveDetailsFollowTheExactGame_data() {
+        return [
+            {tag: "same speed replaces details without a player seat", exact: true,
+             details: {speed: "rapid", opening_name: "King's Pawn Game", created_at_ms: 0, variant: "fromPosition",
+                       opponent_name: "Wrong seat"},
+             opening: "King's Pawn Game", date: 0, variant: "fromPosition", speed: "rapid"},
+            {tag: "corrected speed excludes the reviewed row on return", exact: true,
+             details: {speed: "blitz"}, opening: "Earlier opening", date: 1760000000000, variant: "standard", speed: "blitz"},
+            {tag: "malformed and omitted details retain History fields", exact: true,
+             details: {speed: " ", opening_name: false, created_at_ms: 8640000000000001},
+             opening: "Earlier opening", date: 1760000000000, variant: "standard", speed: "rapid"},
+            {tag: "unscoped reply cannot overwrite the game details", exact: false,
+             details: {speed: "blitz", opening_name: "Wrong opening", created_at_ms: 0},
+             opening: "Earlier opening", date: 1760000000000, variant: "standard", speed: "rapid"}
+        ]
+    }
+
+    function test_reviewArchiveDetailsFollowTheExactGame(data) {
+        var historyRequest = applyHistoryFilters("rapid")
+        var history = screen.item
+        var selected = {game_id: "archive1", opponent_name: "Owl", your_color: "black", rated: true,
+                        speed: "rapid", variant: "standard", opening_name: "Earlier opening",
+                        created_at_ms: 1760000000000, pgn_fallback: true}
+        var peer = {game_id: "peer0001", your_color: "black", rated: true, speed: "rapid"}
+        var cursor = {until_ms: 1760000000000, seen_at_cutoff: ["archive1", "peer0001"]}
+        endpoint.reply({type: "GameHistory", request_id: historyRequest, games: [selected, peer], next_cursor: cursor})
+        var button = findChild(archiveRows(history)[0], "historyRetryReview")
+        verify(button.visible && waitForRendering(history))
+        mouseClick(button)
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, selected.game_id)
+        var message = {type: "GameMoves", request_id: request.request_id, moves: [], fens: [startFen],
+                       archive_details: data.details}
+        endpoint.reply(Object.assign({}, message, {game_id: peer.game_id}))
+        compare(screen.item, history)
+        if (data.exact) message.game_id = selected.game_id
+        endpoint.reply(message)
+        var review = screen.item
+        var expected = Object.assign({}, selected, {speed: data.speed, variant: data.variant,
+            opening_name: data.opening, created_at_ms: data.date})
+        var labels = ["Rated", data.speed === "rapid" ? "Rapid" : "Blitz"]
+        if (data.variant === "fromPosition") labels.push("Custom position")
+        labels.push(data.opening, new Date(data.date).toLocaleDateString())
+        compare(review.game, expected)
+        compare(review.gameDetailsLabel(), labels.join(" · "))
+
+        var requestsBefore = historyRequests().length
+        findChild(review, "reviewBackButton").clicked()
+        var returned = screen.item
+        compare(returned.nextHistoryCursor, cursor)
+        compare(returned.filterSummary(), "Rated · Rapid · Played Black")
+        compare(historyRequests().length, requestsBefore)
+        if (data.speed === "rapid") {
+            compare(returned.games, [Object.assign({}, expected, {pgn_fallback: false}), peer])
+        } else {
+            compare(returned.games, [peer])
+        }
+    }
+
     function test_reviewUsesTheSideVerifiedByTheExactExport_data() {
         return [
             {tag: "new side with outcome", prior: null, result: "black", filter: "all", exact: true,

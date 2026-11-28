@@ -104,6 +104,18 @@ QtObject {
         return (result === "aborted" || result === "draw") && label === resultLabel(result) ? "" : label
     }
 
+    function archiveDetailsFields(details) {
+        if (!details) return null
+        var fields = {}
+        for (var key of ["variant", "speed", "opening_name"]) {
+            var value = details[key]
+            if (typeof value === "string" && value.trim()) fields[key] = value
+        }
+        var date = details.created_at_ms
+        if (Number.isInteger(date) && Number.isFinite(new Date(date).getTime())) fields.created_at_ms = date
+        return Object.keys(fields).length ? fields : null
+    }
+
     function archiveDetailsLabel(game) {
         if (!game) return ""
         var parts = []

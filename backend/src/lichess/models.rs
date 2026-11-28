@@ -553,7 +553,7 @@ pub struct GameOpening {
     pub name: String,
 }
 
-fn deserialize_history_opening<'de, D>(deserializer: D) -> Result<Option<GameOpening>, D::Error>
+fn deserialize_archive_opening<'de, D>(deserializer: D) -> Result<Option<GameOpening>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -601,7 +601,7 @@ pub struct HistoryGame {
     pub speed: Option<String>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     pub status: ArchiveStatus,
-    #[serde(default, rename = "createdAt", deserialize_with = "deserialize_history_date")]
+    #[serde(default, rename = "createdAt", deserialize_with = "deserialize_archive_date")]
     pub created_at: Option<i64>,
     // Empty seats carry no identity evidence. Rejecting a missing seat loses
     // the page, while inferring a seat can attribute a game to the wrong account.
@@ -609,7 +609,7 @@ pub struct HistoryGame {
     pub players: GamePlayers,
     #[serde(default, deserialize_with = "deserialize_archive_winner")]
     pub winner: GameWinner,
-    #[serde(default, deserialize_with = "deserialize_history_opening")]
+    #[serde(default, deserialize_with = "deserialize_archive_opening")]
     pub opening: Option<GameOpening>,
 }
 
@@ -621,7 +621,7 @@ where
         .filter(|id| PgnGameId::is_valid(id)))
 }
 
-fn deserialize_history_date<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+fn deserialize_archive_date<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -711,6 +711,12 @@ pub struct GameExport {
     pub rated: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_export_text")]
     pub variant: ExportText,
+    #[serde(default, deserialize_with = "deserialize_optional_archive_key")]
+    pub speed: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_archive_opening")]
+    pub opening: Option<GameOpening>,
+    #[serde(default, rename = "createdAt", deserialize_with = "deserialize_archive_date")]
+    pub created_at: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_optional_named_object")]
     players: Option<GamePlayers>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
@@ -1698,6 +1704,30 @@ mod tests {
             })).unwrap();
             assert_eq!(export.review_analysis("player"), summary, "{players}");
         }
+    }
+
+    #[test]
+    fn exact_archive_context_preserves_usable_fields_without_player_identity() {
+        use serde_json::json;
+
+        let export: GameExport = serde_json::from_value(json!({
+            "id": "arch0001", "moves": "e4 e5", "variant": "standard",
+            "speed": "ultraBullet", "opening": {"name": "  King's Pawn Game  "}, "createdAt": 0,
+        })).unwrap();
+        assert_eq!(export.participant_color("player"), None);
+        assert_eq!(export.speed.as_deref(), Some("ultraBullet"));
+        assert_eq!(export.opening.unwrap().name, "King's Pawn Game");
+        assert_eq!(export.created_at, Some(0));
+
+        let sparse: GameExport = serde_json::from_value(json!({
+            "id": "arch0001", "moves": "e4 e5", "speed": "rapid", "opening": ["Bogus opening"],
+            "createdAt": 8_640_000_000_000_001_i64,
+        })).unwrap();
+        assert_eq!(sparse.variant, ExportText::Missing);
+        assert_eq!(sparse.moves.as_deref(), Some("e4 e5"));
+        assert_eq!(sparse.speed.as_deref(), Some("rapid"));
+        assert_eq!(sparse.opening, None);
+        assert_eq!(sparse.created_at, None);
     }
 
     #[test]

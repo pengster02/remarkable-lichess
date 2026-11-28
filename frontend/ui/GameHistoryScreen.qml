@@ -93,6 +93,7 @@ Rectangle {
         })
         if (archiveFields &&
                 ((archiveFields.your_color && filterColor !== "all" && filterColor !== archiveFields.your_color) ||
+                 (archiveFields.speed && filterSpeed !== "all" && filterSpeed !== archiveFields.speed) ||
                  (typeof archiveFields.rated === "boolean" && filterRated !== "all" &&
                   archiveFields.rated !== (filterRated === "rated")))) {
             var removed = updatedGames.findIndex(function(game) { return game.game_id === reviewedGameId })
