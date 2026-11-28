@@ -1568,6 +1568,35 @@ TestCase {
         compare(endpoint.sentMessages.length, before)
     }
 
+    function test_longRatingsWaitStillAllowsGameRefreshAndRetriesOnlyRatings() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var request = latestHomeRequest()
+        var ratings = [{speed: "rapid", rating: 1582}]
+        endpoint.reply({type: "HomeState", request_id: request, ongoing_games: []})
+        endpoint.reply({type: "HomeRatings", request_id: request, retry_after_ms: 5000000000,
+                        ratings: ratings, message: "Lichess limited rating requests."})
+        var timer = findChild(home, "homeRatingsCooldown")
+        var before = endpoint.sentMessages.length
+        compare(timer.interval, 2147483647)
+        timer.triggered()
+        verify(timer.running)
+        compare(endpoint.sentMessages.length, before)
+        verify(home.canRefreshGames && home.refreshGames(true))
+        var latest = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: latest, ongoing_games: []})
+        compare(home.ratings, ratings)
+        verify(timer.running)
+
+        timer.retryAt = Date.now() + 50
+        tryCompare(timer, "running", false)
+        var retry = endpoint.sentMessages.slice(-1)[0]
+        compare(retry.type, "RequestHomeRatings")
+        compare(latestHomeRequest(), latest)
+        endpoint.reply({type: "HomeRatings", request_id: retry.request_id, ratings: ratings})
+        compare(home.ratingsNotice, "")
+    }
+
     function test_manualHomeGamesRefreshKeepsOtherHomeData() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
@@ -7064,6 +7093,54 @@ TestCase {
         verify(reopenedScreen.item.darkMode)
         compare(reopenedScreen.item.boardTheme, "green")
         compare(reopenedScreen.item.pieceSet, "merida")
+    }
+
+    function test_profileWaitSurvivesChangingSignInMethodsWithoutAutomaticRetry() {
+        var checking = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        verify(checking)
+        var auth = findChild(checking, "testAppLoadEndpoint")
+        var loader = findChild(checking, "screenLoader")
+        var timer = findChild(checking, "signInCooldown")
+        var message = "Lichess limited sign-in requests."
+        auth.reply({type: "AuthenticationCheckFailed", message: message, retry_after_ms: 5000000000})
+        compare(loader.item.checkError, message)
+        compare(timer.interval, 2147483647)
+        timer.triggered()
+        verify(timer.running)
+        var retry = findChild(loader.item, "retryAuthenticationButton")
+        verify(retry.visible && !retry.enabled)
+        retry.clicked()
+        compare(auth.sentMessages.length, 0)
+
+        findChild(loader.item, "differentSignInButton").clicked()
+        var login = loader.item
+        verify(login.signInCoolingDown)
+        compare(auth.sentMessages.length, 0)
+        login.showManualEntry()
+        var token = findChild(login, "tokenField")
+        var save = findChild(login, "saveTokenButton")
+        token.text = "synthetic-test-token"
+        verify(!save.enabled)
+        login.saveToken()
+        compare(auth.sentMessages.length, 0)
+
+        timer.retryAt = Date.now() + 50
+        tryCompare(save, "enabled", true)
+        compare(auth.sentMessages.length, 0)
+        save.clicked()
+        var attempt = auth.sentMessages.slice(-1)[0]
+        compare(attempt.type, "SaveToken")
+        auth.reply({type: "LoginFailed", request_id: attempt.request_id + 1,
+                    reason: message, retry_after_ms: 120000})
+        verify(!timer.running && login.manualPending)
+        auth.reply({type: "LoginFailed", request_id: attempt.request_id,
+                    reason: message, retry_after_ms: 120000})
+        verify(timer.running && !save.enabled)
+        compare(token.text, "synthetic-test-token")
+
+        timer.retryAt = Date.now() + 50
+        tryCompare(save, "enabled", true)
+        compare(auth.sentMessages.length, 1)
     }
 
     function test_darkModeToggleSavesAndUsesPersistedAppearanceOnFailure() {

@@ -8,6 +8,7 @@ Rectangle {
     property var backendSender
     property var showSignIn
     property string checkError: ""
+    property bool signInCoolingDown: false
 
     Theme { id: theme; darkMode: startupScreen.darkMode }
 
@@ -52,15 +53,18 @@ Rectangle {
             objectName: "retryAuthenticationButton"
             anchors.horizontalCenter: parent.horizontalCenter
             visible: startupScreen.checkError.length > 0
+            enabled: !startupScreen.signInCoolingDown
             text: "Try again"
             highlighted: true
             onClicked: {
+                if (startupScreen.signInCoolingDown) return
                 startupScreen.checkError = ""
                 startupScreen.backendSender({type: "RetryAuthentication"})
             }
         }
 
         AppButton {
+            objectName: "differentSignInButton"
             anchors.horizontalCenter: parent.horizontalCenter
             visible: startupScreen.checkError.length > 0
             text: "Use a different sign-in"

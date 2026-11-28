@@ -9,6 +9,7 @@ Rectangle {
     property var nextRequestId
     property bool darkMode: false
     property bool qrSignInAvailable: true
+    property bool signInCoolingDown: false
 
     property string phase: qrSignInAvailable ? "starting" : "idle"
     property int signInRequestId: 0
@@ -18,6 +19,7 @@ Rectangle {
     property string errorMessage: ""
     property string savedSignInError: ""
     property bool manualEntry: !qrSignInAvailable
+    readonly property string waitMessage: "Lichess is limiting sign-in requests."
 
     // What the screen is showing, named once here instead of repeating the
     // phase comparisons inline on each `visible:` binding. Also the only
@@ -145,6 +147,7 @@ Rectangle {
                     objectName: "retryLoginButton"
                     width: parent.width
                     visible: loginScreen.showingRetry
+                    enabled: !loginScreen.signInCoolingDown
                     text: loginScreen.phase === "failed" ? "Try again" : "Start over"
                     highlighted: loginScreen.phase === "failed"
                     onClicked: loginScreen.startLogin()
@@ -200,15 +203,15 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     color: theme.errorText
                     font.pixelSize: theme.fontLabel
-                    visible: loginScreen.manualEntry && loginScreen.errorMessage.length > 0
-                    text: loginScreen.errorMessage
+                    visible: loginScreen.manualEntry && text.length > 0
+                    text: loginScreen.errorMessage || (loginScreen.signInCoolingDown ? loginScreen.waitMessage : "")
                 }
 
                 AppButton {
                     objectName: "saveTokenButton"
                     width: parent.width
                     text: loginScreen.manualPending ? "Verifying token…" : "Save"
-                    enabled: !loginScreen.manualPending
+                    enabled: !loginScreen.manualPending && !loginScreen.signInCoolingDown
                     highlighted: true
                     onClicked: loginScreen.saveToken()
                 }
@@ -218,7 +221,7 @@ Rectangle {
                     width: parent.width
                     text: "Scan a code instead"
                     visible: loginScreen.showingScanAlternative
-                    enabled: loginScreen.phase !== "committing"
+                    enabled: loginScreen.phase !== "committing" && !loginScreen.signInCoolingDown
                     onClicked: loginScreen.startLogin()
                 }
             }
@@ -226,15 +229,20 @@ Rectangle {
     }
 
     function statusText() {
+        if (loginScreen.signInCoolingDown) return loginScreen.errorMessage || loginScreen.waitMessage
         if (loginScreen.phase === "starting") return "Preparing a sign-in code..."
         if (loginScreen.phase === "verifying" || loginScreen.phase === "committing") return "Signing you in..."
-        if (loginScreen.phase === "failed") return loginScreen.errorMessage
+        if (loginScreen.phase === "failed") return loginScreen.errorMessage || "Try signing in again."
         return "Scan to sign in"
     }
 
     function startLogin() {
         if (!loginScreen.qrSignInAvailable) return
         if (!loginScreen.backendSender || !loginScreen.nextRequestId || loginScreen.phase === "committing") return
+        if (loginScreen.signInCoolingDown) {
+            if (loginScreen.phase === "starting") loginScreen.phase = "failed"
+            return
+        }
         loginScreen.dismissKeyboard()
         loginScreen.manualEntry = false
         loginScreen.phase = "starting"
@@ -262,7 +270,7 @@ Rectangle {
     }
 
     function saveToken() {
-        if (!loginScreen.manualEntry || loginScreen.manualPending) return
+        if (!loginScreen.manualEntry || loginScreen.manualPending || loginScreen.signInCoolingDown) return
         loginScreen.dismissKeyboard()
         var token = tokenField.text.trim()
         if (token.length === 0) {

@@ -77,6 +77,9 @@ Rectangle {
         !gameExportCooldown.running && pendingReview === null
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
     RequestCooldown { id: cloudCooldown }
+    // A per-screen wait can be bypassed by changing sign-in methods. Sharing
+    // the ratings timer would also transfer its automatic retry to sign-in.
+    RequestCooldown { id: signInCooldown; objectName: "signInCooldown" }
     RequestCooldown {
         id: historyCooldown
         property string message: ""
@@ -770,6 +773,7 @@ Rectangle {
                 root.requireAuthentication()
             } else if (msg.type === "AuthenticationCheckFailed") {
                 if (root.authenticationState === "checking" && screenLoader.item) {
+                    signInCooldown.extend(msg.retry_after_ms)
                     screenLoader.item.handleMessage(msg)
                 }
             } else if (msg.type === "SettingsState" || msg.type === "SettingsSaveFailed") {
@@ -787,6 +791,9 @@ Rectangle {
                        msg.type === "SignInReady" || msg.type === "LoginFailed") {
                 if (root.authenticationState === "required" && screenLoader.item &&
                         screenLoader.item.handleMessage) {
+                    if (msg.type === "LoginFailed" && msg.request_id === screenLoader.item.signInRequestId) {
+                        signInCooldown.extend(msg.retry_after_ms)
+                    }
                     screenLoader.item.handleMessage(msg)
                 }
             } else if (msg.type === "ConnectivityState") {
@@ -1112,6 +1119,9 @@ Rectangle {
             if (item.hasOwnProperty("historyRetryAt")) {
                 item.historyRetryAt = Qt.binding(function() { return root.historyRetryAt })
                 item.historyCooldownMessage = Qt.binding(function() { return historyCooldown.message })
+            }
+            if (item.hasOwnProperty("signInCoolingDown")) {
+                item.signInCoolingDown = Qt.binding(function() { return signInCooldown.running })
             }
             if (item.hasOwnProperty("backendSender")) {
                 item.backendSender = root.sendToBackend

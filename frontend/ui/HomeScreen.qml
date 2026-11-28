@@ -110,9 +110,10 @@ Rectangle {
         objectName: "homeGamesCooldown"
         onExpired: homeScreen.queueGamesRefresh()
     }
-    Timer {
+    RequestCooldown {
         id: ratingsRetryDelay
-        onTriggered: {
+        objectName: "homeRatingsCooldown"
+        onExpired: {
             if (!homeScreen.nextRequestId || !homeScreen.backendSender) return
             homeScreen.ratingsRequestId = homeScreen.nextRequestId()
             homeScreen.backendSender({type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId})
@@ -160,7 +161,7 @@ Rectangle {
         if (gamesOnly) {
             request.games_only = true
         } else {
-            ratingsRetryDelay.stop()
+            ratingsRetryDelay.retryAt = 0
             homeScreen.loadedOnce = false
             homeScreen.connectivityKnown = false
             if (!homeScreen.showingLastLoadedGames) homeScreen.loadError = ""
@@ -663,11 +664,8 @@ Rectangle {
             if (!homeScreen.acceptsHomeReply(msg)) return
             homeScreen.ratings = msg.ratings || []
             homeScreen.ratingsNotice = msg.message || ""
-            ratingsRetryDelay.stop()
-            if (msg.retry_after_ms > 0) {
-                ratingsRetryDelay.interval = msg.retry_after_ms
-                ratingsRetryDelay.start()
-            }
+            if (msg.retry_after_ms > 0) ratingsRetryDelay.extend(msg.retry_after_ms)
+            else ratingsRetryDelay.retryAt = 0
         } else if (msg.type === "GameStarted") {
             var alreadyListed = homeScreen.ongoingGames.some(function(game) { return game.game_id === msg.game_id })
             if (msg.home_game) homeScreen.showGamePreview(msg.home_game)
