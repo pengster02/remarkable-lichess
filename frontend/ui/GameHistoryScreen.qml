@@ -26,6 +26,7 @@ Rectangle {
     property string errorMessage: ""
     property string loadError: ""
     property string olderLoadError: ""
+    property bool hasUnavailableGames: false
     property bool olderPageEmpty: false
     readonly property string olderPageNotice: olderLoadError ||
         (olderPageEmpty && !historyCoolingDown ? "No new games on that page." : "")
@@ -115,6 +116,7 @@ Rectangle {
             loading: loading,
             loadError: loadError,
             olderLoadError: olderLoadError,
+            hasUnavailableGames: hasUnavailableGames,
             olderPageEmpty: olderPageEmpty,
             nextHistoryCursor: nextHistoryCursor,
             restoredPosition: position
@@ -172,6 +174,7 @@ Rectangle {
               "Lichess limited game history requests."
             : ""
         gameHistoryScreen.olderLoadError = ""
+        gameHistoryScreen.hasUnavailableGames = false
         gameHistoryScreen.olderPageEmpty = false
         gameHistoryScreen.revealOlderFooterPending = false
         gameHistoryScreen.nextHistoryCursor = null
@@ -325,12 +328,23 @@ Rectangle {
 
         Text {
             visible: gameHistoryScreen.loading ||
-                (gameHistoryScreen.games.length === 0 && !gameHistoryScreen.loadError && !gameHistoryScreen.olderPageEmpty)
+                (gameHistoryScreen.games.length === 0 && !gameHistoryScreen.loadError &&
+                 !gameHistoryScreen.olderPageEmpty && !gameHistoryScreen.hasUnavailableGames)
             text: gameHistoryScreen.loading ? "Loading games..."
                 : gameHistoryScreen.nextHistoryCursor ? "No games to show on this page."
                 : "No games match these filters."
             font.pixelSize: theme.fontBody
             color: theme.text
+        }
+
+        Text {
+            objectName: "historyUnavailableGamesNotice"
+            visible: gameHistoryScreen.hasUnavailableGames
+            text: "Some games have an invalid Lichess ID and cannot be opened."
+            width: parent.width
+            wrapMode: Text.Wrap
+            color: theme.textMuted
+            font.pixelSize: theme.fontBody
         }
 
         Text {
@@ -684,6 +698,7 @@ Rectangle {
             gameHistoryScreen.loading = false
             if (msg.type === "GameHistory") {
                 var previousCount = gameHistoryScreen.games.length
+                if (msg.has_unavailable_games === true) gameHistoryScreen.hasUnavailableGames = true
                 gameHistoryScreen.applyHistoryPage(msg.games || [], older)
                 gameHistoryScreen.nextHistoryCursor = msg.next_cursor || null
                 if (older && gameHistoryScreen.nextHistoryCursor && gameHistoryScreen.games.length === previousCount) {

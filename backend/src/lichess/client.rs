@@ -458,9 +458,14 @@ impl LichessClient {
             let cutoff_start = games.iter().rposition(|game| game.created_at.is_some_and(|date| date > cutoff))
                 .map_or(0, |index| index + 1);
             let could_tie = |game: &HistoryGame| game.created_at.is_none_or(|date| date == cutoff);
-            seen_at_cutoff.extend(remaining.take(HISTORY_PAGE_SIZE)
+            for (_, game) in remaining.take(HISTORY_PAGE_SIZE)
                 .filter(|(index, game)| *index >= cutoff_start && could_tie(game))
-                .map(|(_, game)| game.id.clone()));
+            {
+                // Dropping the row changes the raw cutoff; keying overlap by an invalid ID can skip a different game.
+                anyhow::ensure!(PgnGameId::is_valid(&game.id),
+                    "Lichess returned an invalid game ID at the history cutoff");
+                seen_at_cutoff.insert(game.id.clone());
+            }
             let mut observed = HashSet::new();
             let repeats = games[cutoff_start..].iter().take_while(|game| could_tie(game))
                 .filter(|game| seen_at_cutoff.contains(&game.id))
@@ -487,6 +492,7 @@ impl LichessClient {
     /// `Accept: application/json` rather than relying on a query param.
     /// Lichess offers extended export flags to authenticated requests.
     pub async fn export_game(&self, game_id: &str) -> Result<GameExport> {
+        anyhow::ensure!(PgnGameId::is_valid(game_id), "This game does not have a valid Lichess ID.");
         let resp = self.send_direct_authenticated("export_game", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id))
             .header(reqwest::header::ACCEPT, "application/json"))
@@ -1727,6 +1733,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exact_review_refuses_unusable_game_ids_before_http() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        for id in ["", "short", "aB03cdEFmore", "invalid "] {
+            let error = client.export_game(id).await.unwrap_err();
+            assert_eq!(error.to_string(), "This game does not have a valid Lichess ID.");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn export_game_sends_accept_json_header_and_parses_custom_position() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1794,7 +1811,7 @@ mod tests {
     async fn export_game_surfaces_lichess_error_body() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/game/export/missing"))
+            .and(path("/game/export/missing0"))
             .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
                 "error": "No such game"
             })))
@@ -1802,7 +1819,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let err = client.export_game("missing").await.unwrap_err();
+        let err = client.export_game("missing0").await.unwrap_err();
         assert!(err.to_string().contains("No such game"));
     }
 
@@ -1810,7 +1827,7 @@ mod tests {
     async fn export_game_does_not_surface_html_error_pages() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/game/export/missing"))
+            .and(path("/game/export/missing0"))
             .respond_with(ResponseTemplate::new(404).set_body_string(
                 "<!DOCTYPE html><html><body>A very large error page</body></html>",
             ))
@@ -1818,7 +1835,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let err = client.export_game("missing").await.unwrap_err().to_string();
+        let err = client.export_game("missing0").await.unwrap_err().to_string();
         assert_eq!(err, "export_game failed with status 404 Not Found");
     }
 

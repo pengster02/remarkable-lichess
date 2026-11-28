@@ -931,6 +931,8 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
         games: Vec<HistoryGameSummary>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        has_unavailable_games: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         next_cursor: Option<HistoryCursor>,
     },
@@ -1375,7 +1377,7 @@ mod tests {
                 extra_rows_at_cutoff,
             };
             let response = serde_json::to_value(BackendMessage::GameHistory {
-                request_id: Some(1), games: vec![], next_cursor: Some(cursor.clone()),
+                request_id: Some(1), games: vec![], has_unavailable_games: false, next_cursor: Some(cursor.clone()),
             }).unwrap();
             let wire_cursor = &response["next_cursor"];
             assert_eq!(wire_cursor.get("extra_rows_at_cutoff").and_then(serde_json::Value::as_u64),

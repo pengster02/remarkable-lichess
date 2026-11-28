@@ -8,7 +8,12 @@ pub struct PgnGameId(String);
 
 impl PgnGameId {
     pub fn parse(id: String) -> Option<Self> {
-        (id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(Self(id))
+        Self::is_valid(&id).then_some(Self(id))
+    }
+
+    pub(crate) fn is_valid(id: &str) -> bool {
+        // JSON and PGN use the same eight-character export route, including underscores.
+        id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
     }
 
     pub fn as_str(&self) -> &str {
@@ -129,7 +134,8 @@ mod tests {
     #[test]
     fn only_canonical_game_ids_can_name_an_export() {
         assert!(PgnGameId::parse("aB03cdEF".into()).is_some());
-        for id in ["short", "abcdefgh1234", "xy/12abc", "../abcde", "aBcdef%0"] {
+        assert!(PgnGameId::parse("aB_3cdEF".into()).is_some());
+        for id in ["", "short", "abcdefgh1234", "xy/12abc", "../abcde", "aBcdef%0", "aB-3cdEF"] {
             assert!(PgnGameId::parse(id.into()).is_none(), "{id}");
         }
     }
