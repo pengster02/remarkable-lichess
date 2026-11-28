@@ -2390,13 +2390,6 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(reply) {
         return Some(json);
     }
-    let BackendMessage::GameMoves { archive_outcome, .. } = reply else { return None; };
-    // Near the socket limit the outcome is smaller than the detailed replay metadata.
-    if archive_outcome.take().is_some() {
-        if let Some(json) = encode_bounded_reply(reply) {
-            return Some(json);
-        }
-    }
     // Dropping optional data keeps every ply. Truncating the replay hides the
     // ending, while splitting it requires a different frontend protocol.
     let BackendMessage::GameMoves { analysis, .. } = reply else { return None; };
@@ -2417,10 +2410,16 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
         }
     }
     let BackendMessage::GameMoves { clock_ms, .. } = reply else { return None; };
-    if clock_ms.is_empty() {
-        return None;
+    if !clock_ms.is_empty() {
+        clock_ms.clear();
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
     }
-    clock_ms.clear();
+    // Dropping the outcome early can restore stale results. Requiring it at
+    // the byte limit can reject an otherwise playable replay.
+    let BackendMessage::GameMoves { archive_outcome, .. } = reply else { return None; };
+    archive_outcome.take()?;
     encode_bounded_reply(reply)
 }
 
@@ -4111,6 +4110,7 @@ mod pending_seek_tests {
 #[cfg(test)]
 mod review_packet_tests {
     use super::{encode_review_reply, BackendMessage, MAX_APPLOAD_REPLY_BYTES};
+    use crate::protocol::{MoveAnalysis, ReviewOutcome};
 
     #[test]
     fn review_packet_checks_the_encoded_byte_boundary() {
@@ -4124,7 +4124,7 @@ mod review_packet_tests {
         fens[0] = "a".repeat(MAX_APPLOAD_REPLY_BYTES - overhead);
         assert_eq!(encode_review_reply(&mut reply).unwrap().len(), MAX_APPLOAD_REPLY_BYTES);
         let BackendMessage::GameMoves { archive_outcome, .. } = &mut reply else { unreachable!() };
-        *archive_outcome = Some(crate::protocol::ReviewOutcome {
+        *archive_outcome = Some(ReviewOutcome {
             result: Some("loss"), termination: "Resignation".into(),
         });
         let exact = encode_review_reply(&mut reply).unwrap();
@@ -4133,6 +4133,47 @@ mod review_packet_tests {
         let BackendMessage::GameMoves { fens, .. } = &mut reply else { unreachable!() };
         fens[0].push('é');
         assert!(encode_review_reply(&mut reply).is_none());
+    }
+
+    #[test]
+    fn review_packet_keeps_the_outcome_at_each_optional_data_reduction() {
+        let full = BackendMessage::GameMoves {
+            game_id: "scope001".into(),
+            request_id: Some(1),
+            moves: vec!["d4".into()],
+            fens: vec![String::new(), "next position".into()],
+            initial_in_check: false,
+            clock_ms: vec![Some(12_345)],
+            analysis: vec![MoveAnalysis {
+                eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),
+                judgment_comment: Some("Développer le cavalier.".into()),
+            }],
+            rating_diff: Some(-6),
+            archive_outcome: Some(ReviewOutcome { result: Some("loss"), termination: "Resignation".into() }),
+            variation_storage: Some(true),
+        };
+        for (keep_analysis, keep_clocks) in [(true, true), (false, true), (false, false)] {
+            let mut expected = full.clone();
+            let BackendMessage::GameMoves { analysis, clock_ms, .. } = &mut expected else { unreachable!() };
+            if keep_analysis {
+                analysis[0].judgment_comment = None;
+            } else {
+                analysis.clear();
+            }
+            if !keep_clocks {
+                clock_ms.clear();
+            }
+            let padding = MAX_APPLOAD_REPLY_BYTES - serde_json::to_string(&expected).unwrap().len();
+            let with_padding = |mut message| {
+                let BackendMessage::GameMoves { fens, .. } = &mut message else { unreachable!() };
+                fens[0] = "a".repeat(padding);
+                message
+            };
+            let mut reply = with_padding(full.clone());
+            let json = encode_review_reply(&mut reply).unwrap();
+            assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
+            assert_eq!(reply, with_padding(expected));
+        }
     }
 }
 
