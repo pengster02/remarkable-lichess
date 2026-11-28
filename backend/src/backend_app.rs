@@ -3440,7 +3440,7 @@ fn spawn_game_stream(
                                         if is_over && finish(s.rated, state.status == "aborted").aborted {
                                             state.status = "aborted".into();
                                         }
-                                        let fallback = is_over.then(|| outcome(&state.status, state.winner.as_deref()));
+                                        let fallback = is_over.then(|| outcome(&state.status, state.winner));
                                         let result = match s.apply_stream_update(state) {
                                             Ok(Some(msg)) => {
                                                 readiness.accept_state(awaiting_start, Instant::now());
@@ -4295,7 +4295,7 @@ mod review_packet_tests {
 mod history_summary_tests {
     use super::history_game_to_summary;
     use crate::lichess::models::{
-        ArchiveStatus, ArchiveWinner, GameOpening, GamePlayerUser, GamePlayers, HistoryGame, LightUser,
+        ArchiveStatus, GameWinner, GameOpening, GamePlayerUser, GamePlayers, HistoryGame, LightUser,
         PlayerAnalysisSummary,
     };
     use shakmaty::Color;
@@ -4345,7 +4345,7 @@ mod history_summary_tests {
             status: ArchiveStatus::Name(status.to_string()),
             created_at: Some(1),
             players: GamePlayers { white, black },
-            winner: ArchiveWinner::Color(Color::White),
+            winner: GameWinner::Color(Color::White),
             opening: Some(GameOpening { name: "Italian Game".to_string() }),
         }
     }
@@ -4431,7 +4431,7 @@ mod history_summary_tests {
 
     #[test]
     fn history_reduces_the_shared_outcome_to_the_accounts_side() {
-        use ArchiveWinner::{Color as Won, Missing};
+        use GameWinner::{Color as Won, Missing};
         for (status, winner, result, reason) in [
             ("outoftime", Missing, "draw", "Time expired"),
             ("timeout", Missing, "draw", "Disconnection"),
@@ -4527,7 +4527,7 @@ mod history_summary_tests {
         assert_eq!(summary.result, "loss");
         assert_eq!(summary.rating_diff, Some(-7));
         assert_eq!(summary.opponent_name.as_deref(), Some("Stockfish level 5"));
-        archived.winner = ArchiveWinner::Invalid;
+        archived.winner = GameWinner::Invalid;
         let summary = history_game_to_summary(archived.clone(), "myuser").unwrap();
         assert_eq!(summary.result, "unknown");
         assert_eq!(summary.termination, "Checkmate");
