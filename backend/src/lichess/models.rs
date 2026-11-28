@@ -375,6 +375,7 @@ pub enum EventStreamMessage {
 // (display-cased, only used for showing the opponent's name to the user).
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct LightUser {
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     pub id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_archive_name")]
     pub name: Option<String>,
@@ -424,26 +425,30 @@ where
 // arrives on this same object in both GET /api/games/user (history list) and
 // GET /api/game/export/{id} (single-game export) responses, since both share
 // this schema -- no extra request needed to get it for the history list.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct GamePlayerUser {
+    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
     pub user: Option<LightUser>,
     // Nested-only labels lose guests. Treating a stored name as a user ID
     // could attribute someone else's game to the signed-in player.
     #[serde(default, rename = "name", deserialize_with = "deserialize_archive_name")]
     pub stored_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     pub rating: Option<u32>,
-    #[serde(rename = "aiLevel")]
+    #[serde(default, rename = "aiLevel", deserialize_with = "deserialize_optional_metadata")]
     pub ai_level: Option<u8>,
-    #[serde(rename = "ratingDiff")]
+    #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
     pub rating_diff: Option<i32>,
     #[serde(default, deserialize_with = "deserialize_player_analysis")]
     pub analysis: Option<PlayerAnalysisSummary>,
 }
 
 // Confirmed against lichess-org/api's GamePlayers.yaml.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct GamePlayers {
+    #[serde(default, deserialize_with = "deserialize_archive_object_or_default")]
     pub white: GamePlayerUser,
+    #[serde(default, deserialize_with = "deserialize_archive_object_or_default")]
     pub black: GamePlayerUser,
 }
 
@@ -550,6 +555,9 @@ pub struct HistoryGame {
     pub status: ArchiveStatus,
     #[serde(rename = "createdAt")]
     pub created_at: Option<i64>,
+    // Empty seats carry no identity evidence. Rejecting a missing seat loses
+    // the page, while inferring a seat can attribute a game to the wrong account.
+    #[serde(default, deserialize_with = "deserialize_archive_object_or_default")]
     pub players: GamePlayers,
     #[serde(default, deserialize_with = "deserialize_archive_winner")]
     pub winner: ArchiveWinner,
@@ -841,6 +849,24 @@ where
     })
 }
 
+fn deserialize_optional_archive_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    // Positional arrays must never supply a participant identity.
+    Ok(if value.is_object() { serde_json::from_value(value).ok() } else { None })
+}
+
+fn deserialize_archive_object_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    deserialize_optional_archive_object(deserializer).map(Option::unwrap_or_default)
+}
+
 fn deserialize_export_clocks<'de, D>(deserializer: D) -> Result<Vec<Option<u32>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1100,6 +1126,48 @@ mod tests {
             let parsed: HistoryGame = serde_json::from_value(game).unwrap();
             assert_eq!(parsed.rated, expected);
         }
+    }
+
+    #[test]
+    fn history_recovers_each_usable_participant_field() {
+        let row = serde_json::json!({"id": "abcd1234", "createdAt": 123});
+        let missing: HistoryGame = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(missing.players, GamePlayers::default());
+        for players in [serde_json::Value::Null, serde_json::json!("unavailable"), serde_json::json!([{}, {}])] {
+            let mut game = row.clone();
+            game["players"] = players;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.players, GamePlayers::default());
+        }
+
+        let own_fields = serde_json::json!({
+            "user": {"id": "player", "name": []}, "rating": "unavailable",
+            "aiLevel": {}, "ratingDiff": -3, "analysis": {"accuracy": 90, "acpl": "invalid"},
+        });
+        for black in [None, Some(serde_json::Value::Null), Some(serde_json::json!([["other", "Other"]]))] {
+            let mut game = row.clone();
+            game["players"] = serde_json::json!({"white": own_fields});
+            if let Some(black) = black {
+                game["players"]["black"] = black;
+            }
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            let white = parsed.players.white;
+            assert_eq!(white.user, Some(LightUser { id: Some("player".into()), name: None }));
+            assert_eq!(white.rating, None);
+            assert_eq!(white.ai_level, None);
+            assert_eq!(white.rating_diff, Some(-3));
+            assert_eq!(white.analysis, Some(PlayerAnalysisSummary { accuracy: Some(90), ..Default::default() }));
+            assert_eq!(parsed.players.black, GamePlayerUser::default());
+        }
+
+        let malformed_id: HistoryGame = serde_json::from_value(serde_json::json!({
+            "id": "abcd1234",
+            "players": {"white": {"user": {"id": {}, "name": "Visible name"}}, "black": {"user": ["player", "Player"]}},
+        })).unwrap();
+        assert_eq!(malformed_id.players.white.user, Some(LightUser { id: None, name: Some("Visible name".into()) }));
+        assert_eq!(malformed_id.players.black.user, None);
+        assert!(serde_json::from_value::<HistoryGame>(serde_json::json!({"createdAt": 123})).is_err());
+        assert!(serde_json::from_value::<HistoryGame>(serde_json::json!({"id": "abcd1234", "createdAt": "123"})).is_err());
     }
 
     #[test]
