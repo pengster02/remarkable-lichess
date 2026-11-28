@@ -644,7 +644,8 @@ pub struct GameExport {
     // The JSON contract requires an ID. An optional ID leaves the replay
     // unverified, and copying the request ID cannot detect a mismatched reply.
     pub id: String,
-    pub variant: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_export_variant")]
+    pub variant: ExportVariant,
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     players: Option<ReviewPlayers>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
@@ -660,6 +661,26 @@ pub struct GameExport {
     pub clocks: Vec<Option<u32>>,
     #[serde(default, deserialize_with = "deserialize_export_analysis")]
     pub analysis: Vec<GameMoveAnalysis>,
+}
+
+// Malformed variants still allow a scoped PGN export. Strict JSON rejection
+// loses that action, while folding them into Missing can replay the wrong rules.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ExportVariant {
+    #[default]
+    Missing,
+    Key(String),
+    Invalid,
+}
+
+fn deserialize_export_variant<'de, D>(deserializer: D) -> Result<ExportVariant, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match ArchiveText::deserialize(deserializer)? {
+        ArchiveText::Name(key) if !key.trim().is_empty() => ExportVariant::Key(key),
+        _ => ExportVariant::Invalid,
+    })
 }
 
 #[cfg(any(feature = "transport", test))]
@@ -1118,6 +1139,28 @@ mod tests {
         assert_eq!(game.winner, ArchiveWinner::Color(Color::White));
         assert_eq!(game.players.white.user.as_ref().unwrap().id.as_deref(), Some("myuser"));
         assert_eq!(game.opening.unwrap().name, "Italian Game");
+    }
+
+    #[test]
+    fn exact_review_distinguishes_missing_and_invalid_variant_keys() {
+        let row = serde_json::json!({"id": "abcd1234", "moves": "d4 d5"});
+        let absent: GameExport = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(absent.variant, ExportVariant::Missing);
+        for (value, expected) in [
+            (serde_json::json!("standard"), ExportVariant::Key("standard".into())),
+            (serde_json::json!("someFutureVariant"), ExportVariant::Key("someFutureVariant".into())),
+            (serde_json::json!({"key": "standard"}), ExportVariant::Invalid),
+            (serde_json::json!(["standard"]), ExportVariant::Invalid),
+            (serde_json::json!(false), ExportVariant::Invalid),
+            (serde_json::Value::Null, ExportVariant::Invalid),
+            (serde_json::json!(" "), ExportVariant::Invalid),
+        ] {
+            let mut game = row.clone();
+            game["variant"] = value;
+            let parsed: GameExport = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.variant, expected);
+            assert_eq!(parsed.moves, "d4 d5");
+        }
     }
 
     #[test]
