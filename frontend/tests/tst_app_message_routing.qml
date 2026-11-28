@@ -2887,6 +2887,22 @@ TestCase {
             {tag: "compatible partial reason enriches draw", exact: true, priorResult: "draw",
              priorReason: "", outcome: {termination: "Variant ending", draw_compatible: true},
              rating: null, result: "Draw", reason: "Variant ending", change: "+6"},
+            {tag: "unspecified partial reason preserves checkmate", exact: true,
+             outcome: {termination: "Unknown finish", termination_unspecified: true, draw_compatible: true},
+             rating: 0, result: "Win", reason: "Checkmate", change: "0"},
+            {tag: "unspecified partial reason preserves draw detail", exact: true, priorResult: "draw",
+             priorReason: "Stalemate",
+             outcome: {termination: "Unknown finish", termination_unspecified: true, draw_compatible: true},
+             rating: null, result: "Draw", reason: "Stalemate", change: "+6"},
+            {tag: "unspecified reason fills an empty detail", exact: true, priorReason: " ",
+             outcome: {termination: "Unknown finish", termination_unspecified: true, draw_compatible: true},
+             rating: null, result: "Win", reason: "Unknown finish", change: "+6"},
+            {tag: "verified replacement clears unmatched prior reason", exact: true, priorResult: "draw",
+             priorReason: "Stalemate", outcome: {result: "loss", termination: " "}, expectedTermination: "",
+             rating: 0, result: "Loss", reason: "", change: "0"},
+            {tag: "verified equivalent outcome keeps the reason", exact: true, priorResult: "black", side: "black",
+             archiveSide: "black", outcome: {result: "win"},
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
             {tag: "verified clock draw revises its reason", exact: true, priorResult: "draw",
              priorReason: "Stalemate", outcome: {result: "draw", termination: "Time expired"},
              rating: 0, result: "Draw", reason: "Time expired", change: "0"},
@@ -2933,6 +2949,7 @@ TestCase {
         compare(request.game_id, game.game_id)
         var packet = {type: "GameMoves", request_id: request.request_id, moves: [], fens: [startFen],
                       archive_outcome: data.outcome, rating_diff: data.rating}
+        if (data.archiveSide) packet.your_color = data.archiveSide
         endpoint.reply(Object.assign({}, packet, {game_id: peer.game_id}))
         endpoint.reply(Object.assign({}, packet, {game_id: game.game_id, request_id: historyRequest}))
         compare(screen.item, history)
@@ -2943,9 +2960,10 @@ TestCase {
         compare(review.pgnGameId, game.game_id)
         compare(findChild(review, "reviewResult").text, data.result)
         if (data.reason) verify(review.gameDetailsLabel().indexOf(data.reason) >= 0)
+        if (data.expectedTermination !== undefined) compare(review.game.termination, data.expectedTermination)
         if (!data.reason) {
             verify(review.gameDetailsLabel().indexOf(data.result) < 0)
-            verify(!findChild(review, "reviewRatingChange").visible)
+            if (!data.change) verify(!findChild(review, "reviewRatingChange").visible)
         }
         var requestsBefore = historyRequests().length
         findChild(review, "reviewBackButton").clicked()
@@ -2961,6 +2979,7 @@ TestCase {
         var details = findChild(restoredCard, "historyGameDetails").text
         if (data.reason) verify(details.indexOf(data.reason) >= 0)
         else verify(details.indexOf(data.result) < 0)
+        if (data.expectedTermination !== undefined) compare(returned.games[0].termination, data.expectedTermination)
         compare(findChild(restoredCard, "historyRatingChange").text, data.change)
     }
 

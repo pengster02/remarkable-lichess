@@ -822,7 +822,8 @@ fn project_archive_outcome(status: &str, winner: GameWinner, player_color: Optio
         });
     let draw_compatible = result.is_none().then_some(matches!(status, "unknownFinish" | "variantEnd"));
     ArchiveOutcome::Verified(crate::protocol::ReviewOutcome {
-        result, termination: settled.reason, draw_compatible, unidentified_sides: None,
+        result, termination: settled.reason, termination_unspecified: status == "unknownFinish",
+        draw_compatible, unidentified_sides: None,
     })
 }
 
@@ -1774,6 +1775,7 @@ mod tests {
             let outcome = export.review_outcome("player").unwrap();
             assert_eq!(outcome.result, result, "{status}");
             assert_eq!(outcome.termination, reason, "{status}");
+            assert_eq!(outcome.termination_unspecified, status == "unknownFinish", "{status}");
             assert_eq!(outcome.draw_compatible, draw_compatible, "{status}");
         }
     }
