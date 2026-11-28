@@ -491,14 +491,15 @@ impl MatchRequest {
         self.failed_reply(message, None)
     }
 
-    fn rate_limited(&self, retry_after_ms: u32) -> BackendMessage {
+    fn rate_limited(&self, remaining: Duration) -> BackendMessage {
+        let retry_after_ms = retry_wait_ms(remaining);
         let seconds = retry_after_ms.div_ceil(1000);
         self.failed_reply(
             format!("Lichess is limiting game creation. Try again in {seconds}s."), Some(retry_after_ms),
         )
     }
 
-    fn failed_reply(&self, message: String, retry_after_ms: Option<u32>) -> BackendMessage {
+    fn failed_reply(&self, message: String, retry_after_ms: Option<u64>) -> BackendMessage {
         match (self.request_id, &self.kind) {
             (Some(request_id), MatchKind::Seek { .. }) => {
                 BackendMessage::SeekFailed { request_id, message, retry_after_ms }
@@ -798,7 +799,9 @@ pub struct LichessBackend {
     pending_match: Option<GameRequest>,
     // Per-form state can be bypassed by switching actions. An account-wide
     // deadline would also block requests needed for games already in progress.
-    match_creation_cooldown: RateLimitCooldown,
+    // Per-method waits let a different creation route submit early. A global
+    // gate would also pause live play and invitation responses.
+    match_creation_cooldown: HeaderRateLimitCooldown,
     account_stream: Option<AccountStream>,
     // A task-local deadline is lost on replacement. A shared limit across stream
     // families could block a Board connection when only account events were limited.
@@ -871,7 +874,7 @@ impl LichessBackend {
             username: None,
             session: Arc::new(Mutex::new(None)),
             pending_match: None,
-            match_creation_cooldown: RateLimitCooldown::default(),
+            match_creation_cooldown: HeaderRateLimitCooldown::default(),
             account_stream: None,
             account_stream_cooldown: RateLimitCooldown::default(),
             board_read_cooldowns: BoardReadCooldowns::default(),
@@ -1738,8 +1741,8 @@ impl LichessBackend {
             }
         }
         stop_game_request(&mut self.pending_match).await;
-        if let Some(retry_after_ms) = self.match_creation_cooldown.remaining_ms() {
-            self.send(replier, &request.rate_limited(retry_after_ms));
+        if let Some(remaining) = self.match_creation_cooldown.remaining() {
+            self.send(replier, &request.rate_limited(remaining));
             return;
         }
         let request_id = request.request_id;
@@ -3350,7 +3353,7 @@ async fn run_match_request(
     write_lock: Arc<std::sync::Mutex<()>>,
     request: MatchRequest,
     creation_done: Option<oneshot::Sender<()>>,
-    cooldown: RateLimitCooldown,
+    cooldown: HeaderRateLimitCooldown,
     credential_rejected: Arc<AtomicBool>,
 ) {
     let MatchRequest { minutes, increment, request_id, .. } = request;
@@ -3404,8 +3407,7 @@ async fn run_match_request(
             return;
         }
         Err(error) if is_rate_limited(&error) => {
-            cooldown.start();
-            request.rate_limited(LICHESS_RATE_LIMIT_DELAY.as_millis() as u32)
+            request.rate_limited(cooldown.start(&error))
         }
         Err(error) => request.failure(error.to_string()),
     };
@@ -3856,8 +3858,8 @@ impl AppLoadBackend for LichessBackend {
                 }
             }
             self.handle_request_settings(replier);
-            if let Some(retry_after_ms) = self.match_creation_cooldown.remaining_ms() {
-                self.send(replier, &BackendMessage::MatchCreationCooldown { retry_after_ms });
+            if let Some(remaining) = self.match_creation_cooldown.remaining() {
+                self.send(replier, &BackendMessage::MatchCreationCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
             if let Some(remaining) = self.challenge_action_cooldown.remaining() {
                 self.send(replier, &BackendMessage::ChallengeActionCooldown { retry_after_ms: retry_wait_ms(remaining) });
