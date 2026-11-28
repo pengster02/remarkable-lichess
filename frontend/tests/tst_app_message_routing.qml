@@ -5322,9 +5322,14 @@ TestCase {
         var board = screen.item
         var preview = showPendingMovePreview()
         verify(board.previewFen.length > 0)
-        endpoint.reply({type: "MoveSubmissionCooldown", retry_after_ms: 1200})
+        var before = Date.now()
+        var delay = 5000000000
+        var timer = findChild(app, "moveSubmissionCooldown")
+        endpoint.reply({type: "MoveSubmissionCooldown", retry_after_ms: delay})
         endpoint.reply({type: "MoveRejected", game_id: "active", request_id: preview.request_id,
-                        reason: "Lichess is limiting moves.", retry_after_ms: 1200})
+                        reason: "Lichess is limiting moves.", retry_after_ms: delay})
+        verify(timer.retryAt >= before + delay && timer.retryAt <= Date.now() + delay)
+        compare(timer.interval, 2147483647)
         compare(board.fen, snapshot.fen)
         compare(board.previewClock, null)
         compare(board.topStatusText(), "Lichess is limiting moves")
@@ -5357,6 +5362,7 @@ TestCase {
         var targetSquare = findChild(board, "boardSquare-f3")
         verify(sourceSquare && targetSquare && waitForRendering(sourceSquare))
         mousePress(sourceSquare, sourceSquare.width / 2, sourceSquare.height / 2)
+        timer.retryAt = Date.now() + 50
         tryCompare(board, "moveSubmissionCoolingDown", false)
         mouseRelease(targetSquare, targetSquare.width / 2, targetSquare.height / 2)
         compare(endpoint.sentMessages.length, sent)

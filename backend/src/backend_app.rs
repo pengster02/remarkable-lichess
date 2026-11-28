@@ -844,7 +844,9 @@ pub struct LichessBackend {
     move_submission: Option<tokio::task::JoinHandle<()>>,
     // Per-game waits let a Board change repeat the limit. Sharing this wait
     // with streams or other actions would block updates or leaving the game.
-    move_submission_cooldown: RateLimitCooldown,
+    // A per-board wait would allow a switch to submit early. Sharing this
+    // with game actions would also disable unrelated actions.
+    move_submission_cooldown: HeaderRateLimitCooldown,
     game_action: Option<tokio::task::JoinHandle<()>>,
     // Switching actions or games can repeat a wait scoped to one operation.
     // Sharing the wait with moves would interfere with play during the pause.
@@ -898,7 +900,7 @@ impl LichessBackend {
             sign_in_retry_after: Arc::new(std::sync::Mutex::new(None)),
             pending_sign_in: None,
             move_submission: None,
-            move_submission_cooldown: RateLimitCooldown::default(),
+            move_submission_cooldown: HeaderRateLimitCooldown::default(),
             game_action: None,
             game_action_cooldown: RateLimitCooldown::default(),
             game_stream: None,
@@ -2053,8 +2055,8 @@ impl LichessBackend {
                     return;
                 }
             };
-            if let Some(retry_after_ms) = self.move_submission_cooldown.remaining_ms() {
-                self.send(replier, &move_rate_limited(&session.game_id, request_id, retry_after_ms));
+            if let Some(remaining) = self.move_submission_cooldown.remaining() {
+                self.send(replier, &move_rate_limited(&session.game_id, request_id, remaining));
                 return;
             }
             let (preview, canceled) = match session.begin_move(&uci, request_id) {
@@ -3235,10 +3237,10 @@ mod game_board_support_tests {
     }
 }
 
-fn move_rate_limited(game_id: &str, request_id: Option<u32>, retry_after_ms: u32) -> BackendMessage {
+fn move_rate_limited(game_id: &str, request_id: Option<u32>, remaining: Duration) -> BackendMessage {
     BackendMessage::MoveRejected {
         game_id: Some(game_id.to_owned()), request_id, reason: MOVE_RATE_LIMIT_MESSAGE.into(),
-        retry_after_ms: Some(retry_after_ms),
+        retry_after_ms: Some(retry_wait_ms(remaining)),
     }
 }
 
@@ -3248,14 +3250,14 @@ async fn submit_move(
     session: Arc<Mutex<Option<GameSession>>>,
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
-    cooldown: RateLimitCooldown,
+    cooldown: HeaderRateLimitCooldown,
     credential_rejected: Arc<AtomicBool>,
 ) {
     let MoveSubmission { game_id, expected_moves, uci, request, mut canceled } = submission;
     let MoveRequest { request_id, from, to, promotion, .. } = request;
-    let rejection = if let Some(retry_after_ms) = cooldown.remaining_ms() {
+    let rejection = if let Some(remaining) = cooldown.remaining() {
         // A settled worker may have received a 429 while the new move was being queued.
-        Some(move_rate_limited(&game_id, request_id, retry_after_ms))
+        Some(move_rate_limited(&game_id, request_id, remaining))
     } else {
         let submitted_at = Instant::now();
         let response = tokio::select! {
@@ -3271,10 +3273,11 @@ async fn submit_move(
         let rejection = response.err().map(|error| {
             if is_rate_limited(&error) {
                 // The Board can settle the move or close before this reply takes the session lock.
-                cooldown.start();
-                let retry_after_ms = LICHESS_RATE_LIMIT_DELAY.as_millis() as u32;
-                send_locked(&replier, &write_lock, &BackendMessage::MoveSubmissionCooldown { retry_after_ms });
-                move_rate_limited(&game_id, request_id, retry_after_ms)
+                let remaining = cooldown.start(&error);
+                send_locked(&replier, &write_lock, &BackendMessage::MoveSubmissionCooldown {
+                    retry_after_ms: retry_wait_ms(remaining),
+                });
+                move_rate_limited(&game_id, request_id, remaining)
             } else {
                 BackendMessage::MoveRejected {
                     game_id: Some(game_id.clone()), request_id, reason: error.to_string(), retry_after_ms: None,
@@ -3867,8 +3870,8 @@ impl AppLoadBackend for LichessBackend {
             if let Some(remaining) = self.challenge_list_cooldown.remaining() {
                 self.send(replier, &challenge_list_rate_limited(remaining));
             }
-            if let Some(retry_after_ms) = self.move_submission_cooldown.remaining_ms() {
-                self.send(replier, &BackendMessage::MoveSubmissionCooldown { retry_after_ms });
+            if let Some(remaining) = self.move_submission_cooldown.remaining() {
+                self.send(replier, &BackendMessage::MoveSubmissionCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
             if let Some(retry_after_ms) = self.game_action_cooldown.remaining_ms() {
                 self.send(replier, &BackendMessage::GameActionCooldown { retry_after_ms });
