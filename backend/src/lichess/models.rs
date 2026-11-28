@@ -557,7 +557,8 @@ pub struct HistoryGame {
     pub speed: Option<String>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     pub status: ArchiveStatus,
-    #[serde(rename = "createdAt")]
+    // Strict decoding loses usable rows; substituting a date can invent a paging cutoff.
+    #[serde(default, rename = "createdAt", deserialize_with = "deserialize_optional_metadata")]
     pub created_at: Option<i64>,
     // Empty seats carry no identity evidence. Rejecting a missing seat loses
     // the page, while inferring a seat can attribute a game to the wrong account.
@@ -1298,7 +1299,6 @@ mod tests {
         assert_eq!(malformed_id.players.white.user, Some(LightUser { id: None, name: Some("Visible name".into()) }));
         assert_eq!(malformed_id.players.black.user, None);
         assert!(serde_json::from_value::<HistoryGame>(serde_json::json!({"createdAt": 123})).is_err());
-        assert!(serde_json::from_value::<HistoryGame>(serde_json::json!({"id": "abcd1234", "createdAt": "123"})).is_err());
     }
 
     #[test]
@@ -1433,6 +1433,29 @@ mod tests {
         let user = player.user.unwrap();
         assert_eq!(user.id.as_deref(), Some("canonical"));
         assert_eq!(user.name, None);
+    }
+
+    #[test]
+    fn history_preserves_only_integer_timestamps() {
+        let row = serde_json::json!({"id": "abcd1234"});
+        let undated: HistoryGame = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(undated.created_at, None);
+        for (date, expected) in [
+            (serde_json::Value::Null, None),
+            (serde_json::json!("1760000000000"), None),
+            (serde_json::json!({"ms": 1760000000000_i64}), None),
+            (serde_json::json!([1760000000000_i64]), None),
+            (serde_json::json!(false), None),
+            (serde_json::json!(0.5), None),
+            (serde_json::json!(u64::MAX), None),
+            (serde_json::json!(1760000000000_i64), Some(1760000000000)),
+        ] {
+            let mut game = row.clone();
+            game["createdAt"] = date;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.id, "abcd1234");
+            assert_eq!(parsed.created_at, expected);
+        }
     }
 
     #[test]
