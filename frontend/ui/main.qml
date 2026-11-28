@@ -562,16 +562,19 @@ Rectangle {
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId}, msg))
                 } else {
                     var game = request.game
-                    var outcome = msg.game_id === request.gameId ? msg.archive_outcome : null
+                    var exactGame = msg.game_id === request.gameId
+                    var outcome = exactGame ? msg.archive_outcome : null
+                    var archiveFields = null
                     if (outcome || (game && typeof msg.rating_diff === "number")) {
-                        game = Object.assign({game_id: request.gameId}, game || {})
+                        archiveFields = {}
                         if (outcome) {
                             if (typeof outcome.result === "string" && outcome.result.length > 0)
-                                game.result = outcome.result
+                                archiveFields.result = outcome.result
                             if (typeof outcome.termination === "string" && outcome.termination.length > 0)
-                                game.termination = outcome.termination
+                                archiveFields.termination = outcome.termination
                         }
-                        if (typeof msg.rating_diff === "number") game.rating_diff = msg.rating_diff
+                        if (typeof msg.rating_diff === "number") archiveFields.rating_diff = msg.rating_diff
+                        game = Object.assign({game_id: request.gameId}, game || {}, archiveFields)
                     }
                     root.reviewGame = game
                     root.reviewRequestId = request.id
@@ -581,8 +584,10 @@ Rectangle {
                     root.reviewClockMs = msg.clock_ms || []
                     root.reviewAnalysis = msg.analysis || []
                     var sourceScreen = screenLoader.item
+                    // Merge only verified fields. Reusing the tapped card can
+                    // overwrite newer metadata, and refetching can reorder the visit.
                     var visit = sourceScreen && sourceScreen.captureHistoryVisit
-                        ? sourceScreen.captureHistoryVisit(request.gameId) : null
+                        ? sourceScreen.captureHistoryVisit(request.gameId, exactGame ? archiveFields : null) : null
                     // Scope the return data to this replay. A root cache can reach
                     // later visits, while saved settings would outlive sign-out.
                     screenLoader.setSource("GameReviewScreen.qml", {

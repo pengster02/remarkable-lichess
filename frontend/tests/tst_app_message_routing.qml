@@ -2872,6 +2872,56 @@ TestCase {
         compare(returned.games.map(function(row) { return row.game_id }), ["current", "older"])
     }
 
+    function test_backFromReviewKeepsTheVerifiedArchiveFields_data() {
+        return [
+            {tag: "corrected result and rating", exact: true, outcome: {result: "loss", termination: "Resignation"},
+             rating: 0, result: "Loss", reason: "Resignation", change: "0"},
+            {tag: "reason only", exact: true, outcome: {termination: "Time forfeit"},
+             rating: null, result: "Win", reason: "Time forfeit", change: "+6"},
+            {tag: "legacy unscoped metadata", exact: false, outcome: {result: "loss", termination: "Resignation"},
+             rating: 0, result: "Win", reason: "Checkmate", change: "+6"}
+        ]
+    }
+
+    function test_backFromReviewKeepsTheVerifiedArchiveFields(data) {
+        var historyRequest = applyHistoryFilters("rapid")
+        var history = screen.item
+        var game = {game_id: "updated1", opponent_name: "Owl", result: "win", termination: "Checkmate",
+                    rating_diff: 6, pgn_fallback: true}
+        var peer = {game_id: "peer0001", opponent_name: "Fox", result: "draw", pgn_fallback: true}
+        var cursor = {until_ms: 1765526400001}
+        endpoint.reply({type: "GameHistory", request_id: historyRequest, games: [game, peer], next_cursor: cursor})
+        var card = archiveRows(history)[0]
+        var retry = findChild(card, "historyRetryReview")
+        verify(retry.visible && waitForRendering(history))
+        mouseClick(retry)
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, game.game_id)
+        var packet = {type: "GameMoves", request_id: request.request_id, moves: [], fens: [startFen],
+                      archive_outcome: data.outcome, rating_diff: data.rating}
+        endpoint.reply(Object.assign({}, packet, {game_id: peer.game_id}))
+        endpoint.reply(Object.assign({}, packet, {game_id: game.game_id, request_id: historyRequest}))
+        compare(screen.item, history)
+
+        if (data.exact) packet.game_id = game.game_id
+        endpoint.reply(packet)
+        var review = screen.item
+        compare(review.pgnGameId, game.game_id)
+        var requestsBefore = historyRequests().length
+        findChild(review, "reviewBackButton").clicked()
+        var returned = screen.item
+        compare(returned.filterSummary(), "Rated · Rapid · Played Black")
+        compare(returned.nextHistoryCursor, cursor)
+        compare(historyRequests().length, requestsBefore)
+        compare(returned.games[0].opponent_name, game.opponent_name)
+        verify(returned.games[0].pgn_fallback === false)
+        compare(returned.games[1], peer)
+        var restoredCard = archiveRows(returned)[0]
+        compare(findChild(restoredCard, "historyResult").text, data.result)
+        verify(findChild(restoredCard, "historyGameDetails").text.indexOf(data.reason) >= 0)
+        compare(findChild(restoredCard, "historyRatingChange").text, data.change)
+    }
+
     function test_backFromFinishedBoardReviewStartsAFreshArchive_data() {
         return [{tag: "same account", signOut: false}, {tag: "new account", signOut: true}]
     }
