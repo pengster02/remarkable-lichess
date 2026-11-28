@@ -564,16 +564,32 @@ Rectangle {
                     var game = request.game
                     var exactGame = msg.game_id === request.gameId
                     var outcome = exactGame ? msg.archive_outcome : null
+                    var side = exactGame && (msg.your_color === "white" || msg.your_color === "black")
+                        ? msg.your_color : null
+                    var prior = game && game.game_id === request.gameId ? game : null
                     var archiveFields = null
-                    if (outcome || (game && typeof msg.rating_diff === "number")) {
+                    if (outcome || side || (game && typeof msg.rating_diff === "number")) {
                         archiveFields = {}
+                        if (side) {
+                            archiveFields.your_color = side
+                            if (prior && (prior.your_color === "white" || prior.your_color === "black") &&
+                                    prior.your_color !== side) {
+                                // These fields were taken from the seats in the earlier summary.
+                                Object.assign(archiveFields, {opponent_name: null, opponent_rating: null,
+                                    your_analysis: null, rating_diff: null})
+                                if (prior.result === "win" || prior.result === "loss") archiveFields.result = "unknown"
+                            }
+                            if (prior && (prior.result === "white" || prior.result === "black"))
+                                archiveFields.result = prior.result === side ? "win" : "loss"
+                        }
                         if (outcome) {
                             var result = outcome.result
                             if (typeof result === "string" && result.length > 0) {
-                                var side = game && game.game_id === request.gameId ? game.your_color : null
-                                if ((result === "white" || result === "black") && (side === "white" || side === "black") &&
-                                        (outcome.unidentified_sides === side || outcome.unidentified_sides === "both")) {
-                                    result = result === side ? "win" : "loss"
+                                var priorSide = prior ? prior.your_color : null
+                                if ((result === "white" || result === "black") &&
+                                        (priorSide === "white" || priorSide === "black") &&
+                                        (outcome.unidentified_sides === priorSide || outcome.unidentified_sides === "both")) {
+                                    result = result === priorSide ? "win" : "loss"
                                 }
                                 archiveFields.result = result
                             }
