@@ -4110,6 +4110,8 @@ TestCase {
         var request = gameMoveRequests().slice(-1)[0]
         compare(request.game_id, oldest)
         verify(request.requires_initial_fen)
+        verify(recover.visible && !recover.enabled)
+        compare(recover.text, "Opening draft…")
     }
 
     function test_finishedBoardDraftRecoveryRechecksExactReplay_data() {
@@ -4145,6 +4147,8 @@ TestCase {
         recover.clicked()
         compare(gameMoveRequests().length, before + 1)
         verify(!pgn.visible && board.openingReview)
+        compare(recover.text, "Opening draft…")
+        verify(recover.visible && !recover.enabled && exportButton.enabled)
         var request = gameMoveRequests().slice(-1)[0]
         compare(request.game_id, gameId)
         compare(request.requires_initial_fen === true, data.outcome === "setup")
@@ -4161,6 +4165,7 @@ TestCase {
                        initial_fen_inferred: data.outcome === "setup"}
         endpoint.reply(Object.assign({}, archive, {request_id: request.request_id - 1}))
         compare(screen.item, board)
+        compare(recover.text, "Opening draft…")
         if (data.outcome === "unsupported") {
             endpoint.reply({type: "GameMovesFailed", request_id: request.request_id,
                             message: "Could not replay this game. Try again or export its PGN.", pgn_fallback: true})
@@ -4170,13 +4175,80 @@ TestCase {
         if (data.outcome === "supported") {
             verify(screen.item.boardOrigin)
             compare(screen.item.reviewVariations, tree)
+            verify(!recover.visible)
         } else {
             compare(screen.item, board)
             verify(board.reviewOpenError.length > 0 && !board.openingReview)
             if (data.outcome === "setup") verify(board.reviewOpenError.indexOf("starting position") >= 0)
             if (data.outcome === "terminal") verify(board.reviewOpenError.indexOf("differ from the finished Board") >= 0)
             verify(exportButton.visible && recover.visible)
+            compare(recover.text, "Unsaved variations · Reopen")
             verify(!endpoint.sentMessages.some(function(msg) { return msg.type === "RequestReviewVariations" }))
+        }
+    }
+
+    function test_draftOpeningStatusFollowsTheSelectedRequest_data() {
+        return [{tag: "navigation cancels", finish: "cancel"},
+                {tag: "account expires", finish: "signout"},
+                {tag: "save clears draft during reopen", finish: "saved"},
+                {tag: "shared cooldown", finish: "cooldown"},
+                {tag: "ordinary review", finish: "normal"}]
+    }
+
+    function test_draftOpeningStatusFollowsTheSelectedRequest(data) {
+        var game = "archive1"
+        var first = choose(game)
+        endpoint.reply({type: "GameMoves", request_id: first, game_id: game, moves: [],
+                        fens: [startFen], line_hash: "line", variation_storage: true})
+        endpoint.reply({type: "ReviewVariations", review_id: first, variations: {positions: []}})
+        var review = screen.item
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        review.reviewVariations = {positions: [{ply: 0, fen: startFen,
+            nodes: [{parent: null, san: "e4", fen: afterE4}]}]}
+        review.saveVariations()
+        var save = endpoint.sentMessages.slice(-1)[0]
+        findChild(review, "reviewBackButton").clicked()
+        if (data.finish === "saved") {
+            app.rememberVariationDraft("older-line", {gameId: game, revision: first, requestId: null,
+                variations: save.variations, error: ""})
+        } else {
+            endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: first, request_id: save.request_id})
+        }
+        var recover = findChild(app, "variationRecoveryButton")
+        if (data.finish === "normal") {
+            choose("archive2")
+            verify(recover.visible && !recover.enabled)
+            compare(recover.text, "Unsaved variations · Reopen")
+            return
+        }
+        recover.clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        verify(recover.visible && !recover.enabled)
+        compare(recover.text, "Opening draft…")
+
+        if (data.finish === "saved") {
+            endpoint.reply({type: "ReviewVariationsSaved", review_id: first, request_id: save.request_id})
+            verify(!app.recoverableVariationDraft)
+            verify(recover.visible && !recover.enabled)
+            compare(recover.text, "Opening draft…")
+        } else if (data.finish === "signout") {
+            endpoint.reply({type: "TokenInvalid", reason: "Signed out"})
+            endpoint.reply({type: "TokenVerified", username: "other"})
+        } else if (data.finish === "cancel") {
+            app.navigateTo("HomeScreen.qml")
+            verify(endpoint.sentMessages.some(function(msg) {
+                return msg.type === "CancelGameReview" && msg.request_id === request.request_id
+            }))
+        }
+        endpoint.reply({type: "GameMovesFailed", request_id: request.request_id,
+                        message: "Could not open this game. Try again.",
+                        retry_after_ms: data.finish === "cooldown" ? 5000 : 0})
+        compare(recover.text, "Unsaved variations · Reopen")
+        compare(recover.visible, data.finish === "cancel" || data.finish === "cooldown")
+        if (data.finish === "cooldown") {
+            verify(!recover.enabled)
+            app.gameExportRetryAt = 0
+            verify(recover.enabled)
         }
     }
 
