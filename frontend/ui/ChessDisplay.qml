@@ -83,6 +83,11 @@ QtObject {
         return side === "white" || side === "black" ? side : null
     }
 
+    function boardInitialFen(msg) {
+        var positions = msg.type === "BoardState" ? msg.position_history : null
+        return positions && typeof positions[0] === "string" && positions[0] ? positions[0] : null
+    }
+
     function resultForSide(result, side) {
         if ((result === "white" || result === "black") && verifiedSide(side))
             return result === side ? "win" : "loss"

@@ -207,10 +207,14 @@ pub enum FrontendMessage {
         game_id: String,
         #[serde(default)]
         request_id: Option<u32>,
-        // Source evidence can require an explicit setup. Sending a FEN would
-        // let the caller choose a board, and inferring it from moves is ambiguous.
+        // Source evidence can require an explicit setup even when no Board
+        // position was available.
         #[serde(default)]
         requires_initial_fen: bool,
+        // Compare only. Using the hint as the replay root would hide a conflict,
+        // while comparing guessed starts from SAN cannot disambiguate them.
+        #[serde(default)]
+        expected_initial_fen: Option<String>,
     },
     CancelGameReview { request_id: u32 },
     RequestReviewVariations { review_id: u32 },
@@ -1530,14 +1534,17 @@ mod tests {
             serde_json::from_str::<FrontendMessage>(r#"{"type":"RequestGameMoves","game_id":"abcd1234"}"#).unwrap(),
             FrontendMessage::RequestGameMoves {
                 game_id: "abcd1234".into(), request_id: None, requires_initial_fen: false,
+                expected_initial_fen: None,
             }
         );
         assert_eq!(
             serde_json::from_value::<FrontendMessage>(serde_json::json!({
                 "type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 7, "requires_initial_fen": true,
+                "expected_initial_fen": "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17",
             })).unwrap(),
             FrontendMessage::RequestGameMoves {
                 game_id: "abcd1234".into(), request_id: Some(7), requires_initial_fen: true,
+                expected_initial_fen: Some("4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17".into()),
             }
         );
         assert_eq!(

@@ -404,6 +404,7 @@ struct GameReviewRequest {
     game_id: String,
     request_id: Option<u32>,
     requires_initial_fen: bool,
+    expected_initial_fen: Option<String>,
     player_id: String,
     credential_rejected: Arc<AtomicBool>,
     archive_fens: Option<Arc<OnceLock<Vec<String>>>>,
@@ -1320,6 +1321,7 @@ impl LichessBackend {
         game_id: String,
         request_id: Option<u32>,
         requires_initial_fen: bool,
+        expected_initial_fen: Option<String>,
     ) {
         let (Some(client), Some(player_id), Some(account)) =
             (self.client.clone(), self.my_id.clone(), self.account_stream.as_ref())
@@ -1343,7 +1345,7 @@ impl LichessBackend {
             review_id, game_id: game_id.clone(), archive_fens: Arc::new(OnceLock::new()), loaded_variations: false,
         });
         let request = GameReviewRequest {
-            game_id, request_id, requires_initial_fen, player_id, credential_rejected,
+            game_id, request_id, requires_initial_fen, expected_initial_fen, player_id, credential_rejected,
             archive_fens: self.review_scope.as_ref().map(|scope| scope.archive_fens.clone()),
         };
         let task = tokio::spawn(Self::fetch_game_review(
@@ -1360,7 +1362,7 @@ impl LichessBackend {
         retry_after: Arc<Mutex<Option<Instant>>>,
     ) {
         let GameReviewRequest {
-            game_id, request_id, requires_initial_fen, player_id, credential_rejected, archive_fens,
+            game_id, request_id, requires_initial_fen, expected_initial_fen, player_id, credential_rejected, archive_fens,
         } = request;
         // Raw errors can overflow History, and truncating them can hide the recovery action.
         let fail = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback| {
@@ -1429,6 +1431,10 @@ impl LichessBackend {
                 return;
             }
         };
+        if expected_initial_fen.as_ref().is_some_and(|expected| replay.fens.first() != Some(expected)) {
+            fail("The export's starting position differs from the Board. Try again or export its PGN.", None, None, Some(true));
+            return;
+        }
         let details = ReviewGameDetails {
             variant: variant.map(str::to_owned),
             speed: export.speed,
@@ -3916,8 +3922,8 @@ impl AppLoadBackend for LichessBackend {
                     kind: MatchKind::Open { rated }, minutes, increment, request_id,
                 }).await;
             }
-            FrontendMessage::RequestGameMoves { game_id, request_id, requires_initial_fen } => {
-                self.start_game_review_export(replier, game_id, request_id, requires_initial_fen).await
+            FrontendMessage::RequestGameMoves { game_id, request_id, requires_initial_fen, expected_initial_fen } => {
+                self.start_game_review_export(replier, game_id, request_id, requires_initial_fen, expected_initial_fen).await
             }
             FrontendMessage::CancelGameReview { request_id } => {
                 cancel_game_request(&mut self.review_export, request_id).await;
