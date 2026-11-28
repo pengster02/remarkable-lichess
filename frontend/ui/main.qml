@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import net.asivery.AppLoad 1.0
+import "VariationTree.js" as VariationTree
 
 Rectangle {
     id: root
@@ -56,6 +57,13 @@ Rectangle {
     // ended, not just a bare, contextless board.
     property var reviewGame: null
     property int reviewRequestId: 0
+    // Keep submitted snapshots until acknowledged. Waiting on Back can trap
+    // the user, while a second disk store would need its own recovery.
+    property var reviewVariationDrafts: ({})
+    readonly property var failedVariationDraft: Object.keys(reviewVariationDrafts).reduce(function(latest, key) {
+        var draft = reviewVariationDrafts[key]
+        return draft.error && (!latest || draft.requestId > latest.requestId) ? draft : latest
+    }, null)
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
     component RequestCooldown: Timer {
         id: cooldown
@@ -128,6 +136,43 @@ Rectangle {
     // way to reach root's reviewGame property directly.
     function selectGameForReview(game) {
         root.openGameReview(game.game_id, game)
+    }
+
+    function rememberVariationSave(gameId, lineHash, message) {
+        if (!root.hasToken || !gameId) return
+        var key = gameId + ":" + lineHash
+        var drafts = Object.assign({}, root.reviewVariationDrafts)
+        drafts[key] = {gameId: gameId, requestId: message.request_id, reviewId: message.review_id,
+                       variations: message.variations, error: ""}
+        root.reviewVariationDrafts = drafts
+    }
+
+    function handleVariationSaveReply(msg) {
+        var drafts = root.reviewVariationDrafts
+        var key = Object.keys(drafts).find(function(candidate) {
+            return drafts[candidate].reviewId === msg.review_id && drafts[candidate].requestId === msg.request_id
+        })
+        if (key === undefined) return
+        var updated = Object.assign({}, drafts)
+        if (msg.type === "ReviewVariationsSaved") delete updated[key]
+        else updated[key] = Object.assign({}, drafts[key], {error: msg.message || "Could not save variations."})
+        root.reviewVariationDrafts = updated
+    }
+
+    function reopenVariationDraft() {
+        var draft = root.failedVariationDraft
+        if (!draft || !root.hasToken || gameExportCooldown.running || root.pendingReview) return
+        var view = screenLoader.item
+        if (view && view.gameId === draft.gameId && view.finishedGameSelected && view.openFinishedGame) {
+            view.openFinishedGame()
+            return
+        }
+        if (!view || !view.captureHistoryVisit) {
+            screenLoader.source = "GameHistoryScreen.qml"
+            view = screenLoader.item
+        }
+        var game = view.games.find(function(row) { return row.game_id === draft.gameId })
+        root.openGameReview(draft.gameId, game || null)
     }
 
     function openGameReview(gameId, game, awaitingBoardOutcome) {
@@ -438,6 +483,7 @@ Rectangle {
         root.resolvedChallengeIds = []
         root.pendingInvitation = null
         root.pendingReview = null
+        root.reviewVariationDrafts = {}
         root.clearReviewReplay()
         screenLoader.source = "LoginScreen.qml"
     }
@@ -664,6 +710,7 @@ Rectangle {
                 if (root.username !== (msg.username || "")) {
                     root.resolvedChallengeIds = []
                     root.pendingInvitation = null
+                    root.reviewVariationDrafts = {}
                     pgnExport.reset()
                 }
                 if (!root.hasToken) {
@@ -798,6 +845,13 @@ Rectangle {
                     // overwrite newer metadata, and refetching can reorder the visit.
                     var visit = sourceScreen && sourceScreen.captureHistoryVisit
                         ? sourceScreen.captureHistoryVisit(request.gameId, exactGame ? archiveFields : null) : null
+                    var drafts = root.reviewVariationDrafts
+                    var draft = drafts[request.gameId + ":" + (msg.line_hash || "")]
+                    var recovered = msg.variation_storage === true && draft &&
+                        VariationTree.matchesArchive(draft.variations, root.reviewFens) ? draft : null
+                    var earlierDraft = !recovered && Object.keys(drafts).some(function(key) {
+                        return drafts[key].gameId === request.gameId
+                    })
                     // Scope the return data to this replay. A root cache can reach
                     // later visits, while saved settings would outlive sign-out.
                     screenLoader.setSource("GameReviewScreen.qml", {
@@ -805,6 +859,10 @@ Rectangle {
                         boardOrigin: request.boardOrigin,
                         initialFenInferred: msg.initial_fen_inferred === true,
                         archiveLineHash: msg.line_hash || "",
+                        rememberVariationSave: root.rememberVariationSave,
+                        reviewVariations: recovered ? recovered.variations : {positions: []},
+                        variationSaveError: recovered ? recovered.error : "",
+                        variationRecoveryNotice: earlierDraft ? "Unsaved variations could not be restored to this replay." : "",
                         pendingBoardOutcome: request.awaitingBoardOutcome ? {
                             game: request.game,
                             archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,
@@ -835,6 +893,8 @@ Rectangle {
                        msg.type === "CloudEvaluationFailed") {
                 if (msg.type === "CloudEvaluationFailed") cloudCooldown.extend(msg.retry_after_ms)
                 if (msg.type === "OpeningExplorerFailed") openingCooldown.extend(msg.retry_after_ms)
+                if (msg.type === "ReviewVariationsSaved" || msg.type === "ReviewVariationsSaveFailed")
+                    root.handleVariationSaveReply(msg)
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
                 }
@@ -1150,10 +1210,11 @@ Rectangle {
         Text {
             anchors.left: statusDot.right
             anchors.leftMargin: theme.spacingXs
-            anchors.right: challengeShortcut.visible ? challengeShortcut.left : parent.right
-            anchors.rightMargin: challengeShortcut.visible ? theme.spacingSmall : theme.pageSideMargin
+            anchors.right: variationRecovery.visible ? variationRecovery.left
+                : challengeShortcut.visible ? challengeShortcut.left : parent.right
+            anchors.rightMargin: variationRecovery.visible || challengeShortcut.visible ? theme.spacingSmall : theme.pageSideMargin
             anchors.verticalCenter: parent.verticalCenter
-            text: root.connectivityLabel(challengeShortcut.visible)
+            text: root.connectivityLabel(variationRecovery.visible || challengeShortcut.visible)
             elide: Text.ElideRight
             font.pixelSize: theme.fontLabel
             font.bold: root.connectivityKnown && !root.online
@@ -1177,6 +1238,21 @@ Rectangle {
             visible: text.length > 0
             text: topBar.challengeShortcutLabel
             onClicked: if (visible) screenLoader.item.showOffscreenChallenge()
+        }
+
+        AppButton {
+            id: variationRecovery
+            objectName: "variationRecoveryButton"
+            anchors.right: challengeShortcut.visible ? challengeShortcut.left : parent.right
+            anchors.rightMargin: challengeShortcut.visible ? theme.spacingSmall : theme.pageSideMargin
+            anchors.verticalCenter: parent.verticalCenter
+            compact: true
+            highlighted: true
+            visible: root.hasToken && !!root.failedVariationDraft &&
+                (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationSave"))
+            enabled: !gameExportCooldown.running && root.pendingReview === null
+            text: "Unsaved variations · Reopen"
+            onClicked: root.reopenVariationDraft()
         }
 
         EinkRefreshArea {

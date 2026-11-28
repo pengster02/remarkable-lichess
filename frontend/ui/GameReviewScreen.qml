@@ -94,6 +94,7 @@ Rectangle {
     property var variationFens: []
     property var variationMoves: []
     property var reviewVariations: ({positions: []})
+    property var rememberVariationSave
     property var activeVariationNode: null
     property string exploreRootFen: ""
     readonly property var activeVariation: VariationTree.position(
@@ -101,6 +102,7 @@ Rectangle {
     property string variationStoreState: ""
     property string variationLoadError: ""
     property string variationSaveError: ""
+    property string variationRecoveryNotice: ""
     property bool variationSnapshotFull: false
     readonly property string variationStorageError: variationStoreState === "loading"
         ? "" : variationLoadError ? variationLoadError + " New lines are temporary." : variationSaveError
@@ -438,8 +440,10 @@ Rectangle {
             return
         }
         pendingVariationSaveId = nextRequestId()
-        backendSender({type: "SaveReviewVariations", review_id: reviewRequestId,
-                       request_id: pendingVariationSaveId, variations: reviewVariations})
+        var message = {type: "SaveReviewVariations", review_id: reviewRequestId,
+                       request_id: pendingVariationSaveId, variations: reviewVariations}
+        if (rememberVariationSave) rememberVariationSave(pgnGameId, archiveLineHash, message)
+        backendSender(message)
     }
 
     function loadExplorationPosition(openingMove) {
@@ -727,6 +731,16 @@ Rectangle {
             wrapMode: Text.WordWrap
             width: parent.width
             color: theme.textMuted
+        }
+
+        Text {
+            objectName: "variationRecoveryNotice"
+            width: parent.width
+            visible: text.length > 0
+            text: gameReviewScreen.variationRecoveryNotice
+            color: theme.errorText
+            font.pixelSize: theme.fontSmall
+            wrapMode: Text.WordWrap
         }
 
         Row {
