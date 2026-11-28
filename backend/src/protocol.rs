@@ -207,6 +207,10 @@ pub enum FrontendMessage {
         game_id: String,
         #[serde(default)]
         request_id: Option<u32>,
+        // Source evidence can require an explicit setup. Sending a FEN would
+        // let the caller choose a board, and inferring it from moves is ambiguous.
+        #[serde(default)]
+        requires_initial_fen: bool,
     },
     CancelGameReview { request_id: u32 },
     RequestReviewVariations { review_id: u32 },
@@ -788,6 +792,8 @@ pub enum BackendMessage {
         // A typed mode can clear buffered deltas. Parsing the description is locale-sensitive,
         // and a finish-only flag can miss the first snapshot or arrive out of order.
         rated: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        review_requires_initial_fen: Option<bool>,
         position_id: PositionId,
         game_stream_connected: bool,
         // A connected flag is also copied into cached and predicted positions.
@@ -908,6 +914,8 @@ pub enum BackendMessage {
         // Use the same verdict as Review. A UI allowlist could drift, while
         // treating all failed positions as unsupported would hide valid reviews.
         review_supported: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        review_requires_initial_fen: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         your_color: Option<&'static str>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1515,13 +1523,17 @@ mod tests {
     fn request_game_moves_parses_and_game_moves_serializes_with_type_tag() {
         assert_eq!(
             serde_json::from_str::<FrontendMessage>(r#"{"type":"RequestGameMoves","game_id":"abcd1234"}"#).unwrap(),
-            FrontendMessage::RequestGameMoves { game_id: "abcd1234".into(), request_id: None }
+            FrontendMessage::RequestGameMoves {
+                game_id: "abcd1234".into(), request_id: None, requires_initial_fen: false,
+            }
         );
         assert_eq!(
             serde_json::from_value::<FrontendMessage>(serde_json::json!({
-                "type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 7,
+                "type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 7, "requires_initial_fen": true,
             })).unwrap(),
-            FrontendMessage::RequestGameMoves { game_id: "abcd1234".into(), request_id: Some(7) }
+            FrontendMessage::RequestGameMoves {
+                game_id: "abcd1234".into(), request_id: Some(7), requires_initial_fen: true,
+            }
         );
         assert_eq!(
             serde_json::from_str::<FrontendMessage>(
@@ -1766,6 +1778,7 @@ mod tests {
         let msg = BackendMessage::BoardState {
             game_id: "g1".into(),
             rated: false,
+            review_requires_initial_fen: None,
             position_id: PositionId(4_294_967_294),
             game_stream_connected: false,
             from_game_stream: None,

@@ -2184,17 +2184,23 @@ TestCase {
         compare(gameMoveRequests().length, 1)
     }
 
-    function test_historyOffersPgnAndRetryAfterReplayValidationFails() {
+    function test_historyOffersPgnAndRetryAfterReplayValidationFails_data() {
+        return [{tag: "legacy archive", variant: null, setup: undefined},
+                {tag: "custom setup", variant: "fromPosition", setup: true}]
+    }
+
+    function test_historyOffersPgnAndRetryAfterReplayValidationFails(data) {
         width = 620
         var history = screen.item
         endpoint.reply({type: "GameHistory", request_id: history.pendingHistoryRequest, games: [
-            {game_id: "broken01", opponent_name: "Opponent 1"},
+            {game_id: "broken01", opponent_name: "Opponent 1", variant: data.variant},
             {game_id: "other001", opponent_name: "Opponent 2"}
         ]})
         var card = findChild(history, "historyGameRow")
         verify(card && waitForRendering(card))
         mouseClick(card, card.width / 2, card.height / 2)
         var request = gameMoveRequests().slice(-1)[0]
+        compare(request.requires_initial_fen, data.setup)
         endpoint.reply({type: "GameMovesFailed", request_id: request.request_id, game_id: "other001",
                         pgn_fallback: true, message: "Wrong game"})
         verify(!findChild(card, "historyFallbackExportPgn").visible)
@@ -2222,6 +2228,7 @@ TestCase {
         var retry = gameMoveRequests().slice(-1)[0]
         compare(gameMoveRequests().length, 2)
         compare(retry.game_id, "broken01")
+        compare(retry.requires_initial_fen, data.setup)
         verify(retry.request_id !== request.request_id)
         replyWithMoves(retry.request_id, "broken01")
         verify(String(screen.source).endsWith("GameReviewScreen.qml"))
@@ -3286,14 +3293,16 @@ TestCase {
     }
 
     function test_finishedBoardReviewCanRetryInPlace_data() {
-        return [{tag: "result dialog", fromActions: false},
-                {tag: "final board actions", fromActions: true}]
+        return [{tag: "result dialog", fromActions: false, setup: undefined},
+                {tag: "final board actions", fromActions: true, setup: undefined},
+                {tag: "custom setup", fromActions: false, setup: true}]
     }
 
     function test_finishedBoardReviewCanRetryInPlace(data) {
         app.openGame("finished")
         var snapshot = boardState("finished")
         snapshot.outcome = {result: "white", reason: "Checkmate", rating_diff: 5}
+        if (data.setup) snapshot.review_requires_initial_fen = true
         endpoint.reply(snapshot)
         var board = screen.item
         var buttonName = "reviewFinishedGameButton"
@@ -3311,6 +3320,7 @@ TestCase {
         var first = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         compare(first.type, "RequestGameMoves")
         compare(first.game_id, "finished")
+        compare(first.requires_initial_fen, data.setup)
         verify(dialog.active)
         verify(!reviewButton.enabled)
         compare(reviewButton.text, "Opening game…")
@@ -3333,6 +3343,7 @@ TestCase {
         var retry = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         compare(retry.type, "RequestGameMoves")
         compare(retry.game_id, first.game_id)
+        compare(retry.requires_initial_fen, data.setup)
         verify(retry.request_id > first.request_id)
         verify(!error.visible)
         endpoint.reply(failure)

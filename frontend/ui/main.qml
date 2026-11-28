@@ -135,8 +135,11 @@ Rectangle {
         if (root.pendingReview && root.pendingReview.gameId === gameId) return
         root.pendingReview = {id: root.nextRequestId(), gameId: gameId, game: game || null,
                               awaitingBoardOutcome: awaitingBoardOutcome === true}
-        root.sendToBackend({type: "RequestGameMoves", game_id: gameId,
-                            request_id: root.pendingReview.id})
+        var message = {type: "RequestGameMoves", game_id: gameId, request_id: root.pendingReview.id}
+        if (game && game.game_id === gameId &&
+                (game.variant === "fromPosition" || game.review_requires_initial_fen === true))
+            message.requires_initial_fen = true
+        root.sendToBackend(message)
     }
 
     function reviewArchiveFields(gameId, game, msg) {

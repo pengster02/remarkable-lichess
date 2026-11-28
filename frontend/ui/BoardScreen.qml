@@ -256,6 +256,7 @@ Rectangle {
     }
     property bool gameOver: false
     property bool finishedReviewSupported: true
+    property string reviewInitialFenGameId: ""
     property bool finishedPgnFallback: false
     readonly property bool finishedGameSelected: boardScreen.gameOver && boardScreen.gameId.length > 0 &&
         (!boardScreen.requestedGameId || boardScreen.requestedGameId === boardScreen.gameId)
@@ -2156,6 +2157,7 @@ Rectangle {
         var side = chessDisplay.verifiedSide(boardScreen.resultPerspective)
         return {
             game_id: boardScreen.gameId,
+            review_requires_initial_fen: boardScreen.reviewInitialFenGameId === boardScreen.gameId,
             opponent_name: side ? boardScreen.opponentName : null,
             opponent_rating: side ? boardScreen.opponentRating : null,
             result: boardScreen.gameResult,
@@ -2198,6 +2200,8 @@ Rectangle {
             var nextLastMove = msg.last_move || null
             var nextGameId = msg.game_id || ""
             var gameChanged = boardScreen.gameId !== nextGameId
+            if (nextGameId && msg.review_requires_initial_fen === true)
+                boardScreen.reviewInitialFenGameId = nextGameId
             var awaitingFinal = !msg.outcome && (msg.awaiting_final_position === true ||
                 (boardScreen.finalPositionGameId.length > 0 && boardScreen.finalPositionGameId === nextGameId))
             var awaitingStart = !awaitingFinal && msg.awaiting_game_start === true
@@ -2380,6 +2384,7 @@ Rectangle {
             }
         } else if (msg.type === "FinalPositionUnavailable") {
             if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId)) return
+            if (msg.review_requires_initial_fen === true) boardScreen.reviewInitialFenGameId = msg.game_id
             var hadOutcome = boardScreen.gameId === msg.game_id && boardScreen.gameOver && boardScreen.gameResult
             if (msg.outcome && msg.outcome.result === "aborted") boardScreen.rememberAbort(msg.game_id)
             if (hadOutcome) {

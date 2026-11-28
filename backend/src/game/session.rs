@@ -41,6 +41,7 @@ pub struct GameSession {
     pending_move: Option<PendingMove>,
     pending_game_action: Option<PendingGameAction>,
     pub initial_fen: String,
+    review_requires_initial_fen: bool,
     initial_in_check: bool,
     pub position: Chess,
     pub legal: Vec<LegalMove>,
@@ -247,6 +248,7 @@ fn to_board_state(
     BackendMessage::BoardState {
         game_id: session.game_id.clone(),
         rated: session.rated,
+        review_requires_initial_fen: session.review_requires_initial_fen.then_some(true),
         position_id: session.position_id,
         game_stream_connected: session.game_stream_connected,
         from_game_stream: None,
@@ -345,6 +347,7 @@ impl GameSession {
             pending_move: None,
             pending_game_action: None,
             initial_fen: full.initial_fen.clone(),
+            review_requires_initial_fen: full.variant.key == "fromPosition",
             initial_in_check: replay.initial_in_check,
             position,
             legal,
@@ -388,6 +391,7 @@ impl GameSession {
             rated: full.rated,
             outcome: Box::new(result),
             review_supported: supports_variant(&full.variant.key),
+            review_requires_initial_fen: (full.variant.key == "fromPosition").then_some(true),
             your_color,
             opponent: your_color.map(|color| Box::new(player_identity(opponent(full, color)))),
         }
@@ -401,6 +405,7 @@ impl GameSession {
             rated: self.rated,
             outcome: Box::new(result.with_rating_diff(your_color.and(self.your_rating_diff))),
             review_supported: true,
+            review_requires_initial_fen: self.review_requires_initial_fen.then_some(true),
             your_color,
             opponent: your_color.map(|_| Box::new(self.opponent_player.clone())),
         }
@@ -873,7 +878,7 @@ mod tests {
             ("unknown", None, None, None),
         ] {
             let message = GameSession::full_outcome_without_position(&full, id);
-            let BackendMessage::FinalPositionUnavailable { game_id, outcome, your_color, opponent, review_supported, rated } = message else {
+            let BackendMessage::FinalPositionUnavailable { game_id, outcome, your_color, opponent, review_supported, rated, .. } = message else {
                 panic!("expected outcome without position");
             };
             assert_eq!(game_id, "g1");
@@ -1001,12 +1006,14 @@ mod tests {
             "rnbqkbnr/ppppp1pp/5p2/7Q/4P3/8/PPPP1PPP/RNB1KBNR b KQkq - 1 2".into();
         let (mut session, initial) = GameSession::from_game_full(&full, "my-id").unwrap();
         assert!(matches!(initial, BackendMessage::BoardState {
-            initial_in_check: Some(true), in_check: false, ..
+            initial_in_check: Some(true), in_check: false, review_requires_initial_fen: Some(true), ..
         }));
+        assert!(matches!(GameSession::full_outcome_without_position(&full, "my-id"),
+            BackendMessage::FinalPositionUnavailable { review_supported: true, review_requires_initial_fen: Some(true), .. }));
         let mut state = full.state;
         state.moves = "g7g6 h5f3".into();
         assert!(matches!(session.apply_state_update(state.clone()).unwrap(), BackendMessage::BoardState {
-            initial_in_check: None, appended_move: Some(_), ..
+            initial_in_check: None, appended_move: Some(_), review_requires_initial_fen: Some(true), ..
         }));
         state.wtime -= 1_000;
         assert!(matches!(session.apply_state_update(state.clone()).unwrap(), BackendMessage::BoardState {
