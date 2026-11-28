@@ -690,7 +690,7 @@ pub enum BackendMessage {
         message: String,
         wifi_connected: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        retry_after_ms: Option<u32>,
+        retry_after_ms: Option<u64>,
         // An empty cache differs from no snapshot. A separate event can race the
         // request, and HomeState would clear the error and stop the retry.
         #[serde(skip_serializing_if = "Option::is_none")]
