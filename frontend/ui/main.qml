@@ -79,12 +79,21 @@ Rectangle {
     component RequestCooldown: Timer {
         id: cooldown
         property double retryAt: 0
+        property double sampledAt: 0
         running: cooldown.retryAt > 0
-        interval: Math.max(0, cooldown.retryAt - Date.now())
-        onTriggered: cooldown.retryAt = 0
+        repeat: true
+        // Qt's interval is a signed int. Clamping the deadline would unlock
+        // early, while ticking every second would wake the app unnecessarily.
+        interval: Math.max(0, Math.min(2147483647, cooldown.retryAt - cooldown.sampledAt))
+        onRetryAtChanged: cooldown.sampledAt = Date.now()
+        onTriggered: {
+            cooldown.sampledAt = Date.now()
+            if (cooldown.sampledAt >= cooldown.retryAt) cooldown.retryAt = 0
+        }
 
         function extend(delay) {
-            if (delay > 0) cooldown.retryAt = Math.max(cooldown.retryAt, Date.now() + delay)
+            if (delay > 0) cooldown.retryAt = Math.max(cooldown.retryAt,
+                Math.min(Number.MAX_SAFE_INTEGER, Date.now() + delay))
         }
     }
 
@@ -98,7 +107,7 @@ Rectangle {
     RequestCooldown { id: gameActionCooldown }
     // One timer covers both formats across navigation. Per-dialog timers miss
     // other entry points, while disabling all lookups would block the archive list.
-    RequestCooldown { id: gameExportCooldown }
+    RequestCooldown { id: gameExportCooldown; objectName: "gameExportCooldown" }
     property alias cloudEvaluationRetryAt: cloudCooldown.retryAt
     property alias historyRetryAt: historyCooldown.retryAt
     property alias openingExplorerRetryAt: openingCooldown.retryAt
