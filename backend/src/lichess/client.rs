@@ -1739,14 +1739,14 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let export = client.export_game("abcd1234").await.unwrap();
         assert_eq!(export.id, "abcd1234");
-        assert_eq!(export.moves, "e5 a4");
+        assert_eq!(export.moves.as_deref(), Some("e5 a4"));
         use crate::lichess::models::ExportText;
         assert_eq!(export.variant, ExportText::Value("fromPosition".into()));
         assert_eq!(export.initial_fen, ExportText::Value("4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17".into()));
     }
 
     #[tokio::test]
-    async fn export_game_rejects_mismatched_or_incomplete_review_exports() {
+    async fn export_game_requires_an_exact_id_even_when_moves_are_unusable() {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for (body, message) in [
@@ -1756,9 +1756,11 @@ mod tests {
                 "Lichess returned a different game. Try again."),
             (serde_json::json!({"id": "Abcd1234", "moves": "d4 d5", "initialFen": {"fen": "startpos"}}),
                 "Lichess returned a different game. Try again."),
+            (serde_json::json!({"id": "Abcd1234", "moves": ["d4", "d5"]}),
+                "Lichess returned a different game. Try again."),
             (serde_json::json!({"moves": "d4 d5"}),
                 "Lichess returned an unreadable game. Try again."),
-            (serde_json::json!({"id": "abcd1234"}),
+            (serde_json::json!({"moves": ["d4", "d5"]}),
                 "Lichess returned an unreadable game. Try again."),
         ] {
             let _mock = Mock::given(method("GET"))
@@ -1768,14 +1770,17 @@ mod tests {
                 .await;
             assert_eq!(client.export_game("abcd1234").await.unwrap_err().to_string(), message);
         }
-        let _mock = Mock::given(method("GET"))
-            .and(path("/game/export/abcd1234"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": "abcd1234", "moves": "",
-            })))
-            .mount_as_scoped(&server)
-            .await;
-        assert!(client.export_game("abcd1234").await.unwrap().moves.is_empty());
+        for (body, moves) in [
+            (serde_json::json!({"id": "abcd1234"}), None),
+            (serde_json::json!({"id": "abcd1234", "moves": ""}), Some("")),
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(path("/game/export/abcd1234"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount_as_scoped(&server)
+                .await;
+            assert_eq!(client.export_game("abcd1234").await.unwrap().moves.as_deref(), moves);
+        }
     }
 
     #[tokio::test]

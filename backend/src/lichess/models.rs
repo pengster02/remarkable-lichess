@@ -654,9 +654,9 @@ pub struct GameExport {
     winner: ArchiveWinner,
     #[serde(default, rename = "initialFen", deserialize_with = "deserialize_nullable_export_text")]
     pub initial_fen: ExportText,
-    // A missing sequence cannot be replayed. Defaulting it invents a board,
-    // while rejecting an explicit empty string loses legitimate no-move games.
-    pub moves: String,
+    // Defaulting to empty invents a replay, while rejecting the export loses scoped PGN recovery.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub moves: Option<String>,
     #[serde(default, deserialize_with = "deserialize_export_clocks")]
     pub clocks: Vec<Option<u32>>,
     #[serde(default, deserialize_with = "deserialize_export_analysis")]
@@ -1173,7 +1173,7 @@ mod tests {
             game["variant"] = value;
             let parsed: GameExport = serde_json::from_value(game).unwrap();
             assert_eq!(parsed.variant, expected);
-            assert_eq!(parsed.moves, "d4 d5");
+            assert_eq!(parsed.moves.as_deref(), Some("d4 d5"));
         }
     }
 
@@ -1194,6 +1194,28 @@ mod tests {
             game["initialFen"] = value;
             let parsed: GameExport = serde_json::from_value(game).unwrap();
             assert_eq!(parsed.initial_fen, expected);
+        }
+    }
+
+    #[test]
+    fn exact_review_distinguishes_unusable_moves_from_an_empty_replay() {
+        let row = serde_json::json!({"id": "abcd1234"});
+        let absent: GameExport = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(absent.moves, None);
+        for (value, expected) in [
+            (serde_json::Value::Null, None),
+            (serde_json::json!(["d4", "d5"]), None),
+            (serde_json::json!({"san": "d4 d5"}), None),
+            (serde_json::json!(false), None),
+            (serde_json::json!(12), None),
+            (serde_json::json!(""), Some("")),
+            (serde_json::json!(" \t"), Some(" \t")),
+            (serde_json::json!("d4 d5"), Some("d4 d5")),
+        ] {
+            let mut game = row.clone();
+            game["moves"] = value;
+            let parsed: GameExport = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.moves.as_deref(), expected);
         }
     }
 
@@ -1333,7 +1355,7 @@ mod tests {
         let json = r#"{"id":"abcd1234","rated":true,"variant":"standard","speed":"blitz","perf":"blitz","createdAt":1,"lastMoveAt":2,"status":"mate","players":{"white":{"user":{"name":"A","id":"a"},"rating":1600},"black":{"user":{"name":"B","id":"b"},"rating":1580}},"winner":"white","moves":"e4 e5 Nf3 Nc6"}"#;
         let export: GameExport = serde_json::from_str(json).unwrap();
         assert_eq!(export.id, "abcd1234");
-        assert_eq!(export.moves, "e4 e5 Nf3 Nc6");
+        assert_eq!(export.moves.as_deref(), Some("e4 e5 Nf3 Nc6"));
         // Neither field was in this payload -- must default to empty, not error,
         // for the (common) case of an untimed or never-analyzed game.
         assert!(export.clocks.is_empty());
@@ -1369,7 +1391,7 @@ mod tests {
                 "clocks": [3000, 2990], "analysis": [{"eval": 25}, {"mate": -2}],
             })).unwrap();
             assert_eq!(export.rating_diff("player"), expected, "{players}");
-            assert_eq!(export.moves, "e4 e5");
+            assert_eq!(export.moves.as_deref(), Some("e4 e5"));
             assert_eq!(export.clocks, [Some(3000), Some(2990)]);
             assert_eq!(export.analysis[0].score, Some(ArchivedScore::Centipawns(25)));
             assert_eq!(export.analysis[1].score, Some(ArchivedScore::Mate(-2)));
@@ -1532,7 +1554,7 @@ mod tests {
         ] {
             let decoded = export(fields);
             assert!(decoded.review_outcome("white-user").is_none());
-            assert_eq!(decoded.moves, "d4 d5");
+            assert_eq!(decoded.moves.as_deref(), Some("d4 d5"));
         }
     }
 
@@ -1564,7 +1586,7 @@ mod tests {
         for analysis in ["null", "{}", "false"] {
             let body = format!(r#"{{"id":"abcd1234","moves":"e4","analysis":{analysis}}}"#);
             let export: GameExport = serde_json::from_str(&body).unwrap();
-            assert_eq!(export.moves, "e4");
+            assert_eq!(export.moves.as_deref(), Some("e4"));
             assert!(export.analysis.is_empty());
         }
     }
@@ -1597,7 +1619,7 @@ mod tests {
         for clocks in ["null", "{}", "30"] {
             let body = format!(r#"{{"id":"abcd1234","moves":"e4","clocks":{clocks}}}"#);
             let export: GameExport = serde_json::from_str(&body).unwrap();
-            assert_eq!(export.moves, "e4");
+            assert_eq!(export.moves.as_deref(), Some("e4"));
             assert!(export.clocks.is_empty());
         }
     }
