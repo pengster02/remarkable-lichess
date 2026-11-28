@@ -6941,7 +6941,7 @@ TestCase {
         compare(exported.game_id, request.game_id)
     }
 
-    function test_lateCustomSetupRejectsOnlyAnInferredReplay_data() {
+    function test_lateBoardSetupRejectsAConflictingReplay_data() {
         return [
             {tag: "terminal snapshot before replay", loaded: false, type: "BoardState", inferred: true},
             {tag: "terminal snapshot after replay", loaded: true, type: "BoardState", inferred: true},
@@ -6949,11 +6949,14 @@ TestCase {
             {tag: "unavailable position after replay", loaded: true, type: "FinalPositionUnavailable", inferred: true},
             {tag: "snapshot without a result after replay", loaded: true, type: "BoardState", inferred: true, noOutcome: true},
             {tag: "explicit start after late custom proof", loaded: false, type: "BoardState", inferred: false},
-            {tag: "explicit start before late custom proof", loaded: true, type: "BoardState", inferred: false}
+            {tag: "explicit start before late custom proof", loaded: true, type: "BoardState", inferred: false},
+            {tag: "explicit start with unavailable Board position", loaded: true, type: "FinalPositionUnavailable", inferred: false},
+            {tag: "explicit conflict before archive", loaded: false, type: "BoardState", conflict: true},
+            {tag: "explicit conflict after archive", loaded: true, type: "BoardState", conflict: true}
         ]
     }
 
-    function test_lateCustomSetupRejectsOnlyAnInferredReplay(data) {
+    function test_lateBoardSetupRejectsAConflictingReplay(data) {
         app.openGame("finished")
         endpoint.reply({type: "GameStreamFailed", game_id: "finished"})
         endpoint.reply({type: "GameFinished", game_id: "finished", rated: false})
@@ -6962,13 +6965,15 @@ TestCase {
         compare(request.requires_initial_fen, undefined)
         var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
         var replay = {type: "GameMoves", game_id: "finished", request_id: request.request_id, moves: [],
-                      fens: [data.inferred ? startFen : customStart], variation_storage: true}
+                      fens: [data.inferred || data.conflict ? startFen : customStart], variation_storage: true}
         if (data.inferred) replay.initial_fen_inferred = true
         if (data.loaded) endpoint.reply(replay)
 
         var view = screen.item
         var snapshot = boardState("finished")
         snapshot.type = data.type
+        snapshot.fen = customStart
+        snapshot.position_history = [customStart]
         snapshot.review_requires_initial_fen = true
         snapshot.rated = false
         if (!data.noOutcome) snapshot.outcome = {result: "black", reason: "Resignation"}
@@ -6977,7 +6982,7 @@ TestCase {
         endpoint.reply(snapshot)
         if (!data.loaded) endpoint.reply(replay)
         var cancellations = endpoint.sentMessages.filter(function(message) { return message.type === "CancelGameReview" })
-        if (!data.inferred) {
+        if (!data.inferred && !data.conflict) {
             compare(cancellations.length, 0)
             compare(screen.item.fens[0], customStart)
             compare(screen.item.game.result, "loss")
@@ -6990,6 +6995,7 @@ TestCase {
         verify(board.gameOver && !board.openingReview)
         compare(board.gameResult, data.noOutcome ? "" : "loss")
         verify(findChild(board, "finishedReviewError").text.indexOf("starting position") >= 0)
+        if (data.conflict) verify(findChild(board, "finishedReviewError").text.indexOf("differs from the Board") >= 0)
         verify(findChild(board, "exportFinishedGameButton").visible)
         if (!data.loaded)
             verify(!endpoint.sentMessages.some(function(message) { return message.type === "RequestReviewVariations" }))
@@ -6999,11 +7005,41 @@ TestCase {
         var retry = gameMoveRequests().slice(-1)[0]
         verify(retry.request_id > request.request_id)
         compare(retry.requires_initial_fen, true)
+        compare(retry.expected_initial_fen, data.type === "BoardState" ? customStart : undefined)
         endpoint.reply(replay)
         compare(screen.item, board)
         endpoint.reply(Object.assign({}, replay, {request_id: retry.request_id, initial_fen_inferred: false,
                                                   fens: [customStart]}))
         compare(screen.item.fens[0], customStart)
+    }
+
+    function test_reviewStartComparesOnlyAFullBoardHistory_data() {
+        return [{tag: "full position history", full: true}, {tag: "only the terminal position", full: false}]
+    }
+
+    function test_reviewStartComparesOnlyAFullBoardHistory(data) {
+        app.openGame("finished")
+        var snapshot = boardState("finished")
+        snapshot.outcome = {result: "draw", reason: "Draw"}
+        snapshot.review_requires_initial_fen = true
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var finalPosition = "4k3/8/8/4p3/4P3/8/8/4K3 w - - 0 18"
+        snapshot.fen = finalPosition
+        snapshot.position_history = data.full ? [customStart, finalPosition] : null
+        endpoint.reply(snapshot)
+        var board = screen.item
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.requires_initial_fen, true)
+        compare(request.expected_initial_fen, data.full ? customStart : undefined)
+        endpoint.reply({type: "GameMoves", game_id: "finished", request_id: request.request_id,
+                        moves: [], fens: [data.full ? startFen : customStart]})
+        if (data.full) {
+            compare(screen.item, board)
+            verify(findChild(board, "finishedReviewError").text.indexOf("differs from the Board") >= 0)
+        } else {
+            compare(screen.item.fens[0], customStart)
+        }
     }
 
     function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {

@@ -135,27 +135,46 @@ Rectangle {
         if (root.pendingReview && root.pendingReview.gameId === gameId) return
         var requiresInitialFen = game && game.game_id === gameId &&
             (game.variant === "fromPosition" || game.review_requires_initial_fen === true)
+        var boardOrigin = root.selectedGameId === gameId
+        var expectedInitialFen = boardOrigin && game && game.game_id === gameId ? game.review_initial_fen : null
         root.pendingReview = {id: root.nextRequestId(), gameId: gameId, game: game || null,
-                              boardOrigin: root.selectedGameId === gameId, requiresInitialFen: requiresInitialFen,
+                              boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen,
+                              expectedInitialFen: expectedInitialFen,
                               awaitingBoardOutcome: awaitingBoardOutcome === true}
         var message = {type: "RequestGameMoves", game_id: gameId, request_id: root.pendingReview.id}
         if (requiresInitialFen) message.requires_initial_fen = true
+        if (expectedInitialFen) message.expected_initial_fen = expectedInitialFen
         root.sendToBackend(message)
     }
 
-    function rejectInferredReview(gameId, requestId) {
+    function reviewSetupError(requiresInitialFen, inferred, expectedInitialFen, initialFen) {
+        if (requiresInitialFen && inferred)
+            return "The export is missing this game's starting position. Try again or export its PGN."
+        if (expectedInitialFen && expectedInitialFen !== initialFen)
+            return "The export's starting position differs from the Board. Try again or export its PGN."
+        return ""
+    }
+
+    function rejectReviewSetup(gameId, requestId, message) {
         root.sendToBackend({type: "CancelGameReview", request_id: requestId})
         screenLoader.item.handleMessage({type: "GameMovesFailed", game_id: gameId, pgn_fallback: true,
-            message: "The export is missing this game's starting position. Try again or export its PGN."})
+                                         message: message})
     }
 
     function applyBoardReviewSetup(msg) {
-        if (!msg.game_id || msg.review_requires_initial_fen !== true) return false
+        if (!msg.game_id) return false
+        var requiresInitialFen = msg.review_requires_initial_fen === true
+        var initialFen = chessDisplay.boardInitialFen(msg)
+        if (!requiresInitialFen && !initialFen) return false
         var request = root.pendingReview
-        if (request && request.boardOrigin && request.gameId === msg.game_id)
-            request.requiresInitialFen = true
+        if (request && request.boardOrigin && request.gameId === msg.game_id) {
+            if (requiresInitialFen) request.requiresInitialFen = true
+            if (initialFen) request.expectedInitialFen = initialFen
+        }
         var review = screenLoader.item
-        if (!review || !review.boardReviewStartInferred || review.pgnGameId !== msg.game_id) return false
+        if (!review || !review.boardOrigin || review.pgnGameId !== msg.game_id) return false
+        var message = root.reviewSetupError(requiresInitialFen, review.initialFenInferred, initialFen, review.fens[0])
+        if (!message) return false
 
         var requestId = review.reviewRequestId
         var boardState = msg.outcome ? msg : Object.assign({}, msg, {type: "FinalPositionUnavailable"})
@@ -164,12 +183,13 @@ Rectangle {
         if (review.game && review.game.result === "aborted")
             boardState = Object.assign({}, boardState, {outcome: {result: "aborted", reason: "Aborted"}})
         // Restore the finished Board from the packet already in hand. Refetching
-        // can repeat a refusal, while keeping the inferred board risks saving a wrong line.
+        // can repeat a refusal, while keeping the disputed replay risks saving a wrong line.
         root.clearReviewReplay()
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = msg.game_id
         screenLoader.item.handleMessage(boardState)
-        root.rejectInferredReview(msg.game_id, requestId)
+        if (initialFen) screenLoader.item.reviewInitialFen = initialFen
+        root.rejectReviewSetup(msg.game_id, requestId, message)
         return true
     }
 
@@ -736,10 +756,13 @@ Rectangle {
                 if (!request || msg.request_id !== request.id ||
                         (msg.game_id !== undefined && msg.game_id !== request.gameId)) return
                 root.pendingReview = null
+                var setupError = msg.type === "GameMoves"
+                    ? root.reviewSetupError(request.requiresInitialFen, msg.initial_fen_inferred === true,
+                        request.expectedInitialFen, msg.fens && msg.fens[0]) : ""
                 if (msg.type === "GameMovesFailed") {
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId}, msg))
-                } else if (request.requiresInitialFen && msg.initial_fen_inferred === true) {
-                    root.rejectInferredReview(request.gameId, request.id)
+                } else if (setupError) {
+                    root.rejectReviewSetup(request.gameId, request.id, setupError)
                 } else {
                     var exactGame = msg.game_id === request.gameId
                     var archiveFields = root.reviewArchiveFields(request.gameId, request.game, msg)
@@ -761,7 +784,8 @@ Rectangle {
                     // later visits, while saved settings would outlive sign-out.
                     screenLoader.setSource("GameReviewScreen.qml", {
                         pgnGameId: request.gameId,
-                        boardReviewStartInferred: request.boardOrigin && msg.initial_fen_inferred === true,
+                        boardOrigin: request.boardOrigin,
+                        initialFenInferred: msg.initial_fen_inferred === true,
                         pendingBoardOutcome: request.awaitingBoardOutcome ? {
                             game: request.game,
                             archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,

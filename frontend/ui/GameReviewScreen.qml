@@ -49,7 +49,8 @@ Rectangle {
     // A late terminal Board packet can complete this replay's context after navigation.
     // Holding the stream open costs a connection, while keeping this at root can affect another replay.
     property var pendingBoardOutcome: null
-    property bool boardReviewStartInferred: false
+    property bool boardOrigin: false
+    property bool initialFenInferred: false
     property int reviewRequestId: 0
     // Index into `fens` currently displayed -- 0 is the start, fens.length-1 is
     // the final position. Deliberately independent of `moves`' own indexing
