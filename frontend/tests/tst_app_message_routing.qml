@@ -4057,6 +4057,61 @@ TestCase {
         compare(app.recoverableVariationDraft.variations, {positions: [restoredRoot]})
     }
 
+    function test_variationRecoveryChooser_data() {
+        return [{tag: "group and reopen", action: "choose"}, {tag: "account changes", action: "signout"},
+                {tag: "short viewport", action: "page"}]
+    }
+
+    function test_variationRecoveryChooser(data) {
+        width = 620
+        if (data.action === "page") height = 900
+        var count = data.action === "page" ? 17 : 2
+        var oldest = "archive1"
+        var fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var tree = {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4", fen: fen}]}]}
+        for (var index = 1; index <= count; index++) {
+            var game = "archive" + index
+            app.rememberVariationDraft("line", {gameId: game,
+                game: {game_id: game, opponent_name: "Opponent " + index, variant: "fromPosition"},
+                revision: index, requestId: null, variations: tree, error: ""})
+        }
+        app.rememberVariationDraft("other-line", {gameId: "archive2", revision: count + 1,
+            requestId: null, variations: tree, error: ""})
+        var recover = findChild(app, "variationRecoveryButton")
+        compare(recover.text, "Unsaved variations (" + count + ")")
+        var before = gameMoveRequests().length
+        recover.clicked()
+        var chooser = findChild(app, "variationRecoveryDialog")
+        verify(chooser.visible)
+        compare(gameMoveRequests().length, before)
+        var row = findChild(chooser, "recoverVariationGame-" + oldest)
+        verify(row && row.visible)
+        compare(row.title, "vs Opponent 1")
+        compare(row.subtitle, "Game " + oldest)
+        if (data.action === "signout") {
+            endpoint.reply({type: "TokenInvalid", reason: "Signed out"})
+            endpoint.reply({type: "TokenVerified", username: "other"})
+            verify(!chooser.visible && !recover.visible)
+            compare(gameMoveRequests().length, before)
+            return
+        }
+        if (data.action === "page") {
+            var pager = findChild(chooser, "dialogPager")
+            verify(waitForRendering(pager))
+            verify(pager.pageCount > 1)
+            var next = findChild(pager, "pageDownButton")
+            for (var page = 1; page < pager.pageCount; page++) next.clicked()
+            compare(pager.currentPage, pager.pageCount)
+        }
+        verify(waitForRendering(row))
+        mouseClick(row, row.width / 2, row.height / 2)
+        verify(!chooser.visible)
+        compare(gameMoveRequests().length, before + 1)
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, oldest)
+        verify(request.requires_initial_fen)
+    }
+
     function test_variationDraftWhileStorageIsUnavailable_data() {
         return [{tag: "after failure", retry: false, legacy: false, signout: false},
                 {tag: "during retry", retry: true, legacy: false, signout: false},

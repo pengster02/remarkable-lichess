@@ -60,11 +60,18 @@ Rectangle {
     // Keep bounded session drafts. Waiting on Back can trap the user, and a
     // second disk store would need its own recovery.
     property var reviewVariationDrafts: ({})
-    readonly property var recoverableVariationDraft: Object.keys(reviewVariationDrafts).reduce(function(latest, key) {
-        var draft = reviewVariationDrafts[key]
-        return draft.variations.positions.length && (draft.requestId === null || draft.error) &&
-            (!latest || draft.revision > latest.revision) ? draft : latest
-    }, null)
+    readonly property var recoverableVariationGames: {
+        var byGame = new Map()
+        Object.values(reviewVariationDrafts).forEach(function(draft) {
+            if (!draft.variations.positions.length || (draft.requestId !== null && !draft.error)) return
+            var previous = byGame.get(draft.gameId)
+            if (!previous || draft.revision > previous.revision) byGame.set(draft.gameId, draft)
+        })
+        return Array.from(byGame.values()).sort(function(a, b) { return b.revision - a.revision })
+    }
+    readonly property var recoverableVariationDraft: recoverableVariationGames[0] || null
+    readonly property bool canReopenVariationDraft: hasToken && recoverableVariationGames.length > 0 &&
+        !gameExportCooldown.running && pendingReview === null
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
     component RequestCooldown: Timer {
         id: cooldown
@@ -189,9 +196,11 @@ Rectangle {
         root.reviewVariationDrafts = updated
     }
 
-    function reopenVariationDraft() {
-        var draft = root.recoverableVariationDraft
-        if (!draft || !root.hasToken || gameExportCooldown.running || root.pendingReview) return
+    function reopenVariationDraft(gameId) {
+        if (!root.canReopenVariationDraft) return
+        var draft = root.recoverableVariationGames.find(function(candidate) { return candidate.gameId === gameId })
+        if (!draft) return
+        variationRecoveryDialog.visible = false
         var view = screenLoader.item
         if (view && view.gameId === draft.gameId && view.finishedGameSelected && view.openFinishedGame) {
             view.openFinishedGame()
@@ -202,7 +211,7 @@ Rectangle {
             view = screenLoader.item
         }
         var game = view.games.find(function(row) { return row.game_id === draft.gameId })
-        root.openGameReview(draft.gameId, game || null)
+        root.openGameReview(draft.gameId, game || draft.game || null)
     }
 
     function openGameReview(gameId, game, awaitingBoardOutcome) {
@@ -1007,6 +1016,43 @@ Rectangle {
         nextRequestId: root.nextRequestId
     }
 
+    // Group drafts by game so a newer incompatible replay cannot hide another
+    // game. Separate top-bar buttons crowd the layout, and cycling hides choices.
+    AppDialog {
+        id: variationRecoveryDialog
+        objectName: "variationRecoveryDialog"
+        anchors.fill: parent
+        z: topBar.z + 1
+        visible: false
+        darkMode: root.darkMode
+        title: "Unsaved variations"
+        pageByRow: true
+        property var games: root.recoverableVariationGames
+        onGamesChanged: if (!games.length) visible = false
+        onDismissed: visible = false
+
+        Repeater {
+            model: variationRecoveryDialog.visible ? variationRecoveryDialog.games : []
+            MenuRow {
+                required property var modelData
+                objectName: "recoverVariationGame-" + modelData.gameId
+                readonly property string opponent: modelData.game ? modelData.game.opponent_name || "" : ""
+                darkMode: root.darkMode
+                title: opponent ? "vs " + opponent : "Game " + modelData.gameId
+                subtitle: opponent ? "Game " + modelData.gameId : ""
+                enabled: root.canReopenVariationDraft
+                onClicked: root.reopenVariationDraft(modelData.gameId)
+            }
+        }
+
+        footer: AppButton {
+            objectName: "closeVariationRecoveryButton"
+            width: parent.width
+            text: "Close"
+            onClicked: variationRecoveryDialog.dismissed()
+        }
+    }
+
     Loader {
         id: screenLoader
         objectName: "screenLoader"
@@ -1017,6 +1063,7 @@ Rectangle {
         anchors.bottom: parent.bottom
         source: "StartupScreen.qml"
         onSourceChanged: {
+            variationRecoveryDialog.visible = false
             root.cancelPendingReview()
             // Release the board on navigation. A Home-only signal misses Review,
             // while waiting for another ResumeGame leaves retries running.
@@ -1277,9 +1324,14 @@ Rectangle {
             highlighted: true
             visible: root.hasToken && !!root.recoverableVariationDraft &&
                 (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft"))
-            enabled: !gameExportCooldown.running && root.pendingReview === null
-            text: "Unsaved variations · Reopen"
-            onClicked: root.reopenVariationDraft()
+            enabled: root.canReopenVariationDraft
+            text: root.recoverableVariationGames.length > 1
+                ? "Unsaved variations (" + root.recoverableVariationGames.length + ")"
+                : "Unsaved variations · Reopen"
+            onClicked: {
+                if (root.recoverableVariationGames.length > 1) variationRecoveryDialog.visible = true
+                else if (root.recoverableVariationDraft) root.reopenVariationDraft(root.recoverableVariationDraft.gameId)
+            }
         }
 
         EinkRefreshArea {
