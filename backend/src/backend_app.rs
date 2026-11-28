@@ -1381,10 +1381,14 @@ impl LichessBackend {
                 return;
             }
         };
+        let Some(moves) = export.moves.as_deref() else {
+            fail("Could not read this game's moves. Try again or export its PGN.", None, None, Some(true));
+            return;
+        };
         let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
         let rating_diff = export.rating_diff(&player_id);
         let archive_outcome = export.review_outcome(&player_id);
-        let exported_moves: Vec<&str> = export.moves.split_whitespace().collect();
+        let exported_moves: Vec<&str> = moves.split_whitespace().collect();
         let replay = match crate::game::replay::replay_export(
             variant, initial_fen, &exported_moves,
         ) {
