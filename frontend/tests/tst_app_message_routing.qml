@@ -6811,7 +6811,18 @@ TestCase {
         compare(exported.game_id, request.game_id)
     }
 
-    function test_lateFinalBoardKeepsThePendingFinishedGameReview() {
+    function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {
+        return [
+            {tag: "snapshot before replay", loaded: false, fallback: false, archiveResult: false},
+            {tag: "snapshot after replay", loaded: true, fallback: false, archiveResult: false},
+            {tag: "unavailable position before replay", loaded: false, fallback: true, archiveResult: false},
+            {tag: "unavailable position after replay", loaded: true, fallback: true, archiveResult: false},
+            {tag: "verified archive wins over late snapshot", loaded: true, fallback: false, archiveResult: true},
+            {tag: "verified archive wins over earlier snapshot", loaded: false, fallback: false, archiveResult: true}
+        ]
+    }
+
+    function test_lateFinalBoardKeepsThePendingFinishedGameReview(data) {
         app.openGame("finished")
         endpoint.reply(boardState("finished"))
         endpoint.reply({type: "GameFinished", game_id: "finished"})
@@ -6820,15 +6831,33 @@ TestCase {
         findChild(board, "reviewFinishedGameButton").clicked()
         var request = gameMoveRequests().slice(-1)[0]
         verify(board.openingReview)
+        var replay = {type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                      moves: [], fens: [startFen],
+                      archive_outcome: data.archiveResult ? {result: "draw", termination: "Time expired"} :
+                          {termination: "Unknown finish", termination_unspecified: true, draw_compatible: true}}
+        if (data.loaded) endpoint.reply(replay)
 
         var snapshot = boardState("finished")
-        snapshot.outcome = {result: "black", reason: "Resignation"}
+        snapshot.rated = true
+        snapshot.outcome = {result: "black", reason: "Resignation", rating_diff: 0}
+        if (data.fallback) {
+            snapshot.type = "FinalPositionUnavailable"
+            snapshot.your_color = null
+        }
+        endpoint.reply(Object.assign({}, snapshot, {game_id: "unrelated"}))
+        if (data.loaded) compare(screen.item.game.result, data.archiveResult ? "draw" : "")
+        else compare(board.gameResult, "")
         endpoint.reply(snapshot)
-        verify(board.openingReview)
-        compare(findChild(board, "gameOverSummary").text, "You lost · Resignation")
-        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "finished",
-                        moves: [], fens: [startFen]})
+        if (!data.loaded) {
+            verify(board.openingReview)
+            compare(board.gameResult, data.fallback ? "black" : "loss")
+            endpoint.reply(replay)
+        }
         compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, data.archiveResult ? "draw" : (data.fallback ? "black" : "loss"))
+        compare(screen.item.game.termination, data.archiveResult ? "Time expired" : "Resignation")
+        compare(screen.item.game.your_color, data.fallback ? "" : "white")
+        compare(screen.item.game.rating_diff, 0)
     }
 
     function test_archiveOutcomeEnrichesOnlyTheRequestedReview() {

@@ -2080,22 +2080,15 @@ Rectangle {
             receivedAt: 0
         }
         boardScreen.resultPerspective = perspective === undefined ? boardScreen.yourColor : perspective
+        boardScreen.gameResult = chessDisplay.resultForSide(result, boardScreen.resultPerspective)
         var outcome
         if (result === "draw") {
             outcome = "Draw"
-            boardScreen.gameResult = "draw"
         } else if (result === "white" || result === "black") {
-            var color = boardScreen.resultPerspective
-            if (color === "white" || color === "black") {
-                outcome = result === color ? "You won" : "You lost"
-                boardScreen.gameResult = result === color ? "win" : "loss"
-            } else {
-                outcome = chessDisplay.resultLabel(result)
-                boardScreen.gameResult = result
-            }
+            outcome = boardScreen.gameResult === "win" ? "You won" :
+                (boardScreen.gameResult === "loss" ? "You lost" : chessDisplay.resultLabel(result))
         } else {
             outcome = reason || (result ? chessDisplay.resultLabel(result) : "Game ended")
-            boardScreen.gameResult = result || ""
         }
         boardScreen.gameOver = true
         boardScreen.awaitingGameStart = false
@@ -2155,7 +2148,12 @@ Rectangle {
         }
         if (boardScreen.openingReview || boardScreen.gameExportCoolingDown) return
         boardScreen.reviewOpenError = ""
-        boardScreen.openGameReview(boardScreen.gameId, {
+        boardScreen.openGameReview(boardScreen.gameId, boardScreen.finishedReviewGame(),
+                                   boardScreen.finalPositionUnavailable || !boardScreen.gameResult)
+    }
+
+    function finishedReviewGame() {
+        return {
             game_id: boardScreen.gameId,
             opponent_name: boardScreen.opponentName,
             opponent_rating: boardScreen.opponentRating,
@@ -2164,7 +2162,7 @@ Rectangle {
             your_color: boardScreen.resultPerspective,
             rated: boardScreen.resultRated,
             rating_diff: boardScreen.resultRatingDiff
-        })
+        }
     }
 
     function rememberAbort(gameId) {

@@ -79,6 +79,12 @@ QtObject {
         return text.charAt(0).toUpperCase() + text.slice(1)
     }
 
+    function resultForSide(result, side) {
+        if ((result === "white" || result === "black") && (side === "white" || side === "black"))
+            return result === side ? "win" : "loss"
+        return result || ""
+    }
+
     function resultLabel(result) {
         if (result === "win") return "Win"
         if (result === "loss") return "Loss"

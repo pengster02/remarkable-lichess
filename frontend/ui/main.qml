@@ -12,6 +12,7 @@ Rectangle {
     color: theme.background
 
     Theme { id: theme; darkMode: root.darkMode }
+    ChessDisplay { id: chessDisplay }
 
     property bool hasToken: false
     // Explicitly models startup so LoginScreen never flashes while a saved token
@@ -129,12 +130,72 @@ Rectangle {
         root.openGameReview(game.game_id, game)
     }
 
-    function openGameReview(gameId, game) {
+    function openGameReview(gameId, game, awaitingBoardOutcome) {
         if (gameExportCooldown.running || (game && game.review_supported === false)) return
         if (root.pendingReview && root.pendingReview.gameId === gameId) return
-        root.pendingReview = {id: root.nextRequestId(), gameId: gameId, game: game || null}
+        root.pendingReview = {id: root.nextRequestId(), gameId: gameId, game: game || null,
+                              awaitingBoardOutcome: awaitingBoardOutcome === true}
         root.sendToBackend({type: "RequestGameMoves", game_id: gameId,
                             request_id: root.pendingReview.id})
+    }
+
+    function reviewArchiveFields(gameId, game, msg) {
+        var exactGame = msg.game_id === gameId
+        var outcome = exactGame ? msg.archive_outcome : null
+        var side = exactGame && (msg.your_color === "white" || msg.your_color === "black")
+            ? msg.your_color : null
+        var prior = game && game.game_id === gameId ? game : null
+        var archiveRated = exactGame && typeof msg.archive_rated === "boolean" ? msg.archive_rated : null
+        var rated = archiveRated !== null ? archiveRated : (prior ? prior.rated : null)
+        var knownAbort = prior && prior.result === "aborted"
+        var archiveFields = null
+        if (outcome || side || knownAbort || rated === false || archiveRated !== null ||
+                (game && typeof msg.rating_diff === "number")) {
+            archiveFields = {}
+            if (side) {
+                archiveFields.your_color = side
+                if (prior && (prior.your_color === "white" || prior.your_color === "black") &&
+                        prior.your_color !== side) {
+                    // These fields were taken from the seats in the earlier summary.
+                    Object.assign(archiveFields, {opponent_name: null, opponent_rating: null,
+                        your_analysis: null, rating_diff: null})
+                    if (prior.result === "win" || prior.result === "loss") archiveFields.result = "unknown"
+                }
+                if (prior && (prior.result === "white" || prior.result === "black"))
+                    archiveFields.result = prior.result === side ? "win" : "loss"
+            }
+            if (outcome && !knownAbort) {
+                var result = outcome.result
+                var verifiedResult = typeof result === "string" && result.length > 0
+                var resultChanged = false
+                if (verifiedResult) {
+                    var priorSide = prior ? prior.your_color : null
+                    if ((result === "white" || result === "black") &&
+                            (priorSide === "white" || priorSide === "black") &&
+                            (outcome.unidentified_sides === priorSide || outcome.unidentified_sides === "both")) {
+                        result = result === priorSide ? "win" : "loss"
+                    }
+                    resultChanged = prior !== null && result !== (archiveFields.result || prior.result)
+                    archiveFields.result = result
+                }
+                // A partial reply keeps the prior draw. A legacy reason without
+                // compatibility evidence cannot replace its verified explanation.
+                var reasonApplies = verifiedResult || !prior || prior.result !== "draw" || outcome.draw_compatible === true
+                var priorHasReason = prior && typeof prior.termination === "string" && prior.termination.trim().length > 0
+                if (reasonApplies && typeof outcome.termination === "string" && outcome.termination.trim().length > 0 &&
+                        (outcome.termination_unspecified !== true || !priorHasReason || resultChanged)) {
+                    archiveFields.termination = outcome.termination
+                } else if (resultChanged) {
+                    // The previous reason belonged to an outcome the export just replaced.
+                    archiveFields.termination = ""
+                }
+            }
+            if (archiveRated !== null) archiveFields.rated = archiveRated
+            if (rated === false || knownAbort || archiveFields.result === "aborted") archiveFields.rating_diff = null
+            else if (typeof msg.rating_diff === "number") archiveFields.rating_diff = msg.rating_diff
+            else if (archiveRated === true && prior && prior.rated === false) archiveFields.rating_diff = null
+        }
+        return archiveFields
     }
 
     function returnToGameHistory(visit) {
@@ -161,6 +222,49 @@ Rectangle {
             review.game = Object.assign({}, review.game || {}, fields)
             root.reviewGame = review.game
         }
+    }
+
+    function updatePendingBoardReview(board, gameId) {
+        var pending = root.pendingReview
+        if (!pending || !pending.awaitingBoardOutcome || pending.gameId !== gameId ||
+                !board || board.gameId !== gameId || !board.gameOver || !board.gameResult) return
+        pending.game = board.finishedReviewGame()
+        pending.awaitingBoardOutcome = board.finalPositionUnavailable
+    }
+
+    function updateOpenReviewFromBoard(msg) {
+        var review = screenLoader.item
+        if (!review || !review.hasOwnProperty("pendingBoardOutcome") || review.pgnGameId !== msg.game_id) return
+        var pending = review.pendingBoardOutcome
+        var outcome = msg.type === "GameOver" ? msg : msg.outcome
+        if (!pending || !outcome || typeof outcome.result !== "string" || !outcome.result ||
+                (review.game && review.game.result === "aborted")) return
+
+        var fullBoard = msg.type === "BoardState"
+        if (!fullBoard && pending.game.result) return
+        var perspective = msg.type === "GameOver" ? pending.game.your_color : msg.your_color
+        var side = perspective === "white" || perspective === "black" ? perspective : ""
+        var prior = Object.assign({}, pending.game, {
+            result: chessDisplay.resultForSide(outcome.result, side),
+            termination: outcome.reason || "",
+            your_color: side,
+            rated: typeof msg.rated === "boolean" ? msg.rated : pending.game.rated,
+            rating_diff: typeof outcome.rating_diff === "number" ? outcome.rating_diff : pending.game.rating_diff
+        })
+        var opponent = msg.opponent_player || msg.opponent
+        if (opponent || fullBoard || !side) {
+            prior.opponent_name = opponent ? opponent.name || "" : ""
+            prior.opponent_rating = opponent && typeof opponent.rating === "number" ? opponent.rating : null
+        }
+        // The archive can settle a different result. Reusing the merge preserves
+        // its priority, while keeping the current rating avoids replaying a stale delta.
+        var game = Object.assign({}, prior, root.reviewArchiveFields(msg.game_id, prior, pending.archive))
+        if (review.game && review.game.rated === false) game.rated = false
+        if (game.rated === false || game.result === "aborted") game.rating_diff = null
+        else if (review.game && typeof review.game.rating_diff === "number") game.rating_diff = review.game.rating_diff
+        review.game = game
+        root.reviewGame = game
+        review.pendingBoardOutcome = fullBoard ? null : {game: prior, archive: pending.archive}
     }
 
     function openPgnExport(gameId, saveNow) {
@@ -584,63 +688,10 @@ Rectangle {
                 if (msg.type === "GameMovesFailed") {
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId}, msg))
                 } else {
-                    var game = request.game
                     var exactGame = msg.game_id === request.gameId
-                    var outcome = exactGame ? msg.archive_outcome : null
-                    var side = exactGame && (msg.your_color === "white" || msg.your_color === "black")
-                        ? msg.your_color : null
-                    var prior = game && game.game_id === request.gameId ? game : null
-                    var archiveRated = exactGame && typeof msg.archive_rated === "boolean" ? msg.archive_rated : null
-                    var rated = archiveRated !== null ? archiveRated : (prior ? prior.rated : null)
-                    var knownAbort = prior && prior.result === "aborted"
-                    var archiveFields = null
-                    if (outcome || side || knownAbort || rated === false || archiveRated !== null ||
-                            (game && typeof msg.rating_diff === "number")) {
-                        archiveFields = {}
-                        if (side) {
-                            archiveFields.your_color = side
-                            if (prior && (prior.your_color === "white" || prior.your_color === "black") &&
-                                    prior.your_color !== side) {
-                                // These fields were taken from the seats in the earlier summary.
-                                Object.assign(archiveFields, {opponent_name: null, opponent_rating: null,
-                                    your_analysis: null, rating_diff: null})
-                                if (prior.result === "win" || prior.result === "loss") archiveFields.result = "unknown"
-                            }
-                            if (prior && (prior.result === "white" || prior.result === "black"))
-                                archiveFields.result = prior.result === side ? "win" : "loss"
-                        }
-                        if (outcome && !knownAbort) {
-                            var result = outcome.result
-                            var verifiedResult = typeof result === "string" && result.length > 0
-                            var resultChanged = false
-                            if (verifiedResult) {
-                                var priorSide = prior ? prior.your_color : null
-                                if ((result === "white" || result === "black") &&
-                                        (priorSide === "white" || priorSide === "black") &&
-                                        (outcome.unidentified_sides === priorSide || outcome.unidentified_sides === "both")) {
-                                    result = result === priorSide ? "win" : "loss"
-                                }
-                                resultChanged = prior !== null && result !== (archiveFields.result || prior.result)
-                                archiveFields.result = result
-                            }
-                            // A partial reply keeps the prior draw. A legacy reason without
-                            // compatibility evidence cannot replace its verified explanation.
-                            var reasonApplies = verifiedResult || !prior || prior.result !== "draw" || outcome.draw_compatible === true
-                            var priorHasReason = prior && typeof prior.termination === "string" && prior.termination.trim().length > 0
-                            if (reasonApplies && typeof outcome.termination === "string" && outcome.termination.trim().length > 0 &&
-                                    (outcome.termination_unspecified !== true || !priorHasReason || resultChanged)) {
-                                archiveFields.termination = outcome.termination
-                            } else if (resultChanged) {
-                                // The previous reason belonged to an outcome the export just replaced.
-                                archiveFields.termination = ""
-                            }
-                        }
-                        if (archiveRated !== null) archiveFields.rated = archiveRated
-                        if (rated === false || knownAbort || archiveFields.result === "aborted") archiveFields.rating_diff = null
-                        else if (typeof msg.rating_diff === "number") archiveFields.rating_diff = msg.rating_diff
-                        else if (archiveRated === true && prior && prior.rated === false) archiveFields.rating_diff = null
-                        game = Object.assign({game_id: request.gameId}, game || {}, archiveFields)
-                    }
+                    var archiveFields = root.reviewArchiveFields(request.gameId, request.game, msg)
+                    var game = archiveFields ? Object.assign({game_id: request.gameId}, request.game || {}, archiveFields)
+                                             : request.game
                     root.reviewGame = game
                     root.reviewRequestId = request.id
                     root.reviewMoves = msg.moves || []
@@ -657,6 +708,12 @@ Rectangle {
                     // later visits, while saved settings would outlive sign-out.
                     screenLoader.setSource("GameReviewScreen.qml", {
                         pgnGameId: request.gameId,
+                        pendingBoardOutcome: request.awaitingBoardOutcome ? {
+                            game: request.game,
+                            archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,
+                                      archive_rated: msg.archive_rated, your_color: msg.your_color,
+                                      rating_diff: msg.rating_diff}
+                        } : null,
                         cloudEvaluationCoolingDown: Qt.binding(function() {
                             return cloudCooldown.running
                         }),
@@ -686,7 +743,9 @@ Rectangle {
                        msg.type === "GameActionCompleted" || msg.type === "GameActionFailed") {
                 if (msg.type === "GameActionFailed") gameActionCooldown.extend(msg.retry_after_ms)
                 if (!root.hasToken) return
+                var hasBoardOutcome = (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") && msg.outcome
                 if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") root.applyFinishToReview(msg)
+                if (hasBoardOutcome) root.updateOpenReviewFromBoard(msg)
                 if (!root.selectedGameId || msg.game_id !== root.selectedGameId) return
                 if (msg.type === "BoardState" && msg.from_game_stream === true &&
                         (!root.connectivityKnown || !root.online)) {
@@ -694,6 +753,7 @@ Rectangle {
                 }
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
+                    if (hasBoardOutcome) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
                 }
             } else if (msg.type === "RatingDiff") {
                 if (!root.hasToken || typeof msg.rating_diff !== "number") return
@@ -710,13 +770,18 @@ Rectangle {
                        msg.type === "GameStreamReconnecting" || msg.type === "GameStreamFailed" ||
                        msg.type === "OpponentGone" || msg.type === "MovePreview") {
                 if (msg.type === "MoveRejected") moveSubmissionCooldown.extend(msg.retry_after_ms)
-                if (root.hasToken && msg.type === "GameOver") root.applyFinishToReview(msg)
+                var gameOver = root.hasToken && msg.type === "GameOver"
+                if (gameOver) {
+                    root.applyFinishToReview(msg)
+                    root.updateOpenReviewFromBoard(msg)
+                }
                 // Deliberately never navigates on its own (confirmed via the PC
                 // emulator: a bare reconnect message with no real game yet threw the
                 // user onto a genuinely empty, un-escapable Board screen). Only
                 // ever forwarded to whichever screen is already showing.
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
+                    if (gameOver) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
                 }
             } else if (msg.type === "ErrorMsg") {
                 if (!root.settingsSavesScoped && root.pendingSettingsSaveId !== 0 &&
