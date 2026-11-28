@@ -281,10 +281,10 @@ impl LichessClient {
         Self::check_direct_response(context, response).await
     }
 
-    async fn send_game_export(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    async fn send_archive_read(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let response = self.send_logged(context, self.bearer(request)).await?;
         let status = response.status();
-        // Honor export waits at the headers. Waiting for the body can lose the
+        // Honor archive waits at the headers. Waiting for the body can lose the
         // wait on cancellation, while skipping every 503 body loses diagnostics.
         if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
             if let Some(delay) = response_retry_after(response.headers(), SystemTime::now()).filter(|d| !d.is_zero()) {
@@ -442,7 +442,7 @@ impl LichessClient {
             query.push(("until".to_string(), until_ms.to_string()));
         }
         let resp = self
-            .send_direct_authenticated(
+            .send_archive_read(
                 "get_game_history",
                 self.no_redirect_http
                     .get(format!("{}/api/games/user/{}", self.base_url, username))
@@ -548,7 +548,7 @@ impl LichessClient {
     /// Lichess offers extended export flags to authenticated requests.
     pub async fn export_game(&self, game_id: &str) -> Result<GameExport> {
         anyhow::ensure!(PgnGameId::is_valid(game_id), "This game does not have a valid Lichess ID.");
-        let resp = self.send_game_export("export_game", self.no_redirect_http
+        let resp = self.send_archive_read("export_game", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id))
             .query(&[("accuracy", "true")])
             .header(reqwest::header::ACCEPT, "application/json"))
@@ -566,7 +566,7 @@ impl LichessClient {
         // Raw PGN preserves Lichess annotations byte for byte. Rebuilding it
         // loses metadata, and pgnInJson adds bytes to every review load.
         const MEDIA_TYPE: &str = "application/x-chess-pgn";
-        let response = self.send_game_export("export PGN", self.no_redirect_http
+        let response = self.send_archive_read("export PGN", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id.as_str()))
             .header(reqwest::header::ACCEPT, MEDIA_TYPE)
             .query(&[("clocks", "true"), ("evals", "true"), ("opening", "true"), ("literate", "true")]))
@@ -979,35 +979,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn game_export_retry_after_does_not_wait_for_the_service_unavailable_body() {
-        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
-        let (release, hold) = oneshot::channel();
-        let writer = tokio::spawn(async move {
-            let mut socket = accept_http_request(server).await;
-            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 120\r\nContent-Length: 80\r\n\r\n").await.unwrap();
-            hold.await.unwrap();
-        });
-        let error = tokio::time::timeout(Duration::from_secs(3), client.export_game("testgame"))
-            .await.expect("export waited for the error body").unwrap_err();
-        assert_eq!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE), Some(Duration::from_secs(120)));
-        release.send(()).unwrap();
-        writer.await.unwrap();
+    async fn archive_retry_after_does_not_wait_for_the_service_unavailable_body() {
+        for history in [true, false] {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
+            let (release, hold) = oneshot::channel();
+            let writer = tokio::spawn(async move {
+                let mut socket = accept_http_request(server).await;
+                socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 120\r\nContent-Length: 80\r\n\r\n").await.unwrap();
+                hold.await.unwrap();
+            });
+            let error = tokio::time::timeout(Duration::from_secs(3), async {
+                if history {
+                    client.get_game_history_page("test", &GameHistoryFilters::default(), None).await.unwrap_err()
+                } else {
+                    client.export_game("testgame").await.unwrap_err()
+                }
+            }).await.expect("archive read waited for the error body");
+            assert_eq!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE), Some(Duration::from_secs(120)));
+            release.send(()).unwrap();
+            writer.await.unwrap();
+        }
     }
 
     #[tokio::test]
-    async fn service_unavailable_keeps_diagnostics_when_no_export_wait_applies() {
+    async fn service_unavailable_keeps_diagnostics_when_no_archive_wait_applies() {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        for (route, hint) in [("/game/export/testgame", "0"), ("/game/export/testgame", "invalid"), ("/api/account", "120")] {
+        for (route, hint) in [
+            ("/game/export/testgame", "0"),
+            ("/game/export/testgame", "invalid"),
+            ("/api/games/user/test", "0"),
+            ("/api/games/user/test", "invalid"),
+            ("/api/account", "120"),
+        ] {
             let mock = Mock::given(method("GET")).and(path(route))
                 .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", hint)
                     .set_body_json(serde_json::json!({"error": "Temporarily offline"})))
                 .expect(1).mount_as_scoped(&server).await;
-            let error = if route == "/api/account" {
-                client.get_account().await.unwrap_err()
-            } else {
-                client.export_game("testgame").await.unwrap_err()
+            let error = match route {
+                "/api/account" => client.get_account().await.unwrap_err(),
+                "/api/games/user/test" => client.get_game_history_page("test", &GameHistoryFilters::default(), None).await.unwrap_err(),
+                _ => client.export_game("testgame").await.unwrap_err(),
             };
             assert!(error.to_string().contains("Temporarily offline"));
             assert!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE).is_none());

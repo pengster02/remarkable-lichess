@@ -37,6 +37,7 @@ Rectangle {
         (olderPageEmpty && !historyCoolingDown ? "No new games on that page." : "")
     property var nextHistoryCursor: null
     property double historyRetryAt: 0
+    property string historyCooldownMessage: ""
     readonly property bool historyCoolingDown: historyRetryAt > 0
     property int pendingHistoryRequest: 0
     property bool loading: true
@@ -178,7 +179,7 @@ Rectangle {
         gameHistoryScreen.loading = !gameHistoryScreen.historyCoolingDown
         gameHistoryScreen.errorMessage = ""
         gameHistoryScreen.loadError = gameHistoryScreen.historyCoolingDown
-            ? gameHistoryScreen.olderLoadError || gameHistoryScreen.loadError ||
+            ? gameHistoryScreen.historyCooldownMessage || gameHistoryScreen.olderLoadError || gameHistoryScreen.loadError ||
               "Lichess limited game history requests."
             : ""
         gameHistoryScreen.olderLoadError = ""

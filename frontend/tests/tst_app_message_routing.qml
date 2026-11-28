@@ -2463,6 +2463,34 @@ TestCase {
         compare(findChild(history, "historyHeader").detail, "1 game loaded")
     }
 
+    function test_historyMaintenanceReasonSurvivesFiltersAndReentry() {
+        var id = applyHistoryFilters("rapid")
+        var message = "Lichess game history is temporarily unavailable."
+        endpoint.reply({type: "GameHistoryFailed", request_id: id, message: message, retry_after_ms: 20000})
+        var count = historyRequests().length
+        var deadline = screen.item.historyRetryAt
+
+        endpoint.reply({type: "GameHistoryFailed", request_id: id - 1,
+                        message: "Old rate limit", retry_after_ms: 1})
+        compare(applyHistoryFilters("blitz"), 0)
+        compare(screen.item.loadError, message)
+        app.navigateTo("HomeScreen.qml")
+        app.navigateTo("GameHistoryScreen.qml")
+        compare(screen.item.historyRetryAt, deadline)
+        compare(findChild(screen.item, "historyErrorNotice").text, message)
+        var retry = findChild(screen.item, "retryGameHistoryButton")
+        verify(retry.visible && !retry.enabled)
+        compare(historyRequests().length, count)
+
+        app.historyRetryAt = Date.now() + 50
+        tryCompare(retry, "enabled", true)
+        retry.clicked()
+        compare(historyRequests().length, count + 1)
+        var resumed = historyRequests().slice(-1)[0]
+        endpoint.reply({type: "GameHistory", request_id: resumed.request_id, games: []})
+        compare(screen.item.loadError, "")
+    }
+
     function test_historyRateLimitPreservesTheOlderPageThroughReview() {
         var requestId = applyHistoryFilters("rapid")
         var games = []
