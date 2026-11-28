@@ -34,6 +34,7 @@ TestCase {
         history.loading = false
         history.errorMessage = ""
         history.loadError = ""
+        history.hasUnavailableGames = false
         history.games = []
     }
 
@@ -88,6 +89,18 @@ TestCase {
                                message: "History unavailable"})
         compare(history.loading, false)
         compare(history.loadError, "History unavailable")
+    }
+
+    function test_unavailableGameNoticeFollowsTheArchiveVisit() {
+        history.requestFiltered()
+        var request = sentMessages[0].request_id
+        history.handleMessage({type: "GameHistory", request_id: request,
+                               games: [{game_id: "valid_01"}], has_unavailable_games: true})
+        compare(history.games.length, 1)
+        verify(findChild(history, "historyUnavailableGamesNotice").visible)
+        verify(history.captureHistoryVisit("valid_01").hasUnavailableGames)
+        history.requestFiltered()
+        verify(!findChild(history, "historyUnavailableGamesNotice").visible)
     }
 
     function test_filterChangeClearsOldRowsAndRejectsOlderReplies() {

@@ -1224,13 +1224,21 @@ impl LichessBackend {
                     // Keep the first eligible summary. Deduplicating before
                     // pagination could move the cursor, and merging rows could mix participants.
                     let mut seen = HashSet::new();
+                    let mut has_unavailable_games = false;
                     let games = games.into_iter()
                         .filter(|game| filters.rated.zip(game.rated).is_none_or(|(required, actual)| required == actual))
                         .filter(|game| side.is_none_or(|side| game.players.allows_history_side(&my_id, side)))
                         .filter_map(|game| history_game_to_summary(game, &my_id))
-                        .filter(|game| seen.insert(game.game_id.clone()))
+                        .filter(|game| {
+                            if PgnGameId::is_valid(&game.game_id) {
+                                seen.insert(game.game_id.clone())
+                            } else {
+                                has_unavailable_games = true;
+                                false
+                            }
+                        })
                         .collect();
-                    BackendMessage::GameHistory { request_id, games, next_cursor }
+                    BackendMessage::GameHistory { request_id, games, has_unavailable_games, next_cursor }
                 }
                 Err(error) if is_unauthorized(&error) => {
                     report_account_rejection(&replier, &credential_rejected);
