@@ -57,12 +57,12 @@ Rectangle {
     // ended, not just a bare, contextless board.
     property var reviewGame: null
     property int reviewRequestId: 0
-    // Keep submitted snapshots until acknowledged. Waiting on Back can trap
-    // the user, while a second disk store would need its own recovery.
+    // Keep bounded session drafts. Waiting on Back can trap the user, and a
+    // second disk store would need its own recovery.
     property var reviewVariationDrafts: ({})
-    readonly property var failedVariationDraft: Object.keys(reviewVariationDrafts).reduce(function(latest, key) {
+    readonly property var recoverableVariationDraft: Object.keys(reviewVariationDrafts).reduce(function(latest, key) {
         var draft = reviewVariationDrafts[key]
-        return draft.error && (!latest || draft.requestId > latest.requestId) ? draft : latest
+        return (draft.requestId === null || draft.error) && (!latest || draft.revision > latest.revision) ? draft : latest
     }, null)
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
     component RequestCooldown: Timer {
@@ -138,19 +138,18 @@ Rectangle {
         root.openGameReview(game.game_id, game)
     }
 
-    function rememberVariationSave(gameId, lineHash, message) {
-        if (!root.hasToken || !gameId) return
-        var key = gameId + ":" + lineHash
+    function rememberVariationDraft(lineHash, draft) {
+        if (!root.hasToken || !draft.gameId) return
         var drafts = Object.assign({}, root.reviewVariationDrafts)
-        drafts[key] = {gameId: gameId, requestId: message.request_id, reviewId: message.review_id,
-                       variations: message.variations, error: ""}
+        drafts[draft.gameId + ":" + lineHash] = draft
         root.reviewVariationDrafts = drafts
     }
 
     function handleVariationSaveReply(msg) {
         var drafts = root.reviewVariationDrafts
         var key = Object.keys(drafts).find(function(candidate) {
-            return drafts[candidate].reviewId === msg.review_id && drafts[candidate].requestId === msg.request_id
+            var draft = drafts[candidate]
+            return draft.requestId !== null && draft.reviewId === msg.review_id && draft.requestId === msg.request_id
         })
         if (key === undefined) return
         var updated = Object.assign({}, drafts)
@@ -160,7 +159,7 @@ Rectangle {
     }
 
     function reopenVariationDraft() {
-        var draft = root.failedVariationDraft
+        var draft = root.recoverableVariationDraft
         if (!draft || !root.hasToken || gameExportCooldown.running || root.pendingReview) return
         var view = screenLoader.item
         if (view && view.gameId === draft.gameId && view.finishedGameSelected && view.openFinishedGame) {
@@ -859,7 +858,7 @@ Rectangle {
                         boardOrigin: request.boardOrigin,
                         initialFenInferred: msg.initial_fen_inferred === true,
                         archiveLineHash: msg.line_hash || "",
-                        rememberVariationSave: root.rememberVariationSave,
+                        rememberVariationDraft: root.rememberVariationDraft,
                         reviewVariations: recovered ? recovered.variations : {positions: []},
                         variationSaveError: recovered ? recovered.error : "",
                         variationRecoveryNotice: earlierDraft ? "Unsaved variations could not be restored to this replay." : "",
@@ -1248,8 +1247,8 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             compact: true
             highlighted: true
-            visible: root.hasToken && !!root.failedVariationDraft &&
-                (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationSave"))
+            visible: root.hasToken && !!root.recoverableVariationDraft &&
+                (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft"))
             enabled: !gameExportCooldown.running && root.pendingReview === null
             text: "Unsaved variations · Reopen"
             onClicked: root.reopenVariationDraft()
