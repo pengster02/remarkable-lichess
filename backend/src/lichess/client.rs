@@ -133,10 +133,7 @@ async fn error_from_response(context: &str, mut resp: reqwest::Response) -> anyh
     let status = resp.status();
     // Record the rate limit even if the body stalls and the caller cancels.
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return report_http_error(HttpResponseError {
-            status, context: context.to_owned(), reason: None,
-            retry_after: response_retry_after(resp.headers(), SystemTime::now()),
-        });
+        return rate_limit_error(context, &resp);
     }
     if resp.headers().get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -217,6 +214,14 @@ pub(super) fn http_response_error(
     reason: Option<String>,
 ) -> anyhow::Error {
     report_http_error(HttpResponseError { status, context: context.to_owned(), reason, retry_after: None })
+}
+
+pub(super) fn rate_limit_error(context: &str, response: &reqwest::Response) -> anyhow::Error {
+    debug_assert_eq!(response.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    report_http_error(HttpResponseError {
+        status: response.status(), context: context.to_owned(), reason: None,
+        retry_after: response_retry_after(response.headers(), SystemTime::now()),
+    })
 }
 
 fn report_http_error(error: HttpResponseError) -> anyhow::Error {
@@ -369,6 +374,9 @@ impl LichessClient {
                 .header(reqwest::header::CONTENT_TYPE, "text/plain")
                 .body(self.token.clone()),
         ).await?;
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(rate_limit_error("get_token_grant", &resp));
+        }
         if !resp.status().is_success() {
             // The endpoint can echo the token in its response.
             return Err(http_response_error("get_token_grant", resp.status(), None));
@@ -1314,6 +1322,20 @@ mod tests {
         assert!(error.to_string().contains("307"));
         assert!(!error.to_string().contains("test-token"));
         assert!(redirected.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn token_metadata_preserves_the_retry_hint_without_the_echoed_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/token/test"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "120")
+                .set_body_string("synthetic-test-token"))
+            .expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("synthetic-test-token".into(), server.uri());
+        let error = client.get_token_grant().await.err().unwrap();
+        assert_eq!(http_retry_after(&error, reqwest::StatusCode::TOO_MANY_REQUESTS), Some(Duration::from_secs(120)));
+        assert!(!format!("{error:#}").contains("synthetic-test-token"));
     }
 
     #[tokio::test]
