@@ -1058,11 +1058,34 @@ Rectangle {
             }
         }
 
-        footer: AppButton {
-            objectName: "closeVariationRecoveryButton"
-            width: parent.width
-            text: "Close"
-            onClicked: variationRecoveryDialog.dismissed()
+        // Keep the reason visible on every page. A heading pages away, and
+        // putting the message in each game row repeats it.
+        footer: Item {
+            readonly property real compactCloseWidth: Math.min(width, Math.max(closeRecovery.naturalWidth, theme.touchTarget * 2))
+            height: Math.max(closeRecovery.height, recoveryCooldownNotice.implicitHeight)
+
+            Text {
+                id: recoveryCooldownNotice
+                objectName: "variationRecoveryCooldownNotice"
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, parent.width - parent.compactCloseWidth - theme.spacingSmall)
+                visible: gameExportCooldown.running
+                text: "Lichess is limiting game exports."
+                font.pixelSize: theme.fontSmall
+                color: theme.textMuted
+                wrapMode: Text.WordWrap
+            }
+
+            AppButton {
+                id: closeRecovery
+                objectName: "closeVariationRecoveryButton"
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: recoveryCooldownNotice.visible ? parent.compactCloseWidth : parent.width
+                text: "Close"
+                onClicked: variationRecoveryDialog.dismissed()
+            }
         }
     }
 
@@ -1339,6 +1362,7 @@ Rectangle {
                 (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft"))
             enabled: root.canReopenVariationDraft
             text: root.openingVariationDraft ? "Opening draft…"
+                : gameExportCooldown.running ? "Draft retry available shortly"
                 : root.recoverableVariationGames.length > 1
                 ? "Unsaved variations (" + root.recoverableVariationGames.length + ")"
                 : "Unsaved variations · Reopen"
