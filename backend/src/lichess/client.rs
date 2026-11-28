@@ -1677,6 +1677,7 @@ mod tests {
             ("truncated", r#"{"id":"bad"#),
             ("undated", r#"{"id":"arch0020","players":{"white":{},"black":{}}}"#),
             ("malformed", r#"{"id":"arch0020","createdAt":"unknown"}"#),
+            ("out-of-range", r#"{"id":"arch0020","createdAt":9007199254740992}"#),
         ] {
             Mock::given(method("GET"))
                 .and(path(format!("/api/games/user/{endpoint}")))
@@ -1690,6 +1691,7 @@ mod tests {
             ("truncated", "didn't parse as NDJSON"),
             ("undated", "did not provide a date"),
             ("malformed", "did not provide a date"),
+            ("out-of-range", "did not provide a date"),
         ] {
             let error = client.get_game_history_page(endpoint, &GameHistoryFilters::default(), None)
                 .await.unwrap_err();

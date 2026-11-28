@@ -557,8 +557,7 @@ pub struct HistoryGame {
     pub speed: Option<String>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     pub status: ArchiveStatus,
-    // Strict decoding loses usable rows; substituting a date can invent a paging cutoff.
-    #[serde(default, rename = "createdAt", deserialize_with = "deserialize_optional_metadata")]
+    #[serde(default, rename = "createdAt", deserialize_with = "deserialize_history_date")]
     pub created_at: Option<i64>,
     // Empty seats carry no identity evidence. Rejecting a missing seat loses
     // the page, while inferring a seat can attribute a game to the wrong account.
@@ -568,6 +567,17 @@ pub struct HistoryGame {
     pub winner: ArchiveWinner,
     #[serde(default, deserialize_with = "deserialize_history_opening")]
     pub opening: Option<GameOpening>,
+}
+
+fn deserialize_history_date<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // JavaScript Date's limits also keep the exclusive cutoff (date + 1) exact.
+    // Clamping invents a date; a string cursor alone still leaves an invalid label.
+    const MAX_DATE_MS: i64 = 8_640_000_000_000_000;
+    Ok(deserialize_optional_metadata(deserializer)?
+        .filter(|date| (-MAX_DATE_MS..=MAX_DATE_MS).contains(date)))
 }
 
 #[cfg(any(feature = "transport", test))]
@@ -1436,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn history_preserves_only_integer_timestamps() {
+    fn history_preserves_only_displayable_integer_timestamps() {
         let row = serde_json::json!({"id": "abcd1234"});
         let undated: HistoryGame = serde_json::from_value(row.clone()).unwrap();
         assert_eq!(undated.created_at, None);
@@ -1448,6 +1458,13 @@ mod tests {
             (serde_json::json!(false), None),
             (serde_json::json!(0.5), None),
             (serde_json::json!(u64::MAX), None),
+            (serde_json::json!(i64::MIN), None),
+            (serde_json::json!(-8_640_000_000_000_001_i64), None),
+            (serde_json::json!(8_640_000_000_000_001_i64), None),
+            (serde_json::json!(i64::MAX), None),
+            (serde_json::json!(-8_640_000_000_000_000_i64), Some(-8_640_000_000_000_000)),
+            (serde_json::json!(0), Some(0)),
+            (serde_json::json!(8_640_000_000_000_000_i64), Some(8_640_000_000_000_000)),
             (serde_json::json!(1760000000000_i64), Some(1760000000000)),
         ] {
             let mut game = row.clone();
