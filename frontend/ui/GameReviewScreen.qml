@@ -448,6 +448,7 @@ Rectangle {
         if (rememberVariationDraft) {
             var unsaved = VariationTree.unsavedPositions(reviewVariations, savedReviewVariations)
             rememberVariationDraft(archiveLineHash, {gameId: pgnGameId, reviewId: reviewRequestId,
+                game: game && game.game_id === pgnGameId ? game : null,
                 revision: revision, requestId: ready ? revision : null, variations: unsaved,
                 submitted: ready ? reviewVariations : null, error: ""})
         }
