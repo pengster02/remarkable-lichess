@@ -2145,16 +2145,20 @@ Rectangle {
         })
     }
 
-    function openFinishedGame() {
+    function openFinishedGame(draft) {
         if (!boardScreen.finishedGameSelected) return
-        if (!boardScreen.finishedReviewSupported) {
+        // Keep Board proof on a draft retry. Switching to History loses it,
+        // and rechecking the normal PGN action changes what that action opens.
+        var recoveringDraft = draft && draft.gameId === boardScreen.gameId
+        if (!boardScreen.finishedReviewSupported && !recoveringDraft) {
             if (boardScreen.openPgnExport) boardScreen.openPgnExport(boardScreen.gameId, false)
             return
         }
         if (boardScreen.openingReview || boardScreen.gameExportCoolingDown) return
         boardScreen.reviewOpenError = ""
         boardScreen.openGameReview(boardScreen.gameId, boardScreen.finishedReviewGame(),
-                                   boardScreen.finalPositionUnavailable || !boardScreen.gameResult)
+                                   boardScreen.finalPositionUnavailable || !boardScreen.gameResult,
+                                   recoveringDraft ? draft : null)
     }
 
     function finishedReviewGame() {

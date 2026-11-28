@@ -4112,6 +4112,74 @@ TestCase {
         verify(request.requires_initial_fen)
     }
 
+    function test_finishedBoardDraftRecoveryRechecksExactReplay_data() {
+        return [{tag: "supported exact replay", outcome: "supported"},
+                {tag: "unsupported exact replay", outcome: "unsupported"},
+                {tag: "draft needs explicit setup", outcome: "setup"},
+                {tag: "late terminal evidence", outcome: "terminal"}]
+    }
+
+    function test_finishedBoardDraftRecoveryRechecksExactReplay(data) {
+        var gameId = "finished"
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var tree = {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4", fen: afterE4}]}]}
+        app.rememberVariationDraft("line", {gameId: gameId, revision: 1, requestId: null,
+            game: {game_id: gameId, variant: data.outcome === "setup" ? "fromPosition" : "standard"},
+            variations: tree, error: ""})
+        app.openGame(gameId)
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: gameId, review_supported: false,
+                        your_color: "white", outcome: {result: "black", reason: "Resignation"}})
+        var board = screen.item
+        var exportButton = findChild(board, "exportFinishedGameButton")
+        verify(exportButton.visible)
+        var before = gameMoveRequests().length
+        exportButton.clicked()
+        var pgn = findChild(app, "pgnExportDialog")
+        verify(pgn.visible)
+        compare(pgn.gameId, gameId)
+        compare(gameMoveRequests().length, before)
+        pgn.dismissed()
+
+        var recover = findChild(app, "variationRecoveryButton")
+        verify(recover.visible && recover.enabled)
+        recover.clicked()
+        compare(gameMoveRequests().length, before + 1)
+        verify(!pgn.visible && board.openingReview)
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, gameId)
+        compare(request.requires_initial_fen === true, data.outcome === "setup")
+        if (data.outcome === "terminal") {
+            var snapshot = boardState(gameId)
+            snapshot.fen = afterE4
+            snapshot.position_history = [startFen, afterE4]
+            snapshot.outcome = {result: "black", reason: "Resignation"}
+            snapshot.terminal_line_hash = "verified"
+            endpoint.reply(snapshot)
+        }
+        var archive = {type: "GameMoves", request_id: request.request_id, game_id: gameId, moves: [],
+                       fens: [startFen], variation_storage: true, line_hash: "line",
+                       initial_fen_inferred: data.outcome === "setup"}
+        endpoint.reply(Object.assign({}, archive, {request_id: request.request_id - 1}))
+        compare(screen.item, board)
+        if (data.outcome === "unsupported") {
+            endpoint.reply({type: "GameMovesFailed", request_id: request.request_id,
+                            message: "Could not replay this game. Try again or export its PGN.", pgn_fallback: true})
+        } else {
+            endpoint.reply(archive)
+        }
+        if (data.outcome === "supported") {
+            verify(screen.item.boardOrigin)
+            compare(screen.item.reviewVariations, tree)
+        } else {
+            compare(screen.item, board)
+            verify(board.reviewOpenError.length > 0 && !board.openingReview)
+            if (data.outcome === "setup") verify(board.reviewOpenError.indexOf("starting position") >= 0)
+            if (data.outcome === "terminal") verify(board.reviewOpenError.indexOf("differ from the finished Board") >= 0)
+            verify(exportButton.visible && recover.visible)
+            verify(!endpoint.sentMessages.some(function(msg) { return msg.type === "RequestReviewVariations" }))
+        }
+    }
+
     function test_draftRecoveryRechecksStaleHistoryAndKeepsExactFallback_data() {
         return [{tag: "verified standard", outcome: "standard"}, {tag: "missing variant", outcome: "inferred"},
                 {tag: "missing custom setup", outcome: "setup"}, {tag: "unsupported offscreen", outcome: "unsupported"}]

@@ -203,7 +203,7 @@ Rectangle {
         variationRecoveryDialog.visible = false
         var view = screenLoader.item
         if (view && view.gameId === draft.gameId && view.finishedGameSelected && view.openFinishedGame) {
-            view.openFinishedGame()
+            view.openFinishedGame(draft)
             return
         }
         if (!view || !view.captureHistoryVisit) {
