@@ -638,33 +638,47 @@ pub struct GameExport {
 
 #[cfg(any(feature = "transport", test))]
 impl GameExport {
-    fn participant_color(&self, account_id: &str) -> Option<Color> {
+    fn participant_ids(&self) -> (Option<&str>, Option<&str>) {
         fn user_id(player: Option<&ReviewPlayer>) -> Option<&str> {
-            player?.user.as_ref()?.id.as_deref()
+            player?.user.as_ref()?.id.as_deref().filter(|id| !id.is_empty())
         }
-        let players = self.players.as_ref()?;
-        let white = players.white.as_ref();
-        let black = players.black.as_ref();
-        match ParticipantPerspective::from_ids(account_id, user_id(white), user_id(black)) {
-            ParticipantPerspective::Known(color) => Some(color),
-            _ => None,
-        }
+        self.players.as_ref().map_or((None, None), |players| {
+            (user_id(players.white.as_ref()), user_id(players.black.as_ref()))
+        })
     }
 
     pub(crate) fn rating_diff(&self, account_id: &str) -> Option<i32> {
         let players = self.players.as_ref()?;
-        match self.participant_color(account_id)? {
+        let (white, black) = self.participant_ids();
+        let ParticipantPerspective::Known(color) = ParticipantPerspective::from_ids(account_id, white, black)
+            else { return None; };
+        match color {
             Color::White => players.white.as_ref()?.rating_diff,
             Color::Black => players.black.as_ref()?.rating_diff,
         }
     }
 
     pub(crate) fn review_outcome(&self, account_id: &str) -> Option<crate::protocol::ReviewOutcome> {
+        use crate::protocol::UnidentifiedSides;
+
         let ArchiveStatus::Name(status) = &self.status else { return None; };
-        match project_archive_outcome(status, self.winner, self.participant_color(account_id)) {
-            ArchiveOutcome::Verified(outcome) => Some(outcome),
+        let (white, black) = self.participant_ids();
+        let perspective = ParticipantPerspective::from_ids(account_id, white, black);
+        let color = match perspective {
+            ParticipantPerspective::Known(color) => Some(color),
             _ => None,
+        };
+        let ArchiveOutcome::Verified(mut outcome) = project_archive_outcome(status, self.winner, color)
+            else { return None; };
+        if matches!(outcome.result, Some("white" | "black")) && matches!(perspective, ParticipantPerspective::Unverified) {
+            outcome.unidentified_sides = match (white, black) {
+                (None, None) => Some(UnidentifiedSides::Both),
+                (None, Some(_)) => Some(UnidentifiedSides::White),
+                (Some(_), None) => Some(UnidentifiedSides::Black),
+                (Some(_), Some(_)) => None,
+            };
         }
+        Some(outcome)
     }
 }
 
@@ -702,7 +716,9 @@ fn project_archive_outcome(status: &str, winner: ArchiveWinner, player_color: Op
             "aborted" => Some("aborted"),
             _ => None,
         });
-    ArchiveOutcome::Verified(crate::protocol::ReviewOutcome { result, termination: settled.reason })
+    ArchiveOutcome::Verified(crate::protocol::ReviewOutcome {
+        result, termination: settled.reason, unidentified_sides: None,
+    })
 }
 
 #[cfg(any(feature = "transport", test))]
@@ -1245,6 +1261,8 @@ mod tests {
 
     #[test]
     fn game_export_projects_only_supported_archive_results() {
+        use crate::protocol::UnidentifiedSides::{Black, Both, White};
+
         let export = |outcome: serde_json::Value| {
             let mut json = serde_json::json!({
                 "id": "abcd1234", "moves": "d4 d5",
@@ -1259,9 +1277,21 @@ mod tests {
             let outcome = resigned.review_outcome(id).unwrap();
             assert_eq!(outcome.result, Some(result));
             assert_eq!(outcome.termination, "Resignation");
+            assert_eq!(outcome.unidentified_sides, None);
         }
         let white = export(serde_json::json!({"status": "mate", "winner": "white", "players": false}));
         assert_eq!(white.review_outcome("white-user").unwrap().result, Some("white"));
+        assert_eq!(white.review_outcome("white-user").unwrap().unidentified_sides, Some(Both));
+        for (players, unidentified_sides) in [
+            (serde_json::json!({"black": {"user": {"id": "black-user"}}}), Some(White)),
+            (serde_json::json!({"white": {"user": {"id": "other"}}}), Some(Black)),
+            (serde_json::json!({"white": {"user": {"id": "white-user"}}, "black": {"user": {"id": "white-user"}}}), None),
+        ] {
+            let outcome = export(serde_json::json!({"status": "resign", "winner": "black", "players": players}))
+                .review_outcome("white-user").unwrap();
+            assert_eq!(outcome.result, Some("black"), "{players}");
+            assert_eq!(outcome.unidentified_sides, unidentified_sides, "{players}");
+        }
 
         for (status, result, reason) in [
             ("draw", Some("draw"), "Draw"),
@@ -1272,6 +1302,7 @@ mod tests {
             let outcome = export(serde_json::json!({"status": status})).review_outcome("white-user").unwrap();
             assert_eq!(outcome.result, result, "{status}");
             assert_eq!(outcome.termination, reason);
+            assert_eq!(outcome.unidentified_sides, None);
         }
         for fields in [
             serde_json::json!({}),

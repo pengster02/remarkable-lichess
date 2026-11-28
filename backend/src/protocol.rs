@@ -442,6 +442,18 @@ pub struct ReviewOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<&'static str>,
     pub termination: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unidentified_sides: Option<UnidentifiedSides>,
+}
+
+// A side-specific value preserves earlier evidence only where the export lacks
+// an ID. A boolean also permits occupied seats, and raw IDs expose account data.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UnidentifiedSides {
+    White,
+    Black,
+    Both,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1454,7 +1466,7 @@ mod tests {
             analysis: vec![],
             rating_diff: Some(0),
             archive_outcome: Some(ReviewOutcome {
-                result: Some("loss"), termination: "Resignation".into(),
+                result: Some("loss"), termination: "Resignation".into(), unidentified_sides: None,
             }),
             variation_storage: None,
         })

@@ -568,8 +568,15 @@ Rectangle {
                     if (outcome || (game && typeof msg.rating_diff === "number")) {
                         archiveFields = {}
                         if (outcome) {
-                            if (typeof outcome.result === "string" && outcome.result.length > 0)
-                                archiveFields.result = outcome.result
+                            var result = outcome.result
+                            if (typeof result === "string" && result.length > 0) {
+                                var side = game && game.game_id === request.gameId ? game.your_color : null
+                                if ((result === "white" || result === "black") && (side === "white" || side === "black") &&
+                                        (outcome.unidentified_sides === side || outcome.unidentified_sides === "both")) {
+                                    result = result === side ? "win" : "loss"
+                                }
+                                archiveFields.result = result
+                            }
                             if (typeof outcome.termination === "string" && outcome.termination.length > 0)
                                 archiveFields.termination = outcome.termination
                         }
