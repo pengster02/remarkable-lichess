@@ -549,7 +549,11 @@ pub struct HistoryGame {
     // when an otherwise usable row has malformed metadata.
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     pub rated: Option<bool>,
+    // These hints can be unavailable on a usable row. Strict decoding loses
+    // the page, while guessing defaults can enable Review for the wrong rules.
+    #[serde(default, deserialize_with = "deserialize_optional_archive_key")]
     pub variant: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_archive_key")]
     pub speed: Option<String>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     pub status: ArchiveStatus,
@@ -859,6 +863,14 @@ where
     Ok(if value.is_object() { serde_json::from_value(value).ok() } else { None })
 }
 
+fn deserialize_optional_archive_key<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let key: Option<String> = deserialize_optional_metadata(deserializer)?;
+    Ok(key.filter(|key| !key.trim().is_empty()))
+}
+
 fn deserialize_archive_object_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1125,6 +1137,26 @@ mod tests {
             game["rated"] = flag;
             let parsed: HistoryGame = serde_json::from_value(game).unwrap();
             assert_eq!(parsed.rated, expected);
+        }
+    }
+
+    #[test]
+    fn history_classifications_preserve_only_nonblank_strings() {
+        let row = serde_json::json!({"id": "abcd1234", "createdAt": 123});
+        let absent: HistoryGame = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!((absent.variant, absent.speed), (None, None));
+        for (variant, speed, expected) in [
+            (serde_json::json!("standard"), serde_json::json!("rapid"), (Some("standard"), Some("rapid"))),
+            (serde_json::json!("newVariant"), serde_json::json!("newSpeed"), (Some("newVariant"), Some("newSpeed"))),
+            (serde_json::json!({"key": "standard"}), serde_json::json!("rapid"), (None, Some("rapid"))),
+            (serde_json::json!("atomic"), serde_json::json!(["rapid"]), (Some("atomic"), None)),
+            (serde_json::Value::Null, serde_json::json!(" "), (None, None)),
+        ] {
+            let mut game = row.clone();
+            game["variant"] = variant;
+            game["speed"] = speed;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!((parsed.variant.as_deref(), parsed.speed.as_deref()), expected);
         }
     }
 
