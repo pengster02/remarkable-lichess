@@ -611,7 +611,8 @@ Rectangle {
                         }
                         if (outcome && !knownAbort) {
                             var result = outcome.result
-                            if (typeof result === "string" && result.length > 0) {
+                            var verifiedResult = typeof result === "string" && result.length > 0
+                            if (verifiedResult) {
                                 var priorSide = prior ? prior.your_color : null
                                 if ((result === "white" || result === "black") &&
                                         (priorSide === "white" || priorSide === "black") &&
@@ -620,7 +621,10 @@ Rectangle {
                                 }
                                 archiveFields.result = result
                             }
-                            if (typeof outcome.termination === "string" && outcome.termination.length > 0)
+                            // A partial reply keeps the prior draw. A legacy reason without
+                            // compatibility evidence cannot replace its verified explanation.
+                            if ((verifiedResult || !prior || prior.result !== "draw" || outcome.draw_compatible === true) &&
+                                    typeof outcome.termination === "string" && outcome.termination.length > 0)
                                 archiveFields.termination = outcome.termination
                         }
                         if (archiveRated !== null) archiveFields.rated = archiveRated
