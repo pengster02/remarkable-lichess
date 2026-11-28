@@ -797,7 +797,7 @@ pub struct LichessBackend {
     challenge_list_cooldown: RateLimitCooldown,
     home_games: Option<tokio::task::JoinHandle<()>>,
     home_ratings: Option<tokio::task::JoinHandle<()>>,
-    home_games_cooldown: RateLimitCooldown,
+    home_games_cooldown: Arc<Mutex<Option<ReadCooldown>>>,
     account_profile: Arc<AccountProfile>,
     history_load: Option<GameRequest>,
     // A screen-local timer loses the History wait on reentry, while an
@@ -858,7 +858,7 @@ impl LichessBackend {
             challenge_list_cooldown: RateLimitCooldown::default(),
             home_games: None,
             home_ratings: None,
-            home_games_cooldown: RateLimitCooldown::default(),
+            home_games_cooldown: Arc::new(Mutex::new(None)),
             account_profile: Arc::new(AccountProfile::default()),
             history_load: None,
             history_retry_after: Arc::new(Mutex::new(None)),
@@ -2681,8 +2681,8 @@ impl ReadWaitReason {
     }
 }
 
-// Separate instances keep History and exports independent. A shared gate
-// would block unrelated reads, and duplicated rules could disagree on the same hint.
+// A shared gate would block unrelated reads, and duplicated wait calculations
+// could disagree on the same hint.
 struct ReadCooldown {
     // An absolute Instant can overflow on a large hint. A SystemTime
     // deadline can end the wait early after a clock correction.
@@ -2692,17 +2692,21 @@ struct ReadCooldown {
 }
 
 impl ReadCooldown {
-    fn after_error(error: &anyhow::Error) -> Option<Self> {
-        use reqwest::StatusCode;
+    fn rate_limited(error: &anyhow::Error) -> Self {
+        let hint = http_retry_after(error, reqwest::StatusCode::TOO_MANY_REQUESTS).unwrap_or_default();
+        Self {
+            started: tokio::time::Instant::now(),
+            duration: hint.max(LICHESS_RATE_LIMIT_DELAY),
+            reason: ReadWaitReason::RateLimited,
+        }
+    }
 
-        let (duration, reason) = if is_rate_limited(error) {
-            let hint = http_retry_after(error, StatusCode::TOO_MANY_REQUESTS).unwrap_or_default();
-            (hint.max(LICHESS_RATE_LIMIT_DELAY), ReadWaitReason::RateLimited)
-        } else {
-            let hint = http_retry_after(error, StatusCode::SERVICE_UNAVAILABLE)?;
-            (hint, ReadWaitReason::Unavailable)
-        };
-        Some(Self { started: tokio::time::Instant::now(), duration, reason })
+    fn after_error(error: &anyhow::Error) -> Option<Self> {
+        if is_rate_limited(error) {
+            return Some(Self::rate_limited(error));
+        }
+        let duration = http_retry_after(error, reqwest::StatusCode::SERVICE_UNAVAILABLE)?;
+        Some(Self { started: tokio::time::Instant::now(), duration, reason: ReadWaitReason::Unavailable })
     }
 
     fn remaining(&self) -> Option<(Duration, ReadWaitReason)> {
@@ -2823,23 +2827,24 @@ async fn refresh_home_games(
     client: LichessClient,
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
-    cooldown: RateLimitCooldown,
+    cooldown: Arc<Mutex<Option<ReadCooldown>>>,
     game_list: Arc<AccountGames>,
     credential_rejected: Arc<AtomicBool>,
     request_id: Option<u32>,
 ) {
-    let send_limited = |retry_after_ms| {
+    let send_limited = |remaining| {
         let list = game_list.list.lock().expect("home game list lock poisoned");
         send_locked(&replier, &write_lock, &BackendMessage::HomeLoadFailed {
             request_id,
             message: "Lichess is limiting game-list requests. Trying again shortly.".into(),
             wifi_connected: None,
-            retry_after_ms: Some(retry_after_ms),
+            retry_after_ms: Some(retry_wait_ms(remaining)),
             cached_games: list.replay(Instant::now()),
         });
     };
-    if let Some(retry_after_ms) = cooldown.remaining_ms() {
-        send_limited(retry_after_ms);
+    let pending = cooldown.lock().await.as_ref().and_then(ReadCooldown::remaining);
+    if let Some((remaining, _)) = pending {
+        send_limited(remaining);
         return;
     }
     let request_started_at = Instant::now();
@@ -2853,8 +2858,10 @@ async fn refresh_home_games(
             send_locked(&replier, &write_lock, &BackendMessage::HomeState { request_id, wifi_connected, ongoing_games });
         }
         Err(error) if is_rate_limited(&error) => {
-            cooldown.start();
-            send_limited(LICHESS_RATE_LIMIT_DELAY.as_millis() as u32);
+            let wait = ReadCooldown::rate_limited(&error);
+            let duration = wait.duration;
+            *cooldown.lock().await = Some(wait);
+            send_limited(duration);
         }
         Err(error) if is_unauthorized(&error) => {
             report_account_rejection(&replier, &credential_rejected);

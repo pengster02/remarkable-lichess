@@ -1754,6 +1754,41 @@ TestCase {
         app.setLiveClockEnabled(true)
     }
 
+    function test_homeGameListLongWaitDoesNotRefreshAtTheQtIntervalLimit() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var request = latestHomeRequest()
+        var game = {game_id: "ongoing", is_my_turn: true}
+        var delay = 5000000000
+        var before = Date.now()
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: delay,
+                        cached_games: {games: [game], age_ms: 0}})
+        var timer = findChild(home, "homeGamesCooldown")
+        verify(timer.retryAt >= before + delay)
+        compare(timer.interval, 2147483647)
+        var deadline = timer.retryAt
+        timer.triggered()
+        compare(timer.retryAt, deadline)
+        endpoint.reply({type: "AccountEventsResumed"})
+        endpoint.reply({type: "HomeRatings", request_id: request,
+                        ratings: [{speed: "rapid", rating: 1500}]})
+        compare(home.ratings[0].rating, 1500)
+        verify(!home.refreshGames(true))
+        wait(300)
+        compare(latestHomeRequest(), request)
+        compare(home.ongoingGames, [game])
+        verify(!home.canRefreshGames && findChild(home, "homeResumeButton").enabled)
+
+        timer.retryAt = Date.now() + 50
+        tryVerify(function() { return latestHomeRequest() > request })
+        var retry = endpoint.sentMessages.slice(-1)[0]
+        compare(retry.type, "RequestHome")
+        compare(retry.games_only, true)
+        endpoint.reply({type: "HomeState", request_id: retry.request_id, ongoing_games: [game]})
+        verify(home.canRefreshGames)
+        compare(home.ratings[0].rating, 1500)
+    }
+
     function test_remountedHomeRestoresCachedGamesDuringAnOutage() {
         app.navigateTo("HomeScreen.qml")
         var previous = latestHomeRequest()

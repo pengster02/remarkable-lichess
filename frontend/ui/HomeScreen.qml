@@ -105,9 +105,10 @@ Rectangle {
         interval: 250
         onTriggered: homeScreen.refreshGames(true)
     }
-    Timer {
+    RequestCooldown {
         id: gameRetryDelay
-        onTriggered: homeScreen.queueGamesRefresh()
+        objectName: "homeGamesCooldown"
+        onExpired: homeScreen.queueGamesRefresh()
     }
     Timer {
         id: ratingsRetryDelay
@@ -150,6 +151,7 @@ Rectangle {
 
     function refreshGames(gamesOnly) {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return false
+        if (gamesOnly && gameRetryDelay.running) return false
         gameRefreshDelay.stop()
         homeScreen.gamesRefreshQueued = false
         homeScreen.gamesLoadPending = true
@@ -646,7 +648,7 @@ Rectangle {
             homeScreen.gamesLoadPending = false
             homeScreen.loadedOnce = true
             homeScreen.loadError = ""
-            gameRetryDelay.stop()
+            gameRetryDelay.retryAt = 0
             var games = msg.ongoing_games || []
             homeScreen.updateGames(games, 0)
             if (homeScreen.gamesRefreshQueued) {
@@ -712,8 +714,7 @@ Rectangle {
                 "Couldn't load your games. Check Wi-Fi and retry."
             if (msg.cached_games) homeScreen.updateGames(msg.cached_games.games, msg.cached_games.age_ms)
             if (msg.retry_after_ms > 0) {
-                gameRetryDelay.interval = msg.retry_after_ms
-                gameRetryDelay.restart()
+                gameRetryDelay.extend(msg.retry_after_ms)
                 homeScreen.gamesRefreshQueued = true
             } else if (homeScreen.gamesRefreshQueued) {
                 homeScreen.queueGamesRefresh()

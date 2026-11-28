@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file>ui/main.qml</file>
+        <file>ui/RequestCooldown.qml</file>
         <file>ui/Theme.qml</file>
         <file>ui/AppButton.qml</file>
         <file>ui/AppDialog.qml</file>
