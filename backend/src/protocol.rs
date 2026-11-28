@@ -1038,6 +1038,11 @@ pub enum BackendMessage {
         moves: Vec<String>,
         fens: Vec<String>,
         initial_in_check: bool,
+        // A standard-looking FEN can be explicit. Inferring provenance from
+        // its text loses that distinction; omitting provenance leaves late
+        // custom setup evidence unable to invalidate the replay.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        initial_fen_inferred: Option<bool>,
         clock_ms: Vec<Option<u64>>,
         analysis: Vec<MoveAnalysis>,
         // Participant IDs can establish a side without establishing an outcome.
@@ -1547,6 +1552,7 @@ mod tests {
             moves: vec!["e4".into(), "e5".into()],
             fens: vec!["startpos".into(), "after-e4".into(), "after-e5".into()],
             initial_in_check: false,
+            initial_fen_inferred: None,
             clock_ms: vec![],
             analysis: vec![],
             your_color: Some("black"),
@@ -1574,6 +1580,7 @@ mod tests {
         assert!(json.contains(r#""request_id":7"#));
         assert!(json.contains(r#""moves":["e4","e5"]"#));
         assert!(json.contains(r#""initial_in_check":false"#));
+        assert!(!json.contains("initial_fen_inferred"));
         assert!(json.contains(r#""rating_diff":0"#));
         assert!(json.contains(r#""archive_rated":true"#));
         assert!(json.contains(r#""your_color":"black""#));
@@ -1656,6 +1663,7 @@ mod tests {
             moves: vec!["e4".into(), "e5".into(), "Nf3".into()],
             fens: vec!["startpos".into(), "after-e4".into(), "after-e5".into(), "after-nf3".into()],
             initial_in_check: true,
+            initial_fen_inferred: Some(true),
             variation_storage: None,
             clock_ms: vec![Some(4_294_967_300), None, Some(29_900)],
             analysis: vec![MoveAnalysis {
@@ -1681,6 +1689,7 @@ mod tests {
         assert!(!json.contains("archive_details"));
         assert!(!json.contains("archive_rated"));
         assert!(json.contains(r#""initial_in_check":true"#));
+        assert!(json.contains(r#""initial_fen_inferred":true"#));
         assert!(json.contains(r#""clock_ms":[4294967300,null,29900]"#));
         assert!(json.contains(r#""mate_in":3"#));
         assert!(json.contains(r#""judgment":"Blunder""#));

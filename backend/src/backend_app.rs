@@ -1458,6 +1458,7 @@ impl LichessBackend {
             .collect();
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
+            initial_fen_inferred: initial_fen.is_none().then_some(true),
             clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_details, archive_rated: export.rated,
             rating_diff, archive_outcome,
             variation_storage: request_id.map(|_| true),
@@ -4235,6 +4236,7 @@ mod review_packet_tests {
         let mut reply = BackendMessage::GameMoves {
             game_id: "scope001".into(), request_id: Some(1), moves: vec![], fens: vec![String::new()],
             initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
+            initial_fen_inferred: Some(true),
             archive_opponent: None,
             archive_analysis: None,
             archive_details: None,
@@ -4247,6 +4249,7 @@ mod review_packet_tests {
         let encoded = encode_review_reply(&mut reply).unwrap();
         assert_eq!(encoded.len(), MAX_APPLOAD_REPLY_BYTES);
         assert!(encoded.contains(r#""archive_rated":false"#));
+        assert!(encoded.contains(r#""initial_fen_inferred":true"#));
         let BackendMessage::GameMoves { archive_outcome, your_color, .. } = &mut reply else { unreachable!() };
         *your_color = Some("black");
         *archive_outcome = Some(ReviewOutcome {
@@ -4268,6 +4271,7 @@ mod review_packet_tests {
         assert_eq!(exact.len(), MAX_APPLOAD_REPLY_BYTES);
         assert!(!exact.contains("archive_outcome"));
         assert!(!exact.contains("your_color"));
+        assert!(exact.contains(r#""initial_fen_inferred":true"#));
         let BackendMessage::GameMoves { fens, .. } = &mut reply else { unreachable!() };
         fens[0].push('é');
         assert!(encode_review_reply(&mut reply).is_none());
@@ -4281,6 +4285,7 @@ mod review_packet_tests {
             moves: vec!["d4".into()],
             fens: vec![String::new(), "next position".into()],
             initial_in_check: false,
+            initial_fen_inferred: None,
             clock_ms: vec![Some(12_345)],
             analysis: vec![MoveAnalysis {
                 eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),

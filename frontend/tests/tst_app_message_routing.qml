@@ -6941,6 +6941,71 @@ TestCase {
         compare(exported.game_id, request.game_id)
     }
 
+    function test_lateCustomSetupRejectsOnlyAnInferredReplay_data() {
+        return [
+            {tag: "terminal snapshot before replay", loaded: false, type: "BoardState", inferred: true},
+            {tag: "terminal snapshot after replay", loaded: true, type: "BoardState", inferred: true},
+            {tag: "unavailable position before replay", loaded: false, type: "FinalPositionUnavailable", inferred: true},
+            {tag: "unavailable position after replay", loaded: true, type: "FinalPositionUnavailable", inferred: true},
+            {tag: "snapshot without a result after replay", loaded: true, type: "BoardState", inferred: true, noOutcome: true},
+            {tag: "explicit start after late custom proof", loaded: false, type: "BoardState", inferred: false},
+            {tag: "explicit start before late custom proof", loaded: true, type: "BoardState", inferred: false}
+        ]
+    }
+
+    function test_lateCustomSetupRejectsOnlyAnInferredReplay(data) {
+        app.openGame("finished")
+        endpoint.reply({type: "GameStreamFailed", game_id: "finished"})
+        endpoint.reply({type: "GameFinished", game_id: "finished", rated: false})
+        findChild(screen.item, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.requires_initial_fen, undefined)
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var replay = {type: "GameMoves", game_id: "finished", request_id: request.request_id, moves: [],
+                      fens: [data.inferred ? startFen : customStart], variation_storage: true}
+        if (data.inferred) replay.initial_fen_inferred = true
+        if (data.loaded) endpoint.reply(replay)
+
+        var view = screen.item
+        var snapshot = boardState("finished")
+        snapshot.type = data.type
+        snapshot.review_requires_initial_fen = true
+        snapshot.rated = false
+        if (!data.noOutcome) snapshot.outcome = {result: "black", reason: "Resignation"}
+        endpoint.reply(Object.assign({}, snapshot, {game_id: "other001"}))
+        compare(screen.item, view)
+        endpoint.reply(snapshot)
+        if (!data.loaded) endpoint.reply(replay)
+        var cancellations = endpoint.sentMessages.filter(function(message) { return message.type === "CancelGameReview" })
+        if (!data.inferred) {
+            compare(cancellations.length, 0)
+            compare(screen.item.fens[0], customStart)
+            compare(screen.item.game.result, "loss")
+            return
+        }
+
+        compare(cancellations, [{type: "CancelGameReview", request_id: request.request_id}])
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        var board = screen.item
+        verify(board.gameOver && !board.openingReview)
+        compare(board.gameResult, data.noOutcome ? "" : "loss")
+        verify(findChild(board, "finishedReviewError").text.indexOf("starting position") >= 0)
+        verify(findChild(board, "exportFinishedGameButton").visible)
+        if (!data.loaded)
+            verify(!endpoint.sentMessages.some(function(message) { return message.type === "RequestReviewVariations" }))
+        var attaches = endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" })
+        compare(attaches, [{type: "ResumeGame", game_id: "finished"}])
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        verify(retry.request_id > request.request_id)
+        compare(retry.requires_initial_fen, true)
+        endpoint.reply(replay)
+        compare(screen.item, board)
+        endpoint.reply(Object.assign({}, replay, {request_id: retry.request_id, initial_fen_inferred: false,
+                                                  fens: [customStart]}))
+        compare(screen.item.fens[0], customStart)
+    }
+
     function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {
         return [
             {tag: "snapshot before replay", loaded: false, fallback: false, archiveResult: false},
