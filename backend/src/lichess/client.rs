@@ -1633,9 +1633,10 @@ mod tests {
         for (max, numbers) in [(21, 0..21), (26, 15..25)] {
             let rows = numbers.map(|index| {
                 let date = match index {
-                    0 | 15..=19 | 23 => None,
-                    1..=14 => Some(cutoff + 1),
-                    _ => Some(cutoff),
+                    0 | 15 | 23 => serde_json::json!("unknown"),
+                    16..=19 => serde_json::Value::Null,
+                    1..=14 => serde_json::json!(cutoff + 1),
+                    _ => serde_json::json!(cutoff),
                 };
                 serde_json::json!({
                     "id": format!("arch{index:04}"), "createdAt": date,
@@ -1675,6 +1676,7 @@ mod tests {
         for (endpoint, lookahead) in [
             ("truncated", r#"{"id":"bad"#),
             ("undated", r#"{"id":"arch0020","players":{"white":{},"black":{}}}"#),
+            ("malformed", r#"{"id":"arch0020","createdAt":"unknown"}"#),
         ] {
             Mock::given(method("GET"))
                 .and(path(format!("/api/games/user/{endpoint}")))
@@ -1684,8 +1686,11 @@ mod tests {
                 .await;
         }
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        for (endpoint, expected) in [("truncated", "didn't parse as NDJSON"),
-            ("undated", "did not provide a date")] {
+        for (endpoint, expected) in [
+            ("truncated", "didn't parse as NDJSON"),
+            ("undated", "did not provide a date"),
+            ("malformed", "did not provide a date"),
+        ] {
             let error = client.get_game_history_page(endpoint, &GameHistoryFilters::default(), None)
                 .await.unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
