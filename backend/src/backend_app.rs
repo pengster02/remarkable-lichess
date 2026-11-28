@@ -4125,7 +4125,7 @@ mod review_packet_tests {
         assert_eq!(encode_review_reply(&mut reply).unwrap().len(), MAX_APPLOAD_REPLY_BYTES);
         let BackendMessage::GameMoves { archive_outcome, .. } = &mut reply else { unreachable!() };
         *archive_outcome = Some(ReviewOutcome {
-            result: Some("loss"), termination: "Resignation".into(),
+            result: Some("loss"), termination: "Resignation".into(), unidentified_sides: None,
         });
         let exact = encode_review_reply(&mut reply).unwrap();
         assert_eq!(exact.len(), MAX_APPLOAD_REPLY_BYTES);
@@ -4149,7 +4149,9 @@ mod review_packet_tests {
                 judgment_comment: Some("Développer le cavalier.".into()),
             }],
             rating_diff: Some(-6),
-            archive_outcome: Some(ReviewOutcome { result: Some("loss"), termination: "Resignation".into() }),
+            archive_outcome: Some(ReviewOutcome {
+                result: Some("loss"), termination: "Resignation".into(), unidentified_sides: None,
+            }),
             variation_storage: Some(true),
         };
         for (keep_analysis, keep_clocks) in [(true, true), (false, true), (false, false)] {

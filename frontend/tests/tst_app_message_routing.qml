@@ -2880,6 +2880,21 @@ TestCase {
              rating: null, result: "Win", reason: "Time forfeit", change: "+6"},
             {tag: "aborted", exact: true, outcome: {result: "aborted", termination: "Aborted"},
              rating: null, result: "Aborted", reason: "", change: ""},
+            {tag: "verified Black with omitted ID", exact: true, side: "black",
+             outcome: {result: "black", termination: "Resignation", unidentified_sides: "black"},
+             rating: null, result: "Win", reason: "Resignation", change: "+6"},
+            {tag: "verified Black with both IDs omitted", exact: true, side: "black",
+             outcome: {result: "white", termination: "Resignation", unidentified_sides: "both"},
+             rating: null, result: "Loss", reason: "Resignation", change: "+6"},
+            {tag: "verified Black with the other ID omitted", exact: true, side: "black",
+             outcome: {result: "white", termination: "Resignation", unidentified_sides: "white"},
+             rating: null, result: "White won", reason: "Resignation", change: "+6"},
+            {tag: "legacy neutral winner", exact: true, side: "black",
+             outcome: {result: "black", termination: "Resignation"},
+             rating: null, result: "Black won", reason: "Resignation", change: "+6"},
+            {tag: "unknown side with IDs omitted", exact: true, side: null,
+             outcome: {result: "black", termination: "Resignation", unidentified_sides: "both"},
+             rating: null, result: "Black won", reason: "Resignation", change: "+6"},
             {tag: "legacy unscoped metadata", exact: false, outcome: {result: "loss", termination: "Resignation"},
              rating: 0, result: "Win", reason: "Checkmate", change: "+6"}
         ]
@@ -2890,6 +2905,7 @@ TestCase {
         var history = screen.item
         var game = {game_id: "updated1", opponent_name: "Owl", result: "win", termination: "Checkmate",
                     rating_diff: 6, pgn_fallback: true}
+        if (data.side !== undefined) game.your_color = data.side
         var peer = {game_id: "peer0001", opponent_name: "Fox", result: "draw", pgn_fallback: true}
         var cursor = {until_ms: 1765526400001}
         endpoint.reply({type: "GameHistory", request_id: historyRequest, games: [game, peer], next_cursor: cursor})
