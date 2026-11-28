@@ -459,7 +459,8 @@ Rectangle {
                                 id: ratingChange
                                 objectName: "historyRatingChange"
                                 width: Math.ceil(implicitWidth)
-                                visible: modelData.rating_diff !== null && modelData.rating_diff !== undefined
+                                visible: modelData.result !== "aborted" &&
+                                    modelData.rating_diff !== null && modelData.rating_diff !== undefined
                                 text: visible ? (modelData.rating_diff > 0 ? "+" : "") + modelData.rating_diff : ""
                                 font.pixelSize: theme.fontBody
                                 color: modelData.rating_diff > 0 ? theme.winText
@@ -505,10 +506,12 @@ Rectangle {
 
                     Text {
                         objectName: "historyGameDetails"
+                        readonly property string finishReason: chessDisplay.archiveTerminationLabel(
+                            modelData.result, modelData.termination)
                         text: (modelData.rated ? "Rated" : "Casual") +
                               (modelData.speed ? " · " + chessDisplay.speedLabel(modelData.speed) : "") +
                               (gameCard.variantLabel ? " · " + gameCard.variantLabel : "") +
-                              (modelData.termination ? " · " + chessDisplay.terminationLabel(modelData.termination) : "") +
+                              (finishReason ? " · " + finishReason : "") +
                               (modelData.opening_name ? " · " + modelData.opening_name : "") +
                               (modelData.created_at_ms ? " · " + new Date(modelData.created_at_ms).toLocaleDateString() : "")
                         textFormat: Text.PlainText

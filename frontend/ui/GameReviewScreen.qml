@@ -637,9 +637,8 @@ Rectangle {
         }
         var variant = chessDisplay.variantLabel(gameReviewScreen.game.variant)
         if (variant) parts.push(variant)
-        if (gameReviewScreen.game.termination) {
-            parts.push(chessDisplay.terminationLabel(gameReviewScreen.game.termination))
-        }
+        var finishReason = chessDisplay.archiveTerminationLabel(gameReviewScreen.game.result, gameReviewScreen.game.termination)
+        if (finishReason) parts.push(finishReason)
         if (gameReviewScreen.game.opening_name) parts.push(gameReviewScreen.game.opening_name)
         if (gameReviewScreen.game.created_at_ms) {
             parts.push(new Date(gameReviewScreen.game.created_at_ms).toLocaleDateString())
@@ -668,6 +667,7 @@ Rectangle {
             visible: gameReviewScreen.game !== null
             Text {
                 id: reviewResult
+                objectName: "reviewResult"
                 text: gameReviewScreen.game ? chessDisplay.resultLabel(gameReviewScreen.game.result) : ""
                 font.pixelSize: theme.fontLabel
                 font.bold: true
@@ -676,7 +676,9 @@ Rectangle {
             // Your own rating change from this one game (rated games only).
             Text {
                 id: reviewRatingChange
-                visible: gameReviewScreen.game !== null && gameReviewScreen.game.rating_diff !== null && gameReviewScreen.game.rating_diff !== undefined
+                objectName: "reviewRatingChange"
+                visible: gameReviewScreen.game !== null && gameReviewScreen.game.result !== "aborted" &&
+                    gameReviewScreen.game.rating_diff !== null && gameReviewScreen.game.rating_diff !== undefined
                 text: gameReviewScreen.game && gameReviewScreen.game.rating_diff > 0
                     ? ("+" + gameReviewScreen.game.rating_diff)
                     : ("" + (gameReviewScreen.game ? gameReviewScreen.game.rating_diff : ""))

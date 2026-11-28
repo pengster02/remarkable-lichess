@@ -88,6 +88,12 @@ QtObject {
         return terminationLabel(result)
     }
 
+    function archiveTerminationLabel(result, termination) {
+        if (!termination) return ""
+        var label = terminationLabel(termination)
+        return result === "aborted" && label === resultLabel(result) ? "" : label
+    }
+
     function opponentLabel(game) {
         if (!game) return ""
         if (game.your_color === null) return "Side unavailable"
