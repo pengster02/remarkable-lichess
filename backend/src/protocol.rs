@@ -400,7 +400,7 @@ pub struct HistoryGameSummary {
     // unmodeled/unused.
     pub rating_diff: Option<i32>,
     pub your_analysis: Option<GameAnalysisSummary>,
-    pub rated: bool,
+    pub rated: Option<bool>,
     pub variant: Option<String>,
     // Missing metadata still goes to export validation. Assuming Standard can
     // hide the variant, and a second rules table in QML can drift.

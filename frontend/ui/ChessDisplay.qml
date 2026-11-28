@@ -94,6 +94,21 @@ QtObject {
         return result === "aborted" && label === resultLabel(result) ? "" : label
     }
 
+    function archiveDetailsLabel(game) {
+        if (!game) return ""
+        var parts = []
+        if (game.rated === true) parts.push("Rated")
+        else if (game.rated === false) parts.push("Casual")
+        if (game.speed) parts.push(speedLabel(game.speed))
+        var variant = variantLabel(game.variant)
+        if (variant) parts.push(variant)
+        var finishReason = archiveTerminationLabel(game.result, game.termination)
+        if (finishReason) parts.push(finishReason)
+        if (game.opening_name) parts.push(game.opening_name)
+        if (game.created_at_ms) parts.push(new Date(game.created_at_ms).toLocaleDateString())
+        return parts.join(" · ")
+    }
+
     function opponentLabel(game) {
         if (!game) return ""
         if (game.your_color === null) return "Side unavailable"

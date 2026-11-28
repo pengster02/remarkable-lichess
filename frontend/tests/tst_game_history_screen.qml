@@ -361,6 +361,23 @@ TestCase {
         compare(selectedGame, null)
     }
 
+    function test_cardUsesOnlyAnExplicitRatingMode_data() {
+        return [
+            {tag: "rated", rated: true, details: "Rated · Rapid · Resignation"},
+            {tag: "casual", rated: false, details: "Casual · Rapid · Resignation"},
+            {tag: "unknown", rated: null, details: "Rapid · Resignation"},
+            {tag: "legacy omitted", details: "Rapid · Resignation"},
+            {tag: "legacy malformed", rated: "false", details: "Rapid · Resignation"}
+        ]
+    }
+
+    function test_cardUsesOnlyAnExplicitRatingMode(data) {
+        var game = {game_id: "rate0001", speed: "rapid", termination: "Resignation"}
+        if (data.rated !== undefined) game.rated = data.rated
+        loadGames([game])
+        compare(findChild(history, "historyGameDetails").text, data.details)
+    }
+
     function test_shorterResultsRemoveOldPageStops() {
         var pager = findChild(history, "historyList")
         var next = findChild(pager, "pageDownButton")

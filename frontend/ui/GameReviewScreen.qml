@@ -628,22 +628,7 @@ Rectangle {
     }
 
     function gameDetailsLabel() {
-        if (!gameReviewScreen.game) return ""
-        var parts = []
-        if (gameReviewScreen.game.rated === true) parts.push("Rated")
-        else if (gameReviewScreen.game.rated === false) parts.push("Casual")
-        if (gameReviewScreen.game.speed) {
-            parts.push(chessDisplay.speedLabel(gameReviewScreen.game.speed))
-        }
-        var variant = chessDisplay.variantLabel(gameReviewScreen.game.variant)
-        if (variant) parts.push(variant)
-        var finishReason = chessDisplay.archiveTerminationLabel(gameReviewScreen.game.result, gameReviewScreen.game.termination)
-        if (finishReason) parts.push(finishReason)
-        if (gameReviewScreen.game.opening_name) parts.push(gameReviewScreen.game.opening_name)
-        if (gameReviewScreen.game.created_at_ms) {
-            parts.push(new Date(gameReviewScreen.game.created_at_ms).toLocaleDateString())
-        }
-        return parts.join(" · ")
+        return chessDisplay.archiveDetailsLabel(gameReviewScreen.game)
     }
 
     function goFirst() { gameReviewScreen.currentIndex = 0 }
