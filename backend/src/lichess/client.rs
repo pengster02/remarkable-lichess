@@ -405,8 +405,12 @@ impl LichessClient {
         // Dropping a broken row can hide the lookahead, while treating the
         // response as empty can misreport an entire archive as exhausted.
         body.lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(parse_ndjson_line::<HistoryGame>)
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                // Serde can decode a JSON array as a struct's positional fields.
+                if line.starts_with('{') { parse_ndjson_line::<HistoryGame>(line) } else { None }
+            })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| anyhow!(
                 "get_game_history: response body didn't parse as NDJSON (got {} bytes) -- \
@@ -440,7 +444,10 @@ impl LichessClient {
                 "Lichess returned history outside reverse chronological order");
             last_date = Some(date);
         }
-        let unseen = |game: &HistoryGame| previous.is_none_or(|page| !page.seen_at_cutoff.contains(&game.id));
+        let unseen = |game: &HistoryGame| match (previous, &game.id) {
+            (Some(page), Some(id)) => !page.seen_at_cutoff.contains(id),
+            _ => true,
+        };
         let remaining = games.iter().enumerate().filter(|(_, game)| unseen(game));
         // A filled reply can run out of lookahead after overlap removal.
         // Ending here hides games, and reusing the old cursor repeats the read.
@@ -462,14 +469,13 @@ impl LichessClient {
                 .filter(|(index, game)| *index >= cutoff_start && could_tie(game))
             {
                 // Dropping the row changes the raw cutoff; keying overlap by an invalid ID can skip a different game.
-                anyhow::ensure!(PgnGameId::is_valid(&game.id),
-                    "Lichess returned an invalid game ID at the history cutoff");
-                seen_at_cutoff.insert(game.id.clone());
+                let id = game.id.as_ref().context("Lichess did not provide a valid game ID at the history cutoff")?;
+                seen_at_cutoff.insert(id.clone());
             }
             let mut observed = HashSet::new();
             let repeats = games[cutoff_start..].iter().take_while(|game| could_tie(game))
-                .filter(|game| seen_at_cutoff.contains(&game.id))
-                .filter(|game| !observed.insert(game.id.as_str()))
+                .filter_map(|game| game.id.as_deref())
+                .filter(|id| seen_at_cutoff.contains(*id) && !observed.insert(*id))
                 .count();
             let extra_rows_at_cutoff = NonZeroU32::new(u32::try_from(repeats)?)
                 .max(same_cutoff.and_then(|page| page.extra_rows_at_cutoff));
@@ -1321,12 +1327,12 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let games = client.get_game_history("myuser", 20, &GameHistoryFilters::default(), None).await.unwrap();
         assert_eq!(games.len(), 2);
-        assert_eq!(games[0].id, "abcd1234");
+        assert_eq!(games[0].id.as_deref(), Some("abcd1234"));
         assert_eq!(games[0].opening.as_ref().unwrap().name, "Ruy Lopez");
         let stats = games[0].players.white.analysis.as_ref().unwrap();
         assert_eq!(stats.accuracy, Some(0));
         assert_eq!(stats.acpl, None);
-        assert_eq!(games[1].id, "abcd1235");
+        assert_eq!(games[1].id.as_deref(), Some("abcd1235"));
         assert!(games[1].opening.is_none() && games[1].players.white.analysis.is_none());
     }
 
@@ -1357,13 +1363,13 @@ mod tests {
             color: Some("white".to_string()),
         };
         let (games, older) = client.get_game_history_page("myuser", &filters, None).await.unwrap();
-        assert_eq!(games.iter().map(|game| game.id.as_str()).collect::<Vec<_>>(), ["atomic01", "bullet01"]);
+        assert_eq!(games.iter().map(|game| game.id.as_deref()).collect::<Vec<_>>(), [Some("atomic01"), Some("bullet01")]);
         assert!(older.is_none());
 
         filters.speed = Some("ultraBullet".into());
         let (games, older) = client.get_game_history_page("myuser", &filters, None).await.unwrap();
         assert_eq!(games.len(), 1);
-        assert_eq!(games[0].id, "ultra001");
+        assert_eq!(games[0].id.as_deref(), Some("ultra001"));
         assert!(older.is_none());
         assert!(server.received_requests().await.unwrap().iter()
             .all(|request| request.url.query_pairs().all(|(key, _)| key != "perfType")));
@@ -1461,7 +1467,7 @@ mod tests {
             let (games, older) = client.get_game_history_page("myuser", &filters, cursor).await.unwrap();
             assert_eq!(games.len(), expected);
             for game in games {
-                assert!(received.insert(game.id));
+                assert!(received.insert(game.id.unwrap()));
             }
             if let Some(page) = &older {
                 assert_eq!(page.until_ms, cutoff + 1);
@@ -1509,7 +1515,7 @@ mod tests {
         assert_eq!(cursor.seen_at_cutoff, (0..40).map(|i| format!("arch{i:04}")).collect());
         let (last, cursor) = client.get_game_history_page("myuser", &filters, Some(cursor)).await.unwrap();
         assert!(cursor.is_none());
-        let games: Vec<String> = first.into_iter().chain(older).chain(last).map(|game| game.id).collect();
+        let games: Vec<String> = first.into_iter().chain(older).chain(last).map(|game| game.id.unwrap()).collect();
         assert_eq!(games, (0..44).map(|i| format!("arch{i:04}")).collect::<Vec<_>>());
     }
 
@@ -1542,7 +1548,7 @@ mod tests {
         assert_eq!(cursor.seen_at_cutoff, old.seen_at_cutoff);
         assert_eq!(cursor.extra_rows_at_cutoff, NonZeroU32::new(21));
         let (games, cursor) = client.get_game_history_page("myuser", &filters, Some(cursor)).await.unwrap();
-        assert_eq!(games.into_iter().map(|game| game.id).collect::<Vec<_>>(), ["arch0001"]);
+        assert_eq!(games.iter().map(|game| game.id.as_deref()).collect::<Vec<_>>(), [Some("arch0001")]);
         assert!(cursor.is_none());
     }
 
@@ -1581,7 +1587,7 @@ mod tests {
         assert_eq!(cursor.seen_at_cutoff, (0..20).map(|i| format!("arch{i:04}")).collect());
         let (games, older) = client.get_game_history_page("myuser", &filters, Some(cursor)).await.unwrap();
         assert_eq!(games.len(), 1);
-        assert_eq!(games[0].id, "arch0020");
+        assert_eq!(games[0].id.as_deref(), Some("arch0020"));
         assert!(older.is_none());
     }
 
@@ -1625,7 +1631,7 @@ mod tests {
             } else {
                 let (games, next) = result.unwrap();
                 assert!(next.is_none());
-                assert_eq!(games.into_iter().map(|game| game.id).collect::<Vec<_>>(), ["arch0002", "arch0003"]);
+                assert_eq!(games.iter().map(|game| game.id.as_deref()).collect::<Vec<_>>(), [Some("arch0002"), Some("arch0003")]);
             }
         }
     }
@@ -1667,8 +1673,8 @@ mod tests {
         assert_eq!(next.seen_at_cutoff, (15..20).map(|i| format!("arch{i:04}")).collect());
         let (older, next) = client.get_game_history_page("myuser", &filters, Some(next)).await.unwrap();
         assert!(next.is_none());
-        assert_eq!(older.iter().map(|game| game.id.as_str()).collect::<Vec<_>>(),
-            ["arch0020", "arch0021", "arch0022", "arch0023", "arch0024"]);
+        assert_eq!(older.iter().map(|game| game.id.as_deref()).collect::<Vec<_>>(),
+            [Some("arch0020"), Some("arch0021"), Some("arch0022"), Some("arch0023"), Some("arch0024")]);
         assert!(older[3].created_at.is_none());
     }
 
@@ -1681,6 +1687,7 @@ mod tests {
         }).to_string()).collect::<Vec<_>>().join("\n");
         for (endpoint, lookahead) in [
             ("truncated", r#"{"id":"bad"#),
+            ("array", r#"["arch0020"]"#),
             ("undated", r#"{"id":"arch0020","players":{"white":{},"black":{}}}"#),
             ("malformed", r#"{"id":"arch0020","createdAt":"unknown"}"#),
             ("out-of-range", r#"{"id":"arch0020","createdAt":9007199254740992}"#),
@@ -1695,6 +1702,7 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for (endpoint, expected) in [
             ("truncated", "didn't parse as NDJSON"),
+            ("array", "didn't parse as NDJSON"),
             ("undated", "did not provide a date"),
             ("malformed", "did not provide a date"),
             ("out-of-range", "did not provide a date"),

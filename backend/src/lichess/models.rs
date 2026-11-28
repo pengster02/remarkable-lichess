@@ -1,3 +1,4 @@
+use crate::pgn_export::PgnGameId;
 use serde::Deserialize;
 use shakmaty::Color;
 
@@ -544,7 +545,9 @@ pub struct GameHistoryFilters {
 // the schema (winner absent on a draw; opening absent for some variants).
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct HistoryGame {
-    pub id: String,
+    // Rejecting the object loses valid neighbors; a placeholder ID can merge unrelated games.
+    #[serde(default, deserialize_with = "deserialize_history_game_id")]
+    pub id: Option<String>,
     // Defaulting to false invents Casual. Strict bool parsing rejects the page
     // when an otherwise usable row has malformed metadata.
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
@@ -567,6 +570,14 @@ pub struct HistoryGame {
     pub winner: ArchiveWinner,
     #[serde(default, deserialize_with = "deserialize_history_opening")]
     pub opening: Option<GameOpening>,
+}
+
+fn deserialize_history_game_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(deserialize_optional_metadata::<_, String>(deserializer)?
+        .filter(|id| PgnGameId::is_valid(id)))
 }
 
 fn deserialize_history_date<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
@@ -1157,7 +1168,7 @@ mod tests {
     fn parses_history_game_ndjson_line() {
         let json = r#"{"id":"abcd1234","rated":true,"variant":"standard","speed":"rapid","perf":"rapid","createdAt":1700000000000,"lastMoveAt":1700000600000,"status":"mate","players":{"white":{"user":{"id":"myuser","name":"MyUser"},"rating":1600},"black":{"user":{"id":"bob","name":"Bob"},"rating":1580}},"winner":"white","opening":{"eco":"C50","name":"Italian Game","ply":4}}"#;
         let game: HistoryGame = serde_json::from_str(json).unwrap();
-        assert_eq!(game.id, "abcd1234");
+        assert_eq!(game.id.as_deref(), Some("abcd1234"));
         assert_eq!(game.rated, Some(true));
         assert_eq!(game.variant.as_deref(), Some("standard"));
         assert_eq!(game.speed.as_deref(), Some("rapid"));
@@ -1308,7 +1319,31 @@ mod tests {
         })).unwrap();
         assert_eq!(malformed_id.players.white.user, Some(LightUser { id: None, name: Some("Visible name".into()) }));
         assert_eq!(malformed_id.players.black.user, None);
-        assert!(serde_json::from_value::<HistoryGame>(serde_json::json!({"createdAt": 123})).is_err());
+    }
+
+    #[test]
+    fn history_preserves_row_metadata_without_a_verified_id() {
+        let row = serde_json::json!({"createdAt": 123, "speed": "rapid"});
+        let missing: HistoryGame = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(missing.id, None);
+        assert_eq!(missing.created_at, Some(123));
+        for (id, expected) in [
+            (serde_json::Value::Null, None),
+            (serde_json::json!(["MiX_ed01"]), None),
+            (serde_json::json!({"id": "MiX_ed01"}), None),
+            (serde_json::json!(12345678), None),
+            (serde_json::json!(true), None),
+            (serde_json::json!(""), None),
+            (serde_json::json!(" MiX_ed01"), None),
+            (serde_json::json!("MiX_ed01"), Some("MiX_ed01")),
+        ] {
+            let mut game = row.clone();
+            game["id"] = id;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.id.as_deref(), expected);
+            assert_eq!(parsed.created_at, Some(123));
+            assert_eq!(parsed.speed.as_deref(), Some("rapid"));
+        }
     }
 
     #[test]
@@ -1470,7 +1505,7 @@ mod tests {
             let mut game = row.clone();
             game["createdAt"] = date;
             let parsed: HistoryGame = serde_json::from_value(game).unwrap();
-            assert_eq!(parsed.id, "abcd1234");
+            assert_eq!(parsed.id.as_deref(), Some("abcd1234"));
             assert_eq!(parsed.created_at, expected);
         }
     }
@@ -1493,7 +1528,7 @@ mod tests {
                 "id": "abcd1234", "createdAt": 7, "players": {"white":{"user":{"id":"player"}},"black":{}},
                 "winner": "white", "opening": opening,
             })).unwrap();
-            assert_eq!(game.id, "abcd1234");
+            assert_eq!(game.id.as_deref(), Some("abcd1234"));
             assert_eq!(game.created_at, Some(7));
             assert_eq!(game.winner, ArchiveWinner::Color(Color::White));
             assert_eq!(game.opening.as_ref().map(|opening| opening.name.as_str()), expected);
@@ -1507,7 +1542,7 @@ mod tests {
                 "id": "abcd1234", "status": "outoftime", "winner": winner,
                 "players": {"white": {"user": {"id": "player"}}, "black": {}}
             })).unwrap();
-            assert_eq!(game.id, "abcd1234");
+            assert_eq!(game.id.as_deref(), Some("abcd1234"));
             assert_eq!(game.winner, ArchiveWinner::Invalid);
             assert_eq!(game.history_outcome(Some(Color::White)), ("unknown".into(), String::new()));
         }
@@ -1515,7 +1550,7 @@ mod tests {
             "id": "abcd1234", "status": [], "winner": "white",
             "players": {"white": {"user": {"id": "player"}}, "black": {}}
         }"#).unwrap();
-        assert_eq!(game.id, "abcd1234");
+        assert_eq!(game.id.as_deref(), Some("abcd1234"));
         assert_eq!(game.status, ArchiveStatus::Invalid);
         assert_eq!(game.history_outcome(Some(Color::White)), ("unknown".into(), String::new()));
     }

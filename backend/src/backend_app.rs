@@ -1228,15 +1228,14 @@ impl LichessBackend {
                     let games = games.into_iter()
                         .filter(|game| filters.rated.zip(game.rated).is_none_or(|(required, actual)| required == actual))
                         .filter(|game| side.is_none_or(|side| game.players.allows_history_side(&my_id, side)))
-                        .filter_map(|game| history_game_to_summary(game, &my_id))
                         .filter(|game| {
-                            if PgnGameId::is_valid(&game.game_id) {
-                                seen.insert(game.game_id.clone())
-                            } else {
-                                has_unavailable_games = true;
-                                false
+                            if game.id.is_none() {
+                                has_unavailable_games |= !matches!(game.players.perspective(&my_id), ParticipantPerspective::Foreign);
                             }
+                            game.id.is_some()
                         })
+                        .filter_map(|game| history_game_to_summary(game, &my_id))
+                        .filter(|game| seen.insert(game.game_id.clone()))
                         .collect();
                     BackendMessage::GameHistory { request_id, games, has_unavailable_games, next_cursor }
                 }
@@ -3928,7 +3927,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
     });
     let review_supported = game.variant.as_deref().map(crate::game::rules::supports_variant);
     Some(HistoryGameSummary {
-        game_id: game.id,
+        game_id: game.id?,
         opponent_name,
         opponent_rating: opponent.and_then(|player| player.rating),
         your_color,
@@ -4292,7 +4291,7 @@ mod history_summary_tests {
 
     fn game_with_status(white: GamePlayerUser, black: GamePlayerUser, status: &str) -> HistoryGame {
         HistoryGame {
-            id: "abcd1234".to_string(),
+            id: Some("abcd1234".to_string()),
             rated: Some(false),
             variant: Some("standard".to_string()),
             speed: Some("blitz".to_string()),
