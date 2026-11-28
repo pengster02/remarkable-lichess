@@ -24,6 +24,11 @@ Rectangle {
     // "all"/"white"/"black" -- that endpoint's own `color` query param.
     property string filterColor: "all"
     property string errorMessage: ""
+    property string draftPgnGameId: ""
+    readonly property bool showDraftPgnFallback: !!draftPgnGameId && !!errorMessage && !!openPgnExport &&
+        !games.some(function(game) {
+            return game.game_id === draftPgnGameId && (game.review_supported === false || game.pgn_fallback === true)
+        })
     property string loadError: ""
     property string olderLoadError: ""
     property bool hasUnavailableGames: false
@@ -353,12 +358,22 @@ Rectangle {
         Text {
             objectName: "historyErrorNotice"
             visible: text.length > 0
-            text: gameHistoryScreen.loadError || gameHistoryScreen.errorMessage
+            text: gameHistoryScreen.showDraftPgnFallback ? gameHistoryScreen.errorMessage
+                : gameHistoryScreen.loadError || gameHistoryScreen.errorMessage
             font.pixelSize: theme.fontBody
             color: theme.errorText
             wrapMode: Text.Wrap
             width: parent.width
             textFormat: Text.PlainText
+        }
+        AppButton {
+            objectName: "historyDraftExportPgn"
+            width: parent.width
+            compact: true
+            visible: gameHistoryScreen.showDraftPgnFallback
+            enabled: !gameHistoryScreen.gameExportCoolingDown && !gameHistoryScreen.openingReview
+            text: gameHistoryScreen.gameExportCoolingDown ? "Retry available shortly" : "Export PGN"
+            onClicked: gameHistoryScreen.openPgnExport(gameHistoryScreen.draftPgnGameId, false)
         }
         AppButton {
             objectName: "retryGameHistoryButton"
@@ -716,6 +731,8 @@ Rectangle {
             }
         } else if (msg.type === "GameMovesFailed") {
             gameHistoryScreen.anchorReviewCard(msg.game_id)
+            gameHistoryScreen.draftPgnGameId = msg.draft_recovery &&
+                (msg.review_supported === false || msg.pgn_fallback === true) ? msg.game_id : ""
             if (msg.review_supported === false || msg.pgn_fallback === true) {
                 var updates = msg.review_supported === false ? {review_supported: false} : {pgn_fallback: true}
                 gameHistoryScreen.games = gameHistoryScreen.games.map(function(game) {

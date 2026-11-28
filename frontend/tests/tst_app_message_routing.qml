@@ -4112,6 +4112,69 @@ TestCase {
         verify(request.requires_initial_fen)
     }
 
+    function test_draftRecoveryRechecksStaleHistoryAndKeepsExactFallback_data() {
+        return [{tag: "verified standard", outcome: "standard"}, {tag: "missing variant", outcome: "inferred"},
+                {tag: "missing custom setup", outcome: "setup"}, {tag: "unsupported offscreen", outcome: "unsupported"}]
+    }
+
+    function test_draftRecoveryRechecksStaleHistoryAndKeepsExactFallback(data) {
+        var gameId = "archive1"
+        var history = screen.item
+        var historyId = history.pendingHistoryRequest
+        var row = {game_id: gameId, opponent_name: "Opponent", variant: "atomic", review_supported: false}
+        if (data.outcome !== "unsupported")
+            endpoint.reply({type: "GameHistory", request_id: historyId, games: [row]})
+        var fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var tree = {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4", fen: fen}]}]}
+        app.rememberVariationDraft("line", {gameId: gameId, revision: 1, requestId: null,
+            game: {game_id: gameId, variant: data.outcome === "setup" ? "fromPosition" : "standard"},
+            variations: tree, error: ""})
+        var recover = findChild(app, "variationRecoveryButton")
+        var before = gameMoveRequests().length
+        app.gameExportRetryAt = Date.now() + 5000
+        verify(!recover.enabled)
+        app.reopenVariationDraft(gameId)
+        compare(gameMoveRequests().length, before)
+        app.gameExportRetryAt = 0
+        verify(recover.visible && recover.enabled)
+        recover.clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, gameId)
+        compare(request.requires_initial_fen === true, data.outcome === "setup")
+        var archive = {type: "GameMoves", request_id: request.request_id, game_id: gameId, moves: [],
+                       fens: [startFen], variation_storage: true, line_hash: "line"}
+        endpoint.reply(Object.assign({}, archive, {game_id: "another1"}))
+        compare(screen.item, history)
+        if (data.outcome === "setup") {
+            endpoint.reply(Object.assign({}, archive, {initial_fen_inferred: true}))
+            compare(screen.item, history)
+            verify(history.errorMessage.indexOf("starting position") >= 0)
+            verify(recover.visible)
+            return
+        }
+        if (data.outcome === "unsupported") {
+            endpoint.reply({type: "GameMovesFailed", request_id: request.request_id,
+                            message: "Could not replay this game. Try again or export its PGN.", pgn_fallback: true})
+            var exportAction = findChild(history, "historyDraftExportPgn")
+            verify(exportAction.visible && exportAction.enabled)
+            endpoint.reply({type: "GameHistory", request_id: historyId, games: [
+                Object.assign({}, row, {variant: "standard", review_supported: true})]})
+            verify(exportAction.visible)
+            exportAction.clicked()
+            var exportDialog = findChild(app, "pgnExportDialog")
+            verify(exportDialog.visible)
+            compare(exportDialog.gameId, gameId)
+            verify(recover.visible)
+            return
+        }
+        if (data.outcome === "standard") archive.archive_details = {variant: "standard"}
+        endpoint.reply(archive)
+        compare(screen.item.reviewVariations, tree)
+        findChild(screen.item, "reviewBackButton").clicked()
+        compare(screen.item.games[0].review_supported, true)
+        compare(screen.item.games[0].variant, data.outcome === "standard" ? "standard" : null)
+    }
+
     function test_variationDraftWhileStorageIsUnavailable_data() {
         return [{tag: "after failure", retry: false, legacy: false, signout: false},
                 {tag: "during retry", retry: true, legacy: false, signout: false},

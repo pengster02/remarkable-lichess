@@ -211,14 +211,20 @@ Rectangle {
             view = screenLoader.item
         }
         var game = view.games.find(function(row) { return row.game_id === draft.gameId })
-        root.openGameReview(draft.gameId, game || draft.game || null)
+        view.errorMessage = ""
+        root.openGameReview(draft.gameId, game || draft.game || null, false, draft)
     }
 
-    function openGameReview(gameId, game, awaitingBoardOutcome) {
-        if (gameExportCooldown.running || (game && game.review_supported === false)) return
+    function openGameReview(gameId, game, awaitingBoardOutcome, draft) {
+        // Recheck an existing draft by exact ID. Trusting History can hide a
+        // valid replay, and removing its guard would recheck every PGN-only row.
+        var recoveringDraft = !!draft && draft.gameId === gameId
+        if (gameExportCooldown.running || (!recoveringDraft && game && game.review_supported === false)) return
         if (root.pendingReview && root.pendingReview.gameId === gameId) return
-        var requiresInitialFen = game && game.game_id === gameId &&
-            (game.variant === "fromPosition" || game.review_requires_initial_fen === true)
+        var requiresInitialFen = [game, recoveringDraft ? draft.game : null].some(function(summary) {
+            return summary && summary.game_id === gameId &&
+                (summary.variant === "fromPosition" || summary.review_requires_initial_fen === true)
+        })
         var boardOrigin = root.selectedGameId === gameId
         var boardGame = boardOrigin && game && game.game_id === gameId ? game : null
         var expectedInitialFen = boardGame ? boardGame.review_initial_fen : null
@@ -226,7 +232,7 @@ Rectangle {
         root.pendingReview = {id: root.nextRequestId(), gameId: gameId, game: game || null,
                               boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen,
                               expectedInitialFen: expectedInitialFen, expectedLineHash: expectedLineHash,
-                              awaitingBoardOutcome: awaitingBoardOutcome === true}
+                              awaitingBoardOutcome: awaitingBoardOutcome === true, recoveringDraft: recoveringDraft}
         var message = {type: "RequestGameMoves", game_id: gameId, request_id: root.pendingReview.id}
         if (requiresInitialFen) message.requires_initial_fen = true
         if (expectedInitialFen) message.expected_initial_fen = expectedInitialFen
@@ -244,9 +250,9 @@ Rectangle {
         return ""
     }
 
-    function showReviewReplayError(gameId, message) {
+    function showReviewReplayError(gameId, message, recoveringDraft) {
         screenLoader.item.handleMessage({type: "GameMovesFailed", game_id: gameId, pgn_fallback: true,
-                                         message: message})
+                                         message: message, draft_recovery: recoveringDraft === true})
     }
 
     function applyBoardReviewEvidence(msg) {
@@ -863,13 +869,17 @@ Rectangle {
                     ? root.reviewReplayError(request, msg.initial_fen_inferred === true,
                         msg.fens && msg.fens[0], msg.line_hash) : ""
                 if (msg.type === "GameMovesFailed") {
-                    screenLoader.item.handleMessage(Object.assign({game_id: request.gameId}, msg))
+                    screenLoader.item.handleMessage(Object.assign({game_id: request.gameId,
+                        draft_recovery: request.recoveringDraft}, msg))
                 } else if (replayError) {
                     root.sendToBackend({type: "CancelGameReview", request_id: request.id})
-                    root.showReviewReplayError(request.gameId, replayError)
+                    root.showReviewReplayError(request.gameId, replayError, request.recoveringDraft)
                 } else {
                     var exactGame = msg.game_id === request.gameId
                     var archiveFields = root.reviewArchiveFields(request.gameId, request.game, msg)
+                    if (exactGame && request.recoveringDraft && request.game && request.game.review_supported === false) {
+                        archiveFields = Object.assign({review_supported: true, variant: null}, archiveFields)
+                    }
                     var game = archiveFields ? Object.assign({game_id: request.gameId}, request.game || {}, archiveFields)
                                              : request.game
                     root.reviewGame = game
