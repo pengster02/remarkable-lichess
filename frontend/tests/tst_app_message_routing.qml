@@ -4011,6 +4011,72 @@ TestCase {
         verify(!recover.visible)
     }
 
+    function test_variationDraftWhileStorageIsUnavailable_data() {
+        return [{tag: "after failure", retry: false, legacy: false, signout: false},
+                {tag: "during retry", retry: true, legacy: false, signout: false},
+                {tag: "sign-out", retry: false, legacy: false, signout: true},
+                {tag: "legacy replay", retry: false, legacy: true, signout: false}]
+    }
+
+    function test_variationDraftWhileStorageIsUnavailable(data) {
+        var game = "archive1"
+        var reviewId = choose(game)
+        var archive = {type: "GameMoves", request_id: reviewId, game_id: game,
+                       moves: [], fens: [startFen], line_hash: "archive-line"}
+        if (!data.legacy) archive.variation_storage = true
+        endpoint.reply(archive)
+        var review = screen.item
+        var failure = {type: "ReviewVariationsLoadFailed", review_id: reviewId,
+                       message: "Could not load saved variations."}
+        if (!data.legacy) endpoint.reply(failure)
+        compare(Object.keys(app.reviewVariationDrafts), [])
+
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: startFen, fen: startFen, legal_moves: [{from: "e2", to: "e4"}]})
+        verify(review.requestExplorationMove("e2", "e4"))
+        var move = review.pendingAnalysisRequestId
+        if (data.retry) review.loadSavedVariations()
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        endpoint.reply({type: "AnalysisMove", request_id: move, from_fen: startFen, fen: afterE4,
+                        san: "e4", legal_moves: []})
+        compare(review.variationMoves, ["e4"])
+        verify(!endpoint.sentMessages.some(function(msg) { return msg.type === "SaveReviewVariations" }))
+        findChild(review, "reviewBackButton").clicked()
+
+        var recover = findChild(app, "variationRecoveryButton")
+        if (data.legacy) {
+            verify(!recover.visible)
+            compare(Object.keys(app.reviewVariationDrafts), [])
+            return
+        }
+        verify(recover.visible)
+        var draft = app.recoverableVariationDraft
+        compare(draft.requestId, null)
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: draft.revision})
+        endpoint.reply(failure)
+        compare(app.recoverableVariationDraft, draft)
+        if (data.signout) {
+            endpoint.reply({type: "TokenInvalid", reason: "Signed out"})
+            endpoint.reply({type: "TokenVerified", username: "other"})
+            verify(!recover.visible)
+            compare(Object.keys(app.reviewVariationDrafts), [])
+            return
+        }
+
+        recover.clicked()
+        var reopened = gameMoveRequests().slice(-1)[0]
+        endpoint.reply(Object.assign({}, archive, {request_id: reopened.request_id}))
+        compare(screen.item.reviewVariations, draft.variations)
+        endpoint.reply({type: "ReviewVariations", review_id: reopened.request_id,
+                        variations: {positions: []}})
+        var saved = endpoint.sentMessages.slice(-1)[0]
+        compare(saved.type, "SaveReviewVariations")
+        compare(saved.variations, draft.variations)
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reopened.request_id, request_id: saved.request_id})
+        compare(Object.keys(app.reviewVariationDrafts), [])
+    }
+
     function test_cloudEvaluationKeepsEachPositionsRequestAndError_data() {
         return [{tag: "compact", viewport: 620}, {tag: "large", viewport: 954}]
     }

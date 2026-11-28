@@ -94,7 +94,7 @@ Rectangle {
     property var variationFens: []
     property var variationMoves: []
     property var reviewVariations: ({positions: []})
-    property var rememberVariationSave
+    property var rememberVariationDraft
     property var activeVariationNode: null
     property string exploreRootFen: ""
     readonly property var activeVariation: VariationTree.position(
@@ -105,7 +105,8 @@ Rectangle {
     property string variationRecoveryNotice: ""
     property bool variationSnapshotFull: false
     readonly property string variationStorageError: variationStoreState === "loading"
-        ? "" : variationLoadError ? variationLoadError + " New lines are temporary." : variationSaveError
+        ? "" : variationSnapshotFull || !variationLoadError ? variationSaveError
+        : variationLoadError + (rememberVariationDraft ? " New lines are drafts." : " New lines are temporary.")
     property int pendingVariationSaveId: 0
     readonly property string variationStartFen: variationFens[0] || ""
     readonly property var candidateRows: chessDisplay.moveRows(variationMoves, [], [], variationStartFen)
@@ -433,17 +434,23 @@ Rectangle {
     }
 
     function saveVariations() {
-        if (variationStoreState !== "ready" || variationSnapshotFull) return
+        var ready = variationStoreState === "ready"
+        if (variationSnapshotFull) return
+        if (!ready && (!variationStoreState || !rememberVariationDraft || reviewVariations.positions.length === 0)) return
         if (JSON.stringify(reviewVariations).length > VariationTree.maximumSavedBytes) {
             variationSnapshotFull = true
             variationSaveError = "Saved variations are full for this game."
             return
         }
-        pendingVariationSaveId = nextRequestId()
-        var message = {type: "SaveReviewVariations", review_id: reviewRequestId,
-                       request_id: pendingVariationSaveId, variations: reviewVariations}
-        if (rememberVariationSave) rememberVariationSave(pgnGameId, archiveLineHash, message)
-        backendSender(message)
+        var revision = nextRequestId()
+        if (rememberVariationDraft) {
+            rememberVariationDraft(archiveLineHash, {gameId: pgnGameId, reviewId: reviewRequestId,
+                revision: revision, requestId: ready ? revision : null, variations: reviewVariations, error: ""})
+        }
+        if (!ready) return
+        pendingVariationSaveId = revision
+        backendSender({type: "SaveReviewVariations", review_id: reviewRequestId,
+                       request_id: revision, variations: reviewVariations})
     }
 
     function loadExplorationPosition(openingMove) {
@@ -743,14 +750,22 @@ Rectangle {
             wrapMode: Text.WordWrap
         }
 
+        Text {
+            objectName: "reviewVariationStorageStatus"
+            width: parent.width
+            visible: gameReviewScreen.exploreMode && text.length > 0
+            text: gameReviewScreen.variationStorageError
+            color: theme.errorText
+            font.pixelSize: theme.fontSmall
+            wrapMode: Text.WordWrap
+        }
+
         Row {
             spacing: theme.spacingSmall
             Text {
                 objectName: "reviewPositionStatus"
                 text: gameReviewScreen.exploreMode
-                    ? (gameReviewScreen.variationStorageError
-                       ? gameReviewScreen.variationStorageError + "\n" + gameReviewScreen.exploreStatus
-                       : gameReviewScreen.exploreStatus)
+                    ? gameReviewScreen.exploreStatus
                     : (gameReviewScreen.currentIndex === 0
                         ? "Starting position"
                         : "Move " + gameReviewScreen.currentIndex + " of " +
@@ -1020,7 +1035,8 @@ Rectangle {
         storageError: gameReviewScreen.variationStorageError
         showRetryLoad: gameReviewScreen.variationLoadError.length > 0
         loadingSaved: gameReviewScreen.variationStoreState === "loading"
-        canRetrySave: gameReviewScreen.variationSaveError.length > 0 &&
+        canRetrySave: gameReviewScreen.variationStoreState === "ready" &&
+                      gameReviewScreen.variationSaveError.length > 0 &&
                       !gameReviewScreen.variationSnapshotFull &&
                       gameReviewScreen.pendingVariationSaveId === 0
         onSelected: (nodeIndex) => {
