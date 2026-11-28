@@ -503,8 +503,11 @@ impl LichessClient {
             .get(format!("{}/game/export/{}", self.base_url, game_id))
             .header(reqwest::header::ACCEPT, "application/json"))
             .await?;
-        let export = resp.json::<GameExport>().await
-            .context("Lichess returned an unreadable game. Try again.")?;
+        const UNREADABLE: &str = "Lichess returned an unreadable game. Try again.";
+        let body = resp.bytes().await.context(UNREADABLE)?;
+        // Direct struct decoding accepts positional arrays; an untyped map can collapse duplicate IDs.
+        anyhow::ensure!(body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'), "{UNREADABLE}");
+        let export: GameExport = serde_json::from_slice(&body).context(UNREADABLE)?;
         anyhow::ensure!(export.id == game_id, "Lichess returned a different game. Try again.");
         Ok(export)
     }
@@ -1775,6 +1778,39 @@ mod tests {
         use crate::lichess::models::ExportText;
         assert_eq!(export.variant, ExportText::Value("fromPosition".into()));
         assert_eq!(export.initial_fen, ExportText::Value("4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17".into()));
+    }
+
+    #[tokio::test]
+    async fn exact_review_requires_a_named_object_with_one_id() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        for body in [
+            r#"["abcd1234","standard",null,"resign","white",null,"e4 e5",[],[]]"#,
+            r#"[{"id":"abcd1234","moves":"e4 e5"}]"#,
+            r#"null"#,
+            r#""abcd1234""#,
+            r#"{"id":"abcd1234","id":"abcd1234","moves":"e4 e5"}"#,
+            r#"{"id":"other001","id":"abcd1234","moves":"e4 e5"}"#,
+            r#"{"id":"abcd1234","moves":"e4 e5"} []"#,
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(path("/game/export/abcd1234"))
+                .and(header("Accept", "application/json"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount_as_scoped(&server)
+                .await;
+            assert_eq!(client.export_game("abcd1234").await.unwrap_err().to_string(),
+                "Lichess returned an unreadable game. Try again.");
+        }
+
+        let _mock = Mock::given(method("GET"))
+            .and(path("/game/export/abcd1234"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(" \r\n\t{\"moves\":\"e4 e5\",\"id\":\"abcd1234\"}"))
+            .mount_as_scoped(&server)
+            .await;
+        let export = client.export_game("abcd1234").await.unwrap();
+        assert_eq!(export.id, "abcd1234");
+        assert_eq!(export.moves.as_deref(), Some("e4 e5"));
     }
 
     #[tokio::test]
