@@ -820,8 +820,9 @@ fn project_archive_outcome(status: &str, winner: GameWinner, player_color: Optio
             "aborted" => Some("aborted"),
             _ => None,
         });
+    let draw_compatible = result.is_none().then_some(matches!(status, "unknownFinish" | "variantEnd"));
     ArchiveOutcome::Verified(crate::protocol::ReviewOutcome {
-        result, termination: settled.reason, unidentified_sides: None,
+        result, termination: settled.reason, draw_compatible, unidentified_sides: None,
     })
 }
 
@@ -1751,6 +1752,30 @@ mod tests {
         assert_eq!(export.analysis[0].score, Some(ArchivedScore::Centipawns(25)));
         assert_eq!(export.analysis[1].judgment.as_ref().unwrap().name, "Inaccuracy");
         assert_eq!(export.analysis[2].score, Some(ArchivedScore::Mate(3)));
+    }
+
+    #[test]
+    fn archive_marks_which_partial_reasons_can_describe_a_draw() {
+        use serde_json::json;
+
+        for (status, result, reason, draw_compatible) in [
+            ("resign", None, "Resignation", Some(false)),
+            ("mate", None, "Checkmate", Some(false)),
+            ("noStart", None, "First move deadline missed", Some(false)),
+            ("cheat", None, "Cheat detected", Some(false)),
+            ("unknownFinish", None, "Unknown finish", Some(true)),
+            ("variantEnd", None, "Variant ending", Some(true)),
+            ("timeout", Some("draw"), "Disconnection", None),
+            ("outoftime", Some("draw"), "Time expired", None),
+        ] {
+            let export: GameExport = serde_json::from_value(json!({
+                "id": "abcd1234", "status": status, "moves": "e4 e5",
+            })).unwrap();
+            let outcome = export.review_outcome("player").unwrap();
+            assert_eq!(outcome.result, result, "{status}");
+            assert_eq!(outcome.termination, reason, "{status}");
+            assert_eq!(outcome.draw_compatible, draw_compatible, "{status}");
+        }
     }
 
     #[test]

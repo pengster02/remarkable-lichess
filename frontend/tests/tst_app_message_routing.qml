@@ -2878,6 +2878,21 @@ TestCase {
              rating: 0, result: "Loss", reason: "Resignation", change: "0"},
             {tag: "reason only", exact: true, outcome: {termination: "Time forfeit"},
              rating: null, result: "Win", reason: "Time forfeit", change: "+6"},
+            {tag: "decisive reason cannot replace draw detail", exact: true, priorResult: "draw",
+             priorReason: "Time expired", outcome: {termination: "Resignation", draw_compatible: false},
+             rating: null, result: "Draw", reason: "Time expired", change: "+6"},
+            {tag: "legacy partial reason cannot replace draw detail", exact: true, priorResult: "draw",
+             priorReason: "Stalemate", outcome: {termination: "Resignation"},
+             rating: null, result: "Draw", reason: "Stalemate", change: "+6"},
+            {tag: "compatible partial reason enriches draw", exact: true, priorResult: "draw",
+             priorReason: "", outcome: {termination: "Variant ending", draw_compatible: true},
+             rating: null, result: "Draw", reason: "Variant ending", change: "+6"},
+            {tag: "verified clock draw revises its reason", exact: true, priorResult: "draw",
+             priorReason: "Stalemate", outcome: {result: "draw", termination: "Time expired"},
+             rating: 0, result: "Draw", reason: "Time expired", change: "0"},
+            {tag: "verified winner can replace a draw", exact: true, priorResult: "draw",
+             priorReason: "Time expired", outcome: {result: "loss", termination: "Resignation"},
+             rating: 0, result: "Loss", reason: "Resignation", change: "0"},
             {tag: "aborted", exact: true, outcome: {result: "aborted", termination: "Aborted"},
              rating: null, result: "Aborted", reason: "", change: ""},
             {tag: "verified Black with omitted ID", exact: true, side: "black",
@@ -2903,7 +2918,8 @@ TestCase {
     function test_backFromReviewKeepsTheVerifiedArchiveFields(data) {
         var historyRequest = applyHistoryFilters("rapid")
         var history = screen.item
-        var game = {game_id: "updated1", opponent_name: "Owl", result: "win", termination: "Checkmate",
+        var game = {game_id: "updated1", opponent_name: "Owl", result: data.priorResult || "win",
+                    termination: data.priorReason !== undefined ? data.priorReason : "Checkmate",
                     rating_diff: 6, pgn_fallback: true}
         if (data.side !== undefined) game.your_color = data.side
         var peer = {game_id: "peer0001", opponent_name: "Fox", result: "draw", pgn_fallback: true}
@@ -2926,6 +2942,7 @@ TestCase {
         var review = screen.item
         compare(review.pgnGameId, game.game_id)
         compare(findChild(review, "reviewResult").text, data.result)
+        if (data.reason) verify(review.gameDetailsLabel().indexOf(data.reason) >= 0)
         if (!data.reason) {
             verify(review.gameDetailsLabel().indexOf(data.result) < 0)
             verify(!findChild(review, "reviewRatingChange").visible)

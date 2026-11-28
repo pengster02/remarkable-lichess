@@ -449,6 +449,10 @@ pub struct ReviewOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<&'static str>,
     pub termination: String,
+    // Reason-only replies need compatibility evidence. Matching display text
+    // depends on wording, while a full result would invent the missing winner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draw_compatible: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unidentified_sides: Option<UnidentifiedSides>,
 }
@@ -1495,7 +1499,8 @@ mod tests {
             archive_rated: Some(true),
             rating_diff: Some(0),
             archive_outcome: Some(ReviewOutcome {
-                result: Some("loss"), termination: "Resignation".into(), unidentified_sides: None,
+                result: Some("loss"), termination: "Resignation".into(),
+                draw_compatible: None, unidentified_sides: None,
             }),
             variation_storage: None,
         })
@@ -1551,6 +1556,21 @@ mod tests {
         assert_eq!(fallback, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 10, "message": "Could not replay this game.", "pgn_fallback": true,
         }));
+    }
+
+    #[test]
+    fn reason_only_review_outcome_explicitly_marks_draw_compatibility() {
+        for compatible in [false, true] {
+            let packet = serde_json::to_value(ReviewOutcome {
+                result: None,
+                termination: "An ending".into(),
+                draw_compatible: Some(compatible),
+                unidentified_sides: None,
+            }).unwrap();
+            assert_eq!(packet, serde_json::json!({
+                "termination": "An ending", "draw_compatible": compatible,
+            }));
+        }
     }
 
     #[test]
