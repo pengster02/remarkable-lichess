@@ -3843,7 +3843,7 @@ TestCase {
         findChild(review, "reviewBackButton").clicked()
         tryVerify(function() {
             return endpoint.sentMessages.some(function(message) {
-                return message.type === "CancelOpeningExplorer" && message.review_id === reviewId
+                return message.type === "CancelGameReview" && message.request_id === reviewId
             })
         })
     }
@@ -3893,9 +3893,54 @@ TestCase {
         app.navigateTo("HomeScreen.qml")
         tryVerify(function() {
             return endpoint.sentMessages.some(function(message) {
-                return message.type === "CancelCloudEvaluations" && message.review_id === reviewId
+                return message.type === "CancelGameReview" && message.request_id === reviewId
             })
         })
+    }
+
+    function test_reviewSessionClosesAfterSubmittedSaves_data() {
+        return [{tag: "Back", exit: "back"}, {tag: "navigate away", exit: "home"},
+                {tag: "account expires", exit: "expired"}]
+    }
+
+    function test_reviewSessionClosesAfterSubmittedSaves(data) {
+        var reviewId = choose("saved-branches")
+        endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen],
+                        variation_storage: true})
+        var review = screen.item
+        endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: []}})
+        review.saveVariations()
+        var save = endpoint.sentMessages.slice(-1)[0]
+        compare(save.type, "SaveReviewVariations")
+        compare(save.review_id, reviewId)
+        var afterSave = endpoint.sentMessages.length
+        if (data.exit === "back") findChild(review, "reviewBackButton").clicked()
+        else if (data.exit === "home") app.navigateTo("HomeScreen.qml")
+        else endpoint.reply({type: "TokenInvalid", reason: "Session expired"})
+
+        function closes() {
+            return endpoint.sentMessages.slice(afterSave).filter(function(message) {
+                return message.type === "CancelGameReview"
+            })
+        }
+        tryVerify(function() { return closes().length === 1 })
+        compare(closes()[0], {type: "CancelGameReview", request_id: reviewId})
+        if (data.exit === "expired") {
+            verify(String(screen.source).endsWith("LoginScreen.qml"))
+            return
+        }
+        verify(String(screen.source).endsWith(data.exit === "back" ? "GameHistoryScreen.qml" : "HomeScreen.qml"))
+        app.navigateTo("GameHistoryScreen.qml")
+        app.openGameReview("newgame1", null)
+        var newer = gameMoveRequests().slice(-1)[0]
+        verify(newer.request_id > reviewId)
+        endpoint.reply({type: "GameMoves", game_id: "newgame1", request_id: newer.request_id,
+                        moves: [], fens: [startFen], variation_storage: true})
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: save.request_id})
+        endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: []}})
+        compare(screen.item.reviewRequestId, newer.request_id)
+        compare(screen.item.variationStoreState, "loading")
+        compare(closes().length, 1)
     }
 
     function test_cloudEvaluationKeepsEachPositionsRequestAndError_data() {

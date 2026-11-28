@@ -1546,12 +1546,16 @@ impl LichessBackend {
         self.send(replier, &reply);
     }
 
+    fn has_ready_review(&self, review_id: u32) -> bool {
+        self.review_scope.as_ref().is_some_and(|scope| {
+            scope.review_id == review_id && scope.archive_fens.get().is_some()
+        })
+    }
+
     async fn start_opening_explorer(
         &mut self, replier: &BackendReplier<Self>, request: OpeningExplorerRequest,
     ) {
-        if !self.review_scope.as_ref().is_some_and(|scope| {
-            scope.review_id == request.review_id && scope.archive_fens.get().is_some()
-        }) {
+        if !self.has_ready_review(request.review_id) {
             return;
         }
         let Some(client) = self.client.clone() else { return };
@@ -1584,6 +1588,9 @@ impl LichessBackend {
             self.send(replier, &reply);
             return;
         };
+        if review_id.is_some_and(|id| !self.has_ready_review(id)) {
+            return;
+        }
         if self.cloud_evaluations.as_ref().is_some_and(|queue| {
             queue.review_id != review_id || queue.task.is_finished()
         }) {
@@ -3943,6 +3950,9 @@ impl AppLoadBackend for LichessBackend {
                 if self.review_scope.as_ref().is_some_and(|scope| scope.review_id == request_id) {
                     self.review_scope = None;
                     stop_task(&mut self.opening_explorer).await;
+                }
+                if self.cloud_evaluations.as_ref().is_some_and(|queue| queue.review_id == Some(request_id)) {
+                    self.stop_cloud_evaluations().await;
                 }
             }
             FrontendMessage::RequestReviewVariations { review_id } => {
