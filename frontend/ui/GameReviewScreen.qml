@@ -663,6 +663,7 @@ Rectangle {
                 id: reviewRatingChange
                 objectName: "reviewRatingChange"
                 visible: gameReviewScreen.game !== null && gameReviewScreen.game.result !== "aborted" &&
+                    gameReviewScreen.game.rated !== false &&
                     gameReviewScreen.game.rating_diff !== null && gameReviewScreen.game.rating_diff !== undefined
                 text: gameReviewScreen.game && gameReviewScreen.game.rating_diff > 0
                     ? ("+" + gameReviewScreen.game.rating_diff)
@@ -1286,7 +1287,7 @@ Rectangle {
 
     function handleMessage(msg) {
         if (msg.type === "RatingDiff") {
-            if (gameReviewScreen.game && gameReviewScreen.game.game_id === msg.game_id) {
+            if (gameReviewScreen.game && gameReviewScreen.game.game_id === msg.game_id && gameReviewScreen.game.rated !== false) {
                 gameReviewScreen.game = Object.assign({}, gameReviewScreen.game,
                     {rating_diff: msg.rating_diff})
             }

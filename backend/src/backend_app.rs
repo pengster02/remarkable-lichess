@@ -1427,7 +1427,7 @@ impl LichessBackend {
             .collect();
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
-            clock_ms, analysis, your_color, rating_diff, archive_outcome,
+            clock_ms, analysis, your_color, archive_rated: export.rated, rating_diff, archive_outcome,
             variation_storage: request_id.map(|_| true),
         };
         let Some(json) = encode_review_reply(&mut reply) else {
@@ -3933,7 +3933,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
         your_color,
         result,
         termination,
-        rating_diff: you.and_then(|player| player.rating_diff),
+        rating_diff: you.and_then(|player| player.rating_diff).filter(|_| game.rated != Some(false)),
         your_analysis,
         rated: game.rated,
         variant: game.variant,
@@ -4167,13 +4167,15 @@ mod review_packet_tests {
         let mut reply = BackendMessage::GameMoves {
             game_id: "scope001".into(), request_id: Some(1), moves: vec![], fens: vec![String::new()],
             initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
-            rating_diff: None, archive_outcome: None,
+            archive_rated: Some(false), rating_diff: None, archive_outcome: None,
             variation_storage: Some(true),
         };
         let overhead = serde_json::to_string(&reply).unwrap().len();
         let BackendMessage::GameMoves { fens, .. } = &mut reply else { unreachable!() };
         fens[0] = "a".repeat(MAX_APPLOAD_REPLY_BYTES - overhead);
-        assert_eq!(encode_review_reply(&mut reply).unwrap().len(), MAX_APPLOAD_REPLY_BYTES);
+        let encoded = encode_review_reply(&mut reply).unwrap();
+        assert_eq!(encoded.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert!(encoded.contains(r#""archive_rated":false"#));
         let BackendMessage::GameMoves { archive_outcome, your_color, .. } = &mut reply else { unreachable!() };
         *your_color = Some("black");
         *archive_outcome = Some(ReviewOutcome {
@@ -4214,6 +4216,7 @@ mod review_packet_tests {
             }],
             rating_diff: Some(-6),
             your_color: Some("black"),
+            archive_rated: Some(true),
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(), unidentified_sides: None,
             }),
@@ -4356,11 +4359,14 @@ mod history_summary_tests {
 
     #[test]
     fn rating_diff_is_read_from_your_own_side_not_the_opponents() {
-        let summary = history_game_to_summary(
-            game(human_with_rating_diff("myuser", "MyUser", 1508, Some(8)), human_with_rating_diff("bob", "Bob", 1472, Some(-8))),
-            "myuser",
-        ).unwrap();
-        assert_eq!(summary.rating_diff, Some(8));
+        for (rated, expected) in [(Some(true), Some(0)), (Some(false), None), (None, Some(0))] {
+            let mut archived = game(human_with_rating_diff("myuser", "MyUser", 1508, Some(0)),
+                human_with_rating_diff("bob", "Bob", 1472, Some(-8)));
+            archived.rated = rated;
+            let summary = history_game_to_summary(archived, "myuser").unwrap();
+            assert_eq!(summary.rated, rated);
+            assert_eq!(summary.rating_diff, expected);
+        }
     }
 
     #[test]
@@ -4471,6 +4477,7 @@ mod history_summary_tests {
     #[test]
     fn a_verified_black_side_keeps_its_rating_and_never_loses_to_an_invalid_winner() {
         let mut archived = game(ai(5, 1400), human_with_rating_diff("myuser", "MyUser", 1500, Some(-7)));
+        archived.rated = Some(true);
         let summary = history_game_to_summary(archived.clone(), "myuser").unwrap();
         assert_eq!(summary.your_color, Some("black"));
         assert_eq!(summary.result, "loss");

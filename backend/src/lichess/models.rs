@@ -666,6 +666,8 @@ pub struct GameExport {
     // The JSON contract requires an ID. An optional ID leaves the replay
     // unverified, and copying the request ID cannot detect a mismatched reply.
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub rated: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_export_text")]
     pub variant: ExportText,
     #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
@@ -739,6 +741,9 @@ impl GameExport {
     }
 
     pub(crate) fn rating_diff(&self, account_id: &str) -> Option<i32> {
+        if self.rated == Some(false) {
+            return None;
+        }
         let players = self.players.as_ref()?;
         match self.participant_color(account_id)? {
             Color::White => players.white.as_ref()?.rating_diff,
@@ -1463,6 +1468,32 @@ mod tests {
         assert_eq!(export.participant_color("player"), Some(Color::White));
         assert_eq!(export.rating_diff("player"), None);
         assert_eq!(export.moves.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn exact_archive_rating_respects_only_explicit_casual_mode() {
+        use serde_json::json;
+
+        let row = json!({"id": "abcd1234", "moves": "e4 e5",
+            "players": {"white": {"user": {"id": "player"}, "ratingDiff": 0}}});
+        let absent: GameExport = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(absent.rated, None);
+        assert_eq!(absent.rating_diff("player"), Some(0));
+        for (value, rated, rating_diff) in [
+            (json!(false), Some(false), None),
+            (json!(true), Some(true), Some(0)),
+            (json!(null), None, Some(0)),
+            (json!({"rated": false}), None, Some(0)),
+            (json!("false"), None, Some(0)),
+        ] {
+            let mut game = row.clone();
+            game["rated"] = value;
+            let parsed: GameExport = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.rated, rated);
+            assert_eq!(parsed.participant_color("player"), Some(Color::White));
+            assert_eq!(parsed.rating_diff("player"), rating_diff);
+            assert_eq!(parsed.moves.as_deref(), Some("e4 e5"));
+        }
     }
 
     #[test]
