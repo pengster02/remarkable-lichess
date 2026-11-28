@@ -18,7 +18,7 @@ use crate::pgn_export::PgnGameId;
 use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, HistoryCursor, HistoryGameSummary, MoveAnalysis, OngoingGameSummary,
-    OpeningExplorerRequest, RatingSummary,
+    OpeningExplorerRequest, RatingSummary, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
     MSG_TYPE_BACKEND_TO_FRONTEND,
 };
@@ -1421,6 +1421,14 @@ impl LichessBackend {
                 return;
             }
         };
+        let details = ReviewGameDetails {
+            variant: variant.map(str::to_owned),
+            speed: export.speed,
+            opening_name: export.opening.map(|opening| opening.name),
+            created_at_ms: export.created_at,
+        };
+        let archive_details = (details.variant.is_some() || details.speed.is_some() ||
+            details.opening_name.is_some() || details.created_at_ms.is_some()).then_some(details);
         // Widen before scaling. A 32-bit product wraps, and saturating would
         // display the wrong duration. The full result is exact in QML.
         let mut clock_ms: Vec<Option<u64>> = export.clocks.into_iter().take(replay.moves.len())
@@ -1442,7 +1450,7 @@ impl LichessBackend {
             .collect();
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
-            clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_rated: export.rated,
+            clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_details, archive_rated: export.rated,
             rating_diff, archive_outcome,
             variation_storage: request_id.map(|_| true),
         };
@@ -2458,6 +2466,12 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     }
     let BackendMessage::GameMoves { archive_opponent, .. } = reply else { return None; };
     if archive_opponent.take().is_some() {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
+    }
+    let BackendMessage::GameMoves { archive_details, .. } = reply else { return None; };
+    if archive_details.take().is_some() {
         if let Some(json) = encode_bounded_reply(reply) {
             return Some(json);
         }
@@ -4206,7 +4220,7 @@ mod pending_seek_tests {
 #[cfg(test)]
 mod review_packet_tests {
     use super::{encode_review_reply, BackendMessage, MAX_APPLOAD_REPLY_BYTES};
-    use crate::protocol::{GameAnalysisSummary, MoveAnalysis, ReviewOpponent, ReviewOutcome};
+    use crate::protocol::{GameAnalysisSummary, MoveAnalysis, ReviewGameDetails, ReviewOpponent, ReviewOutcome};
 
     #[test]
     fn review_packet_checks_the_encoded_byte_boundary() {
@@ -4215,6 +4229,7 @@ mod review_packet_tests {
             initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
             archive_opponent: None,
             archive_analysis: None,
+            archive_details: None,
             archive_rated: Some(false), rating_diff: None, archive_outcome: None,
             variation_storage: Some(true),
         };
@@ -4267,6 +4282,7 @@ mod review_packet_tests {
             your_color: Some("black"),
             archive_opponent: None,
             archive_analysis: None,
+            archive_details: None,
             archive_rated: Some(true),
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(),
@@ -4311,6 +4327,15 @@ mod review_packet_tests {
         let json = encode_review_reply(&mut with_both).unwrap();
         assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
         assert_eq!(with_both, with_room_for_summary);
+        let mut with_details = with_room_for_summary.clone();
+        let BackendMessage::GameMoves { archive_details, .. } = &mut with_details else { unreachable!() };
+        *archive_details = Some(ReviewGameDetails {
+            variant: None, speed: Some("blitz".into()),
+            opening_name: Some("Réti Opening".into()), created_at_ms: Some(0),
+        });
+        let json = encode_review_reply(&mut with_details).unwrap();
+        assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert_eq!(with_details, with_room_for_summary);
 
         for (keep_analysis, keep_clocks) in [(true, true), (false, true), (false, false)] {
             let mut expected = full.clone();
