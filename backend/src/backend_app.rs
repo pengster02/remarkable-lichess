@@ -1534,8 +1534,13 @@ impl LichessBackend {
                 Ok(()) => BackendMessage::ReviewVariationsSaved { review_id, request_id },
                 Err(error) => {
                     log::warn!("could not save review variations: {error}");
+                    let message = if error.kind() == std::io::ErrorKind::FileTooLarge {
+                        "Saved variations are full for this game."
+                    } else {
+                        "Could not save variations."
+                    };
                     BackendMessage::ReviewVariationsSaveFailed {
-                        review_id, request_id, message: "Could not save variations.".into(),
+                        review_id, request_id, message: message.into(),
                     }
                 }
             },
