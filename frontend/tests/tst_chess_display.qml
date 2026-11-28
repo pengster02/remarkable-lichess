@@ -63,4 +63,12 @@ TestCase {
         compare(display.resultLabel("noStart"), "First move deadline missed")
         compare(display.resultLabel("futureFinishReason"), "Future Finish Reason")
     }
+
+    function test_drawDetailsKeepOnlyDistinctTerminationReasons() {
+        compare(display.archiveTerminationLabel("draw", "draw"), "")
+        compare(display.archiveTerminationLabel("draw", "Stalemate"), "Stalemate")
+        compare(display.archiveTerminationLabel("draw", "Time expired"), "Time expired")
+        compare(display.archiveTerminationLabel("draw", "Insufficient material"), "Insufficient material")
+        compare(display.archiveTerminationLabel("aborted", "Aborted"), "")
+    }
 }

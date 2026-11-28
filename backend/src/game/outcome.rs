@@ -2,19 +2,14 @@ use crate::lichess::models::GameWinner;
 use crate::protocol::GameOutcome;
 
 pub(crate) fn outcome(status: &str, winner: GameWinner) -> GameOutcome {
-    // An abort is conclusive on the live stream. Trusting a stale winner shows
-    // a win, while discarding the contradictory snapshot loses the final board.
-    // Match Lichess's draw adjudications. Using the status alone hides draws
-    // after clock expiry, while treating every absent winner as a draw includes aborts.
-    let result = match winner {
-        _ if status == "aborted" => "aborted",
-        GameWinner::Color(color) => color.fold_wb("white", "black"),
-        GameWinner::Invalid if status == "draw" => "draw",
-        GameWinner::Invalid => "unknown",
-        GameWinner::Missing if matches!(
-            status,
-            "draw" | "stalemate" | "timeout" | "outoftime" | "insufficientMaterialClaim"
-        ) => "draw",
+    // Winnerless statuses settle the live outcome. Trusting a stale color
+    // invents a win, while discarding the packet loses the final position.
+    let result = match (status, winner) {
+        ("aborted" | "unknownFinish", _) => status,
+        ("draw" | "stalemate" | "insufficientMaterialClaim", _) => "draw",
+        (_, GameWinner::Color(color)) => color.fold_wb("white", "black"),
+        (_, GameWinner::Invalid) => "unknown",
+        ("timeout" | "outoftime", GameWinner::Missing) => "draw",
         _ => status,
     };
     let reason = if status == "outoftime" && !matches!(winner, GameWinner::Color(_)) {
@@ -119,6 +114,23 @@ mod game_over_result_tests {
             let settled = outcome(status, Missing);
             assert_eq!(settled.result, "draw", "{status}");
             assert_eq!(settled.reason, reason, "{status}");
+        }
+    }
+
+    #[test]
+    fn winnerless_statuses_ignore_conflicting_winners_and_preserve_the_reason() {
+        for winner in [Won(White), Won(Black), Invalid] {
+            for (status, result, reason) in [
+                ("draw", "draw", "Draw"),
+                ("stalemate", "draw", "Stalemate"),
+                ("insufficientMaterialClaim", "draw", "Insufficient material"),
+                ("unknownFinish", "unknownFinish", "Unknown finish"),
+            ] {
+                let settled = outcome(status, winner).with_rating_diff(Some(0));
+                assert_eq!(settled.result, result, "{status} {winner:?}");
+                assert_eq!(settled.reason, reason);
+                assert_eq!(settled.rating_diff, Some(0));
+            }
         }
     }
 

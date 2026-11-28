@@ -91,7 +91,7 @@ QtObject {
     function archiveTerminationLabel(result, termination) {
         if (!termination) return ""
         var label = terminationLabel(termination)
-        return result === "aborted" && label === resultLabel(result) ? "" : label
+        return (result === "aborted" || result === "draw") && label === resultLabel(result) ? "" : label
     }
 
     function archiveDetailsLabel(game) {
