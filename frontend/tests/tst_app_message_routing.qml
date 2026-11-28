@@ -6538,11 +6538,14 @@ TestCase {
         findChild(seek, data.button).clicked()
         var request = creationRequests()[0]
         compare(request.type, data.request)
-        endpoint.reply({type: data.failure, request_id: request.request_id, message: "Wait", retry_after_ms: 60000})
+        var before = Date.now()
+        var delay = 5000000000
+        endpoint.reply({type: data.failure, request_id: request.request_id, message: "Wait", retry_after_ms: delay})
         verify(seek.showingSetup)
         verifyActionsDisabled(seek)
         compare(findChild(seek, "seekErrorText").text, "Lichess is limiting game creation. Try again shortly.")
         var deadline = app.matchCreationRetryAt
+        verify(deadline >= before + delay && deadline <= Date.now() + delay)
 
         app.navigateTo("HomeScreen.qml")
         app.navigateTo("SeekScreen.qml")
