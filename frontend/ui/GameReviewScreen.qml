@@ -94,6 +94,8 @@ Rectangle {
     property var variationFens: []
     property var variationMoves: []
     property var reviewVariations: ({positions: []})
+    property var savedReviewVariations: ({positions: []})
+    property var pendingVariationSnapshot: null
     property var rememberVariationDraft
     property var activeVariationNode: null
     property string exploreRootFen: ""
@@ -444,11 +446,14 @@ Rectangle {
         }
         var revision = nextRequestId()
         if (rememberVariationDraft) {
+            var unsaved = VariationTree.unsavedPositions(reviewVariations, savedReviewVariations)
             rememberVariationDraft(archiveLineHash, {gameId: pgnGameId, reviewId: reviewRequestId,
-                revision: revision, requestId: ready ? revision : null, variations: reviewVariations, error: ""})
+                revision: revision, requestId: ready ? revision : null, variations: unsaved,
+                submitted: ready ? reviewVariations : null, error: ""})
         }
         if (!ready) return
         pendingVariationSaveId = revision
+        pendingVariationSnapshot = reviewVariations
         backendSender({type: "SaveReviewVariations", review_id: reviewRequestId,
                        request_id: revision, variations: reviewVariations})
     }
@@ -1335,6 +1340,7 @@ Rectangle {
             if (msg.review_id !== reviewRequestId || variationStoreState !== "loading") return
             if (msg.type === "ReviewVariations") {
                 var hasUnsavedMoves = reviewVariations.positions.length > 0
+                savedReviewVariations = msg.variations
                 reviewVariations = VariationTree.mergeSaved(reviewVariations, msg.variations)
                 variationStoreState = "ready"
                 variationLoadError = ""
@@ -1346,6 +1352,8 @@ Rectangle {
         } else if (msg.type === "ReviewVariationsSaved" || msg.type === "ReviewVariationsSaveFailed") {
             if (msg.review_id !== reviewRequestId || msg.request_id !== pendingVariationSaveId) return
             pendingVariationSaveId = 0
+            if (msg.type === "ReviewVariationsSaved") savedReviewVariations = pendingVariationSnapshot
+            pendingVariationSnapshot = null
             if (!variationSnapshotFull) {
                 variationSaveError = msg.type === "ReviewVariationsSaveFailed" ? msg.message : ""
             }

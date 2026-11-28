@@ -3,10 +3,10 @@
 // Match the backend's single-packet snapshot budget. FEN and SAN are ASCII.
 var maximumSavedBytes = 96 * 1024
 
-function matchesArchive(variations, fens) {
-    return variations.positions.every(function(position) {
+function forArchive(variations, fens) {
+    return {positions: variations.positions.filter(function(position) {
         return fens[position.ply] === position.fen
-    })
+    })}
 }
 
 function position(variations, ply, fen) {
@@ -55,6 +55,15 @@ function mergeSavedNodes(localNodes, savedNodes) {
         savedIndices.push(index)
     })
     return nodes
+}
+
+function unsavedPositions(variations, saved) {
+    // Whole snapshots retain unrelated saved roots. Tracking edits by move
+    // would require rebuilding their parent chains whenever a save completes.
+    return {positions: variations.positions.filter(function(entry) {
+        var known = position(saved, entry.ply, entry.fen)
+        return entry !== known && mergeSavedNodes(known.nodes, entry.nodes).length > known.nodes.length
+    })}
 }
 
 function mergeSaved(local, saved) {

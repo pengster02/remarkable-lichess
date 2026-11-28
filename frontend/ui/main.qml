@@ -62,7 +62,8 @@ Rectangle {
     property var reviewVariationDrafts: ({})
     readonly property var recoverableVariationDraft: Object.keys(reviewVariationDrafts).reduce(function(latest, key) {
         var draft = reviewVariationDrafts[key]
-        return (draft.requestId === null || draft.error) && (!latest || draft.revision > latest.revision) ? draft : latest
+        return draft.variations.positions.length && (draft.requestId === null || draft.error) &&
+            (!latest || draft.revision > latest.revision) ? draft : latest
     }, null)
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
     component RequestCooldown: Timer {
@@ -145,6 +146,24 @@ Rectangle {
         root.reviewVariationDrafts = drafts
     }
 
+    function variationRecoveryFor(gameId, fens) {
+        var recovered = {positions: []}
+        var error = ""
+        var hasOtherPositions = false
+        var drafts = Object.values(root.reviewVariationDrafts).filter(function(draft) {
+            return draft.gameId === gameId
+        }).sort(function(a, b) { return b.revision - a.revision })
+
+        drafts.forEach(function(draft) {
+            var matching = fens ? VariationTree.forArchive(draft.variations, fens) : {positions: []}
+            if (matching.positions.length < draft.variations.positions.length) hasOtherPositions = true
+            if (!matching.positions.length) return
+            recovered = VariationTree.mergeSaved(recovered, matching)
+            error = error || draft.error
+        })
+        return {variations: recovered, error: error, hasOtherPositions: hasOtherPositions}
+    }
+
     function handleVariationSaveReply(msg) {
         var drafts = root.reviewVariationDrafts
         var key = Object.keys(drafts).find(function(candidate) {
@@ -153,8 +172,20 @@ Rectangle {
         })
         if (key === undefined) return
         var updated = Object.assign({}, drafts)
-        if (msg.type === "ReviewVariationsSaved") delete updated[key]
-        else updated[key] = Object.assign({}, drafts[key], {error: msg.message || "Could not save variations."})
+        var saved = drafts[key]
+        if (msg.type === "ReviewVariationsSaved") {
+            delete updated[key]
+            Object.keys(updated).forEach(function(candidate) {
+                var draft = updated[candidate]
+                if (draft.gameId !== saved.gameId) return
+                var remaining = VariationTree.unsavedPositions(draft.variations, saved.submitted)
+                if (!remaining.positions.length) delete updated[candidate]
+                else if (remaining.positions.length < draft.variations.positions.length)
+                    updated[candidate] = Object.assign({}, draft, {variations: remaining})
+            })
+        } else {
+            updated[key] = Object.assign({}, saved, {error: msg.message || "Could not save variations."})
+        }
         root.reviewVariationDrafts = updated
     }
 
@@ -844,13 +875,8 @@ Rectangle {
                     // overwrite newer metadata, and refetching can reorder the visit.
                     var visit = sourceScreen && sourceScreen.captureHistoryVisit
                         ? sourceScreen.captureHistoryVisit(request.gameId, exactGame ? archiveFields : null) : null
-                    var drafts = root.reviewVariationDrafts
-                    var draft = drafts[request.gameId + ":" + (msg.line_hash || "")]
-                    var recovered = msg.variation_storage === true && draft &&
-                        VariationTree.matchesArchive(draft.variations, root.reviewFens) ? draft : null
-                    var earlierDraft = !recovered && Object.keys(drafts).some(function(key) {
-                        return drafts[key].gameId === request.gameId
-                    })
+                    var recovered = root.variationRecoveryFor(request.gameId,
+                        msg.variation_storage === true ? root.reviewFens : null)
                     // Scope the return data to this replay. A root cache can reach
                     // later visits, while saved settings would outlive sign-out.
                     screenLoader.setSource("GameReviewScreen.qml", {
@@ -859,9 +885,11 @@ Rectangle {
                         initialFenInferred: msg.initial_fen_inferred === true,
                         archiveLineHash: msg.line_hash || "",
                         rememberVariationDraft: root.rememberVariationDraft,
-                        reviewVariations: recovered ? recovered.variations : {positions: []},
-                        variationSaveError: recovered ? recovered.error : "",
-                        variationRecoveryNotice: earlierDraft ? "Unsaved variations could not be restored to this replay." : "",
+                        reviewVariations: recovered.variations,
+                        variationSaveError: recovered.error,
+                        variationRecoveryNotice: !recovered.hasOtherPositions ? "" :
+                            recovered.variations.positions.length ? "Some unsaved variations belong to a different replay."
+                            : "Unsaved variations could not be restored to this replay.",
                         pendingBoardOutcome: request.awaitingBoardOutcome ? {
                             game: request.game,
                             archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,
