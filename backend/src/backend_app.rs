@@ -609,7 +609,7 @@ enum SignInError {
     Verification,
     Rejected,
     MissingBoardScope,
-    RateLimited(Duration),
+    RateLimited(ReadCooldown),
     ProfileRateLimited(ReadCooldown),
     Qr(String),
 }
@@ -617,7 +617,7 @@ enum SignInError {
 impl From<anyhow::Error> for SignInError {
     fn from(error: anyhow::Error) -> Self {
         if is_rate_limited(&error) {
-            Self::RateLimited(LICHESS_RATE_LIMIT_DELAY)
+            Self::RateLimited(ReadCooldown::rate_limited(&error))
         } else if is_auth_rejection(&error) {
             Self::Rejected
         } else {
@@ -627,23 +627,25 @@ impl From<anyhow::Error> for SignInError {
 }
 
 impl SignInRequest {
+    fn rate_limited(self, remaining: Duration) -> BackendMessage {
+        let reason = "Lichess limited sign-in requests.".into();
+        let retry_after_ms = Some(retry_wait_ms(remaining));
+        if self.method == SignInMethod::Saved {
+            return BackendMessage::AuthenticationCheckFailed { message: reason, retry_after_ms };
+        }
+        if self.method == SignInMethod::Token && self.request_id.is_none() {
+            let seconds = remaining.as_secs().saturating_add(u64::from(remaining.subsec_nanos() > 0));
+            let reason = format!("Lichess is limiting sign-in requests. Wait {seconds}s before trying again.");
+            return BackendMessage::TokenInvalid { reason };
+        }
+        BackendMessage::LoginFailed { reason, request_id: self.request_id, retry_after_ms }
+    }
+
     fn failure(self, error: SignInError) -> BackendMessage {
         let reason = match error {
             SignInError::Qr(reason) => reason,
-            SignInError::ProfileRateLimited(wait) =>
-                return self.failure(SignInError::RateLimited(wait.remaining_duration().unwrap_or_default())),
-            SignInError::RateLimited(remaining) => {
-                let reason = "Lichess limited sign-in requests.".into();
-                let retry_after_ms = Some(retry_wait_ms(remaining));
-                if self.method == SignInMethod::Saved {
-                    return BackendMessage::AuthenticationCheckFailed { message: reason, retry_after_ms };
-                }
-                if self.method == SignInMethod::Token && self.request_id.is_none() {
-                    let seconds = remaining.as_secs().saturating_add(u64::from(remaining.subsec_nanos() > 0));
-                    let reason = format!("Lichess is limiting sign-in requests. Wait {seconds}s before trying again.");
-                    return BackendMessage::TokenInvalid { reason };
-                }
-                return BackendMessage::LoginFailed { reason, request_id: self.request_id, retry_after_ms };
+            SignInError::ProfileRateLimited(wait) | SignInError::RateLimited(wait) => {
+                return self.rate_limited(wait.remaining_duration().unwrap_or_default());
             }
             SignInError::Rejected => {
                 if self.method == SignInMethod::Saved || self.request_id.is_none() {
@@ -825,7 +827,9 @@ pub struct LichessBackend {
     cloud_evaluations: Option<CloudEvaluationQueue>,
     cloud_retry_after: Arc<Mutex<Option<Instant>>>,
     // A screen timer misses reloads and separate timers let method switches bypass the wait.
-    sign_in_retry_after: Arc<std::sync::Mutex<Option<Instant>>>,
+    // A profile-wide gate would hold back Home ratings. Separate grant and
+    // OAuth gates would let a different sign-in method repeat a throttled attempt.
+    sign_in_retry_after: Arc<std::sync::Mutex<Option<ReadCooldown>>>,
     pending_sign_in: Option<SignInAttempt>,
     move_submission: Option<tokio::task::JoinHandle<()>>,
     // Per-game waits let a Board change repeat the limit. Sharing this wait
@@ -913,7 +917,7 @@ impl LichessBackend {
             let result = verify.await;
             // The worker must record a received limit before a screen switch can abort it at the backend lock.
             if let Err(SignInError::RateLimited(wait)) = &result {
-                *retry_after.lock().expect("sign-in retry deadline lock poisoned") = Some(Instant::now() + *wait);
+                *retry_after.lock().expect("sign-in retry deadline lock poisoned") = Some(*wait);
             }
             // AppLoad also uses this mutex for incoming commands. A worker
             // waits for it only after network I/O, so stop_sign_in can abort it
@@ -984,13 +988,12 @@ impl LichessBackend {
 
     fn sign_in_allowed(&self, replier: &BackendReplier<Self>, request: SignInRequest) -> bool {
         let sign_in_wait = self.sign_in_retry_after.lock().expect("sign-in retry deadline lock poisoned")
-            .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
-            .filter(|remaining| !remaining.is_zero());
+            .as_ref().and_then(ReadCooldown::remaining_duration);
         let profile_wait = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining_duration());
         let Some(remaining) = sign_in_wait.max(profile_wait) else {
             return true;
         };
-        self.send(replier, &request.failure(SignInError::RateLimited(remaining)));
+        self.send(replier, &request.rate_limited(remaining));
         false
     }
 
@@ -1096,7 +1099,7 @@ impl LichessBackend {
             let token = match tokio::time::timeout(oauth::LOGIN_TIMEOUT, pending.complete(LICHESS_BASE_URL)).await {
                 Ok(Ok(token)) => token,
                 Ok(Err(error)) if is_rate_limited(&error) => {
-                    return Err(SignInError::RateLimited(LICHESS_RATE_LIMIT_DELAY));
+                    return Err(error.into());
                 }
                 Ok(Err(error)) => return Err(SignInError::Qr(error.to_string())),
                 Err(_) => return Err(SignInError::Qr("The sign-in code expired. Start again.".into())),
