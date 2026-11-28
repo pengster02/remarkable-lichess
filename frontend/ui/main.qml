@@ -612,6 +612,7 @@ Rectangle {
                         if (outcome && !knownAbort) {
                             var result = outcome.result
                             var verifiedResult = typeof result === "string" && result.length > 0
+                            var resultChanged = false
                             if (verifiedResult) {
                                 var priorSide = prior ? prior.your_color : null
                                 if ((result === "white" || result === "black") &&
@@ -619,13 +620,20 @@ Rectangle {
                                         (outcome.unidentified_sides === priorSide || outcome.unidentified_sides === "both")) {
                                     result = result === priorSide ? "win" : "loss"
                                 }
+                                resultChanged = prior !== null && result !== (archiveFields.result || prior.result)
                                 archiveFields.result = result
                             }
                             // A partial reply keeps the prior draw. A legacy reason without
                             // compatibility evidence cannot replace its verified explanation.
-                            if ((verifiedResult || !prior || prior.result !== "draw" || outcome.draw_compatible === true) &&
-                                    typeof outcome.termination === "string" && outcome.termination.length > 0)
+                            var reasonApplies = verifiedResult || !prior || prior.result !== "draw" || outcome.draw_compatible === true
+                            var priorHasReason = prior && typeof prior.termination === "string" && prior.termination.trim().length > 0
+                            if (reasonApplies && typeof outcome.termination === "string" && outcome.termination.trim().length > 0 &&
+                                    (outcome.termination_unspecified !== true || !priorHasReason || resultChanged)) {
                                 archiveFields.termination = outcome.termination
+                            } else if (resultChanged) {
+                                // The previous reason belonged to an outcome the export just replaced.
+                                archiveFields.termination = ""
+                            }
                         }
                         if (archiveRated !== null) archiveFields.rated = archiveRated
                         if (rated === false || knownAbort || archiveFields.result === "aborted") archiveFields.rating_diff = null

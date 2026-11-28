@@ -4224,7 +4224,7 @@ mod review_packet_tests {
         *your_color = Some("black");
         *archive_outcome = Some(ReviewOutcome {
             result: Some("loss"), termination: "Resignation".into(),
-            draw_compatible: None, unidentified_sides: None,
+            termination_unspecified: false, draw_compatible: None, unidentified_sides: None,
         });
         let mut outcome_only = reply.clone();
         let BackendMessage::GameMoves { your_color, .. } = &mut outcome_only else { unreachable!() };
@@ -4264,7 +4264,7 @@ mod review_packet_tests {
             archive_rated: Some(true),
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(),
-                draw_compatible: None, unidentified_sides: None,
+                termination_unspecified: false, draw_compatible: None, unidentified_sides: None,
             }),
             variation_storage: Some(true),
         };

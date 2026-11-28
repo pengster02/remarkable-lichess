@@ -449,6 +449,10 @@ pub struct ReviewOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<&'static str>,
     pub termination: String,
+    // Keep the fallback label in the packet. Omitting it loses the empty-state
+    // explanation, while comparing its translated text would couple merging to UI copy.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub termination_unspecified: bool,
     // Reason-only replies need compatibility evidence. Matching display text
     // depends on wording, while a full result would invent the missing winner.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1500,7 +1504,7 @@ mod tests {
             rating_diff: Some(0),
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(),
-                draw_compatible: None, unidentified_sides: None,
+                termination_unspecified: false, draw_compatible: None, unidentified_sides: None,
             }),
             variation_storage: None,
         })
@@ -1560,16 +1564,21 @@ mod tests {
 
     #[test]
     fn reason_only_review_outcome_explicitly_marks_draw_compatibility() {
-        for compatible in [false, true] {
+        for (compatible, unspecified) in [(false, false), (true, true)] {
             let packet = serde_json::to_value(ReviewOutcome {
                 result: None,
                 termination: "An ending".into(),
+                termination_unspecified: unspecified,
                 draw_compatible: Some(compatible),
                 unidentified_sides: None,
             }).unwrap();
-            assert_eq!(packet, serde_json::json!({
+            let mut expected = serde_json::json!({
                 "termination": "An ending", "draw_compatible": compatible,
-            }));
+            });
+            if unspecified {
+                expected["termination_unspecified"] = serde_json::json!(true);
+            }
+            assert_eq!(packet, expected);
         }
     }
 
