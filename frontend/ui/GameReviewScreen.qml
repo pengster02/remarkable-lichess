@@ -150,15 +150,15 @@ Rectangle {
     onOpeningPositionKeyChanged: showOpeningExplorer = false
     readonly property int coordinateGutter: 52
 
-    Component.onDestruction: {
-        if (gameReviewScreen.reviewRequestId > 0 && gameReviewScreen.backendSender &&
-                Object.keys(gameReviewScreen.cloudEvaluationByFen).length > 0) {
-            gameReviewScreen.backendSender({type: "CancelCloudEvaluations",
-                                           review_id: gameReviewScreen.reviewRequestId})
-        }
-        if (gameReviewScreen.pendingOpeningLookup && gameReviewScreen.backendSender) {
-            gameReviewScreen.backendSender({type: "CancelOpeningExplorer", review_id: gameReviewScreen.reviewRequestId})
-        }
+    Component.onDestruction: gameReviewScreen.closeReviewSession()
+
+    function closeReviewSession() {
+        if (reviewRequestId <= 0 || !backendSender) return
+        // This view owns the ID. A Back-only handler misses other exits,
+        // and consulting the loader can pick up the replacement review.
+        var closingId = reviewRequestId
+        reviewRequestId = 0
+        backendSender({type: "CancelGameReview", request_id: closingId})
     }
 
     function currentFen() {
@@ -1125,7 +1125,10 @@ Rectangle {
                         Math.max(theme.textFieldWidthMedium, naturalWidth))
         compact: true
         text: "Back to Game History"
-        onClicked: gameReviewScreen.returnToGameHistory()
+        onClicked: {
+            gameReviewScreen.closeReviewSession()
+            gameReviewScreen.returnToGameHistory()
+        }
     }
 
     EinkPagedFlickable {

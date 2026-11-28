@@ -160,8 +160,7 @@ Rectangle {
         return ""
     }
 
-    function rejectReviewReplay(gameId, requestId, message) {
-        root.sendToBackend({type: "CancelGameReview", request_id: requestId})
+    function showReviewReplayError(gameId, message) {
         screenLoader.item.handleMessage({type: "GameMovesFailed", game_id: gameId, pgn_fallback: true,
                                          message: message})
     }
@@ -185,7 +184,6 @@ Rectangle {
         var message = root.reviewReplayError(evidence, review.initialFenInferred, review.fens[0], review.archiveLineHash)
         if (!message) return false
 
-        var requestId = review.reviewRequestId
         var priorGame = review.game
         var boardState = msg
         if (msg.type === "BoardState" && (!msg.outcome || !initialFen)) {
@@ -200,13 +198,14 @@ Rectangle {
             boardState = Object.assign({}, boardState, {outcome: {result: "aborted", reason: "Aborted"}})
         // Restore the finished Board from the packet already in hand. Refetching
         // can repeat a refusal, while keeping the disputed replay risks saving a wrong line.
+        review.closeReviewSession()
         root.clearReviewReplay()
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = msg.game_id
         screenLoader.item.handleMessage(boardState)
         screenLoader.item.reviewInitialFen = initialFen || (priorGame && priorGame.review_initial_fen) || ""
         screenLoader.item.reviewTerminalLineHash = terminalLineHash || ""
-        root.rejectReviewReplay(msg.game_id, requestId, message)
+        root.showReviewReplayError(msg.game_id, message)
         return true
     }
 
@@ -283,6 +282,7 @@ Rectangle {
     }
 
     function returnToGameHistory(visit) {
+        root.clearReviewReplay()
         if (root.hasToken) screenLoader.setSource("GameHistoryScreen.qml", visit || {})
     }
 
@@ -779,7 +779,8 @@ Rectangle {
                 if (msg.type === "GameMovesFailed") {
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId}, msg))
                 } else if (replayError) {
-                    root.rejectReviewReplay(request.gameId, request.id, replayError)
+                    root.sendToBackend({type: "CancelGameReview", request_id: request.id})
+                    root.showReviewReplayError(request.gameId, replayError)
                 } else {
                     var exactGame = msg.game_id === request.gameId
                     var archiveFields = root.reviewArchiveFields(request.gameId, request.game, msg)
