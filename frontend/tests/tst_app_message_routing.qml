@@ -6681,8 +6681,8 @@ TestCase {
         compare(request.game_id, "finished")
         endpoint.reply({type: "GameMoves", request_id: request.request_id, moves: [], fens: [startFen]})
         compare(screen.item.game.result, data.loaded ? "loss" : "black")
-        compare(screen.item.game.your_color, data.loaded ? "white" : "")
-        compare(screen.item.game.opponent_name, data.loaded ? "Owl" : "")
+        compare(screen.item.game.your_color, data.loaded ? "white" : null)
+        compare(screen.item.game.opponent_name, data.loaded ? "Owl" : null)
         compare(screen.item.gameDetailsLabel(), "Checkmate")
     }
 
@@ -6735,8 +6735,8 @@ TestCase {
                         moves: [], fens: [startFen]})
         compare(screen.item.pgnGameId, "finished")
         compare(screen.item.game.result, "")
-        compare(screen.item.game.your_color, data.loaded ? "white" : "")
-        compare(screen.item.game.opponent_name, data.loaded ? "Owl" : "")
+        compare(screen.item.game.your_color, data.loaded ? "white" : null)
+        compare(screen.item.game.opponent_name, data.loaded ? "Owl" : null)
     }
 
     function test_finishedStreamRefusalKeepsExportCooldownAndLateResult_data() {
@@ -6856,8 +6856,40 @@ TestCase {
         compare(screen.item.pgnGameId, "finished")
         compare(screen.item.game.result, data.archiveResult ? "draw" : (data.fallback ? "black" : "loss"))
         compare(screen.item.game.termination, data.archiveResult ? "Time expired" : "Resignation")
-        compare(screen.item.game.your_color, data.fallback ? "" : "white")
+        compare(screen.item.game.your_color, data.fallback ? null : "white")
         compare(screen.item.game.rating_diff, 0)
+    }
+
+    function test_finishedBoardReviewUsesVerifiedPerspective_data() {
+        return [
+            {tag: "orientation fallback", omitted: false, archiveSide: null},
+            {tag: "omitted board side", omitted: true, archiveSide: null},
+            {tag: "exact archive establishes a side", omitted: false, archiveSide: "black"}
+        ]
+    }
+
+    function test_finishedBoardReviewUsesVerifiedPerspective(data) {
+        app.openGame("neutral1")
+        var snapshot = boardState("neutral1")
+        snapshot.rated = true
+        snapshot.opponent_player = {name: "Unverified seat", rating: 1510}
+        snapshot.outcome = {result: "black", reason: "Resignation"}
+        if (data.omitted) delete snapshot.your_color
+        else snapshot.your_color_unverified = true
+        endpoint.reply(snapshot)
+        compare(screen.item.yourColor, "white")
+        compare(screen.item.statusText, "Black won · Resignation")
+        findChild(screen.item, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "neutral1",
+                        moves: [], fens: [startFen], your_color: data.archiveSide})
+        var review = screen.item
+        compare(review.game.your_color, data.archiveSide)
+        compare(review.game.result, data.archiveSide ? "win" : "black")
+        compare(review.game.opponent_name, null)
+        compare(review.game.opponent_rating, null)
+        compare(review.game.rating_diff, null)
+        compare(findChild(review, "reviewOpponentName").text, data.archiveSide ? "vs Opponent" : "Side unavailable")
     }
 
     function test_archiveOutcomeEnrichesOnlyTheRequestedReview() {

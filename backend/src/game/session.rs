@@ -3,7 +3,7 @@ use crate::game::rules::{
     advance_uci_game, apply_uci_move, captured_piece_code, legal_moves, replay_uci_game,
     resolve_uci_move, supports_variant,
 };
-use crate::lichess::models::{GameFull, GameState};
+use crate::lichess::models::{GameFull, GameState, ParticipantPerspective};
 use crate::protocol::{
     BackendMessage, CaptureHistoryUpdate, GameAction, GameActionRequest, GameOutcome, HistoryCapture,
     LegalMove, OfferIntent, OfferRequest, OpponentDeparture, PlayerIdentity, PlayerStatusSummary, PositionId,
@@ -46,6 +46,7 @@ pub struct GameSession {
     pub legal: Vec<LegalMove>,
     pub last_move: Option<(String, String)>,
     pub your_color: &'static str,
+    your_color_unverified: bool,
     // SAN per move (e.g. "Nf3", "O-O", "Qxh4#"), in play order.
     pub move_history: Vec<String>,
     pub position_history: Vec<String>,
@@ -97,27 +98,14 @@ fn turn_name(pos: &Chess) -> String {
     }
 }
 
-/// Which color `my_id` is playing in this game. Defaults to "white" unless `my_id`
-/// positively matches the black player's id -- a deliberate fallback (rather than
-/// erroring out) so a modeling gap or an unexpected payload shape degrades to the
-/// old always-white-orientation behavior instead of breaking the game entirely.
-fn resolve_your_color(full: &GameFull, my_id: &str) -> &'static str {
-    known_player_color(full, my_id).unwrap_or("white")
-}
-
 fn known_player_color(full: &GameFull, my_id: &str) -> Option<&'static str> {
-    if full.black.id.as_deref() == Some(my_id) {
-        Some("black")
-    } else if full.white.id.as_deref() == Some(my_id) {
-        Some("white")
-    } else {
-        None
+    match ParticipantPerspective::from_ids(my_id, full.white.id.as_deref(), full.black.id.as_deref()) {
+        ParticipantPerspective::Known(color) => Some(color.fold_wb("white", "black")),
+        _ => None,
     }
 }
 
-/// Whichever side *isn't* your_color -- deliberately independent of
-/// resolve_your_color's own id-matching logic (a Player's name/rating are just
-/// read off the other side, not re-derived from an id lookup).
+/// The seat across the board from the chosen orientation.
 fn opponent<'a>(full: &'a GameFull, your_color: &str) -> &'a crate::lichess::models::Player {
     if your_color == "black" { &full.white } else { &full.black }
 }
@@ -276,6 +264,7 @@ fn to_board_state(
         legal_moves: if active { session.legal.clone().into_boxed_slice() } else { Box::default() },
         last_move: session.last_move.clone().map(Box::new),
         your_color: session.your_color,
+        your_color_unverified: session.your_color_unverified,
         in_check: session.position.is_check(),
         draw_offered_by_opponent: offers.draw.by_opponent,
         takeback_offered_by_opponent: offers.takeback.by_opponent,
@@ -342,7 +331,8 @@ impl GameSession {
         let position = replay.position;
         let legal = legal_moves(&position);
         let last_move = last_move_from_uci_list(&full.state.moves);
-        let your_color = resolve_your_color(full, my_id);
+        let known_color = known_player_color(full, my_id);
+        let your_color = known_color.unwrap_or("white");
         let local_player = you(full, your_color);
         let opp = opponent(full, your_color);
         let session = GameSession {
@@ -360,6 +350,7 @@ impl GameSession {
             legal,
             last_move,
             your_color,
+            your_color_unverified: known_color.is_none(),
             move_history: replay.move_history,
             position_history: replay.position_history,
             capture_history: replay.capture_history,
@@ -367,7 +358,7 @@ impl GameSession {
             captured_by_black: replay.captured_by_black,
             your_player: player_identity(local_player),
             opponent_player: player_identity(opp),
-            your_rating_diff: local_player.rating_diff.filter(|_| full.rated && local_player.id.as_deref() == Some(my_id)),
+            your_rating_diff: local_player.rating_diff.filter(|_| full.rated && known_color.is_some()),
             player_statuses: None,
             game_description: game_description(full),
             rated: full.rated,
@@ -403,7 +394,8 @@ impl GameSession {
     }
 
     pub fn outcome_without_position(&self, result: GameOutcome, my_id: &str) -> BackendMessage {
-        let your_color = (self.your_player.id.as_deref() == Some(my_id)).then_some(self.your_color);
+        let your_color = (!self.your_color_unverified && self.your_player.id.as_deref() == Some(my_id))
+            .then_some(self.your_color);
         BackendMessage::FinalPositionUnavailable {
             game_id: self.game_id.clone(),
             rated: self.rated,
@@ -821,6 +813,46 @@ mod tests {
                 panic!("expected a finished board update");
             };
             assert_eq!(result.rating_diff, expected);
+        }
+    }
+
+    #[test]
+    fn terminal_perspective_requires_a_unique_match_even_with_usable_moves() {
+        let mut full = sample_full("e2e4 e7e5");
+        full.rated = true;
+        full.state.status = "resign".into();
+        full.state.winner = GameWinner::Color(Color::Black);
+        full.white.rating_diff = Some(14);
+        full.black.rating_diff = Some(-14);
+        for (white, black, expected) in [
+            (Some("my-id"), None, Some("white")),
+            (None, Some("my-id"), Some("black")),
+            (None, None, None),
+            (Some("my-id"), Some("my-id"), None),
+            (Some("white-id"), Some("black-id"), None),
+        ] {
+            full.white.id = white.map(str::to_owned);
+            full.black.id = black.map(str::to_owned);
+            let (session, message) = GameSession::from_game_full(&full, "my-id").unwrap();
+            let BackendMessage::BoardState { your_color, your_color_unverified, outcome: Some(outcome), .. } = message else {
+                panic!("expected terminal Board state");
+            };
+            assert_eq!(your_color, expected.unwrap_or("white"));
+            assert_eq!(your_color_unverified, expected.is_none());
+            assert_eq!(outcome.result, "black");
+            assert_eq!(outcome.rating_diff, expected.map(|side| if side == "white" { 14 } else { -14 }));
+
+            for fallback in [
+                GameSession::full_outcome_without_position(&full, "my-id"),
+                session.outcome_without_position((*outcome).clone(), "my-id"),
+            ] {
+                let BackendMessage::FinalPositionUnavailable { your_color, opponent, outcome: fallback, .. } = fallback else {
+                    panic!("expected terminal fallback");
+                };
+                assert_eq!(your_color, expected);
+                assert_eq!(opponent.is_some(), expected.is_some());
+                assert_eq!(fallback, outcome);
+            }
         }
     }
 
@@ -1392,13 +1424,13 @@ mod tests {
 
     #[test]
     fn your_color_defaults_to_white_when_my_id_matches_neither_side() {
-        // Deliberate fallback behavior (see resolve_your_color's doc comment):
-        // an unrecognized id degrades to the old always-white orientation rather
-        // than erroring the whole game out.
         let full = sample_full("");
         let (_session, msg) = GameSession::from_game_full(&full, "someone-else").unwrap();
         match msg {
-            BackendMessage::BoardState { your_color, .. } => assert_eq!(your_color, "white"),
+            BackendMessage::BoardState { your_color, your_color_unverified, .. } => {
+                assert_eq!(your_color, "white");
+                assert!(your_color_unverified);
+            }
             _ => panic!("expected BoardState"),
         }
     }
