@@ -3945,7 +3945,9 @@ TestCase {
 
     function test_variationSaveRecoveryKeepsTheLatestMatchingDraft_data() {
         return [{tag: "retry from History", path: "history"}, {tag: "retry from Home", path: "home"},
-                {tag: "changed archive", path: "changed"}, {tag: "sign-out", path: "signout"}]
+                {tag: "corrected replay with matching position", path: "changed"},
+                {tag: "corrected replay with different position", path: "different"},
+                {tag: "sign-out", path: "signout"}]
     }
 
     function test_variationSaveRecoveryKeepsTheLatestMatchingDraft(data) {
@@ -3990,9 +3992,10 @@ TestCase {
         var retry = gameMoveRequests().slice(-1)[0]
         compare(retry.game_id, game)
         endpoint.reply(Object.assign({}, archive, {request_id: retry.request_id,
-                       line_hash: data.path === "changed" ? "changed-line" : archive.line_hash}))
+                       fens: data.path === "different" ? [draft.positions[0].nodes[0].fen] : archive.fens,
+                       line_hash: data.path === "changed" || data.path === "different" ? "changed-line" : archive.line_hash}))
         var reopened = screen.item
-        if (data.path === "changed") {
+        if (data.path === "different") {
             compare(reopened.reviewVariations, saved)
             verify(findChild(reopened, "variationRecoveryNotice").visible)
             findChild(reopened, "reviewBackButton").clicked()
@@ -4006,9 +4009,52 @@ TestCase {
         compare(resave.review_id, retry.request_id)
         compare(resave.variations, draft)
         endpoint.reply(fail)
+        verify(!findChild(reopened, "variationRecoveryNotice").visible)
         endpoint.reply({type: "ReviewVariationsSaved", review_id: retry.request_id, request_id: resave.request_id})
         findChild(reopened, "reviewBackButton").clicked()
         verify(!recover.visible)
+    }
+
+    function test_variationRecoveryAcknowledgesOnlyMatchingDraftPositions() {
+        var game = "archive1"
+        var reviewId = choose(game)
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var d4 = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+        var started = {type: "GameMoves", request_id: reviewId, game_id: game,
+                       moves: ["e4"], fens: [startFen, e4], variation_storage: true, line_hash: "original"}
+        endpoint.reply(started)
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var e6 = "rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var savedRoot = {ply: 1, fen: e4, nodes: [{parent: null, san: "e5", fen: e5}]}
+        var restoredRoot = {ply: 1, fen: e4, nodes: savedRoot.nodes.concat([{parent: null, san: "e6", fen: e6}])}
+        var matchingRoot = {ply: 0, fen: startFen, nodes: [{parent: null, san: "d4", fen: d4}]}
+        endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: [savedRoot]}})
+        var review = screen.item
+        review.reviewVariations = {positions: [savedRoot, matchingRoot]}
+        review.saveVariations()
+        var older = endpoint.sentMessages.slice(-1)[0]
+        review.reviewVariations = {positions: [restoredRoot, matchingRoot]}
+        review.saveVariations()
+        var latest = endpoint.sentMessages.slice(-1)[0]
+        findChild(review, "reviewBackButton").clicked()
+        endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: reviewId, request_id: latest.request_id})
+
+        var recover = findChild(app, "variationRecoveryButton")
+        verify(recover.visible)
+        recover.clicked()
+        var corrected = gameMoveRequests().slice(-1)[0]
+        endpoint.reply(Object.assign({}, started, {request_id: corrected.request_id,
+            moves: ["d4"], fens: [startFen, d4], line_hash: "corrected"}))
+        var visibleDraft = {positions: [matchingRoot]}
+        compare(screen.item.reviewVariations, visibleDraft)
+        verify(findChild(screen.item, "variationRecoveryNotice").visible)
+        endpoint.reply({type: "ReviewVariations", review_id: corrected.request_id, variations: {positions: []}})
+        var sent = endpoint.sentMessages.slice(-1)[0]
+        compare(sent.variations, visibleDraft)
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: older.request_id})
+        compare(app.recoverableVariationDraft.variations.positions.length, 2)
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: corrected.request_id, request_id: sent.request_id})
+        compare(app.recoverableVariationDraft.variations, {positions: [restoredRoot]})
     }
 
     function test_variationDraftWhileStorageIsUnavailable_data() {
