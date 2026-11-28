@@ -1740,7 +1740,7 @@ mod tests {
         let export = client.export_game("abcd1234").await.unwrap();
         assert_eq!(export.id, "abcd1234");
         assert_eq!(export.moves, "e5 a4");
-        assert_eq!(export.variant.as_deref(), Some("fromPosition"));
+        assert_eq!(export.variant, crate::lichess::models::ExportVariant::Key("fromPosition".into()));
         assert_eq!(export.initial_fen.as_deref(), Some("4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"));
     }
 
@@ -1750,6 +1750,8 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for (body, message) in [
             (serde_json::json!({"id": "Abcd1234", "moves": "d4 d5"}),
+                "Lichess returned a different game. Try again."),
+            (serde_json::json!({"id": "Abcd1234", "moves": "d4 d5", "variant": {"key": "standard"}}),
                 "Lichess returned a different game. Try again."),
             (serde_json::json!({"moves": "d4 d5"}),
                 "Lichess returned an unreadable game. Try again."),

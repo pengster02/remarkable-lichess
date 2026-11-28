@@ -10,7 +10,7 @@ use crate::lichess::client::{
 use crate::lichess::oauth;
 use crate::lichess::models::{
     ChallengeResolution, ChallengeResult, ChallengeTerms, EventGame, EventStreamMessage, GameStreamMessage,
-    Account, ArchivedScore, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
+    Account, ArchivedScore, ExportVariant, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
@@ -1365,12 +1365,20 @@ impl LichessBackend {
                 return;
             }
         };
+        let variant = match &export.variant {
+            ExportVariant::Missing => None,
+            ExportVariant::Key(key) => Some(key.as_str()),
+            ExportVariant::Invalid => {
+                fail("Could not verify this game's variant. Try again or export its PGN.", None, None, Some(true));
+                return;
+            }
+        };
         let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
         let rating_diff = export.rating_diff(&player_id);
         let archive_outcome = export.review_outcome(&player_id);
         let exported_moves: Vec<&str> = export.moves.split_whitespace().collect();
         let replay = match crate::game::replay::replay_export(
-            export.variant.as_deref(), export.initial_fen.as_deref(), &exported_moves,
+            variant, export.initial_fen.as_deref(), &exported_moves,
         ) {
             Ok(replay) => replay,
             Err(error) => {
