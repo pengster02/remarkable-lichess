@@ -12,6 +12,7 @@ use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone)]
 pub struct LichessClient {
@@ -32,6 +33,7 @@ struct HttpResponseError {
     status: reqwest::StatusCode,
     context: String,
     reason: Option<String>,
+    retry_after: Option<Duration>,
 }
 
 impl std::fmt::Display for HttpResponseError {
@@ -39,6 +41,9 @@ impl std::fmt::Display for HttpResponseError {
         write!(formatter, "{} failed with status {}", self.context, self.status)?;
         if let Some(reason) = &self.reason {
             write!(formatter, ": {reason}")?;
+        }
+        if let Some(delay) = self.retry_after {
+            write!(formatter, " (retry after {}s)", delay.as_secs())?;
         }
         Ok(())
     }
@@ -85,6 +90,11 @@ pub(crate) fn is_rate_limited(error: &anyhow::Error) -> bool {
         .is_some_and(|error| error.status == reqwest::StatusCode::TOO_MANY_REQUESTS)
 }
 
+#[cfg(any(feature = "transport", test))]
+pub(crate) fn rate_limit_retry_after(error: &anyhow::Error) -> Option<Duration> {
+    error.downcast_ref::<HttpResponseError>().and_then(|error| error.retry_after)
+}
+
 /// Shared with the OAuth sign-in flow (see lichess::oauth), which talks to the
 /// same host before any client exists to hold it.
 pub const LICHESS_BASE_URL: &str = "https://lichess.org";
@@ -121,7 +131,10 @@ async fn error_from_response(context: &str, mut resp: reqwest::Response) -> anyh
     let status = resp.status();
     // Record the rate limit even if the body stalls and the caller cancels.
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return http_response_error(context, status, None);
+        return report_http_error(HttpResponseError {
+            status, context: context.to_owned(), reason: None,
+            retry_after: response_retry_after(resp.headers(), SystemTime::now()),
+        });
     }
     if resp.headers().get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -147,6 +160,18 @@ async fn error_from_response(context: &str, mut resp: reqwest::Response) -> anyh
             Err(_) => return http_response_error(context, status, None),
         }
     }
+}
+
+fn response_retry_after(headers: &reqwest::header::HeaderMap, received_at: SystemTime) -> Option<Duration> {
+    use reqwest::header::{DATE, RETRY_AFTER};
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+    let deadline = httpdate::parse_http_date(value).ok()?;
+    let server_date = headers.get(DATE).and_then(|date| date.to_str().ok())
+        .and_then(|date| httpdate::parse_http_date(date).ok());
+    deadline.duration_since(server_date.unwrap_or(received_at)).ok()
 }
 
 fn http_error_reason(body: &[u8], truncated: bool) -> Option<String> {
@@ -189,7 +214,10 @@ pub(super) fn http_response_error(
     status: reqwest::StatusCode,
     reason: Option<String>,
 ) -> anyhow::Error {
-    let error = HttpResponseError { status, context: context.to_owned(), reason };
+    report_http_error(HttpResponseError { status, context: context.to_owned(), reason, retry_after: None })
+}
+
+fn report_http_error(error: HttpResponseError) -> anyhow::Error {
     log::warn!("{error}");
     error.into()
 }
@@ -892,6 +920,41 @@ mod tests {
                 return socket;
             }
         }
+    }
+
+    #[test]
+    fn retry_after_accepts_delay_and_http_dates_without_relying_on_local_clock_accuracy() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let received_at = httpdate::parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT").unwrap();
+        assert_eq!(response_retry_after(&headers, received_at), None);
+        for (value, expected) in [
+            ("120", Some(120)),
+            ("0", Some(0)),
+            ("+120", None),
+            ("120.5", None),
+            ("18446744073709551616", Some(u64::MAX)),
+            ("Sun, 06 Nov 1994 08:51:37 GMT", Some(120)),
+            ("Sunday, 06-Nov-94 08:51:37 GMT", Some(120)),
+            ("Sun Nov  6 08:51:37 1994", Some(120)),
+            ("Sun, 06 Nov 1994 08:49:30 GMT", None),
+        ] {
+            headers.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_static(value));
+            assert_eq!(response_retry_after(&headers, received_at), expected.map(Duration::from_secs), "{value}");
+        }
+        headers.insert(reqwest::header::RETRY_AFTER, reqwest::header::HeaderValue::from_static("Sun, 06 Nov 1994 08:51:37 GMT"));
+        headers.insert(reqwest::header::DATE, reqwest::header::HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"));
+        assert_eq!(response_retry_after(&headers, received_at + Duration::from_secs(500)), Some(Duration::from_secs(120)));
+        headers.insert(reqwest::header::DATE, reqwest::header::HeaderValue::from_static("invalid"));
+        assert_eq!(response_retry_after(&headers, received_at), Some(Duration::from_secs(120)));
+    }
+
+    #[tokio::test]
+    async fn retry_after_does_not_wait_for_the_rate_limit_body() {
+        let error = stalled_stream_error(
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 80\r\n\r\n",
+            Duration::from_secs(20),
+        ).await;
+        assert_eq!(rate_limit_retry_after(&error), Some(Duration::from_secs(120)));
     }
 
     #[test]

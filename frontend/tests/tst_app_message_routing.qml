@@ -1987,6 +1987,23 @@ TestCase {
         compare(gameMoveRequests().length, 2)
     }
 
+    function test_gameExportCooldownKeepsWaitsLongerThanOneQtTimerInterval() {
+        var timer = findChild(app, "gameExportCooldown")
+        var before = Date.now()
+        endpoint.reply({type: "PgnExportFailed", request_id: 1, game_id: "archive1", retry_after_ms: 3000000000})
+        verify(app.gameExportRetryAt >= before + 3000000000)
+        compare(timer.interval, 2147483647)
+        timer.triggered()
+        verify(timer.running)
+        compare(gameMoveRequests().length, 0)
+        choose("archive1")
+        compare(gameMoveRequests().length, 0)
+        app.gameExportRetryAt = Date.now() + 50
+        tryCompare(timer, "running", false)
+        choose("archive1")
+        compare(gameMoveRequests().length, 1)
+    }
+
     function test_pgnCooldownBlocksNewReviewsWithoutClearingSavedPaths() {
         app.openPgnExport("arch0001", true)
         var dialog = findChild(app, "pgnExportDialog")
