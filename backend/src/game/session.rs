@@ -304,7 +304,7 @@ fn to_board_state(
         main_clock_paused,
         initial_clock_ms: session.initial_clock_ms.map(Box::new),
         outcome: state.is_terminal().then(|| {
-            Box::new(outcome(&state.status, state.winner.as_deref()).with_rating_diff(session.your_rating_diff))
+            Box::new(outcome(&state.status, state.winner).with_rating_diff(session.your_rating_diff))
         }),
     }
 }
@@ -391,7 +391,7 @@ impl GameSession {
     pub fn full_outcome_without_position(full: &GameFull, my_id: &str) -> BackendMessage {
         let your_color = known_player_color(full, my_id);
         let rating_diff = your_color.filter(|_| full.rated).and_then(|color| you(full, color).rating_diff);
-        let result = outcome(&full.state.status, full.state.winner.as_deref()).with_rating_diff(rating_diff);
+        let result = outcome(&full.state.status, full.state.winner).with_rating_diff(rating_diff);
         BackendMessage::FinalPositionUnavailable {
             game_id: full.id.clone(),
             rated: full.rated,
@@ -728,7 +728,8 @@ impl GameSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lichess::models::GameFull;
+    use crate::lichess::models::GameWinner;
+    use shakmaty::Color;
 
     fn sample_full(moves: &str) -> GameFull {
         serde_json::from_value(serde_json::json!({
@@ -776,7 +777,7 @@ mod tests {
         let mut state = full.state;
         state.moves.push_str(" d8h4");
         state.status = "mate".into();
-        state.winner = Some("black".into());
+        state.winner = GameWinner::Color(Color::Black);
         state.btime = 598_240;
 
         let BackendMessage::BoardState { fen, appended_move, outcome, black_time_ms, .. } =
@@ -793,7 +794,7 @@ mod tests {
     fn finished_game_full_contains_a_board_and_disables_play() {
         let mut full = sample_full("e2e4 e7e5");
         full.state.status = "resign".into();
-        full.state.winner = Some("white".into());
+        full.state.winner = GameWinner::Color(Color::White);
         let (_, message) = GameSession::from_game_full(&full, "my-id").unwrap();
 
         let BackendMessage::BoardState {
@@ -813,7 +814,7 @@ mod tests {
         full.white.rating_diff = Some(0);
         full.black.rating_diff = Some(-7);
         full.state.status = "resign".into();
-        full.state.winner = Some("white".into());
+        full.state.winner = GameWinner::Color(Color::White);
         for (id, expected) in [("my-id", Some(0)), ("opponent-id", Some(-7)), ("unknown", None)] {
             let (_, message) = GameSession::from_game_full(&full, id).unwrap();
             let BackendMessage::BoardState { outcome: Some(result), .. } = message else {
@@ -828,7 +829,7 @@ mod tests {
         let mut full = sample_full("e2e4 e7e5 invalid");
         full.rated = true;
         full.state.status = "resign".into();
-        full.state.winner = Some("black".into());
+        full.state.winner = GameWinner::Color(Color::Black);
         full.white.rating_diff = Some(-7);
         full.black.rating_diff = Some(0);
         full.white.name = Some("White Player".into());
@@ -863,7 +864,7 @@ mod tests {
         full.rated = false;
         full.white.rating_diff = Some(14);
         full.state.status = "resign".into();
-        full.state.winner = Some("white".into());
+        full.state.winner = GameWinner::Color(Color::White);
         let (session, board) = GameSession::from_game_full(&full, "my-id").unwrap();
         let BackendMessage::BoardState { rated: false, outcome: Some(result), .. } = board else {
             panic!("expected a Casual finished board");
@@ -872,7 +873,7 @@ mod tests {
         assert_eq!(result.rating_diff, None);
         for message in [
             GameSession::full_outcome_without_position(&full, "my-id"),
-            session.outcome_without_position(outcome(&full.state.status, full.state.winner.as_deref()), "my-id"),
+            session.outcome_without_position(outcome(&full.state.status, full.state.winner), "my-id"),
         ] {
             let BackendMessage::FinalPositionUnavailable { rated: false, outcome, .. } = message else {
                 panic!("expected a Casual outcome without a position");
@@ -888,14 +889,14 @@ mod tests {
         full.rated = true;
         full.white.rating_diff = Some(14);
         full.state.status = "aborted".into();
-        full.state.winner = Some("black".into());
+        full.state.winner = GameWinner::Color(Color::Black);
         let (session, board) = GameSession::from_game_full(&full, "my-id").unwrap();
         let BackendMessage::BoardState { outcome: Some(result), rated: true, .. } = board else {
             panic!("expected a rated finished board");
         };
         for reply in [
             GameSession::full_outcome_without_position(&full, "my-id"),
-            session.outcome_without_position(outcome(&full.state.status, full.state.winner.as_deref()), "my-id"),
+            session.outcome_without_position(outcome(&full.state.status, full.state.winner), "my-id"),
         ] {
             let BackendMessage::FinalPositionUnavailable { outcome, rated: true, .. } = reply else {
                 panic!("expected a rated outcome without a position");
@@ -1242,7 +1243,7 @@ mod tests {
         let mut terminal = full.state;
         terminal.moves = "f2f3 e7e5 g2g4 d8h4".into();
         terminal.status = "mate".into();
-        terminal.winner = Some("black".into());
+        terminal.winner = GameWinner::Color(Color::Black);
         let final_board = session.apply_stream_update(terminal).unwrap().unwrap();
         assert!(matches!(final_board, BackendMessage::BoardState {
             awaiting_final_position: None, outcome: Some(result), move_history: Some(moves), ..

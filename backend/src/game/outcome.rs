@@ -1,20 +1,23 @@
+use crate::lichess::models::GameWinner;
 use crate::protocol::GameOutcome;
 
-pub(crate) fn outcome(status: &str, winner: Option<&str>) -> GameOutcome {
+pub(crate) fn outcome(status: &str, winner: GameWinner) -> GameOutcome {
     // An abort is conclusive on the live stream. Trusting a stale winner shows
     // a win, while discarding the contradictory snapshot loses the final board.
     // Match Lichess's draw adjudications. Using the status alone hides draws
     // after clock expiry, while treating every absent winner as a draw includes aborts.
     let result = match winner {
         _ if status == "aborted" => "aborted",
-        Some(color @ ("white" | "black")) => color,
-        None if matches!(
+        GameWinner::Color(color) => color.fold_wb("white", "black"),
+        GameWinner::Invalid if status == "draw" => "draw",
+        GameWinner::Invalid => "unknown",
+        GameWinner::Missing if matches!(
             status,
             "draw" | "stalemate" | "timeout" | "outoftime" | "insufficientMaterialClaim"
         ) => "draw",
         _ => status,
     };
-    let reason = if status == "outoftime" && winner.is_none() {
+    let reason = if status == "outoftime" && !matches!(winner, GameWinner::Color(_)) {
         "Time expired".to_string()
     } else {
         termination_label(status)
@@ -77,27 +80,30 @@ fn humanize_identifier(value: &str) -> String {
 #[cfg(test)]
 mod game_over_result_tests {
     use super::{outcome, termination_label, GameOutcome};
+    use crate::lichess::models::GameWinner::{Color as Won, Invalid, Missing};
+    use shakmaty::Color::{Black, White};
 
     #[test]
     fn a_real_winner_is_reported_for_decided_games() {
-        assert_eq!(outcome("mate", Some("white")).result, "white");
-        assert_eq!(outcome("resign", Some("black")).result, "black");
-        assert_eq!(outcome("outoftime", Some("white")).result, "white");
-        assert_eq!(outcome("timeout", Some("black")).result, "black");
-        assert_eq!(outcome("noStart", Some("white")).result, "white");
+        assert_eq!(outcome("mate", Won(White)).result, "white");
+        assert_eq!(outcome("resign", Won(Black)).result, "black");
+        assert_eq!(outcome("outoftime", Won(White)).result, "white");
+        assert_eq!(outcome("timeout", Won(Black)).result, "black");
+        assert_eq!(outcome("noStart", Won(White)).result, "white");
     }
 
     #[test]
     fn an_explicit_abort_overrides_a_stale_winner() {
-        for winner in [None, Some("white"), Some("black"), Some("unexpected")] {
+        for winner in [Missing, Won(White), Won(Black), Invalid] {
             assert_eq!(outcome("aborted", winner), GameOutcome {
                 result: "aborted".into(),
                 reason: "Aborted".into(),
                 rating_diff: None,
             });
         }
-        let resigned = outcome("resign", Some("aborted")).with_rating_diff(Some(0));
-        assert_eq!(resigned.result, "resign");
+        let resigned = outcome("resign", Invalid).with_rating_diff(Some(0));
+        assert_eq!(resigned.result, "unknown");
+        assert_eq!(resigned.reason, "Resignation");
         assert_eq!(resigned.rating_diff, Some(0));
     }
 
@@ -110,16 +116,26 @@ mod game_over_result_tests {
             ("outoftime", "Time expired"),
             ("insufficientMaterialClaim", "Insufficient material"),
         ] {
-            let settled = outcome(status, None);
+            let settled = outcome(status, Missing);
             assert_eq!(settled.result, "draw", "{status}");
             assert_eq!(settled.reason, reason, "{status}");
         }
     }
 
     #[test]
+    fn an_invalid_winner_preserves_the_ending_without_guessing_a_clock_adjudication() {
+        for (status, reason) in [("outoftime", "Time expired"), ("timeout", "Disconnection")] {
+            let settled = outcome(status, Invalid);
+            assert_eq!(settled.result, "unknown");
+            assert_eq!(settled.reason, reason);
+        }
+        assert_eq!(outcome("draw", Invalid).result, "draw");
+    }
+
+    #[test]
     fn game_over_reason_is_human_readable() {
         assert_eq!(
-            outcome("outoftime", Some("black")),
+            outcome("outoftime", Won(Black)),
             GameOutcome {
                 result: "black".to_string(),
                 reason: "Time forfeit".to_string(),
@@ -162,9 +178,9 @@ mod game_over_result_tests {
         // The E7 regression this guards: an aborted game has no winner but
         // was never a draw either -- BoardScreen previously showed
         // "Game over: Draw (aborted)", which is simply wrong.
-        assert_eq!(outcome("aborted", None).result, "aborted");
-        assert_eq!(outcome("noStart", None).result, "noStart");
-        assert_eq!(outcome("cheat", None).result, "cheat");
-        assert_eq!(outcome("unknownFinish", None).result, "unknownFinish");
+        assert_eq!(outcome("aborted", Missing).result, "aborted");
+        assert_eq!(outcome("noStart", Missing).result, "noStart");
+        assert_eq!(outcome("cheat", Missing).result, "cheat");
+        assert_eq!(outcome("unknownFinish", Missing).result, "unknownFinish");
     }
 }

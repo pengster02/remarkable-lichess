@@ -114,6 +114,16 @@ pub struct Clock {
     pub increment: u64,
 }
 
+// Discarding the message loses the final position, while treating an invalid
+// value as absent can turn a time forfeit into a draw.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum GameWinner {
+    #[default]
+    Missing,
+    Color(Color),
+    Invalid,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct GameState {
     pub moves: String,
@@ -122,7 +132,8 @@ pub struct GameState {
     pub winc: u64,
     pub binc: u64,
     pub status: String,
-    pub winner: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_board_winner")]
+    pub winner: GameWinner,
     // Confirmed against lichess-org/api's GameStateEvent.yaml schema: all four are
     // `omitted, else false`, i.e. absent on most updates -- #[serde(default)] so a
     // missing key deserializes to `false` instead of failing the whole message.
@@ -567,7 +578,7 @@ pub struct HistoryGame {
     #[serde(default, deserialize_with = "deserialize_archive_object_or_default")]
     pub players: GamePlayers,
     #[serde(default, deserialize_with = "deserialize_archive_winner")]
-    pub winner: ArchiveWinner,
+    pub winner: GameWinner,
     #[serde(default, deserialize_with = "deserialize_history_opening")]
     pub opening: Option<GameOpening>,
 }
@@ -604,10 +615,10 @@ impl HistoryGame {
             ArchiveOutcome::Unclassified => {
                 // Older History games can carry a usable winner without a status.
                 let winner = match self.winner {
-                    ArchiveWinner::Color(color) => Some(color),
+                    GameWinner::Color(color) => Some(color),
                     _ => None,
                 };
-                let mut outcome = crate::game::outcome::outcome(status, winner.map(color_name));
+                let mut outcome = crate::game::outcome::outcome(status, self.winner);
                 if let Some(winner) = winner {
                     outcome.result = winner_result(winner, player_color).into();
                 }
@@ -615,7 +626,7 @@ impl HistoryGame {
             }
             ArchiveOutcome::Contradictory => ("unknown".into(), String::new()),
             ArchiveOutcome::InvalidWinner => {
-                let termination = match project_archive_outcome(status, ArchiveWinner::Missing, player_color) {
+                let termination = match project_archive_outcome(status, GameWinner::Missing, player_color) {
                     ArchiveOutcome::Verified(outcome) if outcome.result.is_none() => outcome.termination,
                     _ => String::new(),
                 };
@@ -675,7 +686,7 @@ pub struct GameExport {
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     status: ArchiveStatus,
     #[serde(default, deserialize_with = "deserialize_archive_winner")]
-    winner: ArchiveWinner,
+    winner: GameWinner,
     #[serde(default, rename = "initialFen", deserialize_with = "deserialize_nullable_export_text")]
     pub initial_fen: ExportText,
     // Defaulting to empty invents a replay, while rejecting the export loses scoped PGN recovery.
@@ -697,10 +708,10 @@ pub enum ExportText {
     Invalid,
 }
 
-impl From<ArchiveText> for ExportText {
-    fn from(text: ArchiveText) -> Self {
+impl From<TextValue> for ExportText {
+    fn from(text: TextValue) -> Self {
         match text {
-            ArchiveText::Name(value) if !value.trim().is_empty() => Self::Value(value),
+            TextValue::Name(value) if !value.trim().is_empty() => Self::Value(value),
             _ => Self::Invalid,
         }
     }
@@ -710,7 +721,7 @@ fn deserialize_export_text<'de, D>(deserializer: D) -> Result<ExportText, D::Err
 where
     D: serde::Deserializer<'de>,
 {
-    ArchiveText::deserialize(deserializer).map(ExportText::from)
+    TextValue::deserialize(deserializer).map(ExportText::from)
 }
 
 fn deserialize_nullable_export_text<'de, D>(deserializer: D) -> Result<ExportText, D::Error>
@@ -718,7 +729,7 @@ where
     D: serde::Deserializer<'de>,
 {
     // A legacy export can use null for an absent FEN.
-    Ok(Option::<ArchiveText>::deserialize(deserializer)?.map(ExportText::from).unwrap_or_default())
+    Ok(Option::<TextValue>::deserialize(deserializer)?.map(ExportText::from).unwrap_or_default())
 }
 
 #[cfg(any(feature = "transport", test))]
@@ -786,24 +797,24 @@ enum ArchiveOutcome {
 }
 
 #[cfg(any(feature = "transport", test))]
-fn project_archive_outcome(status: &str, winner: ArchiveWinner, player_color: Option<Color>) -> ArchiveOutcome {
-    let winner = match winner {
-        ArchiveWinner::Missing => None,
-        ArchiveWinner::Color(color) => Some(color),
-        ArchiveWinner::Invalid => return ArchiveOutcome::InvalidWinner,
+fn project_archive_outcome(status: &str, winner: GameWinner, player_color: Option<Color>) -> ArchiveOutcome {
+    let color = match winner {
+        GameWinner::Missing => None,
+        GameWinner::Color(color) => Some(color),
+        GameWinner::Invalid => return ArchiveOutcome::InvalidWinner,
     };
     match status {
         "mate" | "resign" | "timeout" | "outoftime" | "cheat" | "noStart" | "variantEnd" => {}
         "aborted" | "draw" | "stalemate" | "insufficientMaterialClaim" | "unknownFinish" => {
-            if winner.is_some() {
+            if color.is_some() {
                 return ArchiveOutcome::Contradictory;
             }
         }
-        "created" | "started" if winner.is_some() => return ArchiveOutcome::Contradictory,
+        "created" | "started" if color.is_some() => return ArchiveOutcome::Contradictory,
         _ => return ArchiveOutcome::Unclassified,
     }
-    let settled = crate::game::outcome::outcome(status, winner.map(color_name));
-    let result = winner.map(|winner| winner_result(winner, player_color))
+    let settled = crate::game::outcome::outcome(status, winner);
+    let result = color.map(|winner| winner_result(winner, player_color))
         .or(match settled.result.as_str() {
             "draw" => Some("draw"),
             "aborted" => Some("aborted"),
@@ -815,25 +826,12 @@ fn project_archive_outcome(status: &str, winner: ArchiveWinner, player_color: Op
 }
 
 #[cfg(any(feature = "transport", test))]
-fn color_name(color: Color) -> &'static str {
-    color.fold_wb("white", "black")
-}
-
-#[cfg(any(feature = "transport", test))]
 fn winner_result(winner: Color, player_color: Option<Color>) -> &'static str {
     match player_color {
         Some(ours) if winner == ours => "win",
         Some(_) => "loss",
-        None => color_name(winner),
+        None => winner.fold_wb("white", "black"),
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub enum ArchiveWinner {
-    #[default]
-    Missing,
-    Color(Color),
-    Invalid,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -853,7 +851,7 @@ impl ArchiveStatus {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum ArchiveText {
+enum TextValue {
     Name(String),
     Other(serde::de::IgnoredAny),
 }
@@ -862,24 +860,36 @@ fn deserialize_archive_status<'de, D>(deserializer: D) -> Result<ArchiveStatus, 
 where
     D: serde::Deserializer<'de>,
 {
-    Ok(match Option::<ArchiveText>::deserialize(deserializer)? {
-        Some(ArchiveText::Name(name)) => ArchiveStatus::Name(name),
-        Some(ArchiveText::Other(_)) => ArchiveStatus::Invalid,
+    Ok(match Option::<TextValue>::deserialize(deserializer)? {
+        Some(TextValue::Name(name)) => ArchiveStatus::Name(name),
+        Some(TextValue::Other(_)) => ArchiveStatus::Invalid,
         None => ArchiveStatus::Missing,
     })
 }
 
-fn deserialize_archive_winner<'de, D>(deserializer: D) -> Result<ArchiveWinner, D::Error>
+fn deserialize_archive_winner<'de, D>(deserializer: D) -> Result<GameWinner, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    // Treating malformed winners as absent can invent a draw. Rejecting the
-    // export for that field would discard a usable replay.
-    Ok(match ArchiveText::deserialize(deserializer)? {
-        ArchiveText::Name(name) if name == "white" => ArchiveWinner::Color(Color::White),
-        ArchiveText::Name(name) if name == "black" => ArchiveWinner::Color(Color::Black),
-        _ => ArchiveWinner::Invalid,
-    })
+    TextValue::deserialize(deserializer).map(GameWinner::from)
+}
+
+fn deserialize_board_winner<'de, D>(deserializer: D) -> Result<GameWinner, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Older Board messages use null where archive messages omit the field.
+    Ok(Option::<TextValue>::deserialize(deserializer)?.map(GameWinner::from).unwrap_or_default())
+}
+
+impl From<TextValue> for GameWinner {
+    fn from(value: TextValue) -> Self {
+        match value {
+            TextValue::Name(name) if name == "white" => Self::Color(Color::White),
+            TextValue::Name(name) if name == "black" => Self::Color(Color::Black),
+            _ => Self::Invalid,
+        }
+    }
 }
 
 // Review only needs account IDs and rating changes. The History model lets
@@ -1057,6 +1067,7 @@ mod tests {
             GameStreamMessage::Full(full) => {
                 assert_eq!(full.id, "abcd1234");
                 assert_eq!(full.state.status, "started");
+                assert_eq!(full.state.winner, GameWinner::Missing);
             }
             _ => panic!("expected Full variant"),
         }
@@ -1066,6 +1077,36 @@ mod tests {
         match msg {
             GameStreamMessage::State(state) => assert_eq!(state.moves, "e2e4"),
             _ => panic!("expected State variant"),
+        }
+    }
+
+    #[test]
+    fn board_state_keeps_terminal_moves_and_distinguishes_winner_shapes() {
+        use serde_json::json;
+
+        for (value, expected) in [
+            (None, GameWinner::Missing),
+            (Some(json!(null)), GameWinner::Missing),
+            (Some(json!("white")), GameWinner::Color(Color::White)),
+            (Some(json!("black")), GameWinner::Color(Color::Black)),
+            (Some(json!({"color": "white"})), GameWinner::Invalid),
+            (Some(json!(["black"])), GameWinner::Invalid),
+            (Some(json!("aborted")), GameWinner::Invalid),
+            (Some(json!(false)), GameWinner::Invalid),
+            (Some(json!(1)), GameWinner::Invalid),
+        ] {
+            let mut payload = json!({"type":"gameState","moves":"e2e4 e7e5",
+                "wtime":0,"btime":598000,"winc":0,"binc":0,"status":"outoftime"});
+            if let Some(value) = value {
+                payload["winner"] = value;
+            }
+            let GameStreamMessage::State(state) = serde_json::from_value(payload).unwrap() else {
+                panic!("expected Board state");
+            };
+            assert_eq!(state.winner, expected);
+            assert!(state.is_terminal());
+            assert_eq!(state.moves, "e2e4 e7e5");
+            assert_eq!(state.wtime, 0);
         }
     }
 
@@ -1242,7 +1283,7 @@ mod tests {
         assert_eq!(game.rated, Some(true));
         assert_eq!(game.variant.as_deref(), Some("standard"));
         assert_eq!(game.speed.as_deref(), Some("rapid"));
-        assert_eq!(game.winner, ArchiveWinner::Color(Color::White));
+        assert_eq!(game.winner, GameWinner::Color(Color::White));
         assert_eq!(game.players.white.user.as_ref().unwrap().id.as_deref(), Some("myuser"));
         assert_eq!(game.opening.unwrap().name, "Italian Game");
     }
@@ -1442,7 +1483,7 @@ mod tests {
         // Draws (and AI opponents) omit `winner`/`user` -- must not fail to parse.
         let json = r#"{"id":"xyz","rated":false,"variant":"standard","speed":"blitz","perf":"blitz","createdAt":1,"lastMoveAt":2,"status":"draw","players":{"white":{"user":{"id":"myuser","name":"MyUser"},"rating":1600},"black":{"aiLevel":5}}}"#;
         let game: HistoryGame = serde_json::from_str(json).unwrap();
-        assert_eq!(game.winner, ArchiveWinner::Missing);
+        assert_eq!(game.winner, GameWinner::Missing);
         assert_eq!(game.players.black.user, None);
         assert_eq!(game.players.black.ai_level, Some(5));
     }
@@ -1670,7 +1711,7 @@ mod tests {
             })).unwrap();
             assert_eq!(game.id.as_deref(), Some("abcd1234"));
             assert_eq!(game.created_at, Some(7));
-            assert_eq!(game.winner, ArchiveWinner::Color(Color::White));
+            assert_eq!(game.winner, GameWinner::Color(Color::White));
             assert_eq!(game.opening.as_ref().map(|opening| opening.name.as_str()), expected);
         }
     }
@@ -1683,7 +1724,7 @@ mod tests {
                 "players": {"white": {"user": {"id": "player"}}, "black": {}}
             })).unwrap();
             assert_eq!(game.id.as_deref(), Some("abcd1234"));
-            assert_eq!(game.winner, ArchiveWinner::Invalid);
+            assert_eq!(game.winner, GameWinner::Invalid);
             assert_eq!(game.history_outcome(Some(Color::White)), ("unknown".into(), String::new()));
         }
         let game: HistoryGame = serde_json::from_str(r#"{
