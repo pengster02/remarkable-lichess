@@ -799,6 +799,10 @@ pub enum BackendMessage {
         // Fixed names keep the packet compact. String reserves extra space, and
         // boxing the name would allocate for each snapshot.
         your_color: &'static str,
+        // The fallback still orients the board. Omitting the side breaks legacy
+        // clients, while treating the fallback as proof assigns someone else's result.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        your_color_unverified: bool,
         // Whether the side to move is currently in check. The frontend derives
         // *which* square (scanning the FEN for the king matching `turn`) rather
         // than us sending a square, since it already has that FEN-scanning logic.
@@ -1721,6 +1725,7 @@ mod tests {
             legal_moves: vec![LegalMove { from: "e2".into(), to: "e4".into(), promotion: None }].into_boxed_slice(),
             last_move: None,
             your_color: "white",
+            your_color_unverified: false,
             in_check: false,
             draw_offered_by_opponent: false,
             takeback_offered_by_opponent: false,

@@ -71,4 +71,14 @@ TestCase {
         compare(display.archiveTerminationLabel("draw", "Insufficient material"), "Insufficient material")
         compare(display.archiveTerminationLabel("aborted", "Aborted"), "")
     }
+
+    function test_opponentLabelRequiresASeatOrLegacyName() {
+        compare(display.opponentLabel({your_color: null, opponent_name: "Old name"}), "Side unavailable")
+        compare(display.opponentLabel({your_color: ""}), "Side unavailable")
+        compare(display.opponentLabel({your_color: "unexpected"}), "Side unavailable")
+        compare(display.opponentLabel({}), "Side unavailable")
+        compare(display.opponentLabel({opponent_name: " Owl "}), "vs Owl")
+        compare(display.opponentLabel({your_color: "black"}), "vs Opponent")
+        compare(display.opponentLabel({your_color: "white", opponent_name: "Fox"}), "vs Fox")
+    }
 }

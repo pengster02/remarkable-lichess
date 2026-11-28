@@ -79,8 +79,12 @@ QtObject {
         return text.charAt(0).toUpperCase() + text.slice(1)
     }
 
+    function verifiedSide(side) {
+        return side === "white" || side === "black" ? side : null
+    }
+
     function resultForSide(result, side) {
-        if ((result === "white" || result === "black") && (side === "white" || side === "black"))
+        if ((result === "white" || result === "black") && verifiedSide(side))
             return result === side ? "win" : "loss"
         return result || ""
     }
@@ -117,8 +121,12 @@ QtObject {
 
     function opponentLabel(game) {
         if (!game) return ""
-        if (game.your_color === null) return "Side unavailable"
         var name = typeof game.opponent_name === "string" ? game.opponent_name.trim() : ""
+        // Older summaries can omit the side while carrying an opponent name.
+        // Requiring a side would hide those names, while accepting every empty
+        // side would suggest an opponent in a neutral replay.
+        if (!verifiedSide(game.your_color) && (game.your_color !== undefined || !name))
+            return "Side unavailable"
         return "vs " + (name || "Opponent")
     }
 

@@ -142,8 +142,7 @@ Rectangle {
     function reviewArchiveFields(gameId, game, msg) {
         var exactGame = msg.game_id === gameId
         var outcome = exactGame ? msg.archive_outcome : null
-        var side = exactGame && (msg.your_color === "white" || msg.your_color === "black")
-            ? msg.your_color : null
+        var side = exactGame ? chessDisplay.verifiedSide(msg.your_color) : null
         var prior = game && game.game_id === gameId ? game : null
         var archiveRated = exactGame && typeof msg.archive_rated === "boolean" ? msg.archive_rated : null
         var rated = archiveRated !== null ? archiveRated : (prior ? prior.rated : null)
@@ -243,7 +242,7 @@ Rectangle {
         var fullBoard = msg.type === "BoardState"
         if (!fullBoard && pending.game.result) return
         var perspective = msg.type === "GameOver" ? pending.game.your_color : msg.your_color
-        var side = perspective === "white" || perspective === "black" ? perspective : ""
+        var side = msg.your_color_unverified === true ? null : chessDisplay.verifiedSide(perspective)
         var prior = Object.assign({}, pending.game, {
             result: chessDisplay.resultForSide(outcome.result, side),
             termination: outcome.reason || "",
@@ -251,9 +250,9 @@ Rectangle {
             rated: typeof msg.rated === "boolean" ? msg.rated : pending.game.rated,
             rating_diff: typeof outcome.rating_diff === "number" ? outcome.rating_diff : pending.game.rating_diff
         })
-        var opponent = msg.opponent_player || msg.opponent
+        var opponent = side ? msg.opponent_player || msg.opponent : null
         if (opponent || fullBoard || !side) {
-            prior.opponent_name = opponent ? opponent.name || "" : ""
+            prior.opponent_name = side ? (opponent && opponent.name || "") : null
             prior.opponent_rating = opponent && typeof opponent.rating === "number" ? opponent.rating : null
         }
         // The archive can settle a different result. Reusing the merge preserves

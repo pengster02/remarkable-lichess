@@ -464,16 +464,14 @@ pub struct GamePlayers {
     pub black: GamePlayerUser,
 }
 
-#[cfg(any(feature = "transport", test))]
 pub(crate) enum ParticipantPerspective {
     Known(Color),
     Unverified,
     Foreign,
 }
 
-#[cfg(any(feature = "transport", test))]
 impl ParticipantPerspective {
-    fn from_ids(account_id: &str, white: Option<&str>, black: Option<&str>) -> Self {
+    pub(crate) fn from_ids(account_id: &str, white: Option<&str>, black: Option<&str>) -> Self {
         let white = white.filter(|id| !id.is_empty());
         let black = black.filter(|id| !id.is_empty());
         // An omitted user is weaker evidence than two different IDs. Assuming

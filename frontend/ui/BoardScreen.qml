@@ -131,12 +131,9 @@ Rectangle {
         interval: 60
         onTriggered: boardScreen.flashSquares = []
     }
-    // Which color the local account is playing -- flips board orientation below.
-    // Every reference client (lichess's own official board package included)
-    // treats this as required, not optional; defaults to "white" until the first
-    // BoardState arrives, matching the backend's own fallback in an unrecognized-id
-    // edge case (see game::session::resolve_your_color).
+    // The live board can orient to White before a side is confirmed.
     property string yourColor: "white"
+    property bool yourColorUnverified: true
     // last_move and in_check were already computed and sent by the backend before
     // this change -- last_move was simply never read by this screen.
     property var lastMove: null
@@ -2079,7 +2076,8 @@ Rectangle {
             paused: false,
             receivedAt: 0
         }
-        boardScreen.resultPerspective = perspective === undefined ? boardScreen.yourColor : perspective
+        boardScreen.resultPerspective = perspective === undefined
+            ? (boardScreen.yourColorUnverified ? "" : boardScreen.yourColor) : perspective
         boardScreen.gameResult = chessDisplay.resultForSide(result, boardScreen.resultPerspective)
         var outcome
         if (result === "draw") {
@@ -2115,13 +2113,14 @@ Rectangle {
             boardScreen.gameId = msg.game_id
             boardScreen.finishedPgnFallback = false
         }
-        var color = msg.your_color || ""
-        var opponent = msg.opponent || {}
+        var color = chessDisplay.verifiedSide(msg.your_color) || ""
+        var opponent = color ? msg.opponent || {} : {}
         if (gameChanged || msg.opponent || !color) {
             boardScreen.opponentName = opponent.name || ""
             boardScreen.opponentRating = typeof opponent.rating === "number" ? opponent.rating : null
         }
         if (color) boardScreen.yourColor = color
+        boardScreen.yourColorUnverified = !color
         boardScreen.applyGameRating(msg.game_id, msg.rated, outcome.rating_diff)
         boardScreen.streamFailure = null
         boardScreen.finalPositionUnavailable = true
@@ -2135,7 +2134,8 @@ Rectangle {
         // Waiting on a refused stream hides Review. Guessing the outcome can show a false result.
         boardScreen.showOutcomeWithoutFinalPosition({
             game_id: boardScreen.finalPositionGameId,
-            your_color: boardScreen.gameId === boardScreen.finalPositionGameId && boardScreen.liveFen.length > 0
+            your_color: boardScreen.gameId === boardScreen.finalPositionGameId && boardScreen.liveFen.length > 0 &&
+                    !boardScreen.yourColorUnverified
                 ? boardScreen.yourColor : ""
         })
     }
@@ -2153,13 +2153,14 @@ Rectangle {
     }
 
     function finishedReviewGame() {
+        var side = chessDisplay.verifiedSide(boardScreen.resultPerspective)
         return {
             game_id: boardScreen.gameId,
-            opponent_name: boardScreen.opponentName,
-            opponent_rating: boardScreen.opponentRating,
+            opponent_name: side ? boardScreen.opponentName : null,
+            opponent_rating: side ? boardScreen.opponentRating : null,
             result: boardScreen.gameResult,
             termination: boardScreen.gameReason,
-            your_color: boardScreen.resultPerspective,
+            your_color: side,
             rated: boardScreen.resultRated,
             rating_diff: boardScreen.resultRatingDiff
         }
@@ -2316,7 +2317,9 @@ Rectangle {
             }
             boardScreen.clockPulse += 1
             boardScreen.initialClockMs = msg.initial_clock_ms !== undefined ? msg.initial_clock_ms : null
-            boardScreen.yourColor = msg.your_color || "white"
+            var side = chessDisplay.verifiedSide(msg.your_color)
+            boardScreen.yourColor = side || "white"
+            boardScreen.yourColorUnverified = msg.your_color_unverified === true || !side
             boardScreen.drawOfferedByOpponent = msg.draw_offered_by_opponent || false
             boardScreen.takebackOfferedByOpponent = msg.takeback_offered_by_opponent || false
             boardScreen.drawOfferedByYou = msg.draw_offered_by_you || false
