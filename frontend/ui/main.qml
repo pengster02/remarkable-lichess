@@ -173,6 +173,9 @@ Rectangle {
                     if (typeof opponent.rating === "number")
                         archiveFields.opponent_rating = opponent.rating
                 }
+                var analysis = chessDisplay.mergePlayerAnalysis(
+                    prior && prior.your_color === side ? prior.your_analysis : null, msg.archive_analysis)
+                if (analysis) archiveFields.your_analysis = analysis
             }
             if (outcome && !knownAbort) {
                 var result = outcome.result
@@ -722,6 +725,7 @@ Rectangle {
                             game: request.game,
                             archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,
                                       archive_opponent: msg.archive_opponent,
+                                      archive_analysis: msg.archive_analysis,
                                       archive_rated: msg.archive_rated, your_color: msg.your_color,
                                       rating_diff: msg.rating_diff}
                         } : null,

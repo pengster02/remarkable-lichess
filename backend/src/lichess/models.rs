@@ -412,6 +412,18 @@ pub struct PlayerAnalysisSummary {
     pub accuracy: Option<u32>,
 }
 
+impl From<&PlayerAnalysisSummary> for crate::protocol::GameAnalysisSummary {
+    fn from(summary: &PlayerAnalysisSummary) -> Self {
+        Self {
+            inaccuracies: summary.inaccuracy,
+            mistakes: summary.mistake,
+            blunders: summary.blunder,
+            acpl: summary.acpl,
+            accuracy: summary.accuracy,
+        }
+    }
+}
+
 fn deserialize_player_analysis<'de, D>(deserializer: D) -> Result<Option<PlayerAnalysisSummary>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -780,6 +792,11 @@ impl GameExport {
         let name_is_fallback = name_is_fallback && name.is_some();
         (name.is_some() || opponent.rating.is_some())
             .then_some(crate::protocol::ReviewOpponent { name, rating: opponent.rating, name_is_fallback })
+    }
+
+    pub(crate) fn review_analysis(&self, account_id: &str) -> Option<crate::protocol::GameAnalysisSummary> {
+        self.players.as_ref()?.player(self.participant_color(account_id)?)
+            .analysis.as_ref().map(Into::into)
     }
 
     pub(crate) fn review_outcome(&self, account_id: &str) -> Option<crate::protocol::ReviewOutcome> {
@@ -1656,6 +1673,31 @@ mod tests {
         assert_eq!(duplicate.review_opponent("player"), None);
         assert_eq!(duplicate.participant_color("player"), Some(Color::Black));
         assert_eq!(duplicate.rating_diff("player"), Some(0));
+    }
+
+    #[test]
+    fn exact_review_analysis_requires_the_unique_account_seat() {
+        use crate::protocol::GameAnalysisSummary;
+        use serde_json::json;
+
+        let account = json!({"user": {"id": "player"}, "analysis": {"mistake": 0, "acpl": 32, "accuracy": 89}});
+        let opponent = json!({"user": {"id": "owl"}, "analysis": {"blunder": 12, "accuracy": 46}});
+        let expected = GameAnalysisSummary {
+            inaccuracies: None, mistakes: Some(0), blunders: None, acpl: Some(32), accuracy: Some(89),
+        };
+        for (players, summary) in [
+            (json!({"white": account, "black": opponent}), Some(expected.clone())),
+            (json!({"white": opponent, "black": account}), Some(expected)),
+            (json!({"white": account, "black": account}), None),
+            (json!({"white": opponent, "black": opponent}), None),
+            (json!({"white": opponent, "black": {"name": "player", "analysis": {"accuracy": 99}}}), None),
+            (json!({"white": opponent, "black": {"user": {"id": "player"}, "analysis": {"accuracy": 101}}}), None),
+        ] {
+            let export: GameExport = serde_json::from_value(json!({
+                "id": "abcd1234", "moves": "e4 e5", "rated": false, "players": players,
+            })).unwrap();
+            assert_eq!(export.review_analysis("player"), summary, "{players}");
+        }
     }
 
     #[test]

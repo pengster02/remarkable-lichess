@@ -1027,6 +1027,10 @@ pub enum BackendMessage {
         your_color: Option<&'static str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         archive_opponent: Option<ReviewOpponent>,
+        // Reuse History's summary. Sending both seats exposes unrelated totals,
+        // and counting replay judgments cannot recover Lichess's accuracy.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        archive_analysis: Option<GameAnalysisSummary>,
         // Inferring mode from a delta can mislabel legacy games. Omitting a known mode can retain a stale delta.
         #[serde(skip_serializing_if = "Option::is_none")]
         archive_rated: Option<bool>,
@@ -1521,6 +1525,9 @@ mod tests {
             archive_opponent: Some(ReviewOpponent {
                 name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false,
             }),
+            archive_analysis: Some(GameAnalysisSummary {
+                inaccuracies: Some(2), mistakes: Some(0), blunders: None, acpl: Some(32), accuracy: Some(89),
+            }),
             archive_rated: Some(true),
             rating_diff: Some(0),
             archive_outcome: Some(ReviewOutcome {
@@ -1540,6 +1547,8 @@ mod tests {
         assert!(json.contains(r#""your_color":"black""#));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_opponent"],
                    serde_json::json!({"name": "Archive Owl", "rating": 1611}));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_analysis"],
+                   serde_json::json!({"inaccuracies": 2, "mistakes": 0, "blunders": null, "acpl": 32, "accuracy": 89}));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_outcome"],
                    serde_json::json!({"result": "loss", "termination": "Resignation"}));
 
@@ -1623,6 +1632,7 @@ mod tests {
             }],
             your_color: None,
             archive_opponent: None,
+            archive_analysis: None,
             archive_rated: None,
             rating_diff: None,
             archive_outcome: None,
@@ -1632,6 +1642,7 @@ mod tests {
         assert!(!json.contains("archive_outcome"));
         assert!(!json.contains("your_color"));
         assert!(!json.contains("archive_opponent"));
+        assert!(!json.contains("archive_analysis"));
         assert!(!json.contains("archive_rated"));
         assert!(json.contains(r#""initial_in_check":true"#));
         assert!(json.contains(r#""clock_ms":[4294967300,null,29900]"#));
