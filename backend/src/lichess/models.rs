@@ -532,13 +532,49 @@ pub struct HistoryGame {
     pub rated: bool,
     pub variant: Option<String>,
     pub speed: Option<String>,
-    pub status: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_archive_status")]
+    pub status: ArchiveStatus,
     #[serde(rename = "createdAt")]
     pub created_at: Option<i64>,
     pub players: GamePlayers,
-    pub winner: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_archive_winner")]
+    pub winner: ArchiveWinner,
     #[serde(default, deserialize_with = "deserialize_history_opening")]
     pub opening: Option<GameOpening>,
+}
+
+#[cfg(any(feature = "transport", test))]
+impl HistoryGame {
+    pub(crate) fn history_outcome(&self, player_color: Option<Color>) -> (String, String) {
+        let status = match &self.status {
+            ArchiveStatus::Name(status) => status.as_str(),
+            ArchiveStatus::Missing => "unknown",
+            ArchiveStatus::Invalid => return ("unknown".into(), String::new()),
+        };
+        match project_archive_outcome(status, self.winner, player_color) {
+            ArchiveOutcome::Verified(outcome) => (outcome.result.unwrap_or(status).into(), outcome.termination),
+            ArchiveOutcome::Unclassified => {
+                // Older History games can carry a usable winner without a status.
+                let winner = match self.winner {
+                    ArchiveWinner::Color(color) => Some(color),
+                    _ => None,
+                };
+                let mut outcome = crate::game::outcome::outcome(status, winner.map(color_name));
+                if let Some(winner) = winner {
+                    outcome.result = winner_result(winner, player_color).into();
+                }
+                (outcome.result, outcome.reason)
+            }
+            ArchiveOutcome::Contradictory => ("unknown".into(), String::new()),
+            ArchiveOutcome::InvalidWinner => {
+                let termination = match project_archive_outcome(status, ArchiveWinner::Missing, player_color) {
+                    ArchiveOutcome::Verified(outcome) if outcome.result.is_none() => outcome.termination,
+                    _ => String::new(),
+                };
+                ("unknown".into(), termination)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -585,10 +621,10 @@ pub struct GameExport {
     pub variant: Option<String>,
     #[serde(default, deserialize_with = "deserialize_review_metadata")]
     players: Option<ReviewPlayers>,
-    #[serde(default, deserialize_with = "deserialize_review_metadata")]
-    status: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_review_winner")]
-    winner: ReviewWinner,
+    #[serde(default, deserialize_with = "deserialize_archive_status")]
+    status: ArchiveStatus,
+    #[serde(default, deserialize_with = "deserialize_archive_winner")]
+    winner: ArchiveWinner,
     #[serde(rename = "initialFen")]
     pub initial_fen: Option<String>,
     // A missing sequence cannot be replayed. Defaulting it invents a board,
@@ -624,53 +660,105 @@ impl GameExport {
     }
 
     pub(crate) fn review_outcome(&self, account_id: &str) -> Option<crate::protocol::ReviewOutcome> {
-        let status = self.status.as_deref()?;
-        let winner = match self.winner {
-            ReviewWinner::Missing => None,
-            ReviewWinner::Color(color) => Some(color),
-            ReviewWinner::Invalid => return None,
-        };
-        match status {
-            "mate" | "resign" | "timeout" | "outoftime" | "cheat" | "noStart" | "variantEnd" => {}
-            "aborted" | "draw" | "stalemate" | "insufficientMaterialClaim" | "unknownFinish"
-                if winner.is_none() => {}
-            _ => return None,
-        }
-        let settled = crate::game::outcome::outcome(status, winner.map(|color| color.fold_wb("white", "black")));
-        let result = match (winner, self.participant_color(account_id)) {
-            (Some(winner), Some(ours)) => Some(if winner == ours { "win" } else { "loss" }),
-            (Some(winner), None) => Some(winner.fold_wb("white", "black")),
-            (None, _) if settled.result == "draw" => Some("draw"),
+        let ArchiveStatus::Name(status) = &self.status else { return None; };
+        match project_archive_outcome(status, self.winner, self.participant_color(account_id)) {
+            ArchiveOutcome::Verified(outcome) => Some(outcome),
             _ => None,
-        };
-        Some(crate::protocol::ReviewOutcome { result, termination: settled.reason })
+        }
+    }
+}
+
+// Unclassified data supports legacy History rows. Treating it as contradictory
+// loses valid old results, while treating contradictions as absent can invent one.
+#[cfg(any(feature = "transport", test))]
+enum ArchiveOutcome {
+    Verified(crate::protocol::ReviewOutcome),
+    Unclassified,
+    Contradictory,
+    InvalidWinner,
+}
+
+#[cfg(any(feature = "transport", test))]
+fn project_archive_outcome(status: &str, winner: ArchiveWinner, player_color: Option<Color>) -> ArchiveOutcome {
+    let winner = match winner {
+        ArchiveWinner::Missing => None,
+        ArchiveWinner::Color(color) => Some(color),
+        ArchiveWinner::Invalid => return ArchiveOutcome::InvalidWinner,
+    };
+    match status {
+        "mate" | "resign" | "timeout" | "outoftime" | "cheat" | "noStart" | "variantEnd" => {}
+        "aborted" | "draw" | "stalemate" | "insufficientMaterialClaim" | "unknownFinish" => {
+            if winner.is_some() {
+                return ArchiveOutcome::Contradictory;
+            }
+        }
+        "created" | "started" if winner.is_some() => return ArchiveOutcome::Contradictory,
+        _ => return ArchiveOutcome::Unclassified,
+    }
+    let settled = crate::game::outcome::outcome(status, winner.map(color_name));
+    let result = winner.map(|winner| winner_result(winner, player_color))
+        .or_else(|| (settled.result == "draw").then_some("draw"));
+    ArchiveOutcome::Verified(crate::protocol::ReviewOutcome { result, termination: settled.reason })
+}
+
+#[cfg(any(feature = "transport", test))]
+fn color_name(color: Color) -> &'static str {
+    color.fold_wb("white", "black")
+}
+
+#[cfg(any(feature = "transport", test))]
+fn winner_result(winner: Color, player_color: Option<Color>) -> &'static str {
+    match player_color {
+        Some(ours) if winner == ours => "win",
+        Some(_) => "loss",
+        None => color_name(winner),
     }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-enum ReviewWinner {
+pub enum ArchiveWinner {
     #[default]
     Missing,
     Color(Color),
     Invalid,
 }
 
-fn deserialize_review_winner<'de, D>(deserializer: D) -> Result<ReviewWinner, D::Error>
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ArchiveStatus {
+    #[default]
+    Missing,
+    Name(String),
+    Invalid,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ArchiveText {
+    Name(String),
+    Other(serde::de::IgnoredAny),
+}
+
+fn deserialize_archive_status<'de, D>(deserializer: D) -> Result<ArchiveStatus, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Option::<ArchiveText>::deserialize(deserializer)? {
+        Some(ArchiveText::Name(name)) => ArchiveStatus::Name(name),
+        Some(ArchiveText::Other(_)) => ArchiveStatus::Invalid,
+        None => ArchiveStatus::Missing,
+    })
+}
+
+fn deserialize_archive_winner<'de, D>(deserializer: D) -> Result<ArchiveWinner, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     // Treating malformed winners as absent can invent a draw. Rejecting the
     // export for that field would discard a usable replay.
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum WinnerField {
-        Name(String),
-        Other(serde::de::IgnoredAny),
-    }
-    Ok(match WinnerField::deserialize(deserializer)? {
-        WinnerField::Name(name) if name == "white" => ReviewWinner::Color(Color::White),
-        WinnerField::Name(name) if name == "black" => ReviewWinner::Color(Color::Black),
-        _ => ReviewWinner::Invalid,
+    Ok(match ArchiveText::deserialize(deserializer)? {
+        ArchiveText::Name(name) if name == "white" => ArchiveWinner::Color(Color::White),
+        ArchiveText::Name(name) if name == "black" => ArchiveWinner::Color(Color::Black),
+        _ => ArchiveWinner::Invalid,
     })
 }
 
@@ -950,7 +1038,7 @@ mod tests {
         assert!(game.rated);
         assert_eq!(game.variant.as_deref(), Some("standard"));
         assert_eq!(game.speed.as_deref(), Some("rapid"));
-        assert_eq!(game.winner.as_deref(), Some("white"));
+        assert_eq!(game.winner, ArchiveWinner::Color(Color::White));
         assert_eq!(game.players.white.user.as_ref().unwrap().id.as_deref(), Some("myuser"));
         assert_eq!(game.opening.unwrap().name, "Italian Game");
     }
@@ -981,7 +1069,7 @@ mod tests {
         // Draws (and AI opponents) omit `winner`/`user` -- must not fail to parse.
         let json = r#"{"id":"xyz","rated":false,"variant":"standard","speed":"blitz","perf":"blitz","createdAt":1,"lastMoveAt":2,"status":"draw","players":{"white":{"user":{"id":"myuser","name":"MyUser"},"rating":1600},"black":{"aiLevel":5}}}"#;
         let game: HistoryGame = serde_json::from_str(json).unwrap();
-        assert_eq!(game.winner, None);
+        assert_eq!(game.winner, ArchiveWinner::Missing);
         assert_eq!(game.players.black.user, None);
         assert_eq!(game.players.black.ai_level, Some(5));
     }
@@ -1109,9 +1197,29 @@ mod tests {
             })).unwrap();
             assert_eq!(game.id, "abcd1234");
             assert_eq!(game.created_at, Some(7));
-            assert_eq!(game.winner.as_deref(), Some("white"));
+            assert_eq!(game.winner, ArchiveWinner::Color(Color::White));
             assert_eq!(game.opening.as_ref().map(|opening| opening.name.as_str()), expected);
         }
+    }
+
+    #[test]
+    fn history_keeps_a_game_with_malformed_outcome_fields() {
+        for winner in [serde_json::json!(null), serde_json::json!(false), serde_json::json!({"color": "black"})] {
+            let game: HistoryGame = serde_json::from_value(serde_json::json!({
+                "id": "abcd1234", "status": "outoftime", "winner": winner,
+                "players": {"white": {"user": {"id": "player"}}, "black": {}}
+            })).unwrap();
+            assert_eq!(game.id, "abcd1234");
+            assert_eq!(game.winner, ArchiveWinner::Invalid);
+            assert_eq!(game.history_outcome(Some(Color::White)), ("unknown".into(), String::new()));
+        }
+        let game: HistoryGame = serde_json::from_str(r#"{
+            "id": "abcd1234", "status": [], "winner": "white",
+            "players": {"white": {"user": {"id": "player"}}, "black": {}}
+        }"#).unwrap();
+        assert_eq!(game.id, "abcd1234");
+        assert_eq!(game.status, ArchiveStatus::Invalid);
+        assert_eq!(game.history_outcome(Some(Color::White)), ("unknown".into(), String::new()));
     }
 
     #[test]
