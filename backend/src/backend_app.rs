@@ -3868,13 +3868,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
             .or_else(|| user?.id.as_deref().map(str::trim)
                 .filter(|id| !id.is_empty()).map(str::to_owned))
     });
-    let winner = game.winner.as_deref().filter(|color| matches!(*color, "white" | "black"));
-    let settled = outcome(game.status.as_deref().unwrap_or("unknown"), winner);
-    let result = match (winner, your_color) {
-        (Some(winner), Some(yours)) => if winner == yours { "win" } else { "loss" }.into(),
-        (None, _) if game.winner.is_some() => "unknown".into(),
-        _ => settled.result,
-    };
+    let (result, termination) = game.history_outcome(color);
     let your_analysis = you.and_then(|player| player.analysis.as_ref()).map(|a| GameAnalysisSummary {
         inaccuracies: a.inaccuracy,
         mistakes: a.mistake,
@@ -3889,7 +3883,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
         opponent_rating: opponent.and_then(|player| player.rating),
         your_color,
         result,
-        termination: settled.reason,
+        termination,
         rating_diff: you.and_then(|player| player.rating_diff),
         your_analysis,
         rated: game.rated,
@@ -4145,7 +4139,11 @@ mod review_packet_tests {
 #[cfg(test)]
 mod history_summary_tests {
     use super::history_game_to_summary;
-    use crate::lichess::models::{GameOpening, GamePlayerUser, GamePlayers, HistoryGame, LightUser, PlayerAnalysisSummary};
+    use crate::lichess::models::{
+        ArchiveStatus, ArchiveWinner, GameOpening, GamePlayerUser, GamePlayers, HistoryGame, LightUser,
+        PlayerAnalysisSummary,
+    };
+    use shakmaty::Color;
 
     fn human(id: &str, name: &str, rating: u32) -> GamePlayerUser {
         human_with_rating_diff(id, name, rating, None)
@@ -4189,10 +4187,10 @@ mod history_summary_tests {
             rated: false,
             variant: Some("standard".to_string()),
             speed: Some("blitz".to_string()),
-            status: Some(status.to_string()),
+            status: ArchiveStatus::Name(status.to_string()),
             created_at: Some(1),
             players: GamePlayers { white, black },
-            winner: Some("white".to_string()),
+            winner: ArchiveWinner::Color(Color::White),
             opening: Some(GameOpening { name: "Italian Game".to_string() }),
         }
     }
@@ -4275,18 +4273,23 @@ mod history_summary_tests {
 
     #[test]
     fn history_reduces_the_shared_outcome_to_the_accounts_side() {
+        use ArchiveWinner::{Color as Won, Missing};
         for (status, winner, result, reason) in [
-            ("outoftime", None, "draw", "Time expired"),
-            ("timeout", None, "draw", "Disconnection"),
-            ("insufficientMaterialClaim", None, "draw", "Insufficient material"),
-            ("outoftime", Some("white"), "win", "Time forfeit"),
-            ("timeout", Some("black"), "loss", "Disconnection"),
-            ("noStart", Some("black"), "loss", "First move deadline missed"),
-            ("aborted", None, "aborted", "Aborted"),
+            ("outoftime", Missing, "draw", "Time expired"),
+            ("timeout", Missing, "draw", "Disconnection"),
+            ("insufficientMaterialClaim", Missing, "draw", "Insufficient material"),
+            ("outoftime", Won(Color::White), "win", "Time forfeit"),
+            ("timeout", Won(Color::Black), "loss", "Disconnection"),
+            ("noStart", Won(Color::Black), "loss", "First move deadline missed"),
+            ("aborted", Missing, "aborted", "Aborted"),
+            ("draw", Won(Color::Black), "unknown", ""),
+            ("stalemate", Won(Color::White), "unknown", ""),
+            ("aborted", Won(Color::Black), "unknown", ""),
+            ("started", Won(Color::White), "unknown", ""),
         ] {
             let mut archived = game_with_status(human("myuser", "MyUser", 1500),
                                                 human("bob", "Bob", 1480), status);
-            archived.winner = winner.map(str::to_owned);
+            archived.winner = winner;
             let summary = history_game_to_summary(archived, "myuser").unwrap();
             assert_eq!(summary.result, result, "{status} {winner:?}");
             assert_eq!(summary.termination, reason, "{status} {winner:?}");
@@ -4344,9 +4347,20 @@ mod history_summary_tests {
         assert_eq!(summary.result, "loss");
         assert_eq!(summary.rating_diff, Some(-7));
         assert_eq!(summary.opponent_name.as_deref(), Some("Stockfish level 5"));
-        archived.winner = Some("spectator".into());
+        archived.winner = ArchiveWinner::Invalid;
         let summary = history_game_to_summary(archived, "myuser").unwrap();
         assert_eq!(summary.result, "unknown");
         assert_eq!(summary.termination, "Checkmate");
+    }
+
+    #[test]
+    fn history_legacy_row_can_keep_a_known_winner_without_a_status() {
+        let mut archived = game(
+            human("bob", "Bob", 1480), human("myuser", "MyUser", 1500),
+        );
+        archived.status = ArchiveStatus::Missing;
+        let summary = history_game_to_summary(archived, "myuser").unwrap();
+        assert_eq!(summary.result, "loss");
+        assert_eq!(summary.termination, "Unknown");
     }
 }

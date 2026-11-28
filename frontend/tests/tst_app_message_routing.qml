@@ -2110,7 +2110,8 @@ TestCase {
             {game_id: "variant1", variant: "atomic", review_supported: false}
         ]})
         var cards = archiveRows(history)
-        verify(waitForRendering(cards[0]) && waitForRendering(cards[1]))
+        verify(waitForRendering(history))
+        verify(cards[0].headingOnPage && cards[1].headingOnPage)
         mouseClick(cards[0])
         var abandoned = gameMoveRequests().slice(-1)[0]
         mouseClick(cards[1])
