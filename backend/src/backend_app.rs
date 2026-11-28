@@ -823,7 +823,9 @@ pub struct LichessBackend {
     review_export: Option<GameRequest>,
     review_scope: Option<ReviewScope>,
     opening_explorer: Option<tokio::task::JoinHandle<()>>,
-    opening_retry_after: Arc<Mutex<Option<Instant>>>,
+    // Switching databases must retain the Explorer wait. Per-database waits
+    // would allow more requests, while sharing with cloud would block evaluations.
+    opening_retry_after: Arc<Mutex<Option<ReadCooldown>>>,
     cloud_evaluations: Option<CloudEvaluationQueue>,
     // A per-review wait could be bypassed by opening another game. Sharing
     // it with other analysis would also stop unrelated requests.
@@ -2794,15 +2796,14 @@ async fn export_pgn(
 async fn fetch_opening_explorer(
     client: &LichessClient,
     request: OpeningExplorerRequest,
-    retry_after: &Mutex<Option<Instant>>,
+    retry_after: &Mutex<Option<ReadCooldown>>,
 ) -> BackendMessage {
     let OpeningExplorerRequest { request_id, review_id, database, fen, root_fen, played_san } = request;
     let failed = |message: &str, delay: Option<Duration>| BackendMessage::OpeningExplorerFailed {
         review_id, request_id, database, fen: fen.clone(), message: message.into(),
-        retry_after_ms: delay.map(|remaining| remaining.as_millis().max(1) as u32),
+        retry_after_ms: delay.map(retry_wait_ms),
     };
-    let remaining = retry_after.lock().await
-        .and_then(|until| until.checked_duration_since(Instant::now()));
+    let remaining = retry_after.lock().await.as_ref().and_then(ReadCooldown::remaining_duration);
     if let Some(remaining) = remaining {
         return failed(OPENING_RATE_LIMIT_MESSAGE, Some(remaining));
     }
@@ -2822,8 +2823,9 @@ async fn fetch_opening_explorer(
             }
         },
         Err(error) if is_rate_limited(&error) => {
-            *retry_after.lock().await = Some(Instant::now() + LICHESS_RATE_LIMIT_DELAY);
-            failed(OPENING_RATE_LIMIT_MESSAGE, Some(LICHESS_RATE_LIMIT_DELAY))
+            let wait = ReadCooldown::rate_limited(&error);
+            *retry_after.lock().await = Some(wait);
+            failed(OPENING_RATE_LIMIT_MESSAGE, Some(wait.duration))
         }
         Err(error) if is_auth_rejection(&error) => {
             failed("Lichess denied access to this opening database.", None)
