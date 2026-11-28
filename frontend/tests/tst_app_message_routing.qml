@@ -6908,7 +6908,9 @@ TestCase {
         app.navigateTo("HomeScreen.qml")
         var incoming = {type: "PendingChallenges", challenges: [{id: "invite01", challenger: "Player"}]}
         endpoint.reply(incoming)
-        endpoint.reply({type: "ChallengesLoadFailed", message: "Wait", retry_after_ms: 60000})
+        var beforeReply = Date.now()
+        var delay = 5000000000
+        endpoint.reply({type: "ChallengesLoadFailed", message: "Wait", retry_after_ms: delay})
         var home = screen.item
         var card = findChild(home, "challengeListStatusCard")
         verify(card.visible && home.challengeRefreshPaused)
@@ -6921,6 +6923,7 @@ TestCase {
         compare(endpoint.sentMessages.length, before)
 
         var deadline = app.challengeListRetryAt
+        verify(deadline >= beforeReply + delay && deadline <= Date.now() + delay)
         app.navigateTo("SettingsScreen.qml")
         app.navigateTo("HomeScreen.qml")
         endpoint.reply(incoming)

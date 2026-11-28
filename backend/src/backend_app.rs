@@ -807,7 +807,7 @@ pub struct LichessBackend {
     // Per-invitation deadlines let the next response bypass the wait. Sharing
     // this deadline with list reads would also prevent Home from refreshing.
     challenge_action_cooldown: RateLimitCooldown,
-    challenge_list_cooldown: RateLimitCooldown,
+    challenge_list_cooldown: ChallengeListCooldown,
     home_games: Option<tokio::task::JoinHandle<()>>,
     home_ratings: Option<tokio::task::JoinHandle<()>>,
     home_games_cooldown: Arc<Mutex<Option<ReadCooldown>>>,
@@ -874,7 +874,7 @@ impl LichessBackend {
             board_read_cooldowns: BoardReadCooldowns::default(),
             pending_challenge_action: None,
             challenge_action_cooldown: RateLimitCooldown::default(),
-            challenge_list_cooldown: RateLimitCooldown::default(),
+            challenge_list_cooldown: ChallengeListCooldown::default(),
             home_games: None,
             home_ratings: None,
             home_games_cooldown: Arc::new(Mutex::new(None)),
@@ -2100,15 +2100,7 @@ impl LichessBackend {
             // Both futures drop together when the account is replaced or signed out.
             let refresh = async {
                 let mut retry_queued = false;
-                while retry_queued || refreshes.recv().await.is_some() {
-                    let deadline = list_cooldown.pending_deadline();
-                    if let Some(deadline) = deadline {
-                        tokio::time::sleep_until(deadline.into()).await;
-                    }
-                    if deadline.is_some() || retry_queued {
-                        // The one queued event is covered by this fresh snapshot.
-                        let _ = refreshes.try_recv();
-                    }
+                while list_cooldown.wait_for_refresh(&mut refreshes, retry_queued).await {
                     let result = client.get_challenges().await;
                     // Report before mapping to a list failure. A generic error
                     // keeps a revoked session active, and treating 403 as global loses Board access.
@@ -2116,12 +2108,17 @@ impl LichessBackend {
                         report_account_rejection(&replier, &rejected);
                         break;
                     }
-                    let reply = challenge_list_reply(result, &list);
+                    let reply = match result {
+                        Err(error) if is_rate_limited(&error) => {
+                            retry_queued = true;
+                            challenge_list_rate_limited(list_cooldown.start(&error))
+                        }
+                        result => {
+                            retry_queued = false;
+                            challenge_list_reply(result, &list)
+                        }
+                    };
                     let missing_scope = matches!(reply, BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. });
-                    retry_queued = matches!(reply, BackendMessage::ChallengesLoadFailed { retry_after_ms: Some(_), .. });
-                    if retry_queued {
-                        list_cooldown.start();
-                    }
                     if missing_scope {
                         denied.store(true, Ordering::Relaxed);
                     }
@@ -2152,11 +2149,11 @@ impl LichessBackend {
                 self.send(replier, &challenge_read_denial());
             } else {
                 let list = account.challenge_list.lock().expect("challenge list lock poisoned");
-                if let Some(retry_after_ms) = self.challenge_list_cooldown.remaining_ms() {
+                if let Some(remaining) = self.challenge_list_cooldown.remaining() {
                     if let Some(challenges) = &list.snapshot {
                         self.send(replier, &BackendMessage::PendingChallenges { challenges: challenges.clone() });
                     }
-                    self.send(replier, &challenge_list_rate_limited(retry_after_ms));
+                    self.send(replier, &challenge_list_rate_limited(remaining));
                 }
                 let _ = account.challenge_refresh.try_send(());
             }
@@ -2646,9 +2643,6 @@ fn challenge_list_reply(
             *list.lock().expect("challenge list lock poisoned") = ChallengeList::default();
             challenge_read_denial()
         }
-        Err(error) if is_rate_limited(&error) => {
-            challenge_list_rate_limited(LICHESS_RATE_LIMIT_DELAY.as_millis() as u32)
-        }
         Err(e) => {
             log::warn!("couldn't load challenges: {e}");
             BackendMessage::ChallengesLoadFailed {
@@ -2668,11 +2662,11 @@ fn challenge_read_denial() -> BackendMessage {
     }
 }
 
-fn challenge_list_rate_limited(retry_after_ms: u32) -> BackendMessage {
+fn challenge_list_rate_limited(remaining: Duration) -> BackendMessage {
     BackendMessage::ChallengesLoadFailed {
         message: "Lichess is limiting challenge updates. The list will refresh shortly.".into(),
         retryable: None,
-        retry_after_ms: Some(retry_after_ms),
+        retry_after_ms: Some(retry_wait_ms(remaining)),
     }
 }
 
@@ -2739,6 +2733,40 @@ impl ReadCooldown {
 
     fn remaining(&self) -> Option<(Duration, ReadWaitReason)> {
         self.remaining_duration().map(|remaining| (remaining, self.reason))
+    }
+}
+
+#[derive(Clone, Default)]
+struct ChallengeListCooldown(Arc<std::sync::Mutex<Option<ReadCooldown>>>);
+
+impl ChallengeListCooldown {
+    fn start(&self, error: &anyhow::Error) -> Duration {
+        let wait = ReadCooldown::rate_limited(error);
+        *self.0.lock().expect("challenge list retry lock poisoned") = Some(wait);
+        wait.duration
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        self.0.lock().expect("challenge list retry lock poisoned")
+            .as_ref().and_then(ReadCooldown::remaining_duration)
+    }
+
+    async fn wait_for_refresh(&self, refreshes: &mut mpsc::Receiver<()>, retry_queued: bool) -> bool {
+        if !retry_queued && refreshes.recv().await.is_none() {
+            return false;
+        }
+        let mut coalesce = retry_queued;
+        while let Some(remaining) = self.remaining() {
+            // Adding the full hint to an Instant can overflow. A short
+            // polling interval would repeatedly wake the tablet.
+            tokio::time::sleep(remaining.min(Duration::from_secs(24 * 60 * 60))).await;
+            coalesce = true;
+        }
+        if coalesce {
+            // The fresh snapshot also covers the event queued during the wait.
+            let _ = refreshes.try_recv();
+        }
+        true
     }
 }
 
@@ -3830,8 +3858,8 @@ impl AppLoadBackend for LichessBackend {
             if let Some(retry_after_ms) = self.challenge_action_cooldown.remaining_ms() {
                 self.send(replier, &BackendMessage::ChallengeActionCooldown { retry_after_ms });
             }
-            if let Some(retry_after_ms) = self.challenge_list_cooldown.remaining_ms() {
-                self.send(replier, &challenge_list_rate_limited(retry_after_ms));
+            if let Some(remaining) = self.challenge_list_cooldown.remaining() {
+                self.send(replier, &challenge_list_rate_limited(remaining));
             }
             if let Some(retry_after_ms) = self.move_submission_cooldown.remaining_ms() {
                 self.send(replier, &BackendMessage::MoveSubmissionCooldown { retry_after_ms });
@@ -4209,6 +4237,50 @@ mod retry_wait_tests {
         assert_eq!(retry_wait_ms(Duration::from_secs(u64::MAX)), (1u64 << 53) - 1);
         assert!(matches!(history_wait_reply(Some(42), Duration::from_secs(5_000_000), ReadWaitReason::RateLimited),
             BackendMessage::GameHistoryFailed { request_id: 42, retry_after_ms: Some(5_000_000_000), .. }));
+    }
+
+    #[tokio::test]
+    async fn challenge_list_coalesces_queued_refreshes_at_the_retry_deadline() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        for (hint, expected) in [("120", 120), ("18446744073709551615", u64::MAX)] {
+            let mock = Mock::given(method("GET")).and(path("/api/challenge"))
+                .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", hint))
+                .expect(1).mount_as_scoped(&server).await;
+            let error = client.get_challenges().await.unwrap_err();
+            drop(mock);
+
+            tokio::time::pause();
+            let cooldown = ChallengeListCooldown::default();
+            assert_eq!(cooldown.start(&error), Duration::from_secs(expected));
+            let (send, mut receive) = mpsc::channel(1);
+            {
+                let scheduled = cooldown.wait_for_refresh(&mut receive, true);
+                tokio::pin!(scheduled);
+                assert!(futures_util::poll!(&mut scheduled).is_pending());
+                send.try_send(()).unwrap();
+                assert!(send.try_send(()).is_err());
+                if expected == u64::MAX {
+                    tokio::time::advance(Duration::from_secs(24 * 60 * 60)).await;
+                    assert!(futures_util::poll!(&mut scheduled).is_pending());
+                    assert_eq!(retry_wait_ms(cooldown.remaining().unwrap()), (1u64 << 53) - 1);
+                } else {
+                    tokio::time::advance(Duration::from_millis(119_999)).await;
+                    assert!(futures_util::poll!(&mut scheduled).is_pending());
+                    assert_eq!(cooldown.remaining(), Some(Duration::from_millis(1)));
+                    tokio::time::advance(Duration::from_millis(1)).await;
+                    assert!(cooldown.remaining().is_none());
+                    // Tokio rounds a sleep up to its next millisecond tick.
+                    assert!(tokio::time::timeout(Duration::from_millis(2), &mut scheduled).await.unwrap());
+                }
+            }
+            if expected != u64::MAX {
+                assert!(matches!(receive.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+                send.try_send(()).unwrap();
+                assert!(cooldown.wait_for_refresh(&mut receive, false).await);
+            }
+            tokio::time::resume();
+        }
     }
 }
 
