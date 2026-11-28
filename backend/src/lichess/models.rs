@@ -668,7 +668,7 @@ pub struct GameExport {
     pub id: String,
     #[serde(default, deserialize_with = "deserialize_export_text")]
     pub variant: ExportText,
-    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
     players: Option<ReviewPlayers>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     status: ArchiveStatus,
@@ -874,15 +874,15 @@ where
 // unused fields block replay, and discarding both players can lose a valid change.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct ReviewPlayers {
-    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
     white: Option<ReviewPlayer>,
-    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
     black: Option<ReviewPlayer>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct ReviewPlayer {
-    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
     user: Option<ReviewPlayerUser>,
     #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
     rating_diff: Option<i32>,
@@ -890,6 +890,7 @@ struct ReviewPlayer {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct ReviewPlayerUser {
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     id: Option<String>,
 }
 
@@ -913,11 +914,34 @@ where
 fn deserialize_optional_archive_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
+    T: Deserialize<'de>,
 {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    // Positional arrays must never supply a participant identity.
-    Ok(if value.is_object() { serde_json::from_value(value).ok() } else { None })
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+    use std::{fmt, marker::PhantomData};
+
+    // Direct struct decoding permits positional identities; a JSON value map can collapse duplicate names.
+    struct NamedObject<T>(T);
+    struct NamedObjectVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for NamedObjectVisitor<T> {
+        type Value = NamedObject<T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map)).map(NamedObject)
+        }
+    }
+
+    impl<'de, T: Deserialize<'de>> Deserialize<'de> for NamedObject<T> {
+        fn deserialize<R: serde::Deserializer<'de>>(reader: R) -> Result<Self, R::Error> {
+            reader.deserialize_map(NamedObjectVisitor(PhantomData))
+        }
+    }
+
+    Ok(deserialize_optional_metadata::<_, NamedObject<T>>(deserializer)?.map(|object| object.0))
 }
 
 fn deserialize_optional_archive_key<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -1405,6 +1429,40 @@ mod tests {
         // for the (common) case of an untimed or never-analyzed game.
         assert!(export.clocks.is_empty());
         assert_eq!(export.analysis, Vec::new());
+    }
+
+    #[test]
+    fn archive_identity_requires_named_player_objects_without_duplicate_fields() {
+        use serde_json::json;
+
+        for (players, side, rating) in [
+            (r#"[[["player"],137],[["opponent"],-137]]"#, None, None),
+            (r#"{"white":[["player"],137]}"#, None, None),
+            (r#"{"white":{"user":["player"],"ratingDiff":137}}"#, None, None),
+            (r#"{"white":{"user":{"id":"opponent","id":"player"},"ratingDiff":137}}"#, None, None),
+            (r#"{"white":{"user":{"id":"player"},"ratingDiff":0,"ratingDiff":137}}"#, None, None),
+            (r#"{"white":{"user":["player"]},"black":{"user":{"id":"player"},"ratingDiff":-4}}"#,
+                Some(Color::Black), Some(-4)),
+            (r#"{"white":{"user":{"id":"other","id":"player"}},"black":{"user":{"id":"player"},"ratingDiff":0}}"#,
+                Some(Color::Black), Some(0)),
+        ] {
+            let body = format!(r#"{{"id":"abcd1234","moves":"e4 e5","players":{players}}}"#);
+            let export: GameExport = serde_json::from_str(&body).unwrap();
+            assert_eq!(export.participant_color("player"), side, "{players}");
+            assert_eq!(export.rating_diff("player"), rating, "{players}");
+            assert_eq!(export.moves.as_deref(), Some("e4 e5"));
+
+            let history: HistoryGame = serde_json::from_str(&body).unwrap();
+            let white = history.players.white.user.as_ref().and_then(|user| user.id.as_deref());
+            assert_eq!(white, None, "{players}");
+        }
+        let export: GameExport = serde_json::from_value(json!({
+            "id": "abcd1234", "moves": "",
+            "players": {"white": {"user": {"id": "player"}, "ratingDiff": [137]}, "black": [null, -137]}
+        })).unwrap();
+        assert_eq!(export.participant_color("player"), Some(Color::White));
+        assert_eq!(export.rating_diff("player"), None);
+        assert_eq!(export.moves.as_deref(), Some(""));
     }
 
     #[test]
