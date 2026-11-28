@@ -23,7 +23,7 @@ AppDialog {
         text: dialog.saving ? "Saving PGN…"
             : dialog.errorMessage ? dialog.errorMessage
             : dialog.savedPath ? "PGN saved"
-            : dialog.gameExportCoolingDown ? "Lichess limited game export requests."
+            : dialog.gameExportCoolingDown ? "Game exports are paused. Try again shortly."
             : "Save game " + dialog.gameId + " as a PGN file."
         font.pixelSize: theme.fontBody
         color: dialog.errorMessage && !dialog.saving ? theme.errorText : theme.text

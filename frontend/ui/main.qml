@@ -1080,7 +1080,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.max(0, parent.width - parent.compactCloseWidth - theme.spacingSmall)
                 visible: gameExportCooldown.running
-                text: "Lichess is limiting game exports."
+                text: "Game exports are paused. Try again shortly."
                 font.pixelSize: theme.fontSmall
                 color: theme.textMuted
                 wrapMode: Text.WordWrap

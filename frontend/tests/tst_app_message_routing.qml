@@ -2004,6 +2004,22 @@ TestCase {
         compare(gameMoveRequests().length, 1)
     }
 
+    function test_exportOutageKeepsItsReasonAndUsesNeutralSharedFeedback() {
+        var game = "archive1"
+        app.openPgnExport(game, true)
+        var request = pgnRequests().slice(-1)[0]
+        var message = "Lichess game exports are temporarily unavailable. Try again shortly."
+        endpoint.reply({type: "PgnExportFailed", request_id: request.request_id, game_id: game,
+                        message: message, retry_after_ms: 20000})
+        var dialog = findChild(app, "pgnExportDialog")
+        compare(findChild(dialog, "pgnExportStatus").text, message)
+        verify(!findChild(dialog, "savePgnButton").enabled)
+        dialog.dismissed()
+        app.openPgnExport("archive2", false)
+        compare(findChild(dialog, "pgnExportStatus").text, "Game exports are paused. Try again shortly.")
+        verify(!findChild(dialog, "savePgnButton").enabled)
+    }
+
     function test_pgnCooldownBlocksNewReviewsWithoutClearingSavedPaths() {
         app.openPgnExport("arch0001", true)
         var dialog = findChild(app, "pgnExportDialog")
