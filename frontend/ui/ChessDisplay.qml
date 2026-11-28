@@ -168,19 +168,42 @@ QtObject {
         return humanizeIdentifier(variant)
     }
 
+    function playerAnalysisValue(analysis, field) {
+        var value = analysis && analysis[field]
+        return Number.isInteger(value) && value >= 0 && value <= (field === "accuracy" ? 100 : 4294967295)
+            ? value : null
+    }
+
+    function mergePlayerAnalysis(prior, archive) {
+        if (!archive) return null
+        var merged = null
+        // Replacing the whole summary erases omitted values. A blind merge
+        // copies explicit nulls over verified measurements.
+        for (var field of ["inaccuracies", "mistakes", "blunders", "acpl", "accuracy"]) {
+            var value = playerAnalysisValue(archive, field)
+            if (value === null) continue
+            if (!merged) merged = Object.assign({}, prior)
+            merged[field] = value
+        }
+        return merged
+    }
+
     function playerAnalysisLabel(analysis, detailed) {
         if (!analysis) return ""
-        var accuracy = analysis.accuracy
-        var hasAccuracy = Number.isInteger(accuracy) && accuracy >= 0 && accuracy <= 100
+        var accuracy = playerAnalysisValue(analysis, "accuracy")
         var fields = detailed ? ["inaccuracies", "mistakes", "blunders"] : ["blunders", "mistakes"]
         var counts = fields.filter(function(field) {
-            return Number.isInteger(analysis[field]) && analysis[field] >= 0
+            return playerAnalysisValue(analysis, field) !== null
         }).map(function(field) {
             return analysis[field] + " " + field
         })
-        if (!hasAccuracy && counts.length === 0) return ""
-        return (detailed ? "Your accuracy: " : "Accuracy ") + (hasAccuracy ? accuracy + "%" : "n/a") +
-            (counts.length ? " · " + counts.join(", ") : "")
+        var parts = []
+        if (accuracy !== null || counts.length > 0)
+            parts.push((detailed ? "Your accuracy: " : "Accuracy ") + (accuracy === null ? "n/a" : accuracy + "%"))
+        if (counts.length) parts.push(counts.join(", "))
+        var acpl = detailed ? playerAnalysisValue(analysis, "acpl") : null
+        if (acpl !== null) parts.push("Average centipawn loss " + acpl)
+        return parts.join(" · ")
     }
 
     function formatClock(ms) {

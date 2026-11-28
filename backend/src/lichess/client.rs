@@ -501,6 +501,7 @@ impl LichessClient {
         anyhow::ensure!(PgnGameId::is_valid(game_id), "This game does not have a valid Lichess ID.");
         let resp = self.send_direct_authenticated("export_game", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id))
+            .query(&[("accuracy", "true")])
             .header(reqwest::header::ACCEPT, "application/json"))
             .await?;
         const UNREADABLE: &str = "Lichess returned an unreadable game. Try again.";
@@ -1756,10 +1757,13 @@ mod tests {
 
     #[tokio::test]
     async fn export_game_sends_accept_json_header_and_parses_custom_position() {
+        use wiremock::matchers::query_param;
+
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/game/export/abcd1234"))
             .and(header("Accept", "application/json"))
+            .and(query_param("accuracy", "true"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "id": "abcd1234",
                 "rated": false,

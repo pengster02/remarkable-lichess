@@ -16,7 +16,7 @@ use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
 use crate::pgn_export::PgnGameId;
 use crate::protocol::{
-    BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest, GameAnalysisSummary,
+    BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, HistoryCursor, HistoryGameSummary, MoveAnalysis, OngoingGameSummary,
     OpeningExplorerRequest, RatingSummary,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
@@ -1407,6 +1407,7 @@ impl LichessBackend {
         };
         let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
         let archive_opponent = export.review_opponent(&player_id);
+        let archive_analysis = export.review_analysis(&player_id);
         let rating_diff = export.rating_diff(&player_id);
         let archive_outcome = export.review_outcome(&player_id);
         let exported_moves: Vec<&str> = moves.split_whitespace().collect();
@@ -1441,7 +1442,8 @@ impl LichessBackend {
             .collect();
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
-            clock_ms, analysis, your_color, archive_opponent, archive_rated: export.rated, rating_diff, archive_outcome,
+            clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_rated: export.rated,
+            rating_diff, archive_outcome,
             variation_storage: request_id.map(|_| true),
         };
         let Some(json) = encode_review_reply(&mut reply) else {
@@ -2456,6 +2458,12 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     }
     let BackendMessage::GameMoves { archive_opponent, .. } = reply else { return None; };
     if archive_opponent.take().is_some() {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
+    }
+    let BackendMessage::GameMoves { archive_analysis, .. } = reply else { return None; };
+    if archive_analysis.take().is_some() {
         if let Some(json) = encode_bounded_reply(reply) {
             return Some(json);
         }
@@ -3962,13 +3970,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
     let (result, termination) = game.history_outcome(color);
     let rating_diff = you.and_then(|player| player.rating_diff)
         .filter(|_| game.rated != Some(false) && !game.status.is_aborted());
-    let your_analysis = you.and_then(|player| player.analysis.as_ref()).map(|a| GameAnalysisSummary {
-        inaccuracies: a.inaccuracy,
-        mistakes: a.mistake,
-        blunders: a.blunder,
-        acpl: a.acpl,
-        accuracy: a.accuracy,
-    });
+    let your_analysis = you.and_then(|player| player.analysis.as_ref()).map(Into::into);
     let review_supported = game.variant.as_deref().map(crate::game::rules::supports_variant);
     Some(HistoryGameSummary {
         game_id: game.id?,
@@ -4204,7 +4206,7 @@ mod pending_seek_tests {
 #[cfg(test)]
 mod review_packet_tests {
     use super::{encode_review_reply, BackendMessage, MAX_APPLOAD_REPLY_BYTES};
-    use crate::protocol::{MoveAnalysis, ReviewOpponent, ReviewOutcome};
+    use crate::protocol::{GameAnalysisSummary, MoveAnalysis, ReviewOpponent, ReviewOutcome};
 
     #[test]
     fn review_packet_checks_the_encoded_byte_boundary() {
@@ -4212,6 +4214,7 @@ mod review_packet_tests {
             game_id: "scope001".into(), request_id: Some(1), moves: vec![], fens: vec![String::new()],
             initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
             archive_opponent: None,
+            archive_analysis: None,
             archive_rated: Some(false), rating_diff: None, archive_outcome: None,
             variation_storage: Some(true),
         };
@@ -4263,6 +4266,7 @@ mod review_packet_tests {
             rating_diff: Some(-6),
             your_color: Some("black"),
             archive_opponent: None,
+            archive_analysis: None,
             archive_rated: Some(true),
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(),
@@ -4282,6 +4286,31 @@ mod review_packet_tests {
         let json = encode_review_reply(&mut with_opponent).unwrap();
         assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
         assert_eq!(with_opponent, expected);
+
+        let summary = GameAnalysisSummary {
+            inaccuracies: Some(5), mistakes: Some(0), blunders: Some(1), acpl: Some(35), accuracy: Some(89),
+        };
+        let mut with_summary = expected.clone();
+        let BackendMessage::GameMoves { archive_analysis, .. } = &mut with_summary else { unreachable!() };
+        *archive_analysis = Some(summary.clone());
+        let json = encode_review_reply(&mut with_summary).unwrap();
+        assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert_eq!(with_summary, expected);
+
+        let mut with_room_for_summary = full.clone();
+        let BackendMessage::GameMoves { archive_analysis, .. } = &mut with_room_for_summary else { unreachable!() };
+        *archive_analysis = Some(summary);
+        let padding = MAX_APPLOAD_REPLY_BYTES - serde_json::to_string(&with_room_for_summary).unwrap().len();
+        let BackendMessage::GameMoves { fens, .. } = &mut with_room_for_summary else { unreachable!() };
+        fens[0] = "a".repeat(padding);
+        let mut with_both = with_room_for_summary.clone();
+        let BackendMessage::GameMoves { archive_opponent, .. } = &mut with_both else { unreachable!() };
+        *archive_opponent = Some(ReviewOpponent {
+            name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false,
+        });
+        let json = encode_review_reply(&mut with_both).unwrap();
+        assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert_eq!(with_both, with_room_for_summary);
 
         for (keep_analysis, keep_clocks) in [(true, true), (false, true), (false, false)] {
             let mut expected = full.clone();

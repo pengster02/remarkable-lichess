@@ -2922,6 +2922,31 @@ TestCase {
             {tag: "archive opponent needs a verified archive side", exact: true, side: "black",
              archiveOpponent: {name: "Unverified name", rating: 2000}, priorOpponentRating: 1495, expectedOpponentRating: 1495,
              rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "archive analysis updates the matching row", exact: true, side: "black", archiveSide: "black",
+             priorAnalysis: {accuracy: 93, inaccuracies: 7, mistakes: 3, acpl: 31},
+             archiveAnalysis: {accuracy: 0, inaccuracies: null, mistakes: 0, acpl: 4294967296, blunders: 1.25},
+             expectedAnalysis: {accuracy: 0, inaccuracies: 7, mistakes: 0, acpl: 31},
+             reviewAnalysis: "Your accuracy: 0% · 7 inaccuracies, 0 mistakes · Average centipawn loss 31",
+             historyAnalysis: "Accuracy 0% · 0 mistakes", rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "corrected side replaces the other seat analysis", exact: true, side: "white", archiveSide: "black",
+             expectedOpponent: null, priorAnalysis: {accuracy: 93, mistakes: 3}, archiveAnalysis: {acpl: 0},
+             expectedAnalysis: {acpl: 0}, reviewAnalysis: "Average centipawn loss 0", historyAnalysis: "",
+             outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "0"},
+            {tag: "sparse same-seat export retains prior analysis", exact: true, side: "black", archiveSide: "black",
+             priorAnalysis: {accuracy: 87}, expectedAnalysis: {accuracy: 87},
+             reviewAnalysis: "Your accuracy: 87%", historyAnalysis: "Accuracy 87%",
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "invalid summary cannot erase prior analysis", exact: true, side: "black", archiveSide: "black",
+             priorAnalysis: {accuracy: 87}, archiveAnalysis: {accuracy: 101, blunders: -1, mistakes: "2", acpl: false},
+             expectedAnalysis: {accuracy: 87}, reviewAnalysis: "Your accuracy: 87%", historyAnalysis: "Accuracy 87%",
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "archive analysis needs exact scope", exact: false, side: "black", archiveSide: "black",
+             priorAnalysis: {mistakes: 2}, archiveAnalysis: {accuracy: 99},
+             expectedAnalysis: {mistakes: 2}, reviewAnalysis: "Your accuracy: n/a · 2 mistakes",
+             historyAnalysis: "Accuracy n/a · 2 mistakes", rating: null, result: "Win", reason: "Checkmate", change: "+6"},
+            {tag: "archive analysis needs a verified archive side", exact: true, side: "black",
+             archiveAnalysis: {accuracy: 99}, reviewAnalysis: "", historyAnalysis: "",
+             rating: null, result: "Win", reason: "Checkmate", change: "+6"},
             {tag: "verified clock draw revises its reason", exact: true, priorResult: "draw",
              priorReason: "Stalemate", outcome: {result: "draw", termination: "Time expired"},
              rating: 0, result: "Draw", reason: "Time expired", change: "0"},
@@ -2958,6 +2983,7 @@ TestCase {
                     rating_diff: 6, pgn_fallback: true}
         if (data.side !== undefined) game.your_color = data.side
         if (data.priorOpponentRating !== undefined) game.opponent_rating = data.priorOpponentRating
+        if (data.priorAnalysis !== undefined) game.your_analysis = data.priorAnalysis
         var peer = {game_id: "peer0001", opponent_name: "Fox", result: "draw", pgn_fallback: true}
         var cursor = {until_ms: 1765526400001}
         endpoint.reply({type: "GameHistory", request_id: historyRequest, games: [game, peer], next_cursor: cursor})
@@ -2971,6 +2997,7 @@ TestCase {
                       archive_outcome: data.outcome, rating_diff: data.rating}
         if (data.archiveSide) packet.your_color = data.archiveSide
         if (data.archiveOpponent) packet.archive_opponent = data.archiveOpponent
+        if (data.archiveAnalysis) packet.archive_analysis = data.archiveAnalysis
         endpoint.reply(Object.assign({}, packet, {game_id: peer.game_id}))
         endpoint.reply(Object.assign({}, packet, {game_id: game.game_id, request_id: historyRequest}))
         compare(screen.item, history)
@@ -2982,6 +3009,10 @@ TestCase {
         var opponent = data.expectedOpponent !== undefined ? data.expectedOpponent : game.opponent_name
         compare(review.game.opponent_name, opponent)
         if (data.expectedOpponentRating !== undefined) compare(review.game.opponent_rating, data.expectedOpponentRating)
+        if (data.reviewAnalysis !== undefined) {
+            compare(review.game.your_analysis, data.expectedAnalysis)
+            compare(findChild(review, "reviewPlayerAnalysis").text, data.reviewAnalysis)
+        }
         compare(findChild(review, "reviewResult").text, data.result)
         if (data.reason) verify(review.gameDetailsLabel().indexOf(data.reason) >= 0)
         if (data.expectedTermination !== undefined) compare(review.game.termination, data.expectedTermination)
@@ -3000,6 +3031,10 @@ TestCase {
         verify(returned.games[0].pgn_fallback === false)
         compare(returned.games[1], peer)
         var restoredCard = archiveRows(returned)[0]
+        if (data.historyAnalysis !== undefined) {
+            compare(returned.games[0].your_analysis, data.expectedAnalysis)
+            compare(findChild(restoredCard, "historyAnalysis").text, data.historyAnalysis)
+        }
         compare(findChild(restoredCard, "historyResult").text, data.result)
         var details = findChild(restoredCard, "historyGameDetails").text
         if (data.reason) verify(details.indexOf(data.reason) >= 0)
