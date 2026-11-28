@@ -3943,6 +3943,74 @@ TestCase {
         compare(closes().length, 1)
     }
 
+    function test_variationSaveRecoveryKeepsTheLatestMatchingDraft_data() {
+        return [{tag: "retry from History", path: "history"}, {tag: "retry from Home", path: "home"},
+                {tag: "changed archive", path: "changed"}, {tag: "sign-out", path: "signout"}]
+    }
+
+    function test_variationSaveRecoveryKeepsTheLatestMatchingDraft(data) {
+        var game = "archive1"
+        var first = choose(game)
+        var archive = {type: "GameMoves", request_id: first, game_id: game,
+                       moves: [], fens: [startFen], variation_storage: true, line_hash: "first-line"}
+        endpoint.reply(archive)
+        var review = screen.item
+        var saved = {positions: []}
+        endpoint.reply({type: "ReviewVariations", review_id: first, variations: saved})
+        review.saveVariations()
+        var previous = endpoint.sentMessages.slice(-1)[0]
+        var draft = {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4", fen:
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"}]}]}
+        review.reviewVariations = draft
+        review.saveVariations()
+        var unsaved = endpoint.sentMessages.slice(-1)[0]
+        verify(previous.request_id < unsaved.request_id)
+        findChild(review, "reviewBackButton").clicked()
+        if (data.path === "home") app.navigateTo("HomeScreen.qml")
+
+        var recover = findChild(app, "variationRecoveryButton")
+        var fail = {type: "ReviewVariationsSaveFailed", review_id: first, request_id: unsaved.request_id,
+                    message: "Could not save variations."}
+        endpoint.reply(Object.assign({}, fail, {request_id: previous.request_id}))
+        verify(!recover.visible)
+        endpoint.reply(fail)
+        verify(recover.visible && recover.enabled)
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: first, request_id: previous.request_id})
+        verify(recover.visible)
+        if (data.path === "signout") {
+            endpoint.reply({type: "TokenInvalid", reason: "Signed out"})
+            endpoint.reply({type: "TokenVerified", username: "other"})
+            endpoint.reply(fail)
+            verify(!recover.visible)
+            compare(Object.keys(app.reviewVariationDrafts), [])
+            return
+        }
+
+        recover.clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        compare(retry.game_id, game)
+        endpoint.reply(Object.assign({}, archive, {request_id: retry.request_id,
+                       line_hash: data.path === "changed" ? "changed-line" : archive.line_hash}))
+        var reopened = screen.item
+        if (data.path === "changed") {
+            compare(reopened.reviewVariations, saved)
+            verify(findChild(reopened, "variationRecoveryNotice").visible)
+            findChild(reopened, "reviewBackButton").clicked()
+            verify(recover.visible)
+            return
+        }
+        compare(reopened.reviewVariations, draft)
+        endpoint.reply({type: "ReviewVariations", review_id: retry.request_id, variations: saved})
+        var resave = endpoint.sentMessages.slice(-1)[0]
+        compare(resave.type, "SaveReviewVariations")
+        compare(resave.review_id, retry.request_id)
+        compare(resave.variations, draft)
+        endpoint.reply(fail)
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: retry.request_id, request_id: resave.request_id})
+        findChild(reopened, "reviewBackButton").clicked()
+        verify(!recover.visible)
+    }
+
     function test_cloudEvaluationKeepsEachPositionsRequestAndError_data() {
         return [{tag: "compact", viewport: 620}, {tag: "large", viewport: 954}]
     }

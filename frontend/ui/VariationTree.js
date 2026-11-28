@@ -3,6 +3,12 @@
 // Match the backend's single-packet snapshot budget. FEN and SAN are ASCII.
 var maximumSavedBytes = 96 * 1024
 
+function matchesArchive(variations, fens) {
+    return variations.positions.every(function(position) {
+        return fens[position.ply] === position.fen
+    })
+}
+
 function position(variations, ply, fen) {
     return variations.positions.find(function(entry) {
         return entry.ply === ply && entry.fen === fen
