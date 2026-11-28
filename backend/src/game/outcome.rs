@@ -1,15 +1,18 @@
 use crate::protocol::GameOutcome;
 
 pub(crate) fn outcome(status: &str, winner: Option<&str>) -> GameOutcome {
+    // An abort is conclusive on the live stream. Trusting a stale winner shows
+    // a win, while discarding the contradictory snapshot loses the final board.
     // Match Lichess's draw adjudications. Using the status alone hides draws
     // after clock expiry, while treating every absent winner as a draw includes aborts.
     let result = match winner {
-        Some(color) => color,
+        _ if status == "aborted" => "aborted",
+        Some(color @ ("white" | "black")) => color,
         None if matches!(
             status,
             "draw" | "stalemate" | "timeout" | "outoftime" | "insufficientMaterialClaim"
         ) => "draw",
-        None => status,
+        _ => status,
     };
     let reason = if status == "outoftime" && winner.is_none() {
         "Time expired".to_string()
@@ -76,12 +79,26 @@ mod game_over_result_tests {
     use super::{outcome, termination_label, GameOutcome};
 
     #[test]
-    fn a_real_winner_is_reported_as_their_color_regardless_of_status() {
+    fn a_real_winner_is_reported_for_decided_games() {
         assert_eq!(outcome("mate", Some("white")).result, "white");
         assert_eq!(outcome("resign", Some("black")).result, "black");
         assert_eq!(outcome("outoftime", Some("white")).result, "white");
         assert_eq!(outcome("timeout", Some("black")).result, "black");
         assert_eq!(outcome("noStart", Some("white")).result, "white");
+    }
+
+    #[test]
+    fn an_explicit_abort_overrides_a_stale_winner() {
+        for winner in [None, Some("white"), Some("black"), Some("unexpected")] {
+            assert_eq!(outcome("aborted", winner), GameOutcome {
+                result: "aborted".into(),
+                reason: "Aborted".into(),
+                rating_diff: None,
+            });
+        }
+        let resigned = outcome("resign", Some("aborted")).with_rating_diff(Some(0));
+        assert_eq!(resigned.result, "resign");
+        assert_eq!(resigned.rating_diff, Some(0));
     }
 
     #[test]

@@ -141,10 +141,26 @@ Rectangle {
         if (root.hasToken) screenLoader.setSource("GameHistoryScreen.qml", visit || {})
     }
 
-    function applyCasualModeToPendingReview(msg) {
+    function applyFinishToReview(msg) {
+        var aborted = msg.aborted === true || (msg.outcome && msg.outcome.result === "aborted") ||
+            (msg.type === "GameOver" && msg.result === "aborted")
+        if (msg.rated !== false && !aborted) return
+        var fields = {game_id: msg.game_id, rating_diff: null}
+        if (msg.rated === false) fields.rated = false
+        if (aborted) {
+            fields.result = "aborted"
+            fields.termination = "Aborted"
+        }
+        // Review releases the Board stream. Scope in-flight replies to the replay ID
+        // because the selection is now empty and the screen may have changed again.
         var pending = root.pendingReview
-        if (msg.rated === false && pending && pending.game && pending.gameId === msg.game_id)
-            pending.game = Object.assign({}, pending.game, {rated: false, rating_diff: null})
+        if (pending && pending.gameId === msg.game_id)
+            pending.game = Object.assign({}, pending.game || {}, fields)
+        var review = screenLoader.item
+        if (review && review.hasOwnProperty("pgnGameId") && review.pgnGameId === msg.game_id) {
+            review.game = Object.assign({}, review.game || {}, fields)
+            root.reviewGame = review.game
+        }
     }
 
     function openPgnExport(gameId, saveNow) {
@@ -515,9 +531,9 @@ Rectangle {
             } else if (msg.type === "GameFinished" || msg.type === "AccountEventsResumed" ||
                        msg.type === "HomeGameUpdated") {
                 var accountScreen = screenLoader.item
+                if (root.hasToken && msg.type === "GameFinished") root.applyFinishToReview(msg)
                 if (root.hasToken && accountScreen && (accountScreen.acceptsHomeReply ||
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
-                    if (msg.type === "GameFinished") root.applyCasualModeToPendingReview(msg)
                     accountScreen.handleMessage(msg)
                 }
             } else if (msg.type === "MatchCreationCooldown") {
@@ -576,8 +592,9 @@ Rectangle {
                     var prior = game && game.game_id === request.gameId ? game : null
                     var archiveRated = exactGame && typeof msg.archive_rated === "boolean" ? msg.archive_rated : null
                     var rated = archiveRated !== null ? archiveRated : (prior ? prior.rated : null)
+                    var knownAbort = prior && prior.result === "aborted"
                     var archiveFields = null
-                    if (outcome || side || rated === false || archiveRated !== null ||
+                    if (outcome || side || knownAbort || rated === false || archiveRated !== null ||
                             (game && typeof msg.rating_diff === "number")) {
                         archiveFields = {}
                         if (side) {
@@ -592,7 +609,7 @@ Rectangle {
                             if (prior && (prior.result === "white" || prior.result === "black"))
                                 archiveFields.result = prior.result === side ? "win" : "loss"
                         }
-                        if (outcome) {
+                        if (outcome && !knownAbort) {
                             var result = outcome.result
                             if (typeof result === "string" && result.length > 0) {
                                 var priorSide = prior ? prior.your_color : null
@@ -607,7 +624,7 @@ Rectangle {
                                 archiveFields.termination = outcome.termination
                         }
                         if (archiveRated !== null) archiveFields.rated = archiveRated
-                        if (rated === false) archiveFields.rating_diff = null
+                        if (rated === false || knownAbort || archiveFields.result === "aborted") archiveFields.rating_diff = null
                         else if (typeof msg.rating_diff === "number") archiveFields.rating_diff = msg.rating_diff
                         else if (archiveRated === true && prior && prior.rated === false) archiveFields.rating_diff = null
                         game = Object.assign({game_id: request.gameId}, game || {}, archiveFields)
@@ -656,8 +673,9 @@ Rectangle {
                        msg.type === "PlayerStatuses" ||
                        msg.type === "GameActionCompleted" || msg.type === "GameActionFailed") {
                 if (msg.type === "GameActionFailed") gameActionCooldown.extend(msg.retry_after_ms)
-                if (!root.hasToken || !root.selectedGameId || msg.game_id !== root.selectedGameId) return
-                if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") root.applyCasualModeToPendingReview(msg)
+                if (!root.hasToken) return
+                if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") root.applyFinishToReview(msg)
+                if (!root.selectedGameId || msg.game_id !== root.selectedGameId) return
                 if (msg.type === "BoardState" && msg.from_game_stream === true &&
                         (!root.connectivityKnown || !root.online)) {
                     root.applyConnectivity({type: "ConnectivityState", online: true})
@@ -668,7 +686,8 @@ Rectangle {
             } else if (msg.type === "RatingDiff") {
                 if (!root.hasToken || typeof msg.rating_diff !== "number") return
                 var pending = root.pendingReview
-                if (pending && pending.game && pending.gameId === msg.game_id && pending.game.rated !== false) {
+                if (pending && pending.game && pending.gameId === msg.game_id &&
+                        pending.game.rated !== false && pending.game.result !== "aborted") {
                     pending.game = Object.assign({}, pending.game, {rating_diff: msg.rating_diff})
                 }
                 if (screenLoader.item && screenLoader.item.handleMessage) {
@@ -679,6 +698,7 @@ Rectangle {
                        msg.type === "GameStreamReconnecting" || msg.type === "GameStreamFailed" ||
                        msg.type === "OpponentGone" || msg.type === "MovePreview") {
                 if (msg.type === "MoveRejected") moveSubmissionCooldown.extend(msg.retry_after_ms)
+                if (root.hasToken && msg.type === "GameOver") root.applyFinishToReview(msg)
                 // Deliberately never navigates on its own (confirmed via the PC
                 // emulator: a bare reconnect message with no real game yet threw the
                 // user onto a genuinely empty, un-escapable Board screen). Only

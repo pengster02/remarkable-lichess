@@ -6942,6 +6942,45 @@ TestCase {
         compare(screen.item.statusText, "Draw · 0 rating")
     }
 
+    function test_lateAbortCorrectsTheBoardAndReview_data() {
+        return [{tag: "pending replay", pending: true}, {tag: "open replay", pending: false}]
+    }
+
+    function test_lateAbortCorrectsTheBoardAndReview(data) {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("abrt0001")
+        var snapshot = boardState("abrt0001")
+        snapshot.rated = true
+        snapshot.outcome = {result: "white", reason: "Resignation", rating_diff: 14}
+        endpoint.reply(snapshot)
+        compare(screen.item.statusText, "You won · Resignation · +14 rating")
+        findChild(screen.item, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        var replay = {type: "GameMoves", game_id: "abrt0001", request_id: request.request_id,
+                      moves: [], fens: [startFen], archive_rated: true, rating_diff: 14,
+                      archive_outcome: {result: "win", termination: "Resignation"}}
+        if (!data.pending) {
+            endpoint.reply(replay)
+            compare(screen.item.game.result, "win")
+            compare(screen.item.game.rating_diff, 14)
+        }
+
+        endpoint.reply({type: "GameFinished", game_id: "another", aborted: true})
+        endpoint.reply({type: "GameFinished", game_id: "abrt0001", rated: true, aborted: true})
+        if (data.pending) compare(screen.item.statusText, "Aborted")
+        var delta = {type: "RatingDiff", game_id: "abrt0001", rating_diff: 14}
+        endpoint.reply(delta)
+        if (data.pending) endpoint.reply(replay)
+        endpoint.reply(delta)
+        verify(String(screen.source).endsWith("GameReviewScreen.qml"))
+        compare(screen.item.game.result, "aborted")
+        compare(screen.item.game.termination, "Aborted")
+        compare(screen.item.game.rated, true)
+        compare(screen.item.game.rating_diff, null)
+        compare(findChild(screen.item, "reviewResult").text, "Aborted")
+        verify(!findChild(screen.item, "reviewRatingChange").visible)
+    }
+
     function test_reviewRating_data() {
         return [{tag: "event during export", source: "pending", expected: 0},
                 {tag: "event after export", source: "loaded", expected: -7},
