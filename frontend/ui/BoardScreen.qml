@@ -108,9 +108,13 @@ Rectangle {
     // duplicate events, and a bare delta can leak across game selections.
     property var gameRatingChange: null
     property var gameRatingMode: null
+    // An account abort can arrive before the Board. Using gameResult alone
+    // loses that window, and an unscoped flag would affect another game.
+    property string abortedGameId: ""
     readonly property var resultRated: boardScreen.gameRatingMode !== null &&
         boardScreen.gameRatingMode.gameId === boardScreen.gameId ? boardScreen.gameRatingMode.rated : null
-    readonly property var resultRatingDiff: boardScreen.resultRated !== false && boardScreen.gameRatingChange !== null &&
+    readonly property var resultRatingDiff: boardScreen.resultRated !== false &&
+        boardScreen.abortedGameId !== boardScreen.gameId && boardScreen.gameRatingChange !== null &&
         boardScreen.gameRatingChange.gameId === boardScreen.gameId
         ? boardScreen.gameRatingChange.diff : null
     readonly property string statusText: {
@@ -2061,6 +2065,10 @@ Rectangle {
     }
 
     function completeGame(result, reason, perspective) {
+        if (boardScreen.abortedGameId && boardScreen.abortedGameId === boardScreen.gameId) {
+            result = "aborted"
+            reason = "Aborted"
+        }
         boardScreen.clearGameInput()
         boardScreen.returnToLive()
         boardScreen.clockPulse += 1
@@ -2159,6 +2167,18 @@ Rectangle {
         })
     }
 
+    function rememberAbort(gameId) {
+        if (!gameId) return
+        boardScreen.abortedGameId = gameId
+        if (boardScreen.gameRatingChange && boardScreen.gameRatingChange.gameId === gameId)
+            boardScreen.gameRatingChange = null
+        if (boardScreen.gameId === gameId && boardScreen.gameOver) {
+            boardScreen.gameResult = "aborted"
+            boardScreen.gameReason = "Aborted"
+            boardScreen.gameOutcomeText = "Aborted"
+        }
+    }
+
     function applyGameRating(gameId, rated, diff) {
         var mode = boardScreen.gameRatingMode
         // A late event cannot reverse a known Casual flag for the same game.
@@ -2167,7 +2187,7 @@ Rectangle {
             boardScreen.gameRatingMode = mode
         }
         var previous = boardScreen.gameRatingChange
-        if (mode && mode.gameId === gameId && mode.rated === false) {
+        if (boardScreen.abortedGameId === gameId || (mode && mode.gameId === gameId && mode.rated === false)) {
             if (previous && previous.gameId === gameId) boardScreen.gameRatingChange = null
         } else if (typeof diff === "number") {
             boardScreen.gameRatingChange = {gameId: gameId, diff: diff}
@@ -2183,6 +2203,7 @@ Rectangle {
                 (boardScreen.finalPositionGameId.length > 0 && boardScreen.finalPositionGameId === nextGameId))
             var awaitingStart = !awaitingFinal && msg.awaiting_game_start === true
             var startChanged = boardScreen.awaitingGameStart !== awaitingStart
+            if (msg.outcome && msg.outcome.result === "aborted") boardScreen.rememberAbort(nextGameId)
             boardScreen.applyGameRating(nextGameId, msg.rated, msg.outcome ? msg.outcome.rating_diff : null)
             if (!gameChanged && boardScreen.gameOver && (!boardScreen.finalPositionUnavailable || !msg.outcome)) return
             boardScreen.finalPositionUnavailable = false
@@ -2218,6 +2239,7 @@ Rectangle {
                 if (boardScreen.gameRatingMode !== null && boardScreen.gameRatingMode.gameId !== nextGameId) {
                     boardScreen.gameRatingMode = null
                 }
+                if (boardScreen.abortedGameId !== nextGameId) boardScreen.abortedGameId = ""
                 boardScreen.pendingActionRequest = null
                 boardScreen.captureHistory = null
             }
@@ -2350,19 +2372,25 @@ Rectangle {
             }
         } else if (msg.type === "GameFinished") {
             if (msg.game_id === (boardScreen.requestedGameId || boardScreen.gameId)) {
+                if (msg.aborted === true) boardScreen.rememberAbort(msg.game_id)
                 boardScreen.applyGameRating(msg.game_id, msg.rated)
                 boardScreen.waitForFinalPosition(msg.game_id)
                 boardScreen.finishAfterStreamRefusal()
             }
         } else if (msg.type === "FinalPositionUnavailable") {
             if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId)) return
-            if (boardScreen.gameId === msg.game_id && boardScreen.gameOver && boardScreen.gameResult) {
+            var hadOutcome = boardScreen.gameId === msg.game_id && boardScreen.gameOver && boardScreen.gameResult
+            if (msg.outcome && msg.outcome.result === "aborted") boardScreen.rememberAbort(msg.game_id)
+            if (hadOutcome) {
                 boardScreen.applyGameRating(msg.game_id, msg.rated)
                 return
             }
             boardScreen.showOutcomeWithoutFinalPosition(msg)
         } else if (msg.type === "GameOver") {
-            if (msg.game_id !== boardScreen.gameId || (boardScreen.gameOver && boardScreen.gameResult)) return
+            if (msg.game_id !== boardScreen.gameId) return
+            var alreadyFinished = boardScreen.gameOver && boardScreen.gameResult
+            if (msg.result === "aborted") boardScreen.rememberAbort(msg.game_id)
+            if (alreadyFinished) return
             boardScreen.completeGame(msg.result, msg.reason,
                 boardScreen.finalPositionUnavailable ? boardScreen.resultPerspective : undefined)
         } else if (msg.type === "RatingDiff") {

@@ -215,9 +215,20 @@ impl AccountGames {
 struct HomeGameList {
     snapshot: Option<HomeGameSnapshot>,
     previews: Vec<HomeGamePreview>,
-    // Keep recent finishes across successful Home reads for Board attachment.
-    // Immediate pruning loses known results, while retaining all IDs grows with the account.
-    finished: VecDeque<String>,
+    // A bounded finish record survives Board teardown. Session-only data misses late
+    // account events, while a second cache could expire the same game at a different time.
+    finished: VecDeque<FinishedHomeGame>,
+}
+
+struct FinishedHomeGame {
+    id: String,
+    aborted: bool,
+}
+
+struct FinishObservation {
+    first: bool,
+    learned_abort: bool,
+    aborted: bool,
 }
 
 struct HomeGameSnapshot {
@@ -282,22 +293,24 @@ impl HomeGameList {
     }
 
     fn has_finished(&self, id: &str) -> bool {
-        self.finished.iter().any(|finished| finished == id)
+        self.finished.iter().any(|finished| finished.id == id)
     }
 
-    fn finish(&mut self, id: &str) -> bool {
-        if self.has_finished(id) {
-            return false;
+    fn finish(&mut self, id: &str, aborted: bool) -> FinishObservation {
+        if let Some(previous) = self.finished.iter_mut().find(|finished| finished.id == id) {
+            let learned_abort = aborted && !previous.aborted;
+            previous.aborted |= aborted;
+            return FinishObservation { first: false, learned_abort, aborted: previous.aborted };
         }
         if self.finished.len() == 128 {
             self.finished.pop_front();
         }
-        self.finished.push_back(id.to_owned());
+        self.finished.push_back(FinishedHomeGame { id: id.to_owned(), aborted });
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.games.retain(|game| game.game_id != id);
         }
         self.previews.retain(|preview| preview.game.game_id != id);
-        true
+        FinishObservation { first: true, learned_abort: aborted, aborted }
     }
 
     fn replay(&self, now: Instant) -> Option<CachedHomeGames> {
@@ -2360,10 +2373,12 @@ async fn read_account_events(
                         } else {
                             game.rated.or(board_rated)
                         };
-                        if report_game_finish(replier, write_lock, &games.list, &game.id, rated) {
+                        let aborted = game.status.as_ref().is_some_and(|status| status.name == "aborted");
+                        let finish = report_game_finish(replier, write_lock, &games.list, &game.id, rated, aborted);
+                        if finish.first {
                             games.finish_observed.notify_one();
                         }
-                        if let Some(rating_diff) = game.rating_diff.filter(|_| rated != Some(false)) {
+                        if let Some(rating_diff) = game.rating_diff.filter(|_| rated != Some(false) && !finish.aborted) {
                             send_locked(replier, write_lock, &BackendMessage::RatingDiff {
                                 game_id: game.id,
                                 rating_diff,
@@ -2387,16 +2402,18 @@ fn report_game_finish(
     game_list: &std::sync::Mutex<HomeGameList>,
     game_id: &str,
     rated: Option<bool>,
-) -> bool {
+    aborted: bool,
+) -> FinishObservation {
     // Serialize the first notice with Home snapshots. Sending after unlocking
     // can reorder them, and publishing both stream notices can repeat the read.
     let mut list = game_list.lock().expect("home game list lock poisoned");
-    if list.finish(game_id) {
-        send_locked(replier, write_lock, &BackendMessage::GameFinished { game_id: game_id.to_owned(), rated });
-        true
-    } else {
-        false
+    let finish = list.finish(game_id, aborted);
+    if finish.first || finish.learned_abort {
+        send_locked(replier, write_lock, &BackendMessage::GameFinished {
+            game_id: game_id.to_owned(), rated, aborted: finish.aborted.then_some(true),
+        });
     }
+    finish
 }
 
 fn report_account_rejection(replier: &BackendReplier<LichessBackend>, rejected: &Arc<AtomicBool>) {
@@ -2863,8 +2880,8 @@ mod game_board_support_tests {
             "gameId": id, "isMyTurn": true, "speed": "correspondence", "secondsLeft": 1200,
         })).unwrap());
 
-        assert!(list.finish("finished"));
-        assert!(!list.finish("finished"));
+        assert!(list.finish("finished", false).first);
+        assert!(!list.finish("finished", false).first);
         let active = game("active");
         let finished = game("finished");
         let rows = list.record(received_at, received_at, vec![finished.clone(), active.clone()]);
@@ -2874,12 +2891,26 @@ mod game_board_support_tests {
         assert_eq!(replay.games, rows);
         assert_eq!(replay.age_ms, 1234);
 
-        assert!(list.finish("active"));
+        assert!(list.finish("active", false).first);
         assert!(list.replay(later).unwrap().games.is_empty());
         assert!(list.record(later, later, vec![finished, active]).is_empty());
         assert!(list.record(later, later, vec![]).is_empty());
         assert!(list.has_finished("active") && list.has_finished("finished"));
         assert_eq!(list.replay(later).unwrap().age_ms, 0);
+    }
+
+    #[test]
+    fn finish_cache_learns_abort_once_and_scopes_it_to_the_game() {
+        let mut list = HomeGameList::default();
+        assert!(list.finish("previous", false).first);
+        let correction = list.finish("previous", true);
+        assert!(!correction.first && correction.learned_abort && correction.aborted);
+        let legacy = list.finish("previous", false);
+        assert!(!legacy.first && !legacy.learned_abort && legacy.aborted);
+        let repeated = list.finish("previous", true);
+        assert!(!repeated.first && !repeated.learned_abort && repeated.aborted);
+        let other = list.finish("another", false);
+        assert!(other.first && !other.learned_abort && !other.aborted);
     }
 
     #[test]
@@ -2909,7 +2940,7 @@ mod game_board_support_tests {
         let replay = list.replay(received_at).unwrap();
         assert_eq!(replay.games[0].correspondence_age_ms, Some(1350));
         assert_eq!(replay.games[1].correspondence_age_ms, Some(350));
-        assert!(list.finish("first"));
+        assert!(list.finish("first", false).first);
         assert!(!list.record_preview(received_at, received_at, &first, true));
         let rows = list.record(now + Duration::from_millis(500), received_at, vec![first]);
         assert_eq!(rows.len(), 1);
@@ -2948,7 +2979,7 @@ mod game_board_support_tests {
         let waiting = list.record(at(2200), at(2300), initial_games.clone());
         assert_eq!(waiting, initial_games);
         assert!(!list.record_preview(at(300), at(2400), &ready, true));
-        assert!(list.finish("target"));
+        assert!(list.finish("target", false).first);
         assert!(!list.record_preview(at(2500), at(2600), &ready, true));
         assert_eq!(list.replay(at(2700)).unwrap().games, vec![game("other", true)]);
     }
@@ -3269,7 +3300,7 @@ fn spawn_game_stream(
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
         let mut awaiting_final_position = false;
-        let finish = |rated| report_game_finish(&replier, &write_lock, &account.home_games.list, &game_id, Some(rated));
+        let finish = |rated, aborted| report_game_finish(&replier, &write_lock, &account.home_games.list, &game_id, Some(rated), aborted);
         // Waiting inline stalls moves. A detached lookup can retry after the Board closes.
         let mut player_status_requests = tokio::task::JoinSet::new();
         while !stream_finished {
@@ -3341,10 +3372,10 @@ fn spawn_game_stream(
                                 }
                                 // A finished game can send only one Full snapshot
                                 // before EOF, which would otherwise trigger a retry.
-                                GameStreamMessage::Full(full) => {
+                                GameStreamMessage::Full(mut full) => {
                                     let is_over = full.state.is_terminal();
-                                    if is_over {
-                                        finish(full.rated);
+                                    if is_over && finish(full.rated, full.state.status == "aborted").aborted {
+                                        full.state.status = "aborted".into();
                                     }
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, mut board_msg)) => {
@@ -3402,10 +3433,13 @@ fn spawn_game_stream(
                                         }
                                     }
                                 }
-                                GameStreamMessage::State(state) => match guard.as_mut() {
+                                GameStreamMessage::State(mut state) => match guard.as_mut() {
                                     Some(s) if matches!(readiness, GameStreamReadiness::Ready(_)) && s.game_id == game_id => {
                                         let is_over = state.is_terminal();
                                         let awaiting_start = state.awaiting_start();
+                                        if is_over && finish(s.rated, state.status == "aborted").aborted {
+                                            state.status = "aborted".into();
+                                        }
                                         let fallback = is_over.then(|| outcome(&state.status, state.winner.as_deref()));
                                         let result = match s.apply_stream_update(state) {
                                             Ok(Some(msg)) => {
@@ -3421,7 +3455,6 @@ fn spawn_game_stream(
                                             }
                                         };
                                         if is_over {
-                                            finish(s.rated);
                                             stream_finished = true;
                                             *guard = None;
                                         } else if result.is_none() {
@@ -3927,6 +3960,8 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
                 .filter(|id| !id.is_empty()).map(str::to_owned))
     });
     let (result, termination) = game.history_outcome(color);
+    let rating_diff = you.and_then(|player| player.rating_diff)
+        .filter(|_| game.rated != Some(false) && !game.status.is_aborted());
     let your_analysis = you.and_then(|player| player.analysis.as_ref()).map(|a| GameAnalysisSummary {
         inaccuracies: a.inaccuracy,
         mistakes: a.mistake,
@@ -3942,7 +3977,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
         your_color,
         result,
         termination,
-        rating_diff: you.and_then(|player| player.rating_diff).filter(|_| game.rated != Some(false)),
+        rating_diff,
         your_analysis,
         rated: game.rated,
         variant: game.variant,
@@ -4493,9 +4528,12 @@ mod history_summary_tests {
         assert_eq!(summary.rating_diff, Some(-7));
         assert_eq!(summary.opponent_name.as_deref(), Some("Stockfish level 5"));
         archived.winner = ArchiveWinner::Invalid;
-        let summary = history_game_to_summary(archived, "myuser").unwrap();
+        let summary = history_game_to_summary(archived.clone(), "myuser").unwrap();
         assert_eq!(summary.result, "unknown");
         assert_eq!(summary.termination, "Checkmate");
+        archived.status = ArchiveStatus::Name("aborted".into());
+        let summary = history_game_to_summary(archived, "myuser").unwrap();
+        assert_eq!(summary.rating_diff, None);
     }
 
     #[test]

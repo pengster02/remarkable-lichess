@@ -271,8 +271,7 @@ pub struct ChallengeResult {
 
 // The `game` payload of the account event stream's `gameFinish` event
 // (confirmed against lichess-org/api's GameEventInfo.yaml -- a much larger
-// schema shared with `gameStart`, only `id`/`rated`/`ratingDiff` are modeled here
-// since that's all this needs). Deliberately a separate struct from
+// schema shared with `gameStart`). Deliberately a separate struct from
 // `EventGame` rather than adding `rating_diff` there: `gameStart`'s own real
 // payload (per that same schema's `stream-gameStart.json.yaml` example) never
 // carries a rating change at all (the game just began), so giving `EventGame`
@@ -291,6 +290,8 @@ pub struct GameFinishInfo {
     pub id: String,
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     pub rated: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
+    pub status: Option<EventGameStatus>,
     #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
     pub rating_diff: Option<i32>,
 }
@@ -427,7 +428,7 @@ where
 // this schema -- no extra request needed to get it for the history list.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct GamePlayerUser {
-    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
+    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
     pub user: Option<LightUser>,
     // Nested-only labels lose guests. Treating a stored name as a user ID
     // could attribute someone else's game to the signed-in player.
@@ -669,7 +670,7 @@ pub struct GameExport {
     pub rated: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_export_text")]
     pub variant: ExportText,
-    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
+    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
     players: Option<ReviewPlayers>,
     #[serde(default, deserialize_with = "deserialize_archive_status")]
     status: ArchiveStatus,
@@ -740,7 +741,7 @@ impl GameExport {
     }
 
     pub(crate) fn rating_diff(&self, account_id: &str) -> Option<i32> {
-        if self.rated == Some(false) {
+        if self.rated == Some(false) || self.status.is_aborted() {
             return None;
         }
         let players = self.players.as_ref()?;
@@ -843,6 +844,13 @@ pub enum ArchiveStatus {
     Invalid,
 }
 
+#[cfg(any(feature = "transport", test))]
+impl ArchiveStatus {
+    pub(crate) fn is_aborted(&self) -> bool {
+        matches!(self, Self::Name(name) if name == "aborted")
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ArchiveText {
@@ -878,15 +886,15 @@ where
 // unused fields block replay, and discarding both players can lose a valid change.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct ReviewPlayers {
-    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
+    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
     white: Option<ReviewPlayer>,
-    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
+    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
     black: Option<ReviewPlayer>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct ReviewPlayer {
-    #[serde(default, deserialize_with = "deserialize_optional_archive_object")]
+    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
     user: Option<ReviewPlayerUser>,
     #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
     rating_diff: Option<i32>,
@@ -915,7 +923,7 @@ where
     })
 }
 
-fn deserialize_optional_archive_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+fn deserialize_optional_named_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -961,7 +969,7 @@ where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Default,
 {
-    deserialize_optional_archive_object(deserializer).map(Option::unwrap_or_default)
+    deserialize_optional_named_object(deserializer).map(Option::unwrap_or_default)
 }
 
 fn deserialize_export_clocks<'de, D>(deserializer: D) -> Result<Vec<Option<u32>>, D::Error>
@@ -1091,7 +1099,7 @@ mod tests {
         assert_eq!(
             msg,
             EventStreamMessage::GameFinish { game: GameFinishInfo {
-                id: "0FgNPGRz".into(), rated: Some(true), rating_diff: Some(-9),
+                id: "0FgNPGRz".into(), rated: Some(true), status: None, rating_diff: Some(-9),
             } }
         );
     }
@@ -1103,7 +1111,7 @@ mod tests {
         assert_eq!(
             msg,
             EventStreamMessage::GameFinish { game: GameFinishInfo {
-                id: "abcd1234".into(), rated: Some(false), rating_diff: None,
+                id: "abcd1234".into(), rated: Some(false), status: None, rating_diff: None,
             } }
         );
     }
@@ -1116,7 +1124,25 @@ mod tests {
             (r#"{"id":"abcd1234","ratingDiff":-3}"#, None, Some(-3)),
         ] {
             let game: GameFinishInfo = serde_json::from_str(body).unwrap();
-            assert_eq!(game, GameFinishInfo { id: "abcd1234".into(), rated, rating_diff });
+            assert_eq!(game, GameFinishInfo { id: "abcd1234".into(), rated, status: None, rating_diff });
+        }
+    }
+
+    #[test]
+    fn game_finish_status_requires_a_named_object() {
+        for (status, expected) in [
+            (r#"{"id":25,"name":"aborted"}"#, Some("aborted")),
+            (r#"{"id":31,"name":"resign"}"#, Some("resign")),
+            (r#"{"id":25}"#, None),
+            (r#"{"name":"aborted","name":"resign"}"#, None),
+            (r#"["aborted"]"#, None),
+            (r#""aborted""#, None),
+        ] {
+            let game: GameFinishInfo = serde_json::from_str(&format!(
+                r#"{{"id":"abcd1234","status":{status},"ratingDiff":0}}"#
+            )).unwrap();
+            assert_eq!(game.status.as_ref().map(|status| status.name.as_str()), expected);
+            assert_eq!(game.rating_diff, Some(0));
         }
     }
 
@@ -1509,6 +1535,16 @@ mod tests {
             assert_eq!(parsed.rating_diff("player"), rating_diff);
             assert_eq!(parsed.moves.as_deref(), Some("e4 e5"));
         }
+        let mut aborted = row;
+        aborted["rated"] = json!(true);
+        aborted["status"] = json!("aborted");
+        let verified: GameExport = serde_json::from_value(aborted.clone()).unwrap();
+        assert_eq!(verified.review_outcome("player").unwrap().result, Some("aborted"));
+        assert_eq!(verified.rating_diff("player"), None);
+        aborted["winner"] = json!("white");
+        let contradictory: GameExport = serde_json::from_value(aborted).unwrap();
+        assert!(contradictory.review_outcome("player").is_none());
+        assert_eq!(contradictory.rating_diff("player"), None);
     }
 
     #[test]

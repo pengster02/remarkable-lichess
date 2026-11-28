@@ -304,9 +304,7 @@ fn to_board_state(
         main_clock_paused,
         initial_clock_ms: session.initial_clock_ms.map(Box::new),
         outcome: state.is_terminal().then(|| {
-            let mut result = outcome(&state.status, state.winner.as_deref());
-            result.rating_diff = session.your_rating_diff;
-            Box::new(result)
+            Box::new(outcome(&state.status, state.winner.as_deref()).with_rating_diff(session.your_rating_diff))
         }),
     }
 }
@@ -392,8 +390,8 @@ impl GameSession {
 
     pub fn full_outcome_without_position(full: &GameFull, my_id: &str) -> BackendMessage {
         let your_color = known_player_color(full, my_id);
-        let mut result = outcome(&full.state.status, full.state.winner.as_deref());
-        result.rating_diff = your_color.filter(|_| full.rated).and_then(|color| you(full, color).rating_diff);
+        let rating_diff = your_color.filter(|_| full.rated).and_then(|color| you(full, color).rating_diff);
+        let result = outcome(&full.state.status, full.state.winner.as_deref()).with_rating_diff(rating_diff);
         BackendMessage::FinalPositionUnavailable {
             game_id: full.id.clone(),
             rated: full.rated,
@@ -404,13 +402,12 @@ impl GameSession {
         }
     }
 
-    pub fn outcome_without_position(&self, mut result: GameOutcome, my_id: &str) -> BackendMessage {
+    pub fn outcome_without_position(&self, result: GameOutcome, my_id: &str) -> BackendMessage {
         let your_color = (self.your_player.id.as_deref() == Some(my_id)).then_some(self.your_color);
-        result.rating_diff = your_color.and(self.your_rating_diff);
         BackendMessage::FinalPositionUnavailable {
             game_id: self.game_id.clone(),
             rated: self.rated,
-            outcome: Box::new(result),
+            outcome: Box::new(result.with_rating_diff(your_color.and(self.your_rating_diff))),
             review_supported: true,
             your_color,
             opponent: your_color.map(|_| Box::new(self.opponent_player.clone())),
@@ -883,6 +880,31 @@ mod tests {
             assert_eq!(outcome.result, "white");
             assert_eq!(outcome.rating_diff, None);
         }
+    }
+
+    #[test]
+    fn rated_abort_has_no_winner_or_rating_delta_with_or_without_a_position() {
+        let mut full = sample_full("e2e4");
+        full.rated = true;
+        full.white.rating_diff = Some(14);
+        full.state.status = "aborted".into();
+        full.state.winner = Some("black".into());
+        let (session, board) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let BackendMessage::BoardState { outcome: Some(result), rated: true, .. } = board else {
+            panic!("expected a rated finished board");
+        };
+        for reply in [
+            GameSession::full_outcome_without_position(&full, "my-id"),
+            session.outcome_without_position(outcome(&full.state.status, full.state.winner.as_deref()), "my-id"),
+        ] {
+            let BackendMessage::FinalPositionUnavailable { outcome, rated: true, .. } = reply else {
+                panic!("expected a rated outcome without a position");
+            };
+            assert_eq!(outcome, result);
+        }
+        assert_eq!(result.result, "aborted");
+        assert_eq!(result.reason, "Aborted");
+        assert_eq!(result.rating_diff, None);
     }
 
     #[test]

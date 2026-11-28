@@ -1287,7 +1287,8 @@ Rectangle {
 
     function handleMessage(msg) {
         if (msg.type === "RatingDiff") {
-            if (gameReviewScreen.game && gameReviewScreen.game.game_id === msg.game_id && gameReviewScreen.game.rated !== false) {
+            if (gameReviewScreen.game && gameReviewScreen.game.game_id === msg.game_id &&
+                    gameReviewScreen.game.rated !== false && gameReviewScreen.game.result !== "aborted") {
                 gameReviewScreen.game = Object.assign({}, gameReviewScreen.game,
                     {rating_diff: msg.rating_diff})
             }

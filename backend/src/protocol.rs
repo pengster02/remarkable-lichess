@@ -435,6 +435,13 @@ pub struct GameOutcome {
     pub rating_diff: Option<i32>,
 }
 
+impl GameOutcome {
+    pub(crate) fn with_rating_diff(mut self, rating_diff: Option<i32>) -> Self {
+        self.rating_diff = rating_diff.filter(|_| self.result != "aborted");
+        self
+    }
+}
+
 // An explicit "aborted" result replaces a stale winner. Omitting the result
 // preserves it for incomplete exports, while a separate flag can conflict.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -737,6 +744,8 @@ pub enum BackendMessage {
         game_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         rated: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        aborted: Option<bool>,
     },
     // Keep preview refreshes away from matchmaking. Reusing GameStarted can
     // open a board twice, and sending a full list repeats unchanged cards.
