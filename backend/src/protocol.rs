@@ -215,6 +215,10 @@ pub enum FrontendMessage {
         // while comparing guessed starts from SAN cannot disambiguate them.
         #[serde(default)]
         expected_initial_fen: Option<String>,
+        // A digest also covers terminal deltas. Sending the whole line grows
+        // the request, and final-FEN equality misses transpositions.
+        #[serde(default)]
+        expected_line_hash: Option<String>,
     },
     CancelGameReview { request_id: u32 },
     RequestReviewVariations { review_id: u32 },
@@ -798,6 +802,8 @@ pub enum BackendMessage {
         rated: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         review_requires_initial_fen: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        terminal_line_hash: Option<Box<str>>,
         position_id: PositionId,
         game_stream_connected: bool,
         // A connected flag is also copied into cached and predicted positions.
@@ -1042,6 +1048,7 @@ pub enum BackendMessage {
         moves: Vec<String>,
         fens: Vec<String>,
         initial_in_check: bool,
+        line_hash: String,
         // A standard-looking FEN can be explicit. Inferring provenance from
         // its text loses that distinction; omitting provenance leaves late
         // custom setup evidence unable to invalidate the replay.
@@ -1535,16 +1542,19 @@ mod tests {
             FrontendMessage::RequestGameMoves {
                 game_id: "abcd1234".into(), request_id: None, requires_initial_fen: false,
                 expected_initial_fen: None,
+                expected_line_hash: None,
             }
         );
         assert_eq!(
             serde_json::from_value::<FrontendMessage>(serde_json::json!({
                 "type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 7, "requires_initial_fen": true,
                 "expected_initial_fen": "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17",
+                "expected_line_hash": "board-digest",
             })).unwrap(),
             FrontendMessage::RequestGameMoves {
                 game_id: "abcd1234".into(), request_id: Some(7), requires_initial_fen: true,
                 expected_initial_fen: Some("4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17".into()),
+                expected_line_hash: Some("board-digest".into()),
             }
         );
         assert_eq!(
@@ -1559,6 +1569,7 @@ mod tests {
             moves: vec!["e4".into(), "e5".into()],
             fens: vec!["startpos".into(), "after-e4".into(), "after-e5".into()],
             initial_in_check: false,
+            line_hash: "archive-digest".into(),
             initial_fen_inferred: None,
             clock_ms: vec![],
             analysis: vec![],
@@ -1587,6 +1598,7 @@ mod tests {
         assert!(json.contains(r#""request_id":7"#));
         assert!(json.contains(r#""moves":["e4","e5"]"#));
         assert!(json.contains(r#""initial_in_check":false"#));
+        assert!(json.contains(r#""line_hash":"archive-digest""#));
         assert!(!json.contains("initial_fen_inferred"));
         assert!(json.contains(r#""rating_diff":0"#));
         assert!(json.contains(r#""archive_rated":true"#));
@@ -1670,6 +1682,7 @@ mod tests {
             moves: vec!["e4".into(), "e5".into(), "Nf3".into()],
             fens: vec!["startpos".into(), "after-e4".into(), "after-e5".into(), "after-nf3".into()],
             initial_in_check: true,
+            line_hash: "archive-digest".into(),
             initial_fen_inferred: Some(true),
             variation_storage: None,
             clock_ms: vec![Some(4_294_967_300), None, Some(29_900)],
@@ -1795,6 +1808,7 @@ mod tests {
             game_id: "g1".into(),
             rated: false,
             review_requires_initial_fen: None,
+            terminal_line_hash: None,
             position_id: PositionId(4_294_967_294),
             game_stream_connected: false,
             from_game_stream: None,

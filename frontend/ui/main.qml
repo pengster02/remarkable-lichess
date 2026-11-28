@@ -136,48 +136,64 @@ Rectangle {
         var requiresInitialFen = game && game.game_id === gameId &&
             (game.variant === "fromPosition" || game.review_requires_initial_fen === true)
         var boardOrigin = root.selectedGameId === gameId
-        var expectedInitialFen = boardOrigin && game && game.game_id === gameId ? game.review_initial_fen : null
+        var boardGame = boardOrigin && game && game.game_id === gameId ? game : null
+        var expectedInitialFen = boardGame ? boardGame.review_initial_fen : null
+        var expectedLineHash = boardGame ? boardGame.review_terminal_line_hash : null
         root.pendingReview = {id: root.nextRequestId(), gameId: gameId, game: game || null,
                               boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen,
-                              expectedInitialFen: expectedInitialFen,
+                              expectedInitialFen: expectedInitialFen, expectedLineHash: expectedLineHash,
                               awaitingBoardOutcome: awaitingBoardOutcome === true}
         var message = {type: "RequestGameMoves", game_id: gameId, request_id: root.pendingReview.id}
         if (requiresInitialFen) message.requires_initial_fen = true
         if (expectedInitialFen) message.expected_initial_fen = expectedInitialFen
+        if (expectedLineHash) message.expected_line_hash = expectedLineHash
         root.sendToBackend(message)
     }
 
-    function reviewSetupError(requiresInitialFen, inferred, expectedInitialFen, initialFen) {
-        if (requiresInitialFen && inferred)
+    function reviewReplayError(evidence, inferred, initialFen, lineHash) {
+        if (evidence.requiresInitialFen && inferred)
             return "The export is missing this game's starting position. Try again or export its PGN."
-        if (expectedInitialFen && expectedInitialFen !== initialFen)
+        if (evidence.expectedInitialFen && evidence.expectedInitialFen !== initialFen)
             return "The export's starting position differs from the Board. Try again or export its PGN."
+        if (evidence.expectedLineHash && evidence.expectedLineHash !== lineHash)
+            return "The export's moves differ from the finished Board. Try again or export its PGN."
         return ""
     }
 
-    function rejectReviewSetup(gameId, requestId, message) {
+    function rejectReviewReplay(gameId, requestId, message) {
         root.sendToBackend({type: "CancelGameReview", request_id: requestId})
         screenLoader.item.handleMessage({type: "GameMovesFailed", game_id: gameId, pgn_fallback: true,
                                          message: message})
     }
 
-    function applyBoardReviewSetup(msg) {
+    function applyBoardReviewEvidence(msg) {
         if (!msg.game_id) return false
         var requiresInitialFen = msg.review_requires_initial_fen === true
         var initialFen = chessDisplay.boardInitialFen(msg)
-        if (!requiresInitialFen && !initialFen) return false
+        var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
+        if (!requiresInitialFen && !initialFen && !terminalLineHash) return false
         var request = root.pendingReview
         if (request && request.boardOrigin && request.gameId === msg.game_id) {
             if (requiresInitialFen) request.requiresInitialFen = true
             if (initialFen) request.expectedInitialFen = initialFen
+            if (terminalLineHash) request.expectedLineHash = terminalLineHash
         }
         var review = screenLoader.item
         if (!review || !review.boardOrigin || review.pgnGameId !== msg.game_id) return false
-        var message = root.reviewSetupError(requiresInitialFen, review.initialFenInferred, initialFen, review.fens[0])
+        var evidence = {requiresInitialFen: requiresInitialFen, expectedInitialFen: initialFen,
+                        expectedLineHash: terminalLineHash}
+        var message = root.reviewReplayError(evidence, review.initialFenInferred, review.fens[0], review.archiveLineHash)
         if (!message) return false
 
         var requestId = review.reviewRequestId
-        var boardState = msg.outcome ? msg : Object.assign({}, msg, {type: "FinalPositionUnavailable"})
+        var priorGame = review.game
+        var boardState = msg
+        if (msg.type === "BoardState" && (!msg.outcome || !initialFen)) {
+            // A terminal delta can verify the line but cannot restore a new Board's history.
+            boardState = Object.assign({}, msg, {type: "FinalPositionUnavailable",
+                your_color: msg.your_color_unverified === true ? null : msg.your_color,
+                opponent: msg.opponent_player})
+        }
         if (review.game && review.game.rated === false)
             boardState = Object.assign({}, boardState, {rated: false})
         if (review.game && review.game.result === "aborted")
@@ -188,8 +204,9 @@ Rectangle {
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = msg.game_id
         screenLoader.item.handleMessage(boardState)
-        if (initialFen) screenLoader.item.reviewInitialFen = initialFen
-        root.rejectReviewSetup(msg.game_id, requestId, message)
+        screenLoader.item.reviewInitialFen = initialFen || (priorGame && priorGame.review_initial_fen) || ""
+        screenLoader.item.reviewTerminalLineHash = terminalLineHash || ""
+        root.rejectReviewReplay(msg.game_id, requestId, message)
         return true
     }
 
@@ -756,13 +773,13 @@ Rectangle {
                 if (!request || msg.request_id !== request.id ||
                         (msg.game_id !== undefined && msg.game_id !== request.gameId)) return
                 root.pendingReview = null
-                var setupError = msg.type === "GameMoves"
-                    ? root.reviewSetupError(request.requiresInitialFen, msg.initial_fen_inferred === true,
-                        request.expectedInitialFen, msg.fens && msg.fens[0]) : ""
+                var replayError = msg.type === "GameMoves"
+                    ? root.reviewReplayError(request, msg.initial_fen_inferred === true,
+                        msg.fens && msg.fens[0], msg.line_hash) : ""
                 if (msg.type === "GameMovesFailed") {
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId}, msg))
-                } else if (setupError) {
-                    root.rejectReviewSetup(request.gameId, request.id, setupError)
+                } else if (replayError) {
+                    root.rejectReviewReplay(request.gameId, request.id, replayError)
                 } else {
                     var exactGame = msg.game_id === request.gameId
                     var archiveFields = root.reviewArchiveFields(request.gameId, request.game, msg)
@@ -786,6 +803,7 @@ Rectangle {
                         pgnGameId: request.gameId,
                         boardOrigin: request.boardOrigin,
                         initialFenInferred: msg.initial_fen_inferred === true,
+                        archiveLineHash: msg.line_hash || "",
                         pendingBoardOutcome: request.awaitingBoardOutcome ? {
                             game: request.game,
                             archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,
@@ -826,7 +844,7 @@ Rectangle {
                 if (!root.hasToken) return
                 var hasBoardOutcome = (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") && msg.outcome
                 if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") {
-                    if (root.applyBoardReviewSetup(msg)) return
+                    if (root.applyBoardReviewEvidence(msg)) return
                     root.applyFinishToReview(msg)
                 }
                 if (hasBoardOutcome) root.updateOpenReviewFromBoard(msg)

@@ -88,6 +88,11 @@ QtObject {
         return positions && typeof positions[0] === "string" && positions[0] ? positions[0] : null
     }
 
+    function terminalBoardLineHash(msg) {
+        return msg.type === "BoardState" && msg.outcome && typeof msg.terminal_line_hash === "string"
+            ? msg.terminal_line_hash : null
+    }
+
     function resultForSide(result, side) {
         if ((result === "white" || result === "black") && verifiedSide(side))
             return result === side ? "win" : "loss"

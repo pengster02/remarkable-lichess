@@ -3,6 +3,7 @@ use crate::lichess::models::OpeningExplorerSourceMove;
 use crate::protocol::{OpeningExplorerData, OpeningExplorerMove};
 use anyhow::{Context, Result};
 use shakmaty::{fen::Fen, san::SanPlus, uci::UciMove, Chess, EnPassantMode, Move, Position};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 #[derive(Debug)]
@@ -10,6 +11,15 @@ pub struct ExportReplay {
     pub moves: Vec<String>,
     pub fens: Vec<String>,
     pub initial_in_check: bool,
+}
+
+pub(crate) fn review_line_hash(initial_fen: &str, moves: &[String]) -> String {
+    let mut hash = Sha256::new();
+    for part in std::iter::once(initial_fen).chain(moves.iter().map(String::as_str)) {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    format!("{:x}", hash.finalize())
 }
 
 pub fn fens_for_moves(moves: &[String]) -> Result<Vec<String>> {
