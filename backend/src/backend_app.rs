@@ -5,7 +5,7 @@ use crate::game::session::GameSession;
 use crate::game::rules::{analysis_position, apply_analysis_move, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
-    rate_limit_retry_after, LichessClient,
+    http_retry_after, LichessClient,
     LICHESS_BASE_URL,
 };
 use crate::lichess::oauth;
@@ -49,6 +49,7 @@ const CLOUD_RATE_LIMIT_MESSAGE: &str = "Lichess is limiting cloud evaluations. T
 const HISTORY_RATE_LIMIT_MESSAGE: &str = "Lichess limited game history requests.";
 const OPENING_RATE_LIMIT_MESSAGE: &str = "Lichess limited opening statistics requests.";
 const GAME_EXPORT_RATE_LIMIT_MESSAGE: &str = "Lichess limited game export requests.";
+const GAME_EXPORT_UNAVAILABLE_MESSAGE: &str = "Lichess game exports are temporarily unavailable. Try again shortly.";
 // AppLoad sends JSON as one Unix socket record after the size header. Its
 // 10 MiB protocol limit exceeds the measured Linux socket capacity (208 KiB).
 // Reject before sending the header, since a failed body cannot be retried in place.
@@ -1300,8 +1301,8 @@ impl LichessBackend {
         let task = tokio::spawn(async move {
             let reply = match export_pgn(&client, &config_dir, &game_id, request_id, &retry_after).await {
                 Ok(reply) => reply,
-                Err(GameExportFailure::RateLimited(remaining)) => {
-                    pgn_export_failure(&game_id, request_id, GAME_EXPORT_RATE_LIMIT_MESSAGE, Some(remaining))
+                Err(GameExportFailure::CoolingDown { remaining, reason }) => {
+                    pgn_export_failure(&game_id, request_id, reason.message(), Some(remaining))
                 }
                 Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
                     report_account_rejection(&replier, &credential_rejected);
@@ -1381,8 +1382,8 @@ impl LichessBackend {
         };
         let export = match request_game_export(&retry_after, client.export_game(&game_id)).await {
             Ok(export) => export,
-            Err(GameExportFailure::RateLimited(remaining)) => {
-                fail(GAME_EXPORT_RATE_LIMIT_MESSAGE, Some(remaining), None, None);
+            Err(GameExportFailure::CoolingDown { remaining, reason }) => {
+                fail(reason.message(), Some(remaining), None, None);
                 return;
             }
             Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
@@ -2653,8 +2654,23 @@ fn challenge_list_rate_limited(retry_after_ms: u32) -> BackendMessage {
 }
 
 enum GameExportFailure {
-    RateLimited(Duration),
+    CoolingDown { remaining: Duration, reason: GameExportWaitReason },
     Request(anyhow::Error),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GameExportWaitReason {
+    RateLimited,
+    Unavailable,
+}
+
+impl GameExportWaitReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::RateLimited => GAME_EXPORT_RATE_LIMIT_MESSAGE,
+            Self::Unavailable => GAME_EXPORT_UNAVAILABLE_MESSAGE,
+        }
+    }
 }
 
 // Elapsed time keeps wall-clock changes out of the wait. An absolute Instant
@@ -2662,26 +2678,34 @@ enum GameExportFailure {
 struct GameExportCooldown {
     started: tokio::time::Instant,
     duration: Duration,
+    reason: GameExportWaitReason,
 }
 
 async fn request_game_export<T>(
     retry_after: &Mutex<Option<GameExportCooldown>>, request: impl Future<Output = anyhow::Result<T>>,
 ) -> Result<T, GameExportFailure> {
     let mut deadline = retry_after.lock().await;
-    if let Some(remaining) = deadline.as_ref()
-        .and_then(|wait| wait.duration.checked_sub(wait.started.elapsed()))
-        .filter(|remaining| !remaining.is_zero())
-    {
-        return Err(GameExportFailure::RateLimited(remaining));
+    if let Some((remaining, reason)) = deadline.as_ref().and_then(|wait| {
+        let remaining = wait.duration.checked_sub(wait.started.elapsed())?;
+        (!remaining.is_zero()).then_some((remaining, wait.reason))
+    }) {
+        return Err(GameExportFailure::CoolingDown { remaining, reason });
     }
-    match request.await {
-        Err(error) if is_rate_limited(&error) => {
-            let duration = rate_limit_retry_after(&error).unwrap_or_default().max(LICHESS_RATE_LIMIT_DELAY);
-            *deadline = Some(GameExportCooldown { started: tokio::time::Instant::now(), duration });
-            Err(GameExportFailure::RateLimited(duration))
-        }
-        result => result.map_err(GameExportFailure::Request),
-    }
+    let error = match request.await {
+        Ok(result) => return Ok(result),
+        Err(error) => error,
+    };
+    use reqwest::StatusCode;
+    let (duration, reason) = if is_rate_limited(&error) {
+        let hint = http_retry_after(&error, StatusCode::TOO_MANY_REQUESTS).unwrap_or_default();
+        (hint.max(LICHESS_RATE_LIMIT_DELAY), GameExportWaitReason::RateLimited)
+    } else if let Some(duration) = http_retry_after(&error, StatusCode::SERVICE_UNAVAILABLE) {
+        (duration, GameExportWaitReason::Unavailable)
+    } else {
+        return Err(GameExportFailure::Request(error));
+    };
+    *deadline = Some(GameExportCooldown { started: tokio::time::Instant::now(), duration, reason });
+    Err(GameExportFailure::CoolingDown { remaining: duration, reason })
 }
 
 fn export_wait_ms(remaining: Duration) -> u64 {
@@ -4070,16 +4094,22 @@ mod game_export_cooldown_tests {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
 
-        for (pgn_first, header_value, expected) in [
-            (true, Some("120"), 120),
-            (false, Some("120"), 120),
-            (false, Some("20"), 60),
-            (true, Some("invalid"), 60),
-            (false, None, 60),
+        use GameExportWaitReason::{RateLimited, Unavailable};
+        for (status, pgn_first, header_value, expected) in [
+            (429, true, Some("120"), Some((120, RateLimited))),
+            (429, false, Some("120"), Some((120, RateLimited))),
+            (429, false, Some("20"), Some((60, RateLimited))),
+            (429, true, Some("invalid"), Some((60, RateLimited))),
+            (429, false, None, Some((60, RateLimited))),
+            (503, true, Some("120"), Some((120, Unavailable))),
+            (503, false, Some("20"), Some((20, Unavailable))),
+            (503, false, None, None),
+            (503, true, Some("invalid"), None),
+            (503, false, Some("0"), None),
         ] {
             let game = PgnGameId::parse("testgame".into()).unwrap();
             let accept = if pgn_first { "application/x-chess-pgn" } else { "application/json" };
-            let template = ResponseTemplate::new(429);
+            let template = ResponseTemplate::new(status);
             let response = match header_value {
                 Some(value) => template.insert_header("Retry-After", value),
                 None => template,
@@ -4092,15 +4122,23 @@ mod game_export_cooldown_tests {
                 client.export_game(game.as_str()).await.unwrap_err()
             };
             drop(mock);
-            tokio::time::pause();
             let cooldown = Mutex::new(None);
+            let Some((expected, expected_reason)) = expected else {
+                assert!(matches!(request_game_export(&cooldown, std::future::ready(Err::<(), _>(error))).await,
+                    Err(GameExportFailure::Request(_))));
+                assert!(request_game_export(&cooldown, std::future::ready(Ok(()))).await.is_ok());
+                continue;
+            };
+            tokio::time::pause();
             let result = request_game_export(&cooldown, std::future::ready(Err::<(), _>(error))).await;
-            assert!(matches!(result, Err(GameExportFailure::RateLimited(delay)) if delay.as_secs() == expected));
+            assert!(matches!(result, Err(GameExportFailure::CoolingDown { remaining, reason })
+                if remaining.as_secs() == expected && reason == expected_reason));
             tokio::time::advance(Duration::from_millis(expected * 1000 - 1)).await;
             let still_blocked: Result<(), GameExportFailure> = request_game_export(&cooldown, async {
                 panic!("cooldown polled the follow-up request");
             }).await;
-            assert!(matches!(still_blocked, Err(GameExportFailure::RateLimited(delay)) if delay == Duration::from_millis(1)));
+            assert!(matches!(still_blocked, Err(GameExportFailure::CoolingDown { remaining, reason })
+                if remaining == Duration::from_millis(1) && reason == expected_reason));
             tokio::time::advance(Duration::from_millis(1)).await;
             assert!(request_game_export(&cooldown, std::future::ready(Ok(()))).await.is_ok());
             tokio::time::resume();

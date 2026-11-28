@@ -91,8 +91,10 @@ pub(crate) fn is_rate_limited(error: &anyhow::Error) -> bool {
 }
 
 #[cfg(any(feature = "transport", test))]
-pub(crate) fn rate_limit_retry_after(error: &anyhow::Error) -> Option<Duration> {
-    error.downcast_ref::<HttpResponseError>().and_then(|error| error.retry_after)
+pub(crate) fn http_retry_after(error: &anyhow::Error, status: reqwest::StatusCode) -> Option<Duration> {
+    error.downcast_ref::<HttpResponseError>()
+        .filter(|error| error.status == status)
+        .and_then(|error| error.retry_after)
 }
 
 /// Shared with the OAuth sign-in flow (see lichess::oauth), which talks to the
@@ -276,6 +278,25 @@ impl LichessClient {
         request: reqwest::RequestBuilder,
     ) -> Result<reqwest::Response> {
         let response = self.send_logged(context, self.bearer(request)).await?;
+        Self::check_direct_response(context, response).await
+    }
+
+    async fn send_game_export(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let response = self.send_logged(context, self.bearer(request)).await?;
+        let status = response.status();
+        // Honor export waits at the headers. Waiting for the body can lose the
+        // wait on cancellation, while skipping every 503 body loses diagnostics.
+        if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            if let Some(delay) = response_retry_after(response.headers(), SystemTime::now()).filter(|d| !d.is_zero()) {
+                return Err(report_http_error(HttpResponseError {
+                    status, context: context.into(), reason: None, retry_after: Some(delay),
+                }));
+            }
+        }
+        Self::check_direct_response(context, response).await
+    }
+
+    async fn check_direct_response(context: &str, response: reqwest::Response) -> Result<reqwest::Response> {
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(http_response_error(context, status, None));
@@ -527,7 +548,7 @@ impl LichessClient {
     /// Lichess offers extended export flags to authenticated requests.
     pub async fn export_game(&self, game_id: &str) -> Result<GameExport> {
         anyhow::ensure!(PgnGameId::is_valid(game_id), "This game does not have a valid Lichess ID.");
-        let resp = self.send_direct_authenticated("export_game", self.no_redirect_http
+        let resp = self.send_game_export("export_game", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id))
             .query(&[("accuracy", "true")])
             .header(reqwest::header::ACCEPT, "application/json"))
@@ -545,7 +566,7 @@ impl LichessClient {
         // Raw PGN preserves Lichess annotations byte for byte. Rebuilding it
         // loses metadata, and pgnInJson adds bytes to every review load.
         const MEDIA_TYPE: &str = "application/x-chess-pgn";
-        let response = self.send_direct_authenticated("export PGN", self.no_redirect_http
+        let response = self.send_game_export("export PGN", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id.as_str()))
             .header(reqwest::header::ACCEPT, MEDIA_TYPE)
             .query(&[("clocks", "true"), ("evals", "true"), ("opening", "true"), ("literate", "true")]))
@@ -954,7 +975,44 @@ mod tests {
             b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 80\r\n\r\n",
             Duration::from_secs(20),
         ).await;
-        assert_eq!(rate_limit_retry_after(&error), Some(Duration::from_secs(120)));
+        assert_eq!(http_retry_after(&error, reqwest::StatusCode::TOO_MANY_REQUESTS), Some(Duration::from_secs(120)));
+    }
+
+    #[tokio::test]
+    async fn game_export_retry_after_does_not_wait_for_the_service_unavailable_body() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
+        let (release, hold) = oneshot::channel();
+        let writer = tokio::spawn(async move {
+            let mut socket = accept_http_request(server).await;
+            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 120\r\nContent-Length: 80\r\n\r\n").await.unwrap();
+            hold.await.unwrap();
+        });
+        let error = tokio::time::timeout(Duration::from_secs(3), client.export_game("testgame"))
+            .await.expect("export waited for the error body").unwrap_err();
+        assert_eq!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE), Some(Duration::from_secs(120)));
+        release.send(()).unwrap();
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn service_unavailable_keeps_diagnostics_when_no_export_wait_applies() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        for (route, hint) in [("/game/export/testgame", "0"), ("/game/export/testgame", "invalid"), ("/api/account", "120")] {
+            let mock = Mock::given(method("GET")).and(path(route))
+                .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", hint)
+                    .set_body_json(serde_json::json!({"error": "Temporarily offline"})))
+                .expect(1).mount_as_scoped(&server).await;
+            let error = if route == "/api/account" {
+                client.get_account().await.unwrap_err()
+            } else {
+                client.export_game("testgame").await.unwrap_err()
+            };
+            assert!(error.to_string().contains("Temporarily offline"));
+            assert!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE).is_none());
+            drop(mock);
+        }
     }
 
     #[test]
