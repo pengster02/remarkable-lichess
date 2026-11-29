@@ -2459,6 +2459,8 @@ async fn read_account_events(
                 if reconnecting {
                     reconnecting = false;
                     send_locked(replier, write_lock, &BackendMessage::AccountEventsResumed);
+                    // Home-only refresh misses other screens. Fetching here would stall game events.
+                    let _ = refresh_challenges.try_send(());
                 }
                 match parse_ndjson_line::<EventStreamMessage>(&line) {
                     Some(EventStreamMessage::GameStart { game }) => {
