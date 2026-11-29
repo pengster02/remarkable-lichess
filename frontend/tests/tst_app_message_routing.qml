@@ -5361,7 +5361,14 @@ TestCase {
         compare(screen.item.topStatusText(), "Submitting g1–f3")
     }
 
-    function test_moveCooldownRollsBackThePreviewAndSurvivesAnotherBoard() {
+    function test_moveCooldownRollsBackThePreviewAndSurvivesAnotherBoard_data() {
+        return [
+            {tag: "rate limit", notice: "Lichess is limiting moves"},
+            {tag: "maintenance", wait_reason: "unavailable", notice: "Lichess move submission is temporarily unavailable"}
+        ]
+    }
+
+    function test_moveCooldownRollsBackThePreviewAndSurvivesAnotherBoard(data) {
         app.openGame("active")
         var snapshot = boardState("active")
         snapshot.position_id = 40
@@ -5372,14 +5379,14 @@ TestCase {
         var before = Date.now()
         var delay = 5000000000
         var timer = findChild(app, "moveSubmissionCooldown")
-        endpoint.reply({type: "MoveSubmissionCooldown", retry_after_ms: delay})
+        endpoint.reply({type: "MoveSubmissionCooldown", retry_after_ms: delay, wait_reason: data.wait_reason})
         endpoint.reply({type: "MoveRejected", game_id: "active", request_id: preview.request_id,
-                        reason: "Lichess is limiting moves.", retry_after_ms: delay})
+                        reason: data.notice, retry_after_ms: delay, wait_reason: data.wait_reason})
         verify(timer.retryAt >= before + delay && timer.retryAt <= Date.now() + delay)
         compare(timer.interval, 2147483647)
         compare(board.fen, snapshot.fen)
         compare(board.previewClock, null)
-        compare(board.topStatusText(), "Lichess is limiting moves")
+        compare(board.topStatusText(), data.notice)
         verify(findChild(board, "boardBackButton").visible)
         var sent = endpoint.sentMessages.length
         board.onSquareTapped("e2")
@@ -5400,7 +5407,9 @@ TestCase {
         endpoint.reply(other)
         board = screen.item
         verify(board.moveSubmissionCoolingDown)
-        compare(board.topStatusText(), "Lichess is limiting moves")
+        endpoint.reply({type: "MoveSubmissionCooldown", retry_after_ms: 5000,
+                        wait_reason: data.wait_reason ? undefined : "unavailable"})
+        compare(board.topStatusText(), data.notice)
         other.white_time_ms = 570000
         endpoint.reply(other)
         compare(board.whiteTimeMs, 570000)
@@ -5421,7 +5430,11 @@ TestCase {
         compare(move.expected_position_id, 50)
     }
 
-    function test_moveCooldownClearsQueuedMovesAndConfirmationPrompts() {
+    function test_moveCooldownClearsQueuedMovesAndConfirmationPrompts_data() {
+        return test_moveCooldownRollsBackThePreviewAndSurvivesAnotherBoard_data()
+    }
+
+    function test_moveCooldownClearsQueuedMovesAndConfirmationPrompts(data) {
         app.openGame("active")
         var snapshot = boardState("active")
         var afterWhite = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
@@ -5434,8 +5447,9 @@ TestCase {
         board.premovesEnabled = true
         board.onBoardGesture("g1", "f3")
         verify(board.pendingPremove !== null)
-        endpoint.reply({type: "MoveSubmissionCooldown", retry_after_ms: 240})
+        endpoint.reply({type: "MoveSubmissionCooldown", retry_after_ms: 240, wait_reason: data.wait_reason})
         compare(board.pendingPremove, null)
+        compare(board.selectedSquare, "")
         var sent = endpoint.sentMessages.length
         snapshot.fen = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
         snapshot.turn = "white"
@@ -5450,7 +5464,7 @@ TestCase {
         board.onBoardGesture("g1", "f3")
         verify(board.pendingMoveConfirmation !== null)
         endpoint.reply({type: "MoveRejected", game_id: "old", request_id: 99,
-                        reason: "Lichess is limiting moves.", retry_after_ms: 240})
+                        reason: data.notice, retry_after_ms: 240, wait_reason: data.wait_reason})
         compare(board.pendingMoveConfirmation, null)
         board.confirmPendingMove()
         tryCompare(board, "moveSubmissionCoolingDown", false)
