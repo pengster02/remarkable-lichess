@@ -41,19 +41,25 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: (sectionCard.compact ? theme.spacingXs : theme.spacingSmall) +
-            theme.sectionRailWidth
+        // Rail inset + rail + gap: compact cards used to leave only 6 px
+        // between the rail and their title, which read as one glyph.
+        anchors.leftMargin: theme.spacingXs / 2 + theme.sectionRailWidth + theme.sectionRailGap
         anchors.rightMargin: sectionCard.compact ? theme.spacingXs : theme.spacingSmall
         anchors.topMargin: sectionCard.compact ? theme.spacingXs : theme.spacingSmall
         spacing: sectionCard.compact ? theme.spacingXs : theme.spacingSmall
 
+        // A small-caps style label one step below the body copy it
+        // introduces, so the card's content leads rather than its name.
         Text {
+            objectName: "sectionCardTitle"
+            width: parent.width
             visible: sectionCard.title.length > 0
             text: sectionCard.title
-            font.pixelSize: theme.fontLabel
+            font.pixelSize: theme.fontSmall
             font.bold: true
             font.capitalization: Font.AllUppercase
-            font.letterSpacing: 1.5
+            font.letterSpacing: 2
+            elide: Text.ElideRight
             color: theme.cardTitleText
         }
 

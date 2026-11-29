@@ -28,9 +28,31 @@ QtObject {
     readonly property int pillRadius: 48
     readonly property int sectionRailWidth: 9
 
+    // --- Design system: outlines, rules, and overlays -------------------
+    // E-ink shows state best through line weight and inversion, so widths are
+    // tokens too. One device pixel (0.11 mm at 229 PPI) is close to the
+    // panel's resolving limit; interactive outlines use two, containers one.
+    readonly property int hairlineWidth: 1
+    readonly property int ruleWidth: 2
+    readonly property int controlBorderWidth: 2
+    readonly property int focusBorderWidth: 4
+    readonly property int dialogBorderWidth: 3
+    // Gap between a card's accent rail and its content.
+    readonly property int sectionRailGap: 18
+    // Opaque modal backdrop. Translucency renders as a flat gray on e-ink
+    // anyway, so the scrim is an explicit solid tone that hides the busy
+    // screen beneath (board squares, buttons) and reads as "inactive".
+    readonly property color dialogScrim: darkMode ? "#161513" : "#cfc8b8"
+    // Disabled controls drop their fill and keep a light outline: a filled
+    // disabled button read as a pressed or selected one.
+    readonly property color disabledBorder: darkMode ? "#5f5a50" : "#b4ab9a"
+    readonly property color disabledText: darkMode ? "#9c9588" : "#6f685b"
+
     readonly property color buttonBackground: darkMode ? "#46433b" : "#f8f4e9"
     readonly property color buttonBorder: darkMode ? "#aaa191" : "#857b69"
-    readonly property color accentBackground: darkMode ? "#648ba0" : "#315f7c"
+    // Dark accent deepened from #648ba0 (3.5:1 under accentText) to clear
+    // 4.5:1 for button labels while staying distinct from the dark page.
+    readonly property color accentBackground: darkMode ? "#4b7690" : "#315f7c"
     readonly property color accentText: "#fffaf0"
     readonly property color criticalBackground: "#83382e"
     readonly property color criticalText: "#fffaf0"

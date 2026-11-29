@@ -16,8 +16,9 @@ Rectangle {
     width: parent ? parent.width : implicitWidth
     height: Math.max(minimumHeight, copyColumn.height + theme.spacingSmall * 2)
     radius: theme.cardRadius
-    border.width: menuRow.highlighted ? 2 : 1
-    border.color: menuRow.highlighted ? theme.accentBackground : theme.buttonBorder
+    // Same outline weight as AppButton: rows are tappable controls.
+    border.width: menuRow.highlighted ? 0 : theme.controlBorderWidth
+    border.color: mouseArea.pressed ? theme.text : theme.buttonBorder
     color: mouseArea.pressed
         ? theme.text
         : (menuRow.highlighted ? theme.accentBackground : theme.buttonBackground)
@@ -37,7 +38,7 @@ Rectangle {
     Column {
         id: copyColumn
         anchors.left: parent.left
-        anchors.leftMargin: theme.spacingSmall + theme.sectionRailWidth
+        anchors.leftMargin: theme.spacingXs / 2 + theme.sectionRailWidth + theme.sectionRailGap
         anchors.right: markerText.visible ? markerText.left : parent.right
         anchors.rightMargin: theme.spacingSmall
         anchors.verticalCenter: parent.verticalCenter
@@ -76,7 +77,8 @@ Rectangle {
         anchors.rightMargin: theme.spacingSmall
         anchors.verticalCenter: parent.verticalCenter
         text: menuRow.marker
-        font.pixelSize: theme.fontEyebrow
+        // An action hint the user must read: no smaller than fontSmall.
+        font.pixelSize: theme.fontSmall
         font.bold: true
         font.capitalization: Font.AllUppercase
         font.letterSpacing: 1.5

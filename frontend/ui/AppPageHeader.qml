@@ -7,10 +7,22 @@ Item {
     property string title: ""
     property string detail: ""
     property string pieceSource: ""
+    // A title that does not fit one line at fontHeading steps down to
+    // fontTitle before it wraps (beside the piece plate only ~23 characters
+    // fit at 64 px). Assign a size to override.
+    property int titlePixelSize: titleMetrics.advanceWidth <= copyColumn.width
+        ? theme.fontHeading : theme.fontTitle
     width: parent ? parent.width : implicitWidth
     height: headerColumn.height
 
     Theme { id: theme; darkMode: pageHeader.darkMode }
+
+    TextMetrics {
+        id: titleMetrics
+        font.pixelSize: theme.fontHeading
+        font.bold: true
+        text: pageHeader.title
+    }
 
     Column {
         id: headerColumn
@@ -63,9 +75,10 @@ Item {
                 }
 
                 Text {
+                    objectName: "pageHeaderTitle"
                     width: parent.width
                     text: pageHeader.title
-                    font.pixelSize: theme.fontHeading
+                    font.pixelSize: pageHeader.titlePixelSize
                     font.bold: true
                     wrapMode: Text.WordWrap
                     color: theme.text
