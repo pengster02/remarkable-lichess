@@ -114,7 +114,11 @@ pub enum FrontendMessage {
     },
     // A ratings retry leaves games alone. Retrying all of Home repeats unrelated
     // reads, and another flag on RequestHome can conflict with games_only.
-    RequestHomeRatings { request_id: u32 },
+    RequestHomeRatings {
+        request_id: u32,
+        #[serde(default)]
+        replay_cached: bool,
+    },
     // Attaches this specific game's stream if it isn't already being tracked --
     // replaces the old behavior of RequestHome always auto-attaching whichever
     // game happened to be `now_playing.first()`, which only worked because Home
@@ -723,6 +727,9 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
+    // Keep the profile read open. HomeRatings settles its retry, and an
+    // unscoped snapshot could replace a newer Home's ratings.
+    HomeRatingsCached { request_id: u32, ratings: Vec<RatingSummary> },
     HomeReadCooldowns {
         username: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1310,6 +1317,16 @@ mod tests {
                 FrontendMessage::RequestHome { request_id: Some(3), games_only, replay_cached },
             );
         }
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(r#"{"type":"RequestHomeRatings","request_id":4}"#).unwrap(),
+            FrontendMessage::RequestHomeRatings { request_id: 4, replay_cached: false },
+        );
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(
+                r#"{"type":"RequestHomeRatings","request_id":4,"replay_cached":true}"#,
+            ).unwrap(),
+            FrontendMessage::RequestHomeRatings { request_id: 4, replay_cached: true },
+        );
     }
 
     #[test]

@@ -1499,6 +1499,31 @@ TestCase {
         verify(!home.loadedOnce)
     }
 
+    function test_ratingsCacheUsesThePendingRatingsRequest() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var gamesRequest = latestHomeRequest()
+        home.refreshRatings()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request, {type: "RequestHomeRatings", request_id: home.ratingsRequestId, replay_cached: true})
+        var cached = [{speed: "rapid", rating: 1520, provisional: true}]
+        endpoint.reply({type: "HomeRatingsCached", request_id: gamesRequest, ratings: cached})
+        compare(home.ratings.length, 0)
+
+        endpoint.reply({type: "HomeRatingsCached", request_id: request.request_id, ratings: cached})
+        compare(home.ratings, cached)
+        verify(home.ratingsLoadPending && home.gamesLoadPending && !app.connectivityKnown)
+        var status = findChild(home, "homeRatingsStatus")
+        compare(status.text, "Refreshing ratings…\nShowing the last loaded ratings.")
+        compare(findChild(home, "homeRating_rapid").text, "Rapid  <b>1520?</b>")
+
+        var updated = [{speed: "rapid", rating: 1530}]
+        endpoint.reply({type: "HomeRatings", request_id: request.request_id, ratings: updated})
+        verify(!home.ratingsLoadPending && home.gamesLoadPending && !status.visible)
+        endpoint.reply({type: "HomeRatingsCached", request_id: request.request_id, ratings: cached})
+        compare(home.ratings, updated)
+    }
+
     function test_homeRatingsDoNotMoveTheResumeButton() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
