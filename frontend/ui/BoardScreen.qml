@@ -1853,6 +1853,7 @@ Rectangle {
     }
 
     Loader {
+        id: moveHistoryLoader
         objectName: "moveHistoryLoader"
         anchors.fill: parent
         active: boardScreen.showMoves
@@ -1872,7 +1873,6 @@ Rectangle {
                     moveHistoryDialog.showPageContaining(historyRows.itemAt(rowIndex))
                 }
 
-                // Focus once after layout. A live binding would interrupt paging, and a saved page can miss the displayed move on reopen.
                 Component.onCompleted: Qt.callLater(focusDisplayedMove)
 
                 Text {
@@ -2392,6 +2392,10 @@ Rectangle {
                  !boardScreen.sameHistory(fullPositions, boardScreen.positionHistory))
             var boardChanged = positionChanged || rewrittenHistory || historyBroke
             var promptScopeChanged = boardChanged || positionIdentityChanged
+            // Check the old page before the rows grow. Always focusing would
+            // interrupt reading, while focusing only on open leaves new moves clipped.
+            var followNewestMove = boardChanged && !gameChanged && !boardScreen.viewingHistory &&
+                (append || hasFullHistory) && moveHistoryLoader.item && moveHistoryLoader.item.atLastPage
             // Anchor the selected prefix. Jumping on every move interrupts browsing,
             // while keeping the index alone can show a different move after a takeback.
             var viewedPly = boardScreen.historyIndex
@@ -2484,6 +2488,7 @@ Rectangle {
                 boardScreen.capturedByWhite = msg.captured_by_white || []
                 boardScreen.capturedByBlack = msg.captured_by_black || []
             }
+            if (followNewestMove) moveHistoryLoader.item.focusDisplayedMove()
             if (previous) boardScreen.refreshBoard(previous)
             boardScreen.liveClock = {
                 whiteMs: msg.white_time_ms,

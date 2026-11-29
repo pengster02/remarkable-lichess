@@ -487,6 +487,35 @@ TestCase {
         })
         compare(board.fen, nextFen)
         compare(pager.contentY, manualOffset)
+        verify(waitForRendering(pager))
+        next = findChild(pager, "pageDownButton")
+        for (page = pager.currentPage; page < pager.pageCount; page++) {
+            mouseClick(next, next.width / 2, next.height / 2)
+            compare(pager.currentPage, page + 1)
+        }
+        var latestTop = rows[32].mapToItem(pager, 0, 0).y
+        verify(latestTop >= -0.5 && latestTop + rows[32].height <= pager.pageHeight + 0.5)
+        var latestOffset = pager.contentY
+        endpoint.reply(Object.assign({}, snapshot, {
+            fen: boards[1] + "66 34", turn: "white",
+            move_history: null, position_history: null, appended_move: "Nf6"
+        }))
+        compare(board.historyIndex, 66)
+        compare(pager.contentY, latestOffset)
+        nextFen = boards[2] + "67 34"
+        endpoint.reply(Object.assign({}, snapshot, {
+            fen: nextFen, turn: "black",
+            move_history: null, position_history: null, appended_move: "Ng1"
+        }))
+        tryVerify(function() {
+            rows = []
+            collectRows(pager)
+            if (rows.length !== 34) return false
+            var top = rows[33].mapToItem(pager, 0, 0).y
+            return top >= -0.5 && top + rows[33].height <= pager.pageHeight + 0.5
+        })
+        verify(findChild(rows[33], "whiteMoveCell").isCurrent)
+        compare(board.fen, nextFen)
         close = findChild(dialog, "historyCloseButton")
         mouseClick(close, close.width / 2, close.height / 2)
         tryCompare(loader, "item", null)
