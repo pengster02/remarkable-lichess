@@ -409,7 +409,7 @@ impl LichessClient {
         // One maximal read keeps Lichess's urgent order. The default truncates
         // at nine, and additional reads repeat the list without a cursor.
         let resp = self
-            .send_direct_authenticated("get_playing", self.no_redirect_http
+            .send_retryable_read("get_playing", self.no_redirect_http
                 .get(format!("{}/api/account/playing", self.base_url))
                 .query(&[("nb", 50)]))
             .await?;
@@ -1012,7 +1012,7 @@ mod tests {
     #[tokio::test]
     async fn retryable_reads_do_not_wait_for_the_service_unavailable_body() {
         for route in ["/api/games/user/test", "/game/export/testgame", "/api/stream/event",
-            "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge"] {
+            "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge", "/api/account/playing"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
             let (release, hold) = oneshot::channel();
@@ -1027,6 +1027,7 @@ mod tests {
                     "/game/export/testgame" => client.export_game("testgame").await.unwrap_err(),
                     "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
                     "/api/challenge" => client.get_challenges().await.unwrap_err(),
+                    "/api/account/playing" => client.get_playing().await.unwrap_err(),
                     _ => client.stream_lines(route).await.err().unwrap(),
                 }
             }).await.expect("read waited for the error body");
@@ -1049,6 +1050,7 @@ mod tests {
             ("/api/board/game/stream/testgame", "invalid"),
             ("/api/users/status", "0"),
             ("/api/challenge", "invalid"),
+            ("/api/account/playing", "invalid"),
             ("/api/account", "120"),
             ("/api/board/seek", "120"),
         ] {
@@ -1063,6 +1065,7 @@ mod tests {
                 "/api/stream/event" | "/api/board/game/stream/testgame" => client.stream_lines(route).await.err().unwrap(),
                 "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
                 "/api/challenge" => client.get_challenges().await.unwrap_err(),
+                "/api/account/playing" => client.get_playing().await.unwrap_err(),
                 "/api/board/seek" => client.create_seek(10, 0, false, "random").await.err().unwrap(),
                 _ => client.export_game("testgame").await.unwrap_err(),
             };

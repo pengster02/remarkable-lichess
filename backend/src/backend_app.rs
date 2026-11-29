@@ -796,7 +796,9 @@ pub struct LichessBackend {
     challenge_list_cooldown: HeaderRetryCooldown,
     home_games: Option<tokio::task::JoinHandle<()>>,
     home_ratings: Option<tokio::task::JoinHandle<()>>,
-    home_games_cooldown: Arc<Mutex<Option<RetryWait>>>,
+    // Record the wait without yielding to a replacement Home request. A
+    // screen-local wait loses reloads, and a shared gate would also block ratings.
+    home_games_cooldown: HeaderRetryCooldown,
     account_profile: Arc<AccountProfile>,
     history_load: Option<GameRequest>,
     // A screen-local timer loses the History wait on reentry, while an
@@ -865,7 +867,7 @@ impl LichessBackend {
             challenge_list_cooldown: HeaderRetryCooldown::default(),
             home_games: None,
             home_ratings: None,
-            home_games_cooldown: Arc::new(Mutex::new(None)),
+            home_games_cooldown: HeaderRetryCooldown::default(),
             account_profile: Arc::new(AccountProfile::default()),
             history_load: None,
             history_retry_after: Arc::new(Mutex::new(None)),
@@ -2880,24 +2882,27 @@ async fn refresh_home_games(
     client: LichessClient,
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
-    cooldown: Arc<Mutex<Option<RetryWait>>>,
+    cooldown: HeaderRetryCooldown,
     game_list: Arc<AccountGames>,
     credential_rejected: Arc<AtomicBool>,
     request_id: Option<u32>,
 ) {
-    let send_limited = |remaining| {
+    let send_wait = |remaining, reason| {
+        let message = match reason {
+            ReadWaitReason::RateLimited => "Lichess is limiting game-list requests. Trying again shortly.",
+            ReadWaitReason::Unavailable => "Lichess game-list updates are temporarily unavailable. Retrying automatically.",
+        };
         let list = game_list.list.lock().expect("home game list lock poisoned");
         send_locked(&replier, &write_lock, &BackendMessage::HomeLoadFailed {
             request_id,
-            message: "Lichess is limiting game-list requests. Trying again shortly.".into(),
+            message: message.into(),
             wifi_connected: None,
             retry_after_ms: Some(retry_wait_ms(remaining)),
             cached_games: list.replay(Instant::now()),
         });
     };
-    let pending = cooldown.lock().await.as_ref().and_then(RetryWait::remaining);
-    if let Some((remaining, _)) = pending {
-        send_limited(remaining);
+    if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
+        send_wait(remaining, reason);
         return;
     }
     let request_started_at = Instant::now();
@@ -2910,16 +2915,14 @@ async fn refresh_home_games(
             let ongoing_games = list.record(request_started_at, received_at, games);
             send_locked(&replier, &write_lock, &BackendMessage::HomeState { request_id, wifi_connected, ongoing_games });
         }
-        Err(error) if is_rate_limited(&error) => {
-            let wait = RetryWait::rate_limited(&error);
-            let duration = wait.duration;
-            *cooldown.lock().await = Some(wait);
-            send_limited(duration);
-        }
         Err(error) if is_unauthorized(&error) => {
             report_account_rejection(&replier, &credential_rejected);
         }
         Err(error) => {
+            if let Some((remaining, reason)) = cooldown.start_read_wait(&error) {
+                send_wait(remaining, reason);
+                return;
+            }
             log::warn!("couldn't load Home: {error}");
             let wifi_connected = wifi_link_state();
             let message = if wifi_connected == Some(false) {
