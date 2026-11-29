@@ -9060,7 +9060,7 @@ TestCase {
         compare(screen.item.fens[0], customStart)
     }
 
-    function test_inferredReviewKeepsOnlyItsWaitingBoard_data() {
+    function test_reviewKeepsOnlyItsWaitingBoard_data() {
         return [
             {tag: "matching terminal replay", mode: "matching", inferred: true},
             {tag: "terminal replay needs another start", mode: "restore", inferred: true},
@@ -9071,13 +9071,16 @@ TestCase {
             {tag: "switch boards", mode: "switch", inferred: true},
             {tag: "sign out", mode: "signout", inferred: true},
             {tag: "replace the account", mode: "replacement", inferred: true},
-            {tag: "ordinary explicit replay releases on entry", mode: "explicit"},
+            {tag: "explicit replay matches the terminal Board", mode: "matching"},
+            {tag: "explicit replay misses the final move", mode: "short"},
+            {tag: "explicit replay conflicts with the frozen start", mode: "split"},
+            {tag: "legacy replay without a game ID releases on entry", mode: "legacy"},
             {tag: "already terminal Board releases on entry", mode: "settled", inferred: true},
             {tag: "initial permanent refusal has no pending frame", mode: "refused", inferred: true}
         ]
     }
 
-    function test_inferredReviewKeepsOnlyItsWaitingBoard(data) {
+    function test_reviewKeepsOnlyItsWaitingBoard(data) {
         var gameId = "finished"
         app.openGame(gameId)
         endpoint.reply({type: "GameStreamReconnecting", game_id: gameId, finish: {aborted: false, rated: false}})
@@ -9091,9 +9094,11 @@ TestCase {
         var waiting = data.mode !== "settled" && data.mode !== "refused"
         findChild(screen.item, waiting ? "reviewWaitingGameButton" : "reviewFinishedGameButton").clicked()
         var request = gameMoveRequests()[0]
-        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: gameId, moves: [],
-                        fens: [startFen], line_hash: "same", initial_fen_inferred: data.inferred === true,
-                        archive_retained: data.inferred === true})
+        var archive = {type: "GameMoves", request_id: request.request_id, moves: [],
+                       fens: [startFen], line_hash: data.mode === "short" ? "short" : "same",
+                       initial_fen_inferred: data.inferred === true, archive_retained: data.inferred === true}
+        if (data.mode !== "legacy") archive.game_id = gameId
+        endpoint.reply(archive)
         var review = screen.item
         compare(review.pgnGameId, gameId)
         var attachment = function() {
@@ -9103,7 +9108,7 @@ TestCase {
         }
         var resumed = {type: "ResumeGame", game_id: gameId}
         var left = {type: "LeaveGame", game_id: gameId}
-        if (!waiting || !data.inferred) {
+        if (!waiting || data.mode === "legacy") {
             compare(attachment(), [resumed, left])
             return
         }
@@ -9118,6 +9123,18 @@ TestCase {
             endpoint.reply(terminal)
             compare(screen.item, review)
             compare(review.game.result, "win")
+        } else if (data.mode === "short") {
+            var lastFen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+            endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+            endpoint.reply(Object.assign({}, terminal, {fen: lastFen,
+                position_history: [startFen, lastFen], move_history: ["e4"]}))
+            var finished = screen.item
+            verify(String(screen.source).endsWith("BoardScreen.qml"))
+            compare(finished.moveHistory, ["e4"])
+            verify(finished.reviewOpenError.indexOf("moves differ") >= 0)
+            verify(!finished.retainedReviewAvailable)
+            verify(!findChild(finished, "reviewFinishedGameButton").enabled)
+            verify(findChild(finished, "exportFinishedGameButton").visible)
         } else if (data.mode === "restore") {
             endpoint.reply(Object.assign({}, terminal, {
                 fen: start, position_history: [start], review_requires_initial_fen: true
@@ -9134,7 +9151,8 @@ TestCase {
             verify(board.awaitingFinalPosition && !board.moveInputAvailable)
             compare(attachment(), [resumed])
             endpoint.reply(Object.assign({}, terminal, {fen: start, position_history: null, move_history: null}))
-            verify(board.gameOver && board.retainedReviewAvailable)
+            verify(board.gameOver)
+            compare(board.retainedReviewAvailable, data.inferred === true)
             compare(attachment(), [resumed])
             app.navigateTo("HomeScreen.qml")
         } else if (data.mode === "unavailable" || data.mode === "failed") {
