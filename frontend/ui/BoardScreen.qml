@@ -148,6 +148,8 @@ Rectangle {
     property bool canAbort: false
     property bool canBerserk: false
     property bool canOfferDraw: false
+    // "threefold" while the draw action claims instead of offering (backend draw_claim).
+    property string drawClaim: ""
     property bool canOfferTakeback: false
     readonly property bool offerActionsAvailable: boardScreen.gameplayAvailable &&
         !boardScreen.streamReconnecting && boardScreen.streamError.length === 0
@@ -1591,11 +1593,14 @@ Rectangle {
             id: drawOfferAction
             objectName: "drawOfferAction"
             width: parent.width
-            actionText: "Offer draw"
-            confirmText: "Confirm draw offer"
-            cancelText: "Cancel draw confirmation"
-            busyText: "Sending draw offer"
+            // Lichess's draw request ends a threefold position at once.
+            readonly property bool claimsThreefold: boardScreen.drawClaim === "threefold"
+            actionText: claimsThreefold ? "Claim threefold repetition" : "Offer draw"
+            confirmText: claimsThreefold ? "Confirm draw claim" : "Confirm draw offer"
+            cancelText: claimsThreefold ? "Keep playing" : "Cancel draw confirmation"
+            busyText: claimsThreefold ? "Claiming draw" : "Sending draw offer"
             busy: boardScreen.pendingGameAction === "Draw"
+            critical: claimsThreefold
             enabled: !boardScreen.gameActionCoolingDown
             visible: boardScreen.offerActionsAvailable && boardScreen.canOfferDraw &&
                 !boardScreen.drawOfferedByOpponent
@@ -2357,6 +2362,7 @@ Rectangle {
             boardScreen.canAbort = msg.can_abort || false
             boardScreen.canBerserk = msg.can_berserk || false
             boardScreen.canOfferDraw = msg.can_offer_draw || false
+            boardScreen.drawClaim = msg.draw_claim || ""
             boardScreen.canOfferTakeback = msg.can_offer_takeback || false
             boardScreen.canGiveTime = msg.can_give_time || false
             var yourPlayer = msg.your_player || {}
