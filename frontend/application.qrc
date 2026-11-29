@@ -25,6 +25,8 @@
         <file>ui/OpenChallengeShare.qml</file>
         <file>ui/StartupScreen.qml</file>
         <file>ui/LoginScreen.qml</file>
+        <file>ui/LoginStep.qml</file>
+        <file>ui/LoginNotice.qml</file>
         <file>ui/LoginText.js</file>
         <file>ui/HomeScreen.qml</file>
         <file>ui/SeekScreen.qml</file>
