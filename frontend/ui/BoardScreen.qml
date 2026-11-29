@@ -1362,7 +1362,10 @@ Rectangle {
             objectName: "boardFileLabels"
             x: boardSurface.x
             width: grid.width
+            // The grid's height budget includes this row even when its cells reach zero width.
+            height: Math.ceil(fileLabelFont.height)
             visible: boardScreen.showCoordinates
+            FontMetrics { id: fileLabelFont; font.pixelSize: theme.fontSmall }
             Repeater {
                 model: 8
                 Text {
@@ -1492,6 +1495,8 @@ Rectangle {
         property string reviewText
         property string reviewButtonName
         property string exportButtonName
+        property bool pairActions: false
+        readonly property bool paired: pairActions && exportAction.active
         property alias highlighted: actionButton.highlighted
         width: parent.width
         visible: gameId.length > 0 && (boardScreen.finishedReviewSupported || !!boardScreen.openPgnExport)
@@ -1505,31 +1510,46 @@ Rectangle {
             color: theme.errorText
             font.pixelSize: theme.fontSmall
             wrapMode: Text.Wrap
+            maximumLineCount: finishedAction.pairActions ? 2 : 2147483647
+            elide: finishedAction.pairActions ? Text.ElideRight : Text.ElideNone
             textFormat: Text.PlainText
         }
-        AppButton {
-            id: actionButton
-            objectName: boardScreen.finishedReviewSupported ? finishedAction.reviewButtonName : finishedAction.exportButtonName
+        // Stacking both waiting actions can leave no room for the frozen board.
+        // Moving Export into a menu would hide the available fallback.
+        Flow {
+            id: actions
             width: parent.width
-            text: !boardScreen.finishedReviewSupported ? "Export PGN"
-                : boardScreen.openingReview ? "Opening game…"
-                : boardScreen.reviewBlockedByCooldown ? "Retry available shortly"
-                : boardScreen.reviewOpenError ? "Retry review" : finishedAction.reviewText
-            enabled: !boardScreen.finishedReviewSupported || (!boardScreen.openingReview && !boardScreen.reviewBlockedByCooldown)
-            onClicked: boardScreen.openFinishedGame()
-        }
-        // A replay error can clear on retry. Switching to PGN-only would lose that retry,
-        // while a notice alone leaves Export PGN out of reach.
-        Loader {
-            width: parent.width
-            active: finishedAction.visible && boardScreen.finishedReviewSupported &&
-                boardScreen.finishedPgnFallback && !!boardScreen.openPgnExport
-            visible: active
-            sourceComponent: AppButton {
-                objectName: finishedAction.exportButtonName
-                width: parent.width
-                text: "Export PGN"
-                onClicked: boardScreen.openPgnExport(finishedAction.gameId, false)
+            spacing: theme.spacingXs
+            AppButton {
+                id: actionButton
+                objectName: boardScreen.finishedReviewSupported ? finishedAction.reviewButtonName : finishedAction.exportButtonName
+                width: finishedAction.paired ? actions.width - exportAction.width - actions.spacing : actions.width
+                font.pixelSize: finishedAction.paired ? theme.fontEyebrow : compact ? theme.fontLabel : theme.fontButton
+                leftPadding: finishedAction.paired ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
+                rightPadding: leftPadding
+                text: !boardScreen.finishedReviewSupported ? "Export PGN"
+                    : boardScreen.openingReview ? "Opening game…"
+                    : boardScreen.reviewBlockedByCooldown ? "Retry available shortly"
+                    : boardScreen.reviewOpenError ? "Retry review" : finishedAction.reviewText
+                enabled: !boardScreen.finishedReviewSupported || (!boardScreen.openingReview && !boardScreen.reviewBlockedByCooldown)
+                onClicked: boardScreen.openFinishedGame()
+            }
+            Loader {
+                id: exportAction
+                width: finishedAction.paired && item
+                    ? Math.min(actions.width / 2, Math.max(item.naturalWidth, theme.touchTarget)) : actions.width
+                active: finishedAction.visible && boardScreen.finishedReviewSupported &&
+                    boardScreen.finishedPgnFallback && !!boardScreen.openPgnExport
+                visible: active
+                sourceComponent: AppButton {
+                    objectName: finishedAction.exportButtonName
+                    width: parent.width
+                    font.pixelSize: finishedAction.paired ? theme.fontEyebrow : compact ? theme.fontLabel : theme.fontButton
+                    leftPadding: finishedAction.paired ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
+                    rightPadding: leftPadding
+                    text: "Export PGN"
+                    onClicked: boardScreen.openPgnExport(finishedAction.gameId, false)
+                }
             }
         }
     }
@@ -1899,6 +1919,7 @@ Rectangle {
     FinishedGameAction {
         id: waitingReviewAction
         property bool denseActions: true
+        pairActions: true
         gameId: boardScreen.waitingReviewGameId
         reviewButtonName: "reviewWaitingGameButton"
         exportButtonName: "exportWaitingGameButton"

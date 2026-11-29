@@ -9060,6 +9060,99 @@ TestCase {
         compare(screen.item.fens[0], customStart)
     }
 
+    function test_splitBoardProofKeepsTheFrozenHistory_data() {
+        return [
+            {tag: "terminal appends a move", retained: true, append: true},
+            {tag: "terminal leaves the position unchanged", retained: true},
+            {tag: "legacy archive has no retained moves"},
+            {tag: "explicit archive conflicts", retained: true, explicit: true},
+            {tag: "selection changes before terminal proof", retained: true, abandon: true}
+        ]
+    }
+
+    function test_splitBoardProofKeepsTheFrozenHistory(data) {
+        if (data.append) {
+            width = 620
+            height = 1100
+        }
+        app.openGame("finished")
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false, rated: false}})
+        findChild(screen.item, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        endpoint.reply({type: "GameMoves", game_id: "finished", request_id: first.request_id,
+                        fens: [startFen], moves: [], line_hash: "inaccurate",
+                        initial_fen_inferred: !data.explicit, archive_retained: data.retained === true})
+        compare(screen.item.pgnGameId, "finished")
+        endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+
+        var initial = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var afterFirst = "4k3/4p3/8/8/4P3/8/8/4K3 b - - 0 17"
+        var finalFen = data.append ? "4k3/8/8/4p3/4P3/8/8/4K3 w - - 0 18" : afterFirst
+        var frozen = Object.assign(boardState("finished"), {
+            fen: afterFirst, position_id: 15, rated: false, last_move: ["e2", "e4"],
+            position_history: [initial, afterFirst], move_history: ["e4"],
+            awaiting_final_position: true, review_requires_initial_fen: true,
+            initial_clock_ms: 600000, game_details: "From Position"
+        })
+        endpoint.reply(frozen)
+        var board = screen.item
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        verify(board.awaitingFinalPosition && !board.gameOver && !board.moveInputAvailable)
+        compare(board.liveFen, afterFirst)
+        compare(board.positionHistory, [initial, afterFirst])
+        compare(board.moveHistory, ["e4"])
+        compare(board.reviewTerminalLineHash, "")
+        var waiting = findChild(board, "reviewWaitingGameButton")
+        verify(waiting.visible && !waiting.enabled)
+        verify(waitForRendering(waiting))
+        var pgn = findChild(board, "exportWaitingGameButton")
+        verify(pgn.visible && pgn.enabled && findChild(board, "boardSquare-e4").width > 0)
+        verify(waiting.width >= waiting.naturalWidth && pgn.width >= pgn.naturalWidth)
+        compare(waiting.mapToItem(board, 0, 0).y, pgn.mapToItem(board, 0, 0).y)
+        var cancel = {type: "CancelGameReview", request_id: first.request_id}
+        var retain = data.retained === true && !data.explicit
+        var expectedCancel = retain ? Object.assign({}, cancel, {retain_archive: true}) : cancel
+        var cancellations = function() {
+            return endpoint.sentMessages.filter(function(message) { return message.type === "CancelGameReview" })
+        }
+        compare(cancellations(), [expectedCancel])
+
+        var terminal = Object.assign(boardState("finished"), {
+            fen: finalFen, position_id: data.append ? 16 : 15, position_history: null, move_history: null,
+            rated: false, review_requires_initial_fen: true,
+            terminal_line_hash: "terminal", outcome: {result: "white", reason: "Resignation"}
+        })
+        if (data.append) terminal.appended_move = "e5"
+        if (data.abandon) {
+            app.openGame("other001")
+            endpoint.reply(terminal)
+            compare(app.selectedGameId, "other001")
+            compare(app.reviewRetryCandidate, null)
+            compare(cancellations(), [expectedCancel, cancel])
+            return
+        }
+        endpoint.reply(Object.assign({}, terminal, {game_id: "other001"}))
+        verify(board.awaitingFinalPosition)
+        compare(board.moveHistory, ["e4"])
+        endpoint.reply(terminal)
+        verify(board.gameOver && !board.awaitingFinalPosition && !board.moveInputAvailable)
+        compare(board.gameResult, "win")
+        compare(board.moveHistory, data.append ? ["e4", "e5"] : ["e4"])
+        compare(board.positionHistory, data.append ? [initial, afterFirst, finalFen] : [initial, afterFirst])
+        compare(gameMoveRequests().length, 1)
+        var retry = findChild(board, "reviewFinishedGameButton")
+        verify(retry.visible)
+        compare(retry.enabled, retain)
+        if (!retain) return
+        retry.clicked()
+        var second = gameMoveRequests()[1]
+        compare(second.retry_from_request_id, first.request_id)
+        compare(second.local_archive_only, true)
+        compare(second.expected_initial_fen, initial)
+        compare(second.expected_line_hash, "terminal")
+        compare(cancellations(), [expectedCancel])
+    }
+
     function test_reviewStartComparesOnlyAFullBoardHistory_data() {
         return [{tag: "full position history", full: true}, {tag: "only the terminal position", full: false}]
     }
