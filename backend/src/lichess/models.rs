@@ -805,6 +805,21 @@ impl GameExport {
             .analysis.as_ref().map(Into::into)
     }
 
+    /// The archive names a draw but not its cause; the replayed final position
+    /// does (lila Game.drawReason). An agreement leaves no trace in the export,
+    /// so a bare draw yields to a reason the live Board already showed.
+    pub(crate) fn name_final_position_reason(&self, outcome: &mut crate::protocol::ReviewOutcome, fens: &[String]) {
+        let ArchiveStatus::Name(status) = &self.status else { return };
+        let Some(position) = fens.last().and_then(|fen| crate::game::rules::starting_position(fen).ok()) else {
+            return;
+        };
+        match crate::game::outcome::final_position_reason(status, self.winner, &position, fens, false) {
+            Some(reason) => outcome.termination = reason,
+            None if status == "draw" => outcome.termination_unspecified = true,
+            None => {}
+        }
+    }
+
     pub(crate) fn review_outcome(&self, account_id: &str) -> Option<crate::protocol::ReviewOutcome> {
         use crate::protocol::UnidentifiedSides;
 
@@ -1857,6 +1872,28 @@ mod tests {
         assert_eq!(export.analysis[0].score, Some(ArchivedScore::Centipawns(25)));
         assert_eq!(export.analysis[1].judgment.as_ref().unwrap().name, "Inaccuracy");
         assert_eq!(export.analysis[2].score, Some(ArchivedScore::Mate(3)));
+    }
+
+    #[test]
+    fn review_names_a_draw_from_the_replayed_final_position() {
+        use serde_json::json;
+
+        for (status, moves, reason, unspecified) in [
+            ("draw", "Nf3 Nf6 Ng1 Ng8 Nf3 Nf6 Ng1 Ng8", "Threefold repetition", false),
+            // An agreement is not in the export; a Board reason may still explain it.
+            ("draw", "e4 e5", "Draw", true),
+            ("timeout", "e4", "Black left the game", false),
+            ("resign", "e4 e5", "Resignation", false),
+        ] {
+            let export: GameExport = serde_json::from_value(json!({"id": "abcd1234", "status": status, "moves": moves}))
+                .unwrap();
+            let sans: Vec<&str> = moves.split(' ').collect();
+            let fens = crate::game::replay::replay_export(None, None, &sans).unwrap().fens;
+            let mut outcome = export.review_outcome("player").unwrap();
+            export.name_final_position_reason(&mut outcome, &fens);
+            assert_eq!(outcome.termination, reason, "{status} {moves}");
+            assert_eq!(outcome.termination_unspecified, unspecified, "{status} {moves}");
+        }
     }
 
     #[test]

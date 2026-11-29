@@ -1496,7 +1496,7 @@ impl LichessBackend {
         let archive_opponent = export.review_opponent(&player_id);
         let archive_analysis = export.review_analysis(&player_id);
         let rating_diff = export.rating_diff(&player_id);
-        let archive_outcome = export.review_outcome(&player_id);
+        let mut archive_outcome = export.review_outcome(&player_id);
         let exported_moves: Vec<&str> = moves.split_whitespace().collect();
         let replay = match crate::game::replay::replay_export(
             variant, initial_fen, &exported_moves,
@@ -1511,6 +1511,9 @@ impl LichessBackend {
         if expected_initial_fen.as_ref().is_some_and(|expected| replay.fens.first() != Some(expected)) {
             fail("The export's starting position differs from the Board. Try again or export its PGN.", None, None, Some(true));
             return;
+        }
+        if let Some(outcome) = archive_outcome.as_mut() {
+            export.name_final_position_reason(outcome, &replay.fens);
         }
         let line_hash = crate::game::replay::review_line_hash(&replay.fens[0], &replay.moves);
         if expected_line_hash.is_some_and(|expected| expected != line_hash) {
@@ -4913,8 +4916,8 @@ mod history_summary_tests {
             ("timeout", Missing, "draw", "Disconnection"),
             ("insufficientMaterialClaim", Missing, "draw", "Insufficient material"),
             ("outoftime", Won(Color::White), "win", "Time forfeit"),
-            ("timeout", Won(Color::Black), "loss", "Disconnection"),
-            ("noStart", Won(Color::Black), "loss", "First move deadline missed"),
+            ("timeout", Won(Color::Black), "loss", "White left the game"),
+            ("noStart", Won(Color::Black), "loss", "White didn't move"),
             ("aborted", Missing, "aborted", "Aborted"),
             ("draw", Won(Color::Black), "unknown", ""),
             ("stalemate", Won(Color::White), "unknown", ""),

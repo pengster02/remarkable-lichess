@@ -1,4 +1,4 @@
-use crate::game::outcome::outcome;
+use crate::game::outcome::{final_position_reason, outcome};
 use crate::game::rules::{
     advance_uci_game, apply_uci_move, captured_piece_code, legal_moves, replay_uci_game,
     resolve_uci_move, supports_variant,
@@ -298,7 +298,13 @@ fn to_board_state(
         main_clock_paused,
         initial_clock_ms: session.initial_clock_ms.map(Box::new),
         outcome: state.is_terminal().then(|| {
-            Box::new(outcome(&state.status, state.winner).with_rating_diff(session.your_rating_diff))
+            let mut result = outcome(&state.status, state.winner);
+            if let Some(reason) = final_position_reason(&state.status, state.winner,
+                &session.position, &session.position_history, state.wdraw || state.bdraw)
+            {
+                result.reason = reason;
+            }
+            Box::new(result.with_rating_diff(session.your_rating_diff))
         }),
     }
 }

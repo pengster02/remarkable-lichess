@@ -72,6 +72,14 @@ TestCase {
         compare(display.archiveTerminationLabel("aborted", "Aborted"), "")
     }
 
+    function test_backendFinalPositionReasonsShowAsSent() {
+        compare(display.archiveTerminationLabel("draw", "Threefold repetition"), "Threefold repetition")
+        compare(display.archiveTerminationLabel("draw", "Fifty moves without progress"), "Fifty moves without progress")
+        compare(display.archiveTerminationLabel("draw", "Draw by agreement"), "Draw by agreement")
+        compare(display.archiveTerminationLabel("loss", "White left the game"), "White left the game")
+        compare(display.archiveTerminationLabel("win", "Black didn't move"), "Black didn't move")
+    }
+
     function test_opponentLabelRequiresASeatOrLegacyName() {
         compare(display.opponentLabel({your_color: null, opponent_name: "Old name"}), "Side unavailable")
         compare(display.opponentLabel({your_color: ""}), "Side unavailable")
