@@ -327,6 +327,10 @@ TestCase {
     function test_premoveNeedsTheNextPlyOnTheSameLine_data() {
         return [
             {tag: "incremental advance", append: true, full: false, send: true},
+            {tag: "linked premove while viewing history", append: true, historical: true,
+                predecessor: 100, send: true},
+            {tag: "premove confirmation shows the live position", append: true, historical: true,
+                predecessor: 100, confirm: true, send: true},
             {tag: "linked advance with omitted history", append: true, omitted: true, predecessor: 100, send: true},
             {tag: "linked advance still requires confirmation", append: true, omitted: true,
                 predecessor: 100, confirm: true, send: true},
@@ -360,6 +364,10 @@ TestCase {
         endpoint.reply(before)
         verify(board.pendingPremove !== null)
         compare(sentMoves().length, 0)
+        if (row.historical) {
+            board.showHistoryPosition(1)
+            verify(board.viewingHistory)
+        }
 
         if (row.full) endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
         var after = (row.append || row.send)
@@ -382,6 +390,10 @@ TestCase {
         if (row.omitted) compare(board.moveHistory, [])
         if (row.terminal) verify(board.gameOver && !board.moveInputAvailable)
         if (row.illegal) verify(board.boardNotice.text.indexOf("no longer legal") >= 0)
+        if (row.historical) {
+            compare(board.viewingHistory, !row.confirm)
+            compare(board.fen, row.confirm ? afterNc6 : afterE4)
+        }
         if (row.confirm) {
             compare(sentMoves().length, 0)
             verify(board.pendingMoveConfirmation !== null)
@@ -391,6 +403,67 @@ TestCase {
         if (row.send) {
             compare(sentMoves()[0].to, "d4")
             compare(sentMoves()[0].expected_position_id, 104)
+        }
+    }
+
+    function test_liveUpdatesRespectTheViewedPrefix_data() {
+        return [
+            {tag: "verified append", append: true, keep: true},
+            {tag: "full snapshot extends the line", keep: true},
+            {tag: "takeback leaves the selected prefix", takeback: true, keep: true},
+            {tag: "full rewrite changes the selected move", rewrite: true},
+            {tag: "unlinked append invalidates the old line", append: true, gap: true},
+            {tag: "terminal result shows the final position", append: true, terminal: true}
+        ]
+    }
+
+    function test_liveUpdatesRespectTheViewedPrefix(row) {
+        var line = [start, afterE4, afterE5, afterNf3]
+        var moves = ["e4", "e5", "Nf3"]
+        var before = state(line, moves, "black")
+        before.position_id = 100
+        endpoint.reply(before)
+        board.showHistoryPosition(1)
+        verify(board.viewingHistory)
+        board.toggleAnnotation("e2", "e4")
+
+        var after = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
+        if (row.takeback) {
+            after = state(line.slice(0, 3), moves.slice(0, 2), "white")
+        } else if (row.rewrite) {
+            var afterD4 = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+            var afterD5 = "rnbqkbnr/ppp1pppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2"
+            after = state([start, afterD4, afterD5], ["d4", "d5"], "white")
+        }
+        if (row.append) {
+            delete after.position_history
+            delete after.move_history
+            after.appended_move = "Nc6"
+            after.previous_position_id = row.gap ? 101 : 100
+        }
+        if (row.terminal) after.outcome = {result: "white", reason: "Resignation"}
+        after.position_id = 104
+        after.white_time_ms = 280000
+        after.legal_moves = row.terminal ? [] : [{from: "g1", to: "h3"}]
+        endpoint.reply(after)
+
+        compare(board.viewingHistory, row.keep === true)
+        compare(board.fen, row.keep ? afterE4 : after.fen)
+        compare(board.liveFen, after.fen)
+        compare(board.liveClock.whiteMs, 280000)
+        compare(board.legalMoves, after.legal_moves)
+        compare(board.boardAnnotations.length, row.keep ? 1 : 0)
+        compare(board.moveHistoryIncomplete, row.gap === true)
+        compare(board.gameOver, row.terminal === true)
+        if (row.keep) {
+            compare(board.historyIndex, 1)
+            board.onSquareTapped("g1")
+            board.onSquareTapped("h3")
+            compare(board.selectedSquare, "")
+            compare(sentMoves().length, 0)
+            board.returnToLive()
+            compare(board.fen, after.fen)
+            verify(!board.viewingHistory)
         }
     }
 }

@@ -349,6 +349,12 @@ Rectangle {
     function requestMove(from, to, promotion) {
         if (!boardScreen.moveInputAvailable || moveRequestGate.pending !== null) return
         if (boardScreen.moveConfirmation) {
+            // A queued move may become legal during browsing. Confirming on the
+            // old board hides its position, and dropping it loses the chosen move.
+            if (boardScreen.viewingHistory) {
+                boardScreen.returnToLive()
+                boardScreen.showMoves = false
+            }
             boardScreen.pendingMoveConfirmation = {from: from, to: to, promotion: promotion}
         } else {
             boardScreen.submitMove(from, to, promotion)
@@ -2367,6 +2373,14 @@ Rectangle {
                  !boardScreen.sameHistory(fullPositions, boardScreen.positionHistory))
             var boardChanged = positionChanged || rewrittenHistory || historyBroke
             var promptScopeChanged = boardChanged || positionIdentityChanged
+            // Anchor the selected prefix. Jumping on every move interrupts browsing,
+            // while keeping the index alone can show a different move after a takeback.
+            var viewedPly = boardScreen.historyIndex
+            var keepViewedPosition = !gameChanged && !msg.outcome && boardScreen.viewingHistory &&
+                ((append && continues) || (hasFullHistory && viewedPly < fullMoves.length &&
+                 boardScreen.sameHistory(fullMoves.slice(0, viewedPly), boardScreen.moveHistory.slice(0, viewedPly)) &&
+                 boardScreen.sameHistory(fullPositions.slice(0, viewedPly + 1),
+                                         boardScreen.positionHistory.slice(0, viewedPly + 1))))
             if (gameChanged) {
                 boardScreen.resetPlayerStatuses()
                 if (boardScreen.gameRatingChange !== null &&
@@ -2389,7 +2403,7 @@ Rectangle {
                 // alone misses rewrites, and rechecking legality could still
                 // submit a move selected on the old line.
                 boardScreen.clearMovePrompts()
-                if (promptScopeChanged) boardScreen.clearAnnotations()
+                if (promptScopeChanged && !keepViewedPosition) boardScreen.clearAnnotations()
                 boardScreen.resetGameActionControls()
                 if (boardScreen.pendingPremove !== null &&
                         (startChanged || gameChanged || !boardChanged ||
@@ -2414,7 +2428,6 @@ Rectangle {
             else if (boardChanged || startChanged) boardScreen.legalMoves = msg.legal_moves
             if (boardChanged) {
                 boardScreen.liveFen = msg.fen
-                boardScreen.fen = msg.fen
                 boardScreen.previewFen = ""
                 boardScreen.previewCapturedPiece = ""
                 boardScreen.previewClock = null
@@ -2439,7 +2452,10 @@ Rectangle {
                     boardScreen.positionHistory = [msg.fen]
                     boardScreen.moveHistory = []
                 }
-                boardScreen.historyIndex = boardScreen.positionHistory.length - 1
+                if (!keepViewedPosition) {
+                    boardScreen.historyIndex = boardScreen.positionHistory.length - 1
+                    boardScreen.fen = msg.fen
+                }
                 boardScreen.turn = msg.turn
                 boardScreen.liveTurn = msg.turn
                 boardScreen.lastMove = nextLastMove
