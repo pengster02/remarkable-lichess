@@ -2286,9 +2286,12 @@ impl LichessBackend {
         });
     }
 
-    fn queue_challenge_refresh(&self, replier: &BackendReplier<Self>) {
+    fn queue_challenge_refresh(&self, replier: &BackendReplier<Self>, replay_cached: bool) {
         if let Some(account) = &self.account_stream {
             let mut list = account.challenge_list.lock().expect("challenge list lock poisoned");
+            if account.credential_rejected.load(Ordering::Relaxed) {
+                return;
+            }
             if account.challenge_read_denied.load(Ordering::Relaxed) {
                 self.send(replier, &challenge_read_denial());
             } else {
@@ -2299,6 +2302,8 @@ impl LichessBackend {
                     send_cached_challenges(replier, &self.write_lock, &list);
                     self.send(replier, &message);
                     return;
+                } else if replay_cached {
+                    send_cached_challenges(replier, &self.write_lock, &list);
                 }
                 let _ = account.challenge_refresh.try_send(());
             }
@@ -4350,7 +4355,7 @@ impl AppLoadBackend for LichessBackend {
                 })
                 .await;
             }
-            FrontendMessage::RequestChallenges => self.queue_challenge_refresh(replier),
+            FrontendMessage::RequestChallenges { replay_cached } => self.queue_challenge_refresh(replier, replay_cached),
             FrontendMessage::AcceptChallenge { id, request_id } => {
                 self.start_challenge_action(replier, ChallengeRequest {
                     challenge_id: id, request_id, action: ChallengeAction::Accept,

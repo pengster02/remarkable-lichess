@@ -149,7 +149,12 @@ pub enum FrontendMessage {
     AddTime { seconds: u32, request_id: Option<u32> },
     ClaimVictory { request_id: Option<u32> },
     ClaimDraw { request_id: Option<u32> },
-    RequestChallenges,
+    RequestChallenges {
+        // A fresh Home needs the account snapshot. Always replaying adds traffic on
+        // manual retry, and a frontend copy misses changes while detached.
+        #[serde(default)]
+        replay_cached: bool,
+    },
     AcceptChallenge { id: String, request_id: Option<u32> },
     DeclineChallenge { id: String, request_id: Option<u32> },
     RequestSettings,
@@ -1293,6 +1298,19 @@ mod tests {
             assert_eq!(
                 serde_json::from_str::<FrontendMessage>(json).unwrap(),
                 FrontendMessage::RequestHome { request_id: Some(3), games_only },
+            );
+        }
+    }
+
+    #[test]
+    fn a_home_challenge_request_can_opt_into_replaying_the_account_cache() {
+        for (json, replay_cached) in [
+            (r#"{"type":"RequestChallenges"}"#, false),
+            (r#"{"type":"RequestChallenges","replay_cached":true}"#, true),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<FrontendMessage>(json).unwrap(),
+                FrontendMessage::RequestChallenges { replay_cached },
             );
         }
     }

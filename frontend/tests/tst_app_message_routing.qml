@@ -1559,7 +1559,9 @@ TestCase {
         } else if (!data.ratings) {
             compare(requests[0].type, "RequestHomeRatings")
         }
-        verify(endpoint.sentMessages.some(function(msg) { return msg.type === "RequestChallenges" }))
+        verify(endpoint.sentMessages.some(function(msg) {
+            return msg.type === "RequestChallenges" && msg.replay_cached === true
+        }))
 
         endpoint.reply({type: "AuthenticationRequired"})
         endpoint.reply(packet)
@@ -7400,6 +7402,7 @@ TestCase {
         var retry = findChild(status, "retryChallengesButton")
         verify(retry.visible)
         retry.clicked()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "RequestChallenges"})
         endpoint.reply({type: "ChallengesLoading", loading: true})
         compare(status.title, "Refreshing challenges")
         compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded invitations.")
