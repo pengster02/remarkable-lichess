@@ -989,6 +989,9 @@ pub enum BackendMessage {
         your_player: Box<PlayerIdentity>,
         opponent_player: Box<PlayerIdentity>,
         game_description: Box<str>,
+        // Share the typed rated flag with later finish events. Parsing the old
+        // label depends on copy, and replacing it would break legacy readers.
+        game_details: Box<str>,
         first_move_time_ms: Option<Box<u64>>,
         // Only the current turn has a deadline. Both wire clocks would expose
         // the idle allowance, and parsing the description loses the live time.
@@ -2031,6 +2034,7 @@ mod tests {
                 provisional: false,
             }),
             game_description: "Casual Rapid • 10 min + 0 sec/move".into(),
+            game_details: "Rapid • 10 min + 0 sec/move".into(),
             first_move_time_ms: None,
             correspondence_time_ms: None,
             main_clock_paused: false,
@@ -2041,6 +2045,7 @@ mod tests {
         assert!(json.contains(r#""type":"BoardState""#));
         assert!(json.contains(r#""game_id":"g1""#));
         assert!(json.contains(r#""rated":false"#));
+        assert!(json.contains(r#""game_details":"Rapid • 10 min + 0 sec/move""#));
         assert!(json.contains(r#""position_id":4294967294"#));
         assert!(json.contains(r#""game_stream_connected":false"#));
         assert!(json.contains(r#""captured_by_white":["bP"]"#));

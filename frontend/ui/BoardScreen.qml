@@ -219,7 +219,14 @@ Rectangle {
     property bool opponentStreaming: false
     property bool opponentPatron: false
     property string opponentFlair: ""
-    property string gameDescription: ""
+    property var gameDescriptionSource: null
+    readonly property string gameDescription: {
+        var source = boardScreen.gameDescriptionSource
+        if (!source || source.gameId !== boardScreen.reviewSelectionId) return ""
+        if (!source.details) return source.legacy
+        var rated = boardScreen.resultRated
+        return (rated === null ? "" : rated ? "Rated " : "Casual ") + source.details
+    }
     readonly property bool hasGameDescription: gameDescription.length > 0
     // Pushed from main.qml's root state (see settings.rs / SettingsScreen.qml) --
     // when on, a queen promotion is sent immediately instead of opening the
@@ -1176,7 +1183,7 @@ Rectangle {
                         streamFailureNotice.implicitHeight - streamFailureNotice.anchors.topMargin
                     width: Math.max(0, Math.min(
                         widthWithoutNotice,
-                        waitingReviewAction.visible ? heightAboveBack :
+                        boardScreen.awaitingFinalPosition ? heightAboveBack :
                         !boardScreen.loadedStreamNotice ? Infinity :
                             (boardScreen.streamFailureNeedsDetails ? heightAboveBack : heightWithNotice)
                     ))
@@ -1547,6 +1554,7 @@ Rectangle {
             }
 
         Text {
+            objectName: "gameActionsDescription"
             width: parent.width
             text: boardScreen.gameDescription
             visible: text.length > 0
@@ -2406,7 +2414,11 @@ Rectangle {
             boardScreen.opponentId = opponentPlayer.id || ""
             boardScreen.opponentTitle = opponentPlayer.title || ""
             boardScreen.opponentProvisional = opponentPlayer.provisional || false
-            boardScreen.gameDescription = msg.game_description || ""
+            boardScreen.gameDescriptionSource = {
+                gameId: nextGameId,
+                details: typeof msg.game_details === "string" ? msg.game_details : "",
+                legacy: msg.game_description || ""
+            }
             if (promptScopeChanged || (boardScreen.boardNotice !== null && !boardScreen.boardNotice.positionBound)) {
                 boardScreen.boardNotice = null
             }

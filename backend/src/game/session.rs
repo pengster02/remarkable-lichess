@@ -294,6 +294,7 @@ fn to_board_state(
         // Use the same mode for the label and result. Caching the whole
         // description leaves a stale prefix; rewriting it depends on copy.
         game_description: format!("{} {}", if session.rated { "Rated" } else { "Casual" }, session.game_details).into_boxed_str(),
+        game_details: session.game_details.as_str().into(),
         first_move_time_ms: first_move_time_ms.map(Box::new),
         correspondence_time_ms,
         main_clock_paused,
@@ -1689,8 +1690,9 @@ mod tests {
         let full = sample_full("");
         let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         match msg {
-            BackendMessage::BoardState { game_description, .. } => {
+            BackendMessage::BoardState { game_description, game_details, .. } => {
                 assert_eq!(game_description.as_ref(), "Casual Rapid • 10 min + 0 sec/move");
+                assert_eq!(game_details.as_ref(), "Rapid • 10 min + 0 sec/move");
             }
             _ => panic!("expected BoardState"),
         }
@@ -1701,11 +1703,12 @@ mod tests {
         full.days_per_turn = Some(3);
         let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         match msg {
-            BackendMessage::BoardState { game_description, .. } => {
+            BackendMessage::BoardState { game_description, game_details, .. } => {
                 assert_eq!(
                     game_description.as_ref(),
                     "Casual Correspondence • 3 days/move"
                 );
+                assert_eq!(game_details.as_ref(), "Correspondence • 3 days/move");
             }
             _ => panic!("expected BoardState"),
         }

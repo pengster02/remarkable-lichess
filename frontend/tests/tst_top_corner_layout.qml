@@ -64,7 +64,7 @@ TestCase {
         board.opponentId = ""
         board.opponentTitle = ""
         board.opponentProvisional = false
-        board.gameDescription = ""
+        board.gameDescriptionSource = null
         board.resetPlayerStatuses()
     }
 
@@ -116,7 +116,8 @@ TestCase {
         verify(description !== null)
         compare(board.hasGameDescription, false)
 
-        board.gameDescription = "Casual Rapid • 10 min + 0 sec/move"
+        board.gameId = "g1"
+        board.gameDescriptionSource = {gameId: "g1", details: "", legacy: "Casual Rapid • 10 min + 0 sec/move"}
         compare(board.hasGameDescription, true)
         compare(description.text, "Casual Rapid • 10 min + 0 sec/move")
     }
