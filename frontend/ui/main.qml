@@ -79,7 +79,13 @@ Rectangle {
     RequestCooldown { id: cloudCooldown }
     // A per-screen wait can be bypassed by changing sign-in methods. Sharing
     // the ratings timer would also transfer its automatic retry to sign-in.
-    RequestCooldown { id: signInCooldown; objectName: "signInCooldown" }
+    RequestCooldown {
+        id: signInCooldown
+        objectName: "signInCooldown"
+        // The reason must survive a method switch. Local errors are cleared on
+        // switch, and deriving a reason from the delay would mislabel maintenance.
+        property string message: ""
+    }
     RequestCooldown {
         id: historyCooldown
         property string message: ""
@@ -778,7 +784,7 @@ Rectangle {
                 root.requireAuthentication()
             } else if (msg.type === "AuthenticationCheckFailed") {
                 if (root.authenticationState === "checking" && screenLoader.item) {
-                    signInCooldown.extend(msg.retry_after_ms)
+                    if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""
                     screenLoader.item.handleMessage(msg)
                 }
             } else if (msg.type === "SettingsState" || msg.type === "SettingsSaveFailed") {
@@ -796,8 +802,9 @@ Rectangle {
                        msg.type === "SignInReady" || msg.type === "LoginFailed") {
                 if (root.authenticationState === "required" && screenLoader.item &&
                         screenLoader.item.handleMessage) {
-                    if (msg.type === "LoginFailed" && msg.request_id === screenLoader.item.signInRequestId) {
-                        signInCooldown.extend(msg.retry_after_ms)
+                    if (msg.type === "LoginFailed" && msg.request_id === screenLoader.item.signInRequestId &&
+                            signInCooldown.extend(msg.retry_after_ms)) {
+                        signInCooldown.message = msg.reason || ""
                     }
                     screenLoader.item.handleMessage(msg)
                 }
@@ -1129,6 +1136,9 @@ Rectangle {
             }
             if (item.hasOwnProperty("signInCoolingDown")) {
                 item.signInCoolingDown = Qt.binding(function() { return signInCooldown.running })
+            }
+            if (item.hasOwnProperty("signInCooldownMessage")) {
+                item.signInCooldownMessage = Qt.binding(function() { return signInCooldown.message })
             }
             if (item.hasOwnProperty("backendSender")) {
                 item.backendSender = root.sendToBackend

@@ -380,7 +380,7 @@ impl LichessClient {
 
     pub async fn get_account(&self) -> Result<Account> {
         let resp = self
-            .send_direct_authenticated("get_account", self.no_redirect_http.get(format!("{}/api/account", self.base_url)))
+            .send_retryable_read("get_account", self.no_redirect_http.get(format!("{}/api/account", self.base_url)))
             .await?;
         Ok(resp.json::<Account>().await?)
     }
@@ -1012,7 +1012,7 @@ mod tests {
     #[tokio::test]
     async fn retryable_reads_do_not_wait_for_the_service_unavailable_body() {
         for route in ["/api/games/user/test", "/game/export/testgame", "/api/stream/event",
-            "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge", "/api/account/playing"] {
+            "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge", "/api/account/playing", "/api/account"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
             let (release, hold) = oneshot::channel();
@@ -1028,6 +1028,7 @@ mod tests {
                     "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
                     "/api/challenge" => client.get_challenges().await.unwrap_err(),
                     "/api/account/playing" => client.get_playing().await.unwrap_err(),
+                    "/api/account" => client.get_account().await.unwrap_err(),
                     _ => client.stream_lines(route).await.err().unwrap(),
                 }
             }).await.expect("read waited for the error body");
@@ -1051,7 +1052,7 @@ mod tests {
             ("/api/users/status", "0"),
             ("/api/challenge", "invalid"),
             ("/api/account/playing", "invalid"),
-            ("/api/account", "120"),
+            ("/api/account", "0"),
             ("/api/board/seek", "120"),
         ] {
             let verb = if route == "/api/board/seek" { "POST" } else { "GET" };

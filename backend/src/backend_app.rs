@@ -92,7 +92,7 @@ struct BoardReadCooldowns {
 }
 
 // Home and sign-in share the same profile route. Independent waits let one
-// repeat the other's 429, and a global gate would also interrupt Board work.
+// repeat the other's request early, and a global gate would also interrupt Board work.
 #[derive(Default)]
 struct AccountProfile {
     read_lock: Mutex<()>,
@@ -100,7 +100,7 @@ struct AccountProfile {
 }
 
 enum AccountProfileError {
-    RateLimited(RetryWait),
+    CoolingDown(RetryWait),
     Read(anyhow::Error),
 }
 
@@ -113,16 +113,17 @@ impl AccountProfile {
     async fn read(&self, client: &LichessClient) -> Result<Account, AccountProfileError> {
         let _guard = self.read_lock.lock().await;
         if let Some(wait) = self.pending_cooldown() {
-            return Err(AccountProfileError::RateLimited(wait));
+            return Err(AccountProfileError::CoolingDown(wait));
         }
         match client.get_account().await {
             Ok(account) => Ok(account),
-            Err(error) if is_rate_limited(&error) => {
-                let wait = RetryWait::rate_limited(&error);
+            Err(error) => {
+                let Some(wait) = RetryWait::after_error(&error) else {
+                    return Err(AccountProfileError::Read(error));
+                };
                 *self.cooldown.lock().expect("profile retry lock poisoned") = Some(wait);
-                Err(AccountProfileError::RateLimited(wait))
+                Err(AccountProfileError::CoolingDown(wait))
             }
-            Err(error) => Err(AccountProfileError::Read(error)),
         }
     }
 }
@@ -589,7 +590,7 @@ enum SignInError {
     Rejected,
     MissingBoardScope,
     RateLimited(RetryWait),
-    ProfileRateLimited(RetryWait),
+    ProfileCoolingDown(RetryWait),
     Qr(String),
 }
 
@@ -606,25 +607,32 @@ impl From<anyhow::Error> for SignInError {
 }
 
 impl SignInRequest {
-    fn rate_limited(self, remaining: Duration) -> BackendMessage {
-        let reason = "Lichess limited sign-in requests.".into();
+    fn cooling_down(self, remaining: Duration, wait_reason: ReadWaitReason) -> BackendMessage {
+        let message = match wait_reason {
+            ReadWaitReason::RateLimited => "Lichess limited sign-in requests.",
+            ReadWaitReason::Unavailable => "Lichess sign-in is temporarily unavailable.",
+        };
         let retry_after_ms = Some(retry_wait_ms(remaining));
         if self.method == SignInMethod::Saved {
-            return BackendMessage::AuthenticationCheckFailed { message: reason, retry_after_ms };
+            return BackendMessage::AuthenticationCheckFailed { message: message.into(), retry_after_ms };
         }
         if self.method == SignInMethod::Token && self.request_id.is_none() {
             let seconds = remaining.as_secs().saturating_add(u64::from(remaining.subsec_nanos() > 0));
-            let reason = format!("Lichess is limiting sign-in requests. Wait {seconds}s before trying again.");
+            let message = match wait_reason {
+                ReadWaitReason::RateLimited => "Lichess is limiting sign-in requests.",
+                ReadWaitReason::Unavailable => message,
+            };
+            let reason = format!("{message} Wait {seconds}s before trying again.");
             return BackendMessage::TokenInvalid { reason };
         }
-        BackendMessage::LoginFailed { reason, request_id: self.request_id, retry_after_ms }
+        BackendMessage::LoginFailed { reason: message.into(), request_id: self.request_id, retry_after_ms }
     }
 
     fn failure(self, error: SignInError) -> BackendMessage {
         let reason = match error {
             SignInError::Qr(reason) => reason,
-            SignInError::ProfileRateLimited(wait) | SignInError::RateLimited(wait) => {
-                return self.rate_limited(wait.remaining_duration().unwrap_or_default());
+            SignInError::ProfileCoolingDown(wait) | SignInError::RateLimited(wait) => {
+                return self.cooling_down(wait.remaining_duration().unwrap_or_default(), wait.reason);
             }
             SignInError::Rejected => {
                 if self.method == SignInMethod::Saved || self.request_id.is_none() {
@@ -982,12 +990,14 @@ impl LichessBackend {
 
     fn sign_in_allowed(&self, replier: &BackendReplier<Self>, request: SignInRequest) -> bool {
         let sign_in_wait = self.sign_in_retry_after.lock().expect("sign-in retry deadline lock poisoned")
-            .as_ref().and_then(RetryWait::remaining_duration);
-        let profile_wait = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining_duration());
-        let Some(remaining) = sign_in_wait.max(profile_wait) else {
+            .as_ref().and_then(RetryWait::remaining);
+        let profile_wait = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining());
+        // Carry the reason for the longest gate. A shorter wait unlocks early,
+        // while defaulting to the sign-in reason can mislabel a profile outage.
+        let Some((remaining, reason)) = sign_in_wait.into_iter().chain(profile_wait).max_by_key(|(remaining, _)| *remaining) else {
             return true;
         };
-        self.send(replier, &request.rate_limited(remaining));
+        self.send(replier, &request.cooling_down(remaining, reason));
         false
     }
 
@@ -2309,7 +2319,7 @@ mod challenge_board_support_tests {
 async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<VerifiedSignIn, SignInError> {
     let client = LichessClient::new(token.clone());
     let account = profile.read(&client).await.map_err(|error| match error {
-        AccountProfileError::RateLimited(wait) => SignInError::ProfileRateLimited(wait),
+        AccountProfileError::CoolingDown(wait) => SignInError::ProfileCoolingDown(wait),
         AccountProfileError::Read(error) => error.into(),
     })?;
     // Account access needs no scope. A live Board stream needs a game, and
@@ -2957,10 +2967,14 @@ async fn refresh_home_ratings(
             *cache.lock().expect("home ratings lock poisoned") = ratings.clone();
             (ratings, None, None)
         }
-        Err(AccountProfileError::RateLimited(wait)) => {
+        Err(AccountProfileError::CoolingDown(wait)) => {
             let ms = retry_wait_ms(wait.remaining_duration().unwrap_or_default());
+            let message = match wait.reason {
+                ReadWaitReason::RateLimited => "Lichess is limiting rating requests. Trying again shortly.",
+                ReadWaitReason::Unavailable => "Lichess ratings are temporarily unavailable. Retrying automatically.",
+            };
             (cache.lock().expect("home ratings lock poisoned").clone(),
-                Some("Lichess is limiting rating requests. Trying again shortly.".into()), Some(ms))
+                Some(message.into()), Some(ms))
         }
         Err(AccountProfileError::Read(error)) if is_unauthorized(&error) => {
             report_account_rejection(&replier, &credential_rejected);
