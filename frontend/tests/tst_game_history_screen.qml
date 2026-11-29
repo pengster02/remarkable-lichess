@@ -36,6 +36,9 @@ TestCase {
         history.loadError = ""
         history.hasUnavailableGames = false
         history.games = []
+        history.openingReview = false
+        history.openPgnExport = undefined
+        history.selectGameForReview = function(game) { testCase.selectedGame = game }
     }
 
     function test_draftFiltersDoNotRequestUntilApplied() {
@@ -168,13 +171,13 @@ TestCase {
     function test_historyHeadingFitsItsCard_data() {
         return [
             {tag: "natural name", viewport: 954, name: "Opponent", result: "win",
-                truncated: false, wrapped: false},
+                truncated: false, resultWrapped: false},
             {tag: "stored name is plain text", viewport: 954, name: "<b>Guest</b>", result: "win",
-                truncated: false, wrapped: false},
+                truncated: false, resultWrapped: false},
             {tag: "long name", viewport: 954, name: "WWWWWWWWWWWWWWWWWWWW", result: "win",
-                truncated: true, wrapped: false},
+                truncated: true, resultWrapped: false},
             {tag: "narrow card with long result and name", viewport: 620,
-                name: "WWWWWWWWWWWWWWWWWWWW", result: "noStart", truncated: true, wrapped: true}
+                name: "WWWWWWWWWWWWWWWWWWWW", result: "noStart", truncated: true, resultWrapped: true}
         ]
     }
 
@@ -182,23 +185,38 @@ TestCase {
         width = data.viewport
         tryCompare(history, "width", data.viewport)
         var row = showGame({opponent_name: data.name, opponent_rating: 2345, result: data.result,
-                            rating_diff: 0, your_analysis: null})
+                            rating_diff: 0, your_analysis: null,
+                            created_at_ms: history.referenceTimeMs - 3 * 86400000})
         var name = findChild(row, "historyOpponentName")
         var rating = findChild(row, "historyOpponentRating")
+        var date = findChild(row, "historyGameDate")
         var delta = findChild(row, "historyRatingChange")
         var result = findChild(row, "historyResult")
-        var heading = name.parent.parent
+        var resultColumn = findChild(row, "historyResultColumn")
+        var heading = findChild(row, "historyGameHeading")
         compare(name.text, "vs " + data.name)
         compare(name.textFormat, Text.PlainText)
         compare(name.truncated, data.truncated)
-        compare(name.parent.y > 0, data.wrapped)
+        // An elided name still shows its start next to the rating.
+        verify(name.width >= 40)
         verify(rating.visible && !rating.truncated)
         compare(rating.text, "(2345)")
+        verify(date.visible && !date.truncated)
+        compare(date.text, "3 days ago")
+        // One line: the name gives way so the rating and date stay whole.
+        compare(name.lineCount, 1)
+        verify(rating.mapToItem(heading, rating.width, 0).x <= date.mapToItem(heading, 0, 0).x)
+        verify(date.mapToItem(heading, date.width, 0).x <= heading.width)
+        verify(heading.mapToItem(row, heading.width, 0).x <= row.width)
         verify(delta.visible && !delta.truncated)
         compare(delta.text, "0")
-        for (var label of [name, rating, delta, result]) {
-            verify(label.mapToItem(heading, label.width, 0).x <= heading.width)
+        // The result keeps its own column, wrapping a long label inside it.
+        compare(result.lineCount > 1, data.resultWrapped)
+        for (var label of [result, delta]) {
+            verify(label.mapToItem(resultColumn, 0, 0).x >= 0)
+            verify(label.mapToItem(resultColumn, label.width, 0).x <= resultColumn.width)
         }
+        verify(resultColumn.width < heading.mapToItem(row, 0, 0).x)
 
         mouseClick(row, row.width / 2, row.height / 2)
         verify(selectedGame)
@@ -250,9 +268,11 @@ TestCase {
     function test_variantLabelAndReviewAvailability(data) {
         width = 620
         var row = showGame(data.fields)
+        var meta = findChild(row, "historyGameMeta")
         var details = findChild(row, "historyGameDetails")
         var unavailable = findChild(row, "historyReviewUnavailable")
-        compare(details.text, "Rated · Rapid" + (data.label ? " · " + data.label : "") + " · Resignation")
+        compare(meta.text, "Rapid" + (data.label ? " · " + data.label : "") + " · Rated")
+        compare(details.text, "Resignation")
         compare(unavailable.visible, !data.canReview)
         if (!data.canReview) compare(unavailable.text, "Review unavailable")
 
@@ -274,11 +294,21 @@ TestCase {
                 game.review_supported = false
                 game.your_analysis = {accuracy: 91, blunders: 0, mistakes: 3}
             }
-            if (oversized && (i === 4 || i === count - 1))
+            if (oversized && (i === 4 || i === count - 1)) {
+                // Rows stay single-line per field, so extra lines make the tall rows.
                 game.opening_name = "A long opening description with several words ".repeat(35)
+                game.variant = "fromPosition"
+                game.your_analysis = {accuracy: 77, blunders: 2, mistakes: 1}
+            }
             games.push(game)
         }
         return games
+    }
+
+    // Rows are bounded, so only a short viewport makes a row taller than a page.
+    function shrinkPageBetween(pager, shorter, taller) {
+        height += Math.floor((shorter + taller) / 2 - pager.pageHeight)
+        tryVerify(function() { return pager.pageHeight >= shorter && pager.pageHeight < taller })
     }
 
     function test_cardsFitOnReachablePages_data() {
@@ -307,6 +337,13 @@ TestCase {
         var next = findChild(pager, "pageDownButton")
         var previous = findChild(pager, "pageUpButton")
         var number = findChild(pager, "pageNumber")
+        if (data.oversized) {
+            var details = findChild(rows[4], "historyGameDetails")
+            compare(details.lineCount, 1)
+            verify(details.truncated)
+            verify(rows[4].height > rows[0].height)
+            shrinkPageBetween(pager, rows[0].height, rows[4].height)
+        }
         pager.moveTo(0)
         verify(next.visible && next.enabled)
         if (data.mixed) verify(rows[1].height > rows[0].height)
@@ -361,6 +398,8 @@ TestCase {
         })
         var oversized = rows[4]
         var heading = findChild(oversized, "historyOpponentName")
+        // A page that shows the heading but splits the rest of the row.
+        shrinkPageBetween(pager, heading.mapToItem(oversized, 0, heading.height).y + 10, oversized.height - 60)
         pager.showPageContaining(oversized.y, oversized.height)
         mouseClick(heading, heading.width / 2, heading.height / 2)
         compare(selectedGame.game_id, "archive-4")
@@ -376,11 +415,11 @@ TestCase {
 
     function test_cardUsesOnlyAnExplicitRatingMode_data() {
         return [
-            {tag: "rated", rated: true, details: "Rated · Rapid · Resignation"},
-            {tag: "casual", rated: false, details: "Casual · Rapid · Resignation"},
-            {tag: "unknown", rated: null, details: "Rapid · Resignation"},
-            {tag: "legacy omitted", details: "Rapid · Resignation"},
-            {tag: "legacy malformed", rated: "false", details: "Rapid · Resignation"}
+            {tag: "rated", rated: true, meta: "Rapid · Rated"},
+            {tag: "casual", rated: false, meta: "Rapid · Casual"},
+            {tag: "unknown", rated: null, meta: "Rapid"},
+            {tag: "legacy omitted", meta: "Rapid"},
+            {tag: "legacy malformed", rated: "false", meta: "Rapid"}
         ]
     }
 
@@ -388,13 +427,14 @@ TestCase {
         var game = {game_id: "rate0001", speed: "rapid", termination: "Resignation"}
         if (data.rated !== undefined) game.rated = data.rated
         loadGames([game])
-        compare(findChild(history, "historyGameDetails").text, data.details)
+        compare(findChild(history, "historyGameMeta").text, data.meta)
+        compare(findChild(history, "historyGameDetails").text, "Resignation")
     }
 
     function test_cardShowsAnExplicitEpochDate() {
         loadGames([{game_id: "epoch001", speed: "rapid", created_at_ms: 0}])
-        var date = new Date(0).toLocaleDateString()
-        compare(findChild(history, "historyGameDetails").text, "Rapid · " + date)
+        compare(findChild(history, "historyGameMeta").text, "Rapid")
+        compare(findChild(history, "historyGameDate").text, Qt.formatDate(new Date(0), "d MMM yyyy"))
     }
 
     function test_shorterResultsRemoveOldPageStops() {
@@ -410,5 +450,205 @@ TestCase {
         tryCompare(pager, "pageStops", [])
         verify(!next.visible)
         compare(pager.contentY, 0)
+    }
+
+    function test_filterBarNamesOnlyActiveFilters() {
+        var bar = findChild(history, "historyFilterBar")
+        var summary = findChild(bar, "historyFilterSummary")
+        compare(summary.text, "All games")
+        verify(!summary.font.bold)
+        compare(bar.border.width, 1)
+        verify(bar.height >= 96)
+
+        history.filterRated = "rated"
+        history.filterSpeed = "blitz"
+        history.filterColor = "white"
+        compare(summary.text, "Rated · Blitz · Played White")
+        verify(summary.font.bold)
+        compare(bar.border.width, 3)
+        // The full summary keeps its established wording for restored visits.
+        compare(history.filterSummary(), "Rated · Blitz · Played White")
+
+        history.filterRated = "all"
+        history.filterColor = "all"
+        compare(summary.text, "Blitz")
+
+        verify(waitForRendering(bar))
+        mouseClick(bar, bar.width / 2, bar.height / 2)
+        verify(history.showFilters)
+        compare(history.draftSpeed, "blitz")
+        compare(sentMessages.length, 0)
+    }
+
+    function test_filterDialogEditsOnlyTheDraft() {
+        history.openFilters()
+        var dialog = findChild(history, "historyFilterDialog")
+        var rated = findChild(dialog, "historyRatedControl")
+        var side = findChild(dialog, "historyColorControl")
+        var reset = findChild(dialog, "historyResetFilters")
+        var apply = findChild(dialog, "historyApplyFilters")
+        verify(dialog.visible)
+        verify(!reset.enabled)
+
+        rated.selected("casual")
+        side.selected("black")
+        findChild(dialog, "historySpeed_classical").clicked()
+        compare(rated.value, "casual")
+        compare(side.value, "black")
+        verify(findChild(dialog, "historySpeed_classical").highlighted)
+        verify(!findChild(dialog, "historySpeed_all").highlighted)
+        compare(history.filterRated, "all")
+        compare(sentMessages.length, 0)
+        verify(reset.enabled)
+
+        reset.clicked()
+        compare([history.draftRated, history.draftSpeed, history.draftColor], ["all", "all", "all"])
+        verify(!reset.enabled)
+        verify(findChild(dialog, "historySpeed_all").highlighted)
+        compare(sentMessages.length, 0)
+
+        side.selected("white")
+        apply.clicked()
+        verify(!history.showFilters)
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].color, "white")
+        compare(sentMessages[0].rated, null)
+    }
+
+    function test_emptyStatesNameTheirCause() {
+        var state = findChild(history, "historyEmptyState")
+        var title = findChild(state, "historyEmptyTitle")
+        var detail = findChild(state, "historyEmptyDetail")
+        var clear = findChild(state, "historyClearFiltersButton")
+
+        history.requestFiltered()
+        verify(state.visible)
+        compare(title.text, "Loading your games…")
+        verify(!detail.visible)
+
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[0].request_id, games: []})
+        compare(title.text, "No finished games yet.")
+        compare(detail.text, "Games you finish on Lichess appear here.")
+        verify(!clear.visible)
+
+        history.filterSpeed = "bullet"
+        history.filterColor = "black"
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[1].request_id, games: []})
+        compare(title.text, "No games match these filters.")
+        compare(detail.text, "Bullet · Played Black")
+        verify(clear.visible && waitForRendering(clear))
+        mouseClick(clear)
+        compare(sentMessages.length, 3)
+        compare(sentMessages[2], {type: "RequestGameHistory", request_id: sentMessages[2].request_id,
+                                  rated: null, speed: null, color: null})
+        compare(history.filterSummary(), "All games · All speeds · Both sides")
+
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[2].request_id, games: [],
+                               next_cursor: {until_ms: 1765526400001}})
+        compare(title.text, "No games to show on this page.")
+        verify(findChild(history, "loadOlderGamesButton").visible)
+
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistoryFailed", request_id: sentMessages[3].request_id,
+                               message: "History unavailable"})
+        verify(!state.visible)
+        verify(findChild(history, "historyErrorPanel").visible)
+        verify(findChild(history, "retryGameHistoryButton").visible)
+
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[4].request_id, games: [],
+                               has_unavailable_games: true})
+        verify(!state.visible)
+        verify(findChild(history, "historyUnavailableGamesNotice").visible)
+
+        loadGames([{game_id: "one"}])
+        verify(!state.visible)
+    }
+
+    function test_resultAndSideMarkersDoNotNeedColor_data() {
+        return [
+            {tag: "win as White", fields: {result: "win", your_color: "white"}, marker: "win", side: "white",
+                meta: "White · Rapid · Rated"},
+            {tag: "loss as Black", fields: {result: "loss", your_color: "black"}, marker: "loss", side: "black",
+                meta: "Black · Rapid · Rated"},
+            {tag: "draw", fields: {result: "draw", your_color: "white"}, marker: "draw", side: "white",
+                meta: "White · Rapid · Rated"},
+            {tag: "aborted", fields: {result: "aborted", your_color: "black"}, marker: "aborted", side: "black",
+                meta: "Black · Rapid · Rated"},
+            {tag: "unknown side", fields: {result: "white", your_color: null}, marker: "", side: "",
+                meta: "Rapid · Rated"}
+        ]
+    }
+
+    function test_resultAndSideMarkersDoNotNeedColor(data) {
+        var row = showGame(data.fields)
+        var marker = findChild(row, "historyResultMarker")
+        var disc = findChild(row, "historySideMarker")
+        compare(marker.kind, data.marker)
+        compare(marker.visible, data.marker.length > 0)
+        compare(disc.side, data.side)
+        compare(disc.visible, data.side.length > 0)
+        compare(findChild(row, "historyGameMeta").text, data.meta)
+        if (data.side.length > 0) {
+            // A light disc for White and a dark one for Black, in either mode.
+            verify(data.side === "white" ? disc.color.hslLightness > 0.5 : disc.color.hslLightness < 0.5)
+        }
+    }
+
+    function test_ratingLossKeepsAVisibleSign() {
+        var row = showGame({rating_diff: -12})
+        compare(findChild(row, "historyRatingChange").text, "−12")
+    }
+
+    function test_tappedRowShowsItsPendingReview() {
+        var opened = []
+        history.selectGameForReview = function(game) {
+            opened.push(game.game_id)
+            history.openingReview = true
+        }
+        var tenMinutesAgo = history.referenceTimeMs - 600000
+        loadGames([{game_id: "first", opponent_name: "One", created_at_ms: tenMinutesAgo},
+                   {game_id: "second", opponent_name: "Two", created_at_ms: tenMinutesAgo}])
+        var rows = Array.prototype.filter.call(findChild(history, "historyGameRow").parent.children,
+            function(child) { return child.objectName === "historyGameRow" })
+        verify(waitForRendering(rows[1]))
+        mouseClick(rows[1], rows[1].width / 2, rows[1].height / 2)
+        compare(opened, ["second"])
+        compare(history.openingGameId, "second")
+        verify(findChild(rows[1], "historyRowFrame").visible)
+        compare(findChild(rows[1], "historyGameDate").text, "Opening…")
+        verify(!findChild(rows[0], "historyRowFrame").visible)
+        compare(findChild(rows[0], "historyGameDate").text, "10 min ago")
+
+        history.openingReview = false
+        compare(history.openingGameId, "")
+        verify(!findChild(rows[1], "historyRowFrame").visible)
+        compare(findChild(rows[1], "historyGameDate").text, "10 min ago")
+
+        // A Review that never starts leaves no row marked for a later one.
+        history.selectGameForReview = function(game) { opened.push(game.game_id) }
+        mouseClick(rows[0], rows[0].width / 2, rows[0].height / 2)
+        compare(opened, ["second", "first"])
+        compare(history.openingGameId, "")
+        history.openingReview = true
+        verify(!findChild(rows[0], "historyRowFrame").visible)
+        verify(!findChild(rows[1], "historyRowFrame").visible)
+    }
+
+    function test_reviewFailureActionsShareTheRowWidth() {
+        var exported = []
+        history.openPgnExport = function(id, saveNow) { exported.push([id, saveNow]) }
+        var row = showGame({pgn_fallback: true})
+        var retry = findChild(row, "historyRetryReview")
+        var exportButton = findChild(row, "historyFallbackExportPgn")
+        verify(retry.visible && exportButton.visible)
+        compare(retry.width, exportButton.width)
+        verify(retry.height >= 96)
+        verify(exportButton.mapToItem(row, exportButton.width, 0).x <= row.width)
+        mouseClick(exportButton)
+        compare(exported, [["selected", false]])
+        mouseClick(retry)
+        compare(selectedGame.game_id, "selected")
     }
 }

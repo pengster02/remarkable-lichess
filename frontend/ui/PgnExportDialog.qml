@@ -14,9 +14,13 @@ AppDialog {
     readonly property bool saving: pendingRequestId > 0
     property string savedPath: ""
     property string errorMessage: ""
+    readonly property bool failed: errorMessage.length > 0 && !saving
+    readonly property bool saved: savedPath.length > 0 && !saving && !failed
 
     Theme { id: theme; darkMode: dialog.darkMode }
 
+    // One status line leads, a quieter line explains what happens next, and
+    // the saved file sits in its own outlined box so a long path stays legible.
     Text {
         objectName: "pgnExportStatus"
         width: parent.width
@@ -26,20 +30,54 @@ AppDialog {
             : dialog.gameExportCoolingDown ? "Game exports are paused. Try again shortly."
             : "Save game " + dialog.gameId + " as a PGN file."
         font.pixelSize: theme.fontBody
-        color: dialog.errorMessage && !dialog.saving ? theme.errorText : theme.text
+        font.bold: dialog.saving || dialog.saved || dialog.failed
+        color: dialog.failed ? theme.errorText : theme.text
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
     }
 
     Text {
-        objectName: "pgnExportPath"
+        objectName: "pgnExportDetail"
         width: parent.width
         visible: text.length > 0
-        text: dialog.savedPath
+        text: dialog.saving ? "Downloading the game from Lichess. Cancel stops the download."
+            : dialog.failed ? (dialog.savedPath ? "Nothing new was saved. The earlier file is still here:"
+                                                : "Nothing was saved.")
+            : dialog.saved ? "Saved on this tablet:"
+            : dialog.gameExportCoolingDown ? ""
+            : "The file is saved on this tablet."
         font.pixelSize: theme.fontSmall
         color: theme.textMuted
-        wrapMode: Text.Wrap
-        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+    }
+
+    Rectangle {
+        width: parent.width
+        visible: dialog.savedPath.length > 0
+        height: visible ? pathText.height + theme.spacingXs * 2 : 0
+        radius: theme.compactControlRadius
+        color: "transparent"
+        border.width: 1
+        border.color: theme.cardBorder
+
+        Text {
+            id: pathText
+            objectName: "pgnExportPath"
+            x: theme.spacingSmall
+            y: theme.spacingXs
+            width: parent.width - theme.spacingSmall * 2
+            text: dialog.savedPath
+            font.pixelSize: theme.fontSmall
+            color: theme.text
+            // A path has few spaces; break anywhere so it never overflows.
+            wrapMode: Text.WrapAnywhere
+            textFormat: Text.PlainText
+        }
+    }
+
+    Item {
+        width: parent.width
+        height: theme.spacingXs
     }
 
     AppButton {

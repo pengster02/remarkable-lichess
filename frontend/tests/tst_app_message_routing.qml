@@ -2991,7 +2991,7 @@ TestCase {
 
     function test_backFromArchiveReviewRestoresTheLoadedPage_data() {
         return [{tag: "same tablet size", width: 954, lastPage: false},
-                {tag: "narrower on return", width: 620, lastPage: false},
+                {tag: "narrower and shorter on return", width: 620, height: 1500, lastPage: false},
                 {tag: "same tablet size on the last page", width: 954, lastPage: true}]
     }
 
@@ -3008,6 +3008,8 @@ TestCase {
         var requestsBefore = historyRequests().length
         replyWithMoves(request, "e4")
         width = data.width
+        // History rows no longer wrap, so a narrower tablet alone keeps the same page breaks.
+        if (data.height) height = data.height
         findChild(screen.item, "reviewBackButton").clicked()
 
         var returned = screen.item
