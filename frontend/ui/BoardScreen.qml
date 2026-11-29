@@ -2306,13 +2306,18 @@ Rectangle {
             var nextGameId = msg.game_id || ""
             var gameChanged = boardScreen.gameId !== nextGameId
             var hasFullHistory = chessDisplay.hasFullBoardHistory(msg)
+            var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
+            var repairsFinishedHistory = !gameChanged && boardScreen.gameOver &&
+                boardScreen.moveHistoryIncomplete && hasFullHistory && msg.outcome &&
+                msg.fen === boardScreen.liveFen && !!terminalLineHash && terminalLineHash === boardScreen.reviewTerminalLineHash &&
+                chessDisplay.resultForSide(msg.outcome.result, boardScreen.resultPerspective) === boardScreen.gameResult &&
+                msg.outcome.reason === boardScreen.gameReason
+            if (!gameChanged && boardScreen.gameOver && boardScreen.moveHistoryIncomplete &&
+                    !boardScreen.finalPositionUnavailable && msg.outcome && !repairsFinishedHistory) return
             // positionHistory also grows from deltas, whose first retained
             // position need not be the start.
             var initialFen = chessDisplay.boardInitialFen(msg)
             if (gameChanged || initialFen) boardScreen.reviewInitialFen = initialFen || ""
-            var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
-            var repairsFinishedHistory = boardScreen.moveHistoryIncomplete && hasFullHistory && msg.outcome &&
-                msg.fen === boardScreen.liveFen && !!terminalLineHash && terminalLineHash === boardScreen.reviewTerminalLineHash
             if (gameChanged || terminalLineHash) boardScreen.reviewTerminalLineHash = terminalLineHash || ""
             if (nextGameId && msg.review_requires_initial_fen === true)
                 boardScreen.reviewInitialFenGameId = nextGameId
@@ -2484,9 +2489,11 @@ Rectangle {
                 boardScreen.boardNotice = null
             }
             if (msg.outcome) {
-                var wasShowingResult = boardScreen.showGameOverDialog
-                boardScreen.completeGame(msg.outcome.result, msg.outcome.reason)
-                if (repairsFinishedHistory) boardScreen.showGameOverDialog = wasShowingResult
+                if (!repairsFinishedHistory) boardScreen.completeGame(msg.outcome.result, msg.outcome.reason)
+                if (incomplete && terminalLineHash && msg.terminal_snapshot_available === true && boardScreen.backendSender) {
+                    boardScreen.historySnapshotRequested = true
+                    boardScreen.backendSender({type: "RequestBoardSnapshot", game_id: nextGameId})
+                }
                 return
             }
             if (incomplete && !boardScreen.historySnapshotRequested && nextGameId &&

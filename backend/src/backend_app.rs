@@ -132,6 +132,9 @@ impl AccountProfile {
 struct GameStream {
     game_id: String,
     task: tokio::task::JoinHandle<()>,
+    // An account-wide cache could outlive the attachment. Keeping the finished
+    // session in the live slot would also keep it visible to game actions.
+    finished_board: Arc<OnceLock<Box<str>>>,
 }
 
 // An idle timeout restarts on keepalives. Applying deltas before gameFull would reuse a previous connection's board.
@@ -1441,11 +1444,10 @@ impl LichessBackend {
             return;
         }
         self.stop_game_stream().await;
-        let task = spawn_game_stream(
-            client, game_id.clone(), replier.clone(), self.session.clone(), account, self.write_lock.clone(),
+        self.game_stream = Some(spawn_game_stream(
+            client, game_id, replier.clone(), self.session.clone(), account, self.write_lock.clone(),
             self.board_read_cooldowns.clone(),
-        );
-        self.game_stream = Some(GameStream { game_id, task });
+        ));
     }
 
     async fn start_game_history(
@@ -2860,6 +2862,25 @@ fn encode_bounded_reply(reply: &BackendMessage) -> Option<String> {
     (json.len() <= MAX_APPLOAD_REPLY_BYTES).then_some(json)
 }
 
+fn retain_finished_board(cache: &OnceLock<Box<str>>, reply: &BackendMessage) {
+    if matches!(reply, BackendMessage::BoardState { outcome: Some(_), position_history: Some(_), .. }) {
+        if let Some(json) = encode_bounded_reply(reply) {
+            let _ = cache.set(json.into_boxed_str());
+        }
+    }
+}
+
+fn encode_terminal_board(mut reply: BackendMessage) -> Option<String> {
+    if let Some(json) = encode_bounded_reply(&reply) { return Some(json); }
+    if let BackendMessage::BoardState { position_history, move_history, capture_update, initial_in_check, .. } = &mut reply {
+        *position_history = None;
+        *move_history = None;
+        *capture_update = None;
+        *initial_in_check = None;
+    }
+    encode_bounded_reply(&reply)
+}
+
 fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(reply) {
         return Some(json);
@@ -4000,8 +4021,11 @@ fn spawn_game_stream(
     account: BoardStreamAccount,
     write_lock: Arc<std::sync::Mutex<()>>,
     cooldowns: BoardReadCooldowns,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> GameStream {
+    let attached_game_id = game_id.clone();
+    let finished_board = Arc::new(OnceLock::new());
+    let terminal_snapshot = Arc::clone(&finished_board);
+    let task = tokio::spawn(async move {
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
         let mut awaiting_final_position = false;
@@ -4178,6 +4202,9 @@ fn spawn_game_stream(
                                             }
                                         };
                                         if is_over {
+                                            if matches!(&result, Some(BackendMessage::BoardState { position_history: None, .. })) {
+                                                retain_finished_board(&terminal_snapshot, &s.board_state());
+                                            }
                                             stream_finished = true;
                                             *guard = None;
                                         } else if result.is_none() {
@@ -4205,10 +4232,21 @@ fn spawn_game_stream(
                                 GameStreamMessage::Chat => None,
                             };
                             if let Some(mut m) = board_msg {
-                                if let BackendMessage::BoardState { from_game_stream, .. } = &mut m {
-                                    *from_game_stream = Some(true);
+                                let terminal = matches!(&m, BackendMessage::BoardState { outcome: Some(_), .. });
+                                if terminal {
+                                    retain_finished_board(&terminal_snapshot, &m);
                                 }
-                                send_locked(&replier, &write_lock, &m);
+                                if let BackendMessage::BoardState { from_game_stream, terminal_snapshot_available, .. } = &mut m {
+                                    *from_game_stream = Some(true);
+                                    *terminal_snapshot_available = terminal_snapshot.get().is_some();
+                                }
+                                if terminal {
+                                    if let Some(json) = encode_terminal_board(m) {
+                                        send_json_locked(&replier, &write_lock, &json);
+                                    }
+                                } else {
+                                    send_locked(&replier, &write_lock, &m);
+                                }
                             }
                             drop(guard);
                             if request_statuses {
@@ -4235,7 +4273,8 @@ fn spawn_game_stream(
             announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             tokio::time::sleep(delay).await;
         }
-    })
+    });
+    GameStream { game_id: attached_game_id, task, finished_board }
 }
 
 async fn announce_game_reconnect(
@@ -4272,11 +4311,12 @@ async fn announce_game_reconnect(
 #[cfg(test)]
 mod stream_watchdog_tests {
     use super::{
-        game_for_request, next_stream_line, GameSession, GameStream, GameStreamReadiness,
-        LichessBackend, LineStream, StreamReconnectDelay, MOVE_RECONCILIATION_TIMEOUT,
+        encode_terminal_board, game_for_request, next_stream_line, retain_finished_board,
+        BackendMessage, GameSession, GameStream, GameStreamReadiness, LichessBackend,
+        LineStream, StreamReconnectDelay, MAX_APPLOAD_REPLY_BYTES, MOVE_RECONCILIATION_TIMEOUT,
         STREAM_IDLE_TIMEOUT,
     };
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -4353,10 +4393,45 @@ mod stream_watchdog_tests {
             }
         });
         let mut backend = LichessBackend::new("unused-token".into());
-        backend.game_stream = Some(GameStream { game_id: "old".into(), task: old_stream });
+        backend.game_stream = Some(GameStream {
+            game_id: "old".into(), task: old_stream, finished_board: Arc::new(OnceLock::new()),
+        });
         backend.stop_game_stream().await;
         assert_eq!(Arc::strong_count(&owner), 1);
         assert!(backend.game_stream.is_none());
+    }
+
+    #[test]
+    fn terminal_board_retains_only_history_that_fits_the_socket() {
+        let full = serde_json::from_value(serde_json::json!({
+            "id": "finished", "rated": false, "initialFen": "startpos",
+            "variant": {"key": "standard", "name": "Standard"},
+            "white": {"id": "player"}, "black": {"id": "opponent"},
+            "state": {"moves": "e2e4", "wtime": 0, "btime": 0, "winc": 0, "binc": 0,
+                      "status": "resign", "winner": "white"}
+        })).unwrap();
+        let (_, mut reply) = GameSession::from_game_full(&full, "player").unwrap();
+        let cache = OnceLock::new();
+        retain_finished_board(&cache, &reply);
+        let complete: serde_json::Value = serde_json::from_str(cache.get().unwrap()).unwrap();
+        assert_eq!(complete["move_history"], serde_json::json!(["e4"]));
+        assert!(complete.get("from_game_stream").is_none());
+        assert!(complete.get("terminal_snapshot_available").is_none());
+
+        let BackendMessage::BoardState { position_history: Some(history), .. } = &mut reply else {
+            panic!("expected a terminal Board with full history");
+        };
+        history[0].push_str(&" ".repeat(MAX_APPLOAD_REPLY_BYTES));
+        let too_large = OnceLock::new();
+        retain_finished_board(&too_large, &reply);
+        assert!(too_large.get().is_none());
+        let compact: serde_json::Value = serde_json::from_str(&encode_terminal_board(reply).unwrap()).unwrap();
+        for key in ["fen", "terminal_line_hash", "outcome"] {
+            assert_eq!(compact[key], complete[key]);
+        }
+        for key in ["position_history", "move_history", "capture_history", "initial_in_check"] {
+            assert!(compact.get(key).is_none());
+        }
     }
 
     #[tokio::test]
@@ -4497,8 +4572,13 @@ impl AppLoadBackend for LichessBackend {
             }
             FrontendMessage::ResumeGame { game_id } => self.handle_resume_game(replier, game_id).await,
             FrontendMessage::RequestBoardSnapshot { game_id } => {
-                // A resume can reopen a finished stream; waiting for a new full frame can leave history missing.
-                self.send_cached_board(replier, &game_id).await;
+                if !self.send_cached_board(replier, &game_id).await {
+                    let finished = self.game_stream.as_ref().filter(|stream| stream.game_id == game_id)
+                        .and_then(|stream| stream.finished_board.get());
+                    if let Some(json) = finished {
+                        send_json_locked(replier, &self.write_lock, json);
+                    }
+                }
             }
             FrontendMessage::LeaveGame { game_id } => {
                 if self.game_stream.as_ref().is_some_and(|stream| stream.game_id == game_id) {

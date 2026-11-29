@@ -389,7 +389,9 @@ Rectangle {
         // showing the disputed replay risks saving a wrong line.
         review.closeReviewSession(!!retainedRetry)
         root.clearReviewReplay()
-        if (frozenSnapshot && !boardState.outcome && root.reviewBoardGameId === msg.game_id)
+        var needsTerminalHistory = finalPosition && !fullHistory && !history &&
+            !!terminalLineHash && msg.terminal_snapshot_available === true
+        if (((frozenSnapshot && !boardState.outcome) || needsTerminalHistory) && root.reviewBoardGameId === msg.game_id)
             root.reviewBoardGameId = ""
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = msg.game_id

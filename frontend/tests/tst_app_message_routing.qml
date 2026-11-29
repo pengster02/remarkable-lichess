@@ -9379,7 +9379,9 @@ TestCase {
 
     function test_boardMoveHistoryWaitsForACompleteLine_data() {
         return [
-            {tag: "terminal gap", terminal: true},
+            {tag: "terminal gap with cached repair", terminal: true, cached: true},
+            {tag: "terminal gap without a cached reply", terminal: true},
+            {tag: "terminal gap after an earlier live request", terminal: true, cached: true, priorGap: true},
             {tag: "live gap with recovery"},
             {tag: "legacy gap recovers once a predecessor is available", legacyGap: true},
             {tag: "legacy adjacent update still appends", legacyAdjacent: true},
@@ -9423,8 +9425,13 @@ TestCase {
             delete missed.appended_move
         }
         if (data.terminal) {
+            if (data.priorGap) {
+                endpoint.reply(missed)
+                compare(snapshots(), [{type: "RequestBoardSnapshot", game_id: gameId}])
+            }
             missed.outcome = {result: "white", reason: "Resignation"}
             missed.terminal_line_hash = "terminal"
+            missed.terminal_snapshot_available = data.cached === true
         }
         endpoint.reply(missed)
         compare(board.liveFen, capture)
@@ -9436,7 +9443,8 @@ TestCase {
         compare(board.reviewInitialFen, startFen)
         verify(board.moveHistoryIncomplete && !board.viewingHistory && !board.reviewHistoryComplete)
         compare(board.gameOver, data.terminal === true)
-        compare(snapshots().length, data.terminal || data.legacyGap ? 0 : 1)
+        var snapshotCount = data.terminal ? (data.cached ? 1 : 0) + (data.priorGap ? 1 : 0) : data.legacyGap ? 0 : 1
+        compare(snapshots().length, snapshotCount)
 
         if (data.switchGame) {
             app.openGame("other001")
@@ -9465,12 +9473,27 @@ TestCase {
         }
         var repaired = Object.assign({}, missed, {position_history: positions, move_history: moves,
             appended_move: null, capture_history: [{ply: 3, piece: "bP"}]})
+        if (data.terminal) {
+            endpoint.reply(missed)
+            compare(snapshots().length, snapshotCount)
+            endpoint.reply(Object.assign({}, repaired, {terminal_line_hash: "other"}))
+            endpoint.reply(Object.assign({}, repaired, {outcome: {result: "black", reason: "Checkmate"}}))
+            verify(board.moveHistoryIncomplete && !board.showGameOverDialog)
+            compare(board.reviewTerminalLineHash, "terminal")
+            compare(board.gameResult, "win")
+        }
+        var dialogChanges = 0
+        if (data.terminal) board.showGameOverDialogChanged.connect(function() { dialogChanges += 1 })
         endpoint.reply(repaired)
         verify(!board.moveHistoryIncomplete && board.reviewHistoryComplete)
         compare(board.moveHistory, moves)
         compare(board.positionHistory, positions)
         compare(board.captureHistory, [{ply: 3, piece: "bP"}])
-        if (data.terminal) verify(!board.showGameOverDialog)
+        if (data.terminal) {
+            verify(!board.showGameOverDialog)
+            compare(dialogChanges, 0)
+            compare(snapshots().length, snapshotCount)
+        }
     }
 
     function test_rejectedReviewRestoresAuthoritativeBoardHistory_data() {
@@ -9525,6 +9548,7 @@ TestCase {
         terminal.previous_position_id = data.intermediate ? 25 : data.wrong ? 21 : 24
         terminal.appended_move = data.unchanged ? null : data.intermediate ? "exd5" : "e5"
         if (data.legacy || data.gap || data.unchanged) delete terminal.previous_position_id
+        if (data.gap) terminal.terminal_snapshot_available = true
         if (data.intermediate) terminal.appended_capture = "bP"
         if (data.replacement) {
             terminal.position_history = [startFen, afterD4]
@@ -9546,6 +9570,12 @@ TestCase {
         compare(board.positionHistory, data.verified ? positions : [finalFen])
         compare(board.moveHistory, data.verified ? moves : [])
         if (data.intermediate) compare(board.captureHistory, [{ply: 3, piece: "bP"}])
+        if (data.gap) {
+            var attachment = endpoint.sentMessages.filter(function(message) {
+                return message.type === "LeaveGame" || message.type === "RequestBoardSnapshot"
+            })
+            compare(attachment, [{type: "RequestBoardSnapshot", game_id: gameId}])
+        }
         findChild(board, "reviewFinishedGameButton").clicked()
         var retry = gameMoveRequests()[1]
         compare(retry.expected_initial_fen, data.verified ? startFen : undefined)
