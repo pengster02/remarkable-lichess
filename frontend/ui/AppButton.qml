@@ -10,6 +10,9 @@ T.Button {
     id: control
     property bool darkMode: nearestDarkMode(parent)
     property bool critical: false
+    // Quiet = text-only at rest (pager chevrons, secondary navigation). It
+    // still inverts while pressed, so the tap is acknowledged on e-ink.
+    property bool quiet: false
     // Dialog-level density avoids duplicated call-site flags; separate dialog
     // buttons would split one interaction system, while global compactness is too broad.
     property bool compact: nearestDenseActions(parent)
@@ -36,7 +39,7 @@ T.Button {
 
     Theme { id: theme; darkMode: control.darkMode }
     font.pixelSize: control.compact ? theme.fontLabel : theme.fontButton
-    font.bold: control.highlighted || control.critical
+    font.bold: (control.highlighted || control.critical) && !control.quiet
     topPadding: control.compact ? theme.spacingXs : theme.buttonPaddingV
     bottomPadding: control.compact ? theme.spacingXs : theme.buttonPaddingV
     leftPadding: control.compact ? theme.spacingSmall : theme.buttonPaddingH
@@ -53,35 +56,42 @@ T.Button {
         : Math.max(contentItem.implicitHeight + topPadding + bottomPadding, theme.buttonMinHeight)
     width: Math.max(control.naturalWidth, theme.touchTarget * 2)
 
+    // Variants: primary (highlighted) = accent fill, critical = dark red
+    // fill, secondary (default) = paper fill with a 2 px outline, quiet = no
+    // frame. Pressed is a full inversion for every variant -- more visible at
+    // e-ink refresh latency than a subtle mid-tone shift. Disabled drops the
+    // fill and keeps a light outline with legible (not faint) text.
     background: Rectangle {
         radius: control.cornerRadius
-        border.width: control.highlighted || control.critical ? 2 : 1
+        border.width: control.quiet && !control.pressed
+            ? 0
+            : (control.highlighted || control.critical) && control.enabled
+            ? 0
+            : theme.controlBorderWidth
         border.color: !control.enabled
-            ? theme.cardBorder
-            : (control.critical
-            ? theme.criticalBackground
-            : (control.highlighted ? theme.accentBackground : theme.buttonBorder))
-        // Pressed = full color inversion, not a tint -- more visible at
-        // e-ink refresh latency than a subtle mid-tone shift.
-        color: !control.enabled
-            ? theme.cardBackground
-            : (control.pressed
+            ? theme.disabledBorder
+            : (control.pressed ? theme.text : theme.buttonBorder)
+        color: control.pressed
             ? theme.text
+            : !control.enabled || control.quiet
+            ? "transparent"
             : (control.critical
                 ? theme.criticalBackground
-                : (control.highlighted ? theme.accentBackground : theme.buttonBackground)))
+                : (control.highlighted ? theme.accentBackground : theme.buttonBackground))
     }
 
     contentItem: Text {
         text: control.text
         font: control.font
-        color: !control.enabled
-            ? theme.textMuted
-            : (control.pressed
+        color: control.pressed
             ? theme.background
-            : (control.critical
-                ? theme.criticalText
-                : (control.highlighted ? theme.accentText : theme.text)))
+            : !control.enabled
+            ? theme.disabledText
+            : (control.quiet
+                ? theme.text
+                : (control.critical
+                    ? theme.criticalText
+                    : (control.highlighted ? theme.accentText : theme.text)))
         horizontalAlignment: control.textAlignment
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight

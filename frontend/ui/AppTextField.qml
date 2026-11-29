@@ -34,7 +34,9 @@ T.TextField {
 
     background: Rectangle {
         radius: theme.controlRadius
-        border.width: control.activeFocus ? 3 : 1
+        // Focus is a heavier outline, not a tint: weight survives e-ink's
+        // muted color and reads at a glance while the keyboard is up.
+        border.width: control.activeFocus ? theme.focusBorderWidth : theme.controlBorderWidth
         border.color: control.activeFocus ? theme.accentBackground : theme.buttonBorder
         color: theme.buttonBackground
 
