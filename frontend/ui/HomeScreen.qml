@@ -68,6 +68,7 @@ Rectangle {
     property int ratingsRequestId: 0
     property string ratingsNotice: ""
     property bool gamesLoadPending: false
+    property bool displayingGamesCache: false
     property bool gamesRefreshQueued: false
     property HomeReadState readState: localReadState
     readonly property bool canRefreshGames: !!homeScreen.backendSender && !!homeScreen.nextRequestId &&
@@ -177,7 +178,7 @@ Rectangle {
         if (homeScreen.challengesRetryable && !homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
         homeScreen.actionError = ""
         if (gameRetryDelay.running) homeScreen.refreshRatings()
-        else homeScreen.refreshGames(ratingsRetryDelay.running)
+        else homeScreen.refreshGames(ratingsRetryDelay.running, !homeScreen.loadedOnce && homeScreen.ongoingGames.length === 0)
         if (homeScreen.challengesRetryable)
             homeScreen.backendSender({type: "RequestChallenges", replay_cached: true})
     }
@@ -188,7 +189,7 @@ Rectangle {
         homeScreen.backendSender({type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId})
     }
 
-    function refreshGames(gamesOnly) {
+    function refreshGames(gamesOnly, replayCached) {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return false
         if (gameRetryDelay.running) return false
         gameRefreshDelay.stop()
@@ -196,6 +197,7 @@ Rectangle {
         homeScreen.gamesLoadPending = true
         homeScreen.homeRequestId = homeScreen.nextRequestId()
         var request = {type: "RequestHome", request_id: homeScreen.homeRequestId}
+        if (replayCached) request.replay_cached = true
         if (gamesOnly) {
             request.games_only = true
         } else {
@@ -360,7 +362,7 @@ Rectangle {
             }
 
             Text {
-                visible: !homeScreen.loadedOnce
+                visible: !homeScreen.loadedOnce && (!homeScreen.displayingGamesCache || homeScreen.ongoingGames.length === 0)
                 text: "Loading your games..."
                 font.pixelSize: theme.fontLabel
                 font.italic: true
@@ -540,6 +542,15 @@ Rectangle {
                     color: theme.errorText
                 }
                 Text {
+                    objectName: "cachedHomeGamesStatus"
+                    width: parent.width
+                    visible: homeScreen.displayingGamesCache && homeScreen.ongoingGames.length > 0 && !homeScreen.loadError
+                    text: "Showing the last loaded games."
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: theme.fontBody
+                    color: theme.textMuted
+                }
+                Text {
                     visible: homeScreen.loadedOnce && !homeScreen.loadError && homeScreen.ongoingGames.length === 0
                     text: "No games in progress"
                     font.pixelSize: theme.fontLabel
@@ -686,7 +697,8 @@ Rectangle {
     }
 
     function showGamePreview(game) {
-        if (homeScreen.loadError.length === 0 || homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
+        if ((!homeScreen.displayingGamesCache && homeScreen.loadError.length === 0) ||
+                homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
         homeScreen.correspondenceNowMs = Date.now()
         var preview = homeScreen.readState.mergePreview(homeScreen.ongoingGames, homeScreen.correspondenceClocks,
                                                        game, homeScreen.correspondenceNowMs)
@@ -695,9 +707,14 @@ Rectangle {
     }
 
     function handleMessage(msg) {
-        if (msg.type === "HomeState") {
+        if (msg.type === "HomeGamesCached") {
+            if (!homeScreen.gamesLoadPending || !homeScreen.acceptsHomeReply(msg)) return
+            homeScreen.displayingGamesCache = true
+            homeScreen.updateGames(msg.cached_games.games, msg.cached_games.age_ms)
+        } else if (msg.type === "HomeState") {
             if (!homeScreen.acceptsHomeReply(msg)) return
             homeScreen.gamesLoadPending = false
+            homeScreen.displayingGamesCache = false
             homeScreen.loadedOnce = true
             homeScreen.loadError = ""
             gameRetryDelay.retryAt = 0
@@ -762,6 +779,7 @@ Rectangle {
         } else if (msg.type === "HomeLoadFailed") {
             if (!homeScreen.acceptsHomeReply(msg)) return
             homeScreen.gamesLoadPending = false
+            homeScreen.displayingGamesCache = false
             homeScreen.loadedOnce = true
             homeScreen.loadError = msg.message ||
                 "Couldn't load your games. Check Wi-Fi and retry."

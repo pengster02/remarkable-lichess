@@ -105,7 +105,13 @@ pub enum FrontendMessage {
     // Still reachable behind "Enter a token instead" on the sign-in screen, for
     // networks where the phone can't reach this tablet (see LoginScreen.qml).
     SaveToken { token: String, request_id: Option<u32> },
-    RequestHome { request_id: Option<u32>, #[serde(default)] games_only: bool },
+    RequestHome {
+        request_id: Option<u32>,
+        #[serde(default)]
+        games_only: bool,
+        #[serde(default)]
+        replay_cached: bool,
+    },
     // A ratings retry leaves games alone. Retrying all of Home repeats unrelated
     // reads, and another flag on RequestHome can conflict with games_only.
     RequestHomeRatings { request_id: u32 },
@@ -705,6 +711,9 @@ pub enum BackendMessage {
         ongoing_games: Vec<OngoingGameSummary>,
         wifi_connected: Option<bool>,
     },
+    // A cache replay is scoped to the open read. HomeState would settle it,
+    // and an unscoped snapshot could replace a newer screen's data.
+    HomeGamesCached { request_id: u32, cached_games: CachedHomeGames },
     HomeRatings {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
@@ -1291,13 +1300,14 @@ mod tests {
 
     #[test]
     fn home_games_can_refresh_without_starting_another_rating_read() {
-        for (json, games_only) in [
-            (r#"{"type":"RequestHome","request_id":3}"#, false),
-            (r#"{"type":"RequestHome","request_id":3,"games_only":true}"#, true),
+        for (json, games_only, replay_cached) in [
+            (r#"{"type":"RequestHome","request_id":3}"#, false, false),
+            (r#"{"type":"RequestHome","request_id":3,"games_only":true}"#, true, false),
+            (r#"{"type":"RequestHome","request_id":3,"games_only":true,"replay_cached":true}"#, true, true),
         ] {
             assert_eq!(
                 serde_json::from_str::<FrontendMessage>(json).unwrap(),
-                FrontendMessage::RequestHome { request_id: Some(3), games_only },
+                FrontendMessage::RequestHome { request_id: Some(3), games_only, replay_cached },
             );
         }
     }
