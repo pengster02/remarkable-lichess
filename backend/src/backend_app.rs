@@ -1029,7 +1029,7 @@ pub struct LichessBackend {
     // in-progress game), so without this, two tasks sending at the same instant
     // can interleave their header/payload writes and corrupt the framing --
     // reproduced live as a real "Message exceeds MAX_MESSAGE_LENGTH" crash.
-    // Every outgoing send in this file must go through send_locked() below.
+    // Every outgoing send in this file must use send_json_locked() below.
     write_lock: Arc<std::sync::Mutex<()>>,
 }
 
@@ -1418,7 +1418,7 @@ impl LichessBackend {
             return false;
         };
         // Keep snapshot publication in session order with the stream task.
-        self.send(replier, &session.board_state());
+        send_board_update_locked(replier, &self.write_lock, session.board_state());
         if let Some(players) = &session.player_statuses {
             self.send(replier, &BackendMessage::PlayerStatuses {
                 game_id: game_id.to_owned(),
@@ -2844,12 +2844,24 @@ fn report_account_rejection(replier: &BackendReplier<LichessBackend>, rejected: 
     });
 }
 
-/// Every outgoing send in this file funnels through here -- see write_lock's own
-/// comment on LichessBackend for why a plain, uncoordinated replier.send_message()
-/// call is unsafe once more than one task can be sending at once.
 fn send_locked(replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sync::Mutex<()>>, msg: &BackendMessage) {
+    debug_assert!(!matches!(msg, BackendMessage::BoardState { .. }), "use send_board_update_locked for BoardState");
     let json = serde_json::to_string(msg).expect("BackendMessage always serializes");
     send_json_locked(replier, lock, &json);
+}
+
+fn send_board_update_locked(
+    replier: &BackendReplier<LichessBackend>,
+    lock: &Arc<std::sync::Mutex<()>>,
+    msg: BackendMessage,
+) {
+    if !matches!(msg, BackendMessage::BoardState { .. }) {
+        send_locked(replier, lock, &msg);
+    } else if let Some(json) = encode_board_reply(msg) {
+        send_json_locked(replier, lock, &json);
+    } else {
+        log::warn!("BoardState exceeds AppLoad's frame limit after omitting history");
+    }
 }
 
 fn send_json_locked(replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sync::Mutex<()>>, json: &str) {
@@ -2870,14 +2882,18 @@ fn retain_finished_board(cache: &OnceLock<Box<str>>, reply: &BackendMessage) {
     }
 }
 
-fn encode_terminal_board(mut reply: BackendMessage) -> Option<String> {
+fn encode_board_reply(mut reply: BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(&reply) { return Some(json); }
-    if let BackendMessage::BoardState { position_history, move_history, capture_update, initial_in_check, .. } = &mut reply {
-        *position_history = None;
-        *move_history = None;
-        *capture_update = None;
-        *initial_in_check = None;
-    }
+    let BackendMessage::BoardState {
+        position_history, move_history, capture_update, initial_in_check, omitted_history_initial_fen, ..
+    } = &mut reply else { return None; };
+    // AppLoad sends the header before its body. Retrying after a failed send
+    // leaves an orphan header, and a move-count cap cannot predict encoded bytes.
+    let initial_fen = position_history.take()?.into_vec().into_iter().next()?;
+    *omitted_history_initial_fen = Some(initial_fen.into_boxed_str());
+    *move_history = None;
+    *capture_update = None;
+    *initial_in_check = None;
     encode_bounded_reply(&reply)
 }
 
@@ -3838,7 +3854,7 @@ async fn submit_move(
         game_id, from, to, promotion,
     });
     match session.apply_accepted_move(&expected_moves, &uci) {
-        Ok(Some(board)) => send_locked(&replier, &write_lock, &board),
+        Ok(Some(board)) => send_board_update_locked(&replier, &write_lock, board),
         Ok(None) => session.cancel_move(),
         Err(error) => {
             session.cancel_move();
@@ -4240,13 +4256,7 @@ fn spawn_game_stream(
                                     *from_game_stream = Some(true);
                                     *terminal_snapshot_available = terminal_snapshot.get().is_some();
                                 }
-                                if terminal {
-                                    if let Some(json) = encode_terminal_board(m) {
-                                        send_json_locked(&replier, &write_lock, &json);
-                                    }
-                                } else {
-                                    send_locked(&replier, &write_lock, &m);
-                                }
+                                send_board_update_locked(&replier, &write_lock, m);
                             }
                             drop(guard);
                             if request_statuses {
@@ -4311,7 +4321,7 @@ async fn announce_game_reconnect(
 #[cfg(test)]
 mod stream_watchdog_tests {
     use super::{
-        encode_terminal_board, game_for_request, next_stream_line, retain_finished_board,
+        encode_board_reply, game_for_request, next_stream_line, retain_finished_board,
         BackendMessage, GameSession, GameStream, GameStreamReadiness, LichessBackend,
         LineStream, StreamReconnectDelay, MAX_APPLOAD_REPLY_BYTES, MOVE_RECONCILIATION_TIMEOUT,
         STREAM_IDLE_TIMEOUT,
@@ -4421,11 +4431,12 @@ mod stream_watchdog_tests {
         let BackendMessage::BoardState { position_history: Some(history), .. } = &mut reply else {
             panic!("expected a terminal Board with full history");
         };
-        history[0].push_str(&" ".repeat(MAX_APPLOAD_REPLY_BYTES));
+        history[1].push_str(&" ".repeat(MAX_APPLOAD_REPLY_BYTES));
         let too_large = OnceLock::new();
         retain_finished_board(&too_large, &reply);
         assert!(too_large.get().is_none());
-        let compact: serde_json::Value = serde_json::from_str(&encode_terminal_board(reply).unwrap()).unwrap();
+        let compact: serde_json::Value = serde_json::from_str(&encode_board_reply(reply).unwrap()).unwrap();
+        assert_eq!(compact["omitted_history_initial_fen"], complete["position_history"][0]);
         for key in ["fen", "terminal_line_hash", "outcome"] {
             assert_eq!(compact[key], complete[key]);
         }

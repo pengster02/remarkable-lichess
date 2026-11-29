@@ -189,7 +189,7 @@ Rectangle {
     property var positionHistory: []
     property var captureHistory: null
     property bool moveHistoryIncomplete: false
-    property bool historySnapshotRequested: false
+    property bool skipHistorySnapshotRequest: false
     property bool initialInCheck: false
     property int historyIndex: -1
     property bool viewingHistory: boardScreen.isViewingHistory()
@@ -2185,7 +2185,7 @@ Rectangle {
             boardScreen.reviewTerminalLineHash = ""
             boardScreen.reviewHistoryComplete = false
             boardScreen.moveHistoryIncomplete = false
-            boardScreen.historySnapshotRequested = false
+            boardScreen.skipHistorySnapshotRequest = false
             boardScreen.clearGameInput()
             boardScreen.fen = ""
             boardScreen.liveFen = ""
@@ -2353,7 +2353,8 @@ Rectangle {
             var incomplete = !hasFullHistory && (wasIncomplete || (!append && !samePosition))
             var historyBroke = incomplete && !wasIncomplete
             boardScreen.moveHistoryIncomplete = incomplete
-            if (hasFullHistory || gameChanged) boardScreen.historySnapshotRequested = false
+            if (hasFullHistory || gameChanged) boardScreen.skipHistorySnapshotRequest = false
+            if (chessDisplay.omittedBoardHistoryStart(msg)) boardScreen.skipHistorySnapshotRequest = true
             boardScreen.reviewHistoryComplete = hasFullHistory ||
                 (!incomplete && boardScreen.reviewHistoryComplete && (continues || samePosition))
             // A transposition can keep the FEN and change the line. Applying
@@ -2491,14 +2492,13 @@ Rectangle {
             if (msg.outcome) {
                 if (!repairsFinishedHistory) boardScreen.completeGame(msg.outcome.result, msg.outcome.reason)
                 if (incomplete && terminalLineHash && msg.terminal_snapshot_available === true && boardScreen.backendSender) {
-                    boardScreen.historySnapshotRequested = true
                     boardScreen.backendSender({type: "RequestBoardSnapshot", game_id: nextGameId})
                 }
                 return
             }
-            if (incomplete && !boardScreen.historySnapshotRequested && nextGameId &&
+            if (incomplete && !boardScreen.skipHistorySnapshotRequest && nextGameId &&
                     Number.isInteger(msg.previous_position_id) && boardScreen.backendSender) {
-                boardScreen.historySnapshotRequested = true
+                boardScreen.skipHistorySnapshotRequest = true
                 boardScreen.backendSender({type: "RequestBoardSnapshot", game_id: nextGameId})
             }
             boardScreen.gameOver = false

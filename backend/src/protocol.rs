@@ -982,6 +982,10 @@ pub enum BackendMessage {
         move_history: Option<Box<[String]>>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         position_history: Option<Box<[String]>>,
+        // Carry the exact start when the line cannot fit AppLoad. A flag loses
+        // Review's starting proof, and a one-position array can look like a full line.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_history_initial_fen: Option<Box<str>>,
         // Part of the full history snapshot. Later plies already carry SAN,
         // and re-sending this flag on every move or deriving it in QML is unnecessary.
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -2074,6 +2078,7 @@ mod tests {
             can_give_time: true,
             move_history: Some(vec![].into_boxed_slice()),
             position_history: Some(vec!["startpos".into()].into_boxed_slice()),
+            omitted_history_initial_fen: None,
             initial_in_check: Some(false),
             appended_move: None,
             previous_position_id: None,
