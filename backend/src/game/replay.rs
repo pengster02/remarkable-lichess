@@ -60,7 +60,7 @@ pub fn replay_export(
     if let Some(variant) = variant {
         anyhow::ensure!(supports_variant(variant), "Review is unavailable for this variant");
     }
-    // Trust the export's initial position. The normal opening can render a legal
+    // Use the supplied starting position. The normal opening can render a legal
     // but wrong line, and parsing a separate PGN duplicates the JSON export.
     let initial = match initial_fen {
         Some(fen) => starting_position(fen)?,

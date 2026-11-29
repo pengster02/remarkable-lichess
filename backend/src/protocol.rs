@@ -242,8 +242,8 @@ pub enum FrontendMessage {
         // position was available.
         #[serde(default)]
         requires_initial_fen: bool,
-        // Compare only. Using the hint as the replay root would hide a conflict,
-        // while comparing guessed starts from SAN cannot disambiguate them.
+        // An explicit archive position must still agree. Recovering an omitted
+        // setup also requires verification against the terminal line digest.
         #[serde(default)]
         expected_initial_fen: Option<String>,
         // A digest also covers terminal deltas. Sending the whole line grows
