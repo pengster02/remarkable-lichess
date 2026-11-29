@@ -34,6 +34,12 @@ Item {
     property int verticalAlignment: Qt.AlignVCenter
     property real placementTopMargin: 0
     property real placementBottomMargin: 0
+    // Height this dialog's area needs to show every row on one page (content,
+    // title, footer, padding and the area margins). A docked owner can grow its
+    // area to this so a short prompt never pages its own action buttons away.
+    readonly property real fitHeight: dialogContent.height + panel.chromeHeight +
+        theme.pageTopMargin + theme.pageBottomMargin +
+        dialog.placementTopMargin + dialog.placementBottomMargin
     default property alias content: dialogContent.data
     signal dismissed()
 

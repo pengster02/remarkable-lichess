@@ -171,6 +171,37 @@ TestCase {
         compare(scrim.width, dialog.width)
     }
 
+    Component {
+        id: fittedComponent
+        Item {
+            width: 954
+            height: 400
+            property alias dialog: fitted
+            AppDialog {
+                id: fitted
+                anchors.fill: parent
+                title: "Game over"
+                verticalAlignment: Qt.AlignBottom
+                Text { width: parent.width; text: "Game ended"; font.pixelSize: 44; font.bold: true }
+                Text { width: parent.width; text: "Final position unavailable"; font.pixelSize: 30 }
+                AppButton { width: parent.width; text: "Review game" }
+                AppButton { width: parent.width; text: "View last position" }
+            }
+        }
+    }
+
+    // A docked owner grows its area to fitHeight so short prompts never page
+    // their own action buttons onto a hidden page.
+    function test_fitHeightShowsEveryRowOnOnePage() {
+        var host = createTemporaryObject(fittedComponent, testCase)
+        var pager = findChild(host.dialog, "dialogPager")
+        tryVerify(function() { return pager.pageCount > 1 })
+        host.height = Math.ceil(host.dialog.fitHeight)
+        tryCompare(pager, "pageCount", 1)
+        host.height = Math.ceil(host.dialog.fitHeight) - 60
+        tryVerify(function() { return pager.pageCount > 1 })
+    }
+
     function test_buttonVariantsUseOutlineWeightNotFills() {
         var column = createTemporaryObject(buttonsComponent, testCase)
         var secondary = findChild(column, "secondary")

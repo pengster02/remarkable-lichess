@@ -1445,6 +1445,17 @@ Rectangle {
     readonly property real confirmDockTop: Math.max(0, Math.min(
         boardColumn.y + boardColumn.height + boardColumn.spacing,
         boardScreen.height - theme.liveDockedPromptMinHeight * 2 / 3))
+    // A docked prompt whose card needs more room than its dock (a long notice,
+    // a narrow canvas) grows upward over the board instead of paging, because
+    // whole-row paging would move its action buttons onto a hidden page.
+    function dockTopFitting(top, loader) {
+        var item = loader.item
+        var needed = item && item.fitHeight !== undefined ? item.fitHeight : 0
+        return Math.max(0, Math.min(top, boardScreen.height - needed))
+    }
+    readonly property real promotionTop: dockTopFitting(promptDockTop, promotionLoader)
+    readonly property real confirmationTop: dockTopFitting(confirmDockTop, moveConfirmationLoader)
+    readonly property real resultDockTop: dockTopFitting(promptDockTop, gameOverLoader)
 
     component PageCover: Rectangle {
         anchors.fill: parent
@@ -1479,14 +1490,14 @@ Rectangle {
     PromptDock {
         objectName: "boardPromptDock"
         z: 99
-        regionTop: boardScreen.pendingMoveConfirmation !== null ? boardScreen.confirmDockTop : boardScreen.promptDockTop
+        regionTop: boardScreen.pendingMoveConfirmation !== null ? boardScreen.confirmationTop : boardScreen.promotionTop
         visible: boardScreen.pendingPromotion !== null || boardScreen.pendingMoveConfirmation !== null
     }
 
     PromptDock {
         objectName: "boardResultDock"
         z: 299
-        regionTop: boardScreen.promptDockTop
+        regionTop: boardScreen.resultDockTop
         visible: boardScreen.gameOver && boardScreen.showGameOverDialog
     }
 
@@ -1957,8 +1968,9 @@ Rectangle {
     }
 
     Loader {
+        id: promotionLoader
         objectName: "promotionLoader"
-        y: boardScreen.promptDockTop
+        y: boardScreen.promotionTop
         width: parent.width
         height: parent.height - y
         z: 100
@@ -1990,8 +2002,9 @@ Rectangle {
     }
 
     Loader {
+        id: moveConfirmationLoader
         objectName: "moveConfirmationLoader"
-        y: boardScreen.confirmDockTop
+        y: boardScreen.confirmationTop
         width: parent.width
         height: parent.height - y
         z: 100
@@ -2030,8 +2043,9 @@ Rectangle {
     }
 
     Loader {
+        id: gameOverLoader
         objectName: "gameOverLoader"
-        y: boardScreen.promptDockTop
+        y: boardScreen.resultDockTop
         width: parent.width
         height: parent.height - y
         active: boardScreen.gameOver && boardScreen.showGameOverDialog
