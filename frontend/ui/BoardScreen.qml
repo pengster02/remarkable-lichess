@@ -678,13 +678,6 @@ Rectangle {
             boardScreen.activeTurnColor === boardScreen.yourColor
     }
 
-    // Coordinates take the opposite square tone. In dark mode the squares are
-    // mid-tones, so labels use the page ink pair for contrast instead.
-    function coordinateColor(onLightSquare) {
-        if (boardScreen.darkMode) return onLightSquare ? theme.background : theme.text
-        return onLightSquare ? boardStyle.darkSquare : boardStyle.lightSquare
-    }
-
     // A staged move's target stays marked on the board while its prompt is
     // open, so the docked Confirm or promotion choice keeps its context.
     readonly property string promptDestination: boardScreen.pendingMoveConfirmation
@@ -1089,7 +1082,7 @@ Rectangle {
         // Fixed (non-scrolling) chess frame: opponent card with the game status
         // strip, board, your card -- the standard sides arrangement every
         // reference client uses. The board takes the whole exit-safe width;
-        // coordinates sit inside its edge squares instead of a gutter.
+        // BoardSquare draws coordinates inside the edge squares, not a gutter.
         id: boardColumn
         objectName: "boardColumn"
         anchors.top: parent.top
@@ -1174,11 +1167,13 @@ Rectangle {
                     readonly property real widthWithoutNotice: Math.min(boardColumn.width, heightAboveBack)
                     readonly property real heightWithNotice: heightAboveBack -
                         streamFailureNotice.implicitHeight - streamFailureNotice.anchors.topMargin
-                    width: Math.max(0, Math.min(
+                    // Whole-pixel squares: fractional ones blur piece edges and
+                    // mark strokes on e-ink.
+                    width: Math.floor(Math.max(0, Math.min(
                         widthWithoutNotice,
                         !boardScreen.loadedStreamNotice ? Infinity :
                             (boardScreen.streamFailureNeedsDetails ? heightAboveBack : heightWithNotice)
-                    ))
+                    )) / 8) * 8
                     height: width
 
                     Repeater {
@@ -1200,19 +1195,24 @@ Rectangle {
                             lightSquareColor: boardStyle.lightSquare
                             darkSquareColor: boardStyle.darkSquare
                             checkSquareColor: boardStyle.checkSquare
-                            highlightSquareColor: boardStyle.highlightSquare
                             lastMoveSquareColor: boardStyle.lastMoveSquare
-                            premoveSquareColor: boardStyle.premoveSquare
                             inkColor: boardStyle.ink
                             pieceSet: boardScreen.pieceSet
+                            // Lichess-style coordinates inside the edge squares
+                            // free the gutter, so the board takes the full width.
+                            rankLabel: boardScreen.showCoordinates && fileIdx === 0 ? boardScreen.fr.ranks[rankIdx] : ""
+                            fileLabel: boardScreen.showCoordinates && rankIdx === 7 ? boardScreen.fr.files[fileIdx] : ""
                             property bool isDestination:
                                 boardScreen.selectedDestinationLookup[squareName] === true
-                            isHighlighted: boardScreen.selectedSquare === squareName ||
-                                (!boardScreen.minimalHighlights && isDestination) ||
-                                boardScreen.promptDestination === squareName
+                            // While a move prompt is open, only its target keeps a
+                            // target mark, next to the framed source square.
+                            property bool isPromptTarget: boardScreen.promptDestination === squareName
+                            property bool showsDestination: isPromptTarget ||
+                                (!boardScreen.minimalHighlights && isDestination &&
+                                 boardScreen.promptDestination.length === 0)
+                            isHighlighted: boardScreen.selectedSquare === squareName || showsDestination
                             isSelected: boardScreen.selectedSquare === squareName
-                            isLegalDestination: !boardScreen.minimalHighlights &&
-                                isDestination
+                            isLegalDestination: showsDestination
                             isLastMove: boardScreen.lastMoveSquareLookup[squareName] === true
                             isCheckSquare: squareName === boardScreen.checkedSquare
                             isPremoveSource: boardScreen.pendingPremove !== null &&
@@ -1220,61 +1220,6 @@ Rectangle {
                             isPremoveDestination: boardScreen.pendingPremove !== null &&
                                 boardScreen.pendingPremove.to === squareName
                             flashRefresh: boardScreen.flashSquareLookup[squareName] === true
-                        }
-                    }
-                }
-
-                // In-board coordinates in the lichess placement: ranks in the
-                // top-right corner of the right-hand file, files in the bottom-
-                // left corner of the bottom rank. Those corners stay clear of the
-                // last-move marks (top-left and bottom-right), and each label
-                // takes the opposite square tone so it reads in both modes.
-                Column {
-                    id: rankLabels
-                    objectName: "boardRankLabels"
-                    anchors.right: grid.right
-                    anchors.top: grid.top
-                    width: grid.width / 8
-                    visible: boardScreen.showCoordinates
-                    Repeater {
-                        model: 8
-                        Text {
-                            required property int index
-                            width: rankLabels.width
-                            height: grid.height / 8
-                            horizontalAlignment: Text.AlignRight
-                            verticalAlignment: Text.AlignTop
-                            rightPadding: theme.liveCoordinateInset
-                            topPadding: theme.liveCoordinateInset / 2
-                            text: boardScreen.fr.ranks[index]
-                            font.pixelSize: theme.fontSmall
-                            font.bold: true
-                            color: boardScreen.coordinateColor((7 + index) % 2 === 0)
-                        }
-                    }
-                }
-
-                Row {
-                    id: fileLabels
-                    objectName: "boardFileLabels"
-                    anchors.left: grid.left
-                    anchors.bottom: grid.bottom
-                    width: grid.width
-                    visible: boardScreen.showCoordinates
-                    Repeater {
-                        model: 8
-                        Text {
-                            required property int index
-                            width: grid.width / 8
-                            height: grid.height / 8
-                            horizontalAlignment: Text.AlignLeft
-                            verticalAlignment: Text.AlignBottom
-                            leftPadding: theme.liveCoordinateInset
-                            bottomPadding: theme.liveCoordinateInset / 2
-                            text: boardScreen.fr.files[index]
-                            font.pixelSize: theme.fontSmall
-                            font.bold: true
-                            color: boardScreen.coordinateColor((index + 7) % 2 === 0)
                         }
                     }
                 }

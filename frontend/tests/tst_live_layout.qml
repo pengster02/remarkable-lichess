@@ -68,40 +68,33 @@ TestCase {
         var topBar = findChild(board, "topPlayerBar")
         var a8 = rectIn(findChild(board, "boardSquare-a8"), board)
         var h1 = rectIn(findChild(board, "boardSquare-h1"), board)
-        fuzzyCompare(a8.x, theme.pageSideMargin, 0.5)
-        fuzzyCompare(h1.x + h1.w, board.width - theme.pageSideMargin, 0.5)
-        fuzzyCompare(a8.w * 8, topBar.width, 0.5)
+        // Whole-pixel squares, centered, losing under one square-pixel per side.
+        compare(a8.w, Math.floor(a8.w))
+        verify(topBar.width - a8.w * 8 < 8)
+        fuzzyCompare(a8.x - theme.pageSideMargin, board.width - theme.pageSideMargin - (h1.x + h1.w), 0.5)
+        verify(a8.x >= theme.pageSideMargin)
         // The board starts right under the status strip, inside the frame.
         fuzzyCompare(a8.y, rectIn(topBar, board).y + topBar.height, 0.5)
     }
 
     function test_coordinatesSitInsideTheEdgeSquares() {
         open()
-        var ranks = findChild(board, "boardRankLabels")
-        var files = findChild(board, "boardFileLabels")
-        var h8 = rectIn(findChild(board, "boardSquare-h8"), board)
-        var a1 = rectIn(findChild(board, "boardSquare-a1"), board)
-        var rankBox = rectIn(ranks, board)
-        var fileBox = rectIn(files, board)
-        // Ranks over the right-hand file, files over the bottom rank.
-        fuzzyCompare(rankBox.x, h8.x, 0.5)
-        fuzzyCompare(rankBox.y, h8.y, 0.5)
-        fuzzyCompare(fileBox.x, a1.x, 0.5)
-        fuzzyCompare(fileBox.y, a1.y, 0.5)
-        var firstRank = ranks.children[0]
-        var firstFile = files.children[0]
-        compare(firstRank.text, "8")
-        compare(firstRank.horizontalAlignment, Text.AlignRight)
-        compare(firstRank.verticalAlignment, Text.AlignTop)
-        compare(firstFile.text, "a")
-        compare(firstFile.horizontalAlignment, Text.AlignLeft)
-        compare(firstFile.verticalAlignment, Text.AlignBottom)
-        verify(firstRank.font.pixelSize >= theme.fontSmall)
-        // h8 is a dark square: its label takes the light tone, a1's too (dark).
-        compare(firstRank.color, board.coordinateColor(false))
-        compare(firstFile.color, board.coordinateColor(false))
-        verify(Qt.colorEqual(board.coordinateColor(true), board.coordinateColor(true)))
-        verify(!Qt.colorEqual(board.coordinateColor(true), board.coordinateColor(false)))
+        // No gutter: ranks run down the left file, files along the bottom rank.
+        compare(findChild(board, "boardSquare-a8").rankLabel, "8")
+        compare(findChild(board, "boardSquare-a1").rankLabel, "1")
+        compare(findChild(board, "boardSquare-a1").fileLabel, "a")
+        compare(findChild(board, "boardSquare-h1").fileLabel, "h")
+        compare(findChild(board, "boardSquare-h8").rankLabel + findChild(board, "boardSquare-h8").fileLabel, "")
+        board.manualFlip = true
+        compare(findChild(board, "boardSquare-h1").rankLabel, "1")
+        compare(findChild(board, "boardSquare-a8").fileLabel, "a")
+        board.manualFlip = false
+        var square = findChild(board, "boardSquare-e4")
+        var size = square.width
+        board.showCoordinates = false
+        compare(findChild(board, "boardSquare-a8").rankLabel, "")
+        compare(findChild(board, "boardSquare-a1").fileLabel, "")
+        compare(square.width, size)
     }
 
     function test_boardKeepsItsSizeWhenTheGameEnds() {
@@ -266,7 +259,9 @@ TestCase {
         var bottomBar = findChild(board, "bottomPlayerBar")
         verify(loader.y >= bottomBar.mapToItem(board, 0, bottomBar.height).y)
         compare(board.promptDestination, "f3")
-        verify(findChild(board, "boardSquare-f3").isHighlighted)
+        // Source keeps the selection frame; the target gets the target mark.
+        var target = findChild(board, "boardSquare-f3")
+        verify(target.isHighlighted && target.isLegalDestination)
         verify(findChild(board, "boardSquare-g1").isSelected)
         verify(findChild(board, "boardPromptDock").visible)
         // Taps on the visible board are swallowed while the prompt is open.
@@ -276,7 +271,7 @@ TestCase {
         verify(board.pendingMoveConfirmation !== null)
         board.cancelPendingMove()
         compare(board.promptDestination, "")
-        verify(!findChild(board, "boardSquare-f3").isHighlighted)
+        verify(!target.isHighlighted && !target.isLegalDestination)
         verify(!findChild(board, "boardPromptDock").visible)
     }
 
@@ -292,7 +287,7 @@ TestCase {
         var boardBottom = a1.mapToItem(board, 0, a1.height).y
         verify(loader.y >= boardBottom)
         verify(loader.height >= theme.liveDockedPromptMinHeight)
-        verify(findChild(board, "boardSquare-a8").isHighlighted)
+        verify(findChild(board, "boardSquare-a8").isLegalDestination)
         loader.item.dismissed()
 
         endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})

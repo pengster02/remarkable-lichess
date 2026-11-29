@@ -175,6 +175,23 @@ TestCase {
         return origin.x
     }
 
+    // The live board draws coordinates inside its edge squares (BoardSquare's
+    // rankLabel/fileLabel): ranks down the left file, files along the bottom.
+    function verifyLiveSquareLabels(board, flipped, shown) {
+        var topLeft = findChild(board, flipped ? "boardSquare-h1" : "boardSquare-a8")
+        var bottomLeft = findChild(board, flipped ? "boardSquare-h8" : "boardSquare-a1")
+        var bottomRight = findChild(board, flipped ? "boardSquare-a8" : "boardSquare-h1")
+        var inner = findChild(board, "boardSquare-e4")
+        compare(topLeft.rankLabel, shown ? (flipped ? "1" : "8") : "")
+        compare(topLeft.fileLabel, "")
+        compare(bottomLeft.rankLabel, shown ? (flipped ? "8" : "1") : "")
+        compare(bottomLeft.fileLabel, shown ? (flipped ? "h" : "a") : "")
+        compare(bottomRight.fileLabel, shown ? (flipped ? "a" : "h") : "")
+        compare(bottomRight.rankLabel, "")
+        compare(inner.rankLabel + inner.fileLabel, "")
+        return topLeft.mapToItem(board, 0, 0).x
+    }
+
     function test_liveBoardKeepsItsPositionAndHitTargetsWhenCoordinatesAreHidden_data() {
         return [
             {tag: "Paper Pro", width: 1620, height: 2160, flipped: false},
@@ -192,14 +209,14 @@ TestCase {
         var board = screen.item
         board.manualFlip = data.flipped
         verify(waitForRendering(board))
-        var left = verifyBoardLabels(board, data.flipped)
+        var left = verifyLiveSquareLabels(board, data.flipped, true)
         var from = findChild(board, "boardSquare-e2")
         var to = findChild(board, "boardSquare-e4")
         var squareSize = from.width
         if (data.flipped) {
-            // The live board spans the exit-safe width; coordinates sit inside it.
-            fuzzyCompare(left, 46, 0.5)
-            fuzzyCompare(squareSize * 8, 862, 0.5)
+            // The live board spans the exit-safe width in whole-pixel squares.
+            fuzzyCompare(left, 49, 0.5)
+            compare(squareSize * 8, 856)
         } else {
             fuzzyCompare(left + squareSize * 4, width / 2, 0.5)
         }
@@ -207,8 +224,7 @@ TestCase {
         var start = from.mapToItem(board, from.width / 2, from.height / 2)
         var end = to.mapToItem(board, to.width / 2, to.height / 2)
         app.setShowCoordinates(false)
-        verify(!findChild(board, "boardFileLabels").visible)
-        verify(!findChild(board, "boardRankLabels").visible)
+        verifyLiveSquareLabels(board, data.flipped, false)
         compare(from.mapToItem(board, from.width / 2, from.height / 2), start)
         compare(to.mapToItem(board, to.width / 2, to.height / 2), end)
         compare(from.width, squareSize)

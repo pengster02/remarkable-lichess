@@ -105,8 +105,6 @@ QtObject {
     readonly property int liveCardRowSpacing: 4
     readonly property int liveMaterialRowHeight: 44
     readonly property int liveCapturedPieceSize: 44
-    // In-board coordinates: inset from the square corner.
-    readonly property int liveCoordinateInset: 6
     // Smallest region a docked board prompt (move confirmation, promotion,
     // result) may use before it grows upward over the board on short screens.
     readonly property int liveDockedPromptMinHeight: 440
