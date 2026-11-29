@@ -132,6 +132,50 @@ TestCase {
         pageStops: [300, 700]
     }
 
+    EinkPagedFlickable {
+        id: footerPager
+        width: 600
+        height: 600
+        footerActionText: "Back to Home"
+        footerActionObjectName: "testBackButton"
+        contentHeight: 300
+        property int backClicks: 0
+        onFooterActionClicked: backClicks++
+    }
+
+    function test_footerActionSharesThePageBar() {
+        footerPager.contentHeight = 300
+        var bar = findChild(footerPager, "pageBar")
+        var back = findChild(footerPager, "testBackButton")
+        var previous = findChild(footerPager, "pageUpButton")
+        var next = findChild(footerPager, "pageDownButton")
+        verify(!footerPager.pagingNeeded)
+        verify(bar.visible && back.visible)
+        verify(!previous.visible && !next.visible)
+        verify(back.height >= theme.touchTarget && back.width >= back.naturalWidth)
+        compare(back.mapToItem(footerPager, 0, 0).x, 0)
+        mouseClick(back, back.width / 2, back.height / 2)
+        compare(footerPager.backClicks, 1)
+
+        // Content that fits the pager but not the space above the reserved
+        // bar pages: the bar never toggles, so there is no layout loop.
+        footerPager.contentHeight = footerPager.height - 10
+        verify(footerPager.pagingNeeded)
+        verify(previous.visible && next.visible)
+        verify(previous.width >= theme.touchTarget && next.height >= theme.touchTarget)
+        // The bar's Row positions on polish.
+        tryVerify(function() {
+            return Math.abs(next.mapToItem(footerPager, next.width, 0).x - footerPager.width) < 0.5
+        })
+        verify(back.mapToItem(footerPager, back.width, 0).x < previous.mapToItem(footerPager, 0, 0).x)
+        footerPager.pageDown()
+        compare(footerPager.currentPage, footerPager.pageCount)
+        compare(findChild(footerPager, "pageNumber").text, "2 / 2")
+        verify(!findChild(footerPager, "pageNumber").truncated)
+    }
+
+    Theme { id: theme }
+
     function test_keptRowsRevealOnThePageThatShowsThem() {
         keptPager.moveTo(0)
         compare(keptPager.effectivePageStops[1], 300)

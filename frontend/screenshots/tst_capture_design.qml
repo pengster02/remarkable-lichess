@@ -126,6 +126,7 @@ TestCase {
             id: pagerRoot
             property bool darkMode: false
             property alias pager: sectionsPager
+            property string footerText: ""
             width: 954
             height: 1696
             color: theme.background
@@ -138,6 +139,7 @@ TestCase {
                 anchors.margins: theme.pageSideMargin
                 anchors.topMargin: theme.topBarHeight + theme.pageTopMargin
                 contentHeight: sections.height
+                footerActionText: pagerRoot.footerText
 
                 Column {
                     id: sections
@@ -256,6 +258,14 @@ TestCase {
         root = open(pagerPage, true)
         root.pager.pageDown()
         shot("05-pager-page2-dark")
+        // Proposed footer: the screen's Back action shares the pager row.
+        page = createTemporaryObject(pagerPage, testCase, {darkMode: false, footerText: "Back to Home"})
+        verify(waitForRendering(page))
+        shot("11-footer-action")
+        page = createTemporaryObject(pagerPage, testCase, {darkMode: true, footerText: "Back to Home"})
+        verify(waitForRendering(page))
+        page.pager.pageDown()
+        shot("12-footer-action-dark")
     }
 
     function test_03_dialogs() {

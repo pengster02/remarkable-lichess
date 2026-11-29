@@ -27,10 +27,22 @@ Item {
     // viewport, because hiding a cut block could hide the revealed row.
     property bool freePosition: false
     signal pageNavigationRequested()
+    // Optional screen action (e.g. "Back to Home") sharing the page bar's
+    // row, as KOReader's menu footer puts its return arrow beside the page
+    // controls: one footer row instead of a pager row plus a back button.
+    // With an action the bar always shows, the action sits at the left, and
+    // the page controls compact to chevrons at the right.
+    property string footerActionText: ""
+    property string footerActionObjectName: "pageFooterAction"
+    property bool footerActionEnabled: true
+    signal footerActionClicked()
+    readonly property bool hasFooterAction: footerActionText.length > 0
     // Raw content height breaks the page-bar visibility loop. Always reserving
     // the bar and deferring the check were the alternatives, but each wastes
-    // space or creates a second layout pass.
-    readonly property bool pagingNeeded: contentHost.height > pager.height + 1
+    // space or creates a second layout pass. A footer action reserves the bar
+    // permanently, so the threshold excludes it without a loop.
+    readonly property bool pagingNeeded: contentHost.height >
+        pager.height - (hasFooterAction ? theme.touchTarget + theme.spacingXs : 0) + 1
     readonly property bool continuousScrollingEnabled: viewport.interactive
     readonly property real pageHeight: keepRowsTogether ? pageViewport.height : viewport.height
     // What the reader actually sees: a block the page bottom would cut is
@@ -485,16 +497,23 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: theme.touchTarget
-        visible: pager.pagingNeeded
-        readonly property real spacing: theme.spacingSmall
+        visible: pager.pagingNeeded || pager.hasFooterAction
+        readonly property real spacing: pager.hasFooterAction ? theme.spacingXs : theme.spacingSmall
         readonly property real availableWidth: Math.max(0, width - spacing * 2)
-        readonly property real buttonWidth: (availableWidth - pageNumber.width) / 2
+        readonly property real buttonWidth: pager.hasFooterAction
+            ? theme.touchTarget
+            : (availableWidth - pageNumber.width) / 2
+        // Width of the chevron group in footer-action mode.
+        readonly property real controlsWidth: pager.pagingNeeded
+            ? buttonWidth * 2 + pageNumber.width + spacing * 2 : 0
 
+        // Centered in the gap above the bar, clear of outlined footer actions.
         Rectangle {
             objectName: "pageBarRule"
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: parent.top
+            anchors.bottom: parent.top
+            anchors.bottomMargin: Math.max(0, (theme.spacingXs - theme.ruleWidth) / 2)
             height: theme.ruleWidth
             color: theme.divider
         }
@@ -510,24 +529,50 @@ Item {
             spacing: pageBar.spacing
 
             AppButton {
+                id: footerAction
+                objectName: pager.footerActionObjectName
+                darkMode: pager.darkMode
+                compact: true
+                visible: pager.hasFooterAction
+                width: visible ? Math.min(Math.max(naturalWidth, theme.touchTarget * 2),
+                    Math.max(theme.touchTarget, pageBar.width - pageBar.controlsWidth - pageBar.spacing)) : 0
+                height: parent.height
+                enabled: pager.footerActionEnabled
+                text: pager.footerActionText
+                onClicked: pager.footerActionClicked()
+            }
+
+            Item {
+                visible: pager.hasFooterAction
+                // Zero-width items are skipped by Row, so no extra gap appears.
+                width: visible ? Math.max(0, pageBar.width - footerAction.width - pageBar.spacing -
+                    (pager.pagingNeeded ? pageBar.controlsWidth + pageBar.spacing : 0)) : 0
+                height: 1
+            }
+
+            AppButton {
                 objectName: "pageUpButton"
                 darkMode: pager.darkMode
                 compact: true
                 quiet: true
+                // A bare chevron needs a larger glyph to read as a control.
+                font.pixelSize: pager.hasFooterAction ? theme.fontTitle : theme.fontLabel
+                visible: pager.pagingNeeded
                 width: pageBar.buttonWidth
                 height: parent.height
-                textAlignment: Text.AlignLeft
+                textAlignment: pager.hasFooterAction ? Text.AlignHCenter : Text.AlignLeft
                 enabled: pager.contentY > pager.positionTolerance
-                text: "‹  Previous"
+                text: pager.hasFooterAction ? "‹" : "‹  Previous"
                 onClicked: pager.pageUp()
             }
 
             Text {
                 id: pageNumber
                 objectName: "pageNumber"
+                visible: pager.pagingNeeded
                 // Share one width budget. Fixed minimums can overflow, and equal
                 // thirds can clip the counter before the buttons need the space.
-                width: Math.min(Math.max(0, pageBar.availableWidth - theme.touchTarget * 2),
+                width: pager.hasFooterAction ? Math.ceil(pageNumberMetrics.advanceWidth) : Math.min(Math.max(0, pageBar.availableWidth - theme.touchTarget * 2),
                     Math.max(Math.ceil(pageNumberMetrics.advanceWidth), Math.min(pageBar.availableWidth / 3,
                         pageBar.availableWidth - theme.touchTarget * 4)))
                 height: parent.height
@@ -545,11 +590,14 @@ Item {
                 darkMode: pager.darkMode
                 compact: true
                 quiet: true
+                // A bare chevron needs a larger glyph to read as a control.
+                font.pixelSize: pager.hasFooterAction ? theme.fontTitle : theme.fontLabel
                 width: pageBar.buttonWidth
                 height: parent.height
-                textAlignment: Text.AlignRight
+                visible: pager.pagingNeeded
+                textAlignment: pager.hasFooterAction ? Text.AlignHCenter : Text.AlignRight
                 enabled: pager.currentPage < pager.pageCount
-                text: "Next  ›"
+                text: pager.hasFooterAction ? "›" : "Next  ›"
                 onClicked: pager.pageDown()
             }
         }
