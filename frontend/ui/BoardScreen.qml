@@ -169,6 +169,7 @@ Rectangle {
     readonly property string pendingGameAction: boardScreen.pendingActionRequest
         ? boardScreen.pendingActionRequest.action : ""
     property bool gameActionCoolingDown: false
+    property bool gameActionUnavailable: false
     onGameActionCoolingDownChanged: {
         if (boardScreen.gameActionCoolingDown) boardScreen.resetGameActionControls()
     }
@@ -1537,7 +1538,9 @@ Rectangle {
             objectName: "gameActionCooldownNotice"
             width: parent.width
             visible: boardScreen.gameplayAvailable && boardScreen.gameActionCoolingDown
-            text: "Lichess is limiting game actions. Try again shortly."
+            text: boardScreen.gameActionUnavailable
+                ? "Lichess game actions are temporarily unavailable. Try again shortly."
+                : "Lichess is limiting game actions. Try again shortly."
             wrapMode: Text.WordWrap
             font.pixelSize: theme.fontBody
             color: theme.textMuted

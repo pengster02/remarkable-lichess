@@ -4806,7 +4806,15 @@ TestCase {
         compare(screen.item.statusText, "try again")
     }
 
-    function test_gameActionCooldownSurvivesAnotherBoardAndLeavesMovesAvailable() {
+    function test_gameActionCooldownSurvivesAnotherBoardAndLeavesMovesAvailable_data() {
+        return [
+            {tag: "rate limit", notice: "Lichess is limiting game actions. Try again shortly."},
+            {tag: "maintenance", wait_reason: "unavailable",
+             notice: "Lichess game actions are temporarily unavailable. Try again shortly."}
+        ]
+    }
+
+    function test_gameActionCooldownSurvivesAnotherBoardAndLeavesMovesAvailable(data) {
         app.openGame("active")
         var snapshot = boardState("active")
         snapshot.position_id = 20
@@ -4819,10 +4827,11 @@ TestCase {
         var cooldown = findChild(app, "gameActionCooldown")
         var waitMs = 5000000000
         var before = Date.now()
-        endpoint.reply({type: "GameActionCooldown", retry_after_ms: waitMs})
+        endpoint.reply({type: "GameActionCooldown", retry_after_ms: waitMs, wait_reason: data.wait_reason})
         compare(board.pendingGameAction, "AddTime")
         endpoint.reply({type: "GameActionFailed", game_id: "active", action: "AddTime",
-                        request_id: request.request_id, message: "Lichess is limiting game actions.", retry_after_ms: waitMs})
+                        request_id: request.request_id, message: data.notice,
+                        retry_after_ms: waitMs, wait_reason: data.wait_reason})
         verify(cooldown.retryAt >= before + waitMs)
         verify(cooldown.retryAt <= Date.now() + waitMs)
         compare(cooldown.interval, 2147483647)
@@ -4832,6 +4841,7 @@ TestCase {
         board.showGameActions = true
         var notice = findChild(board, "gameActionCooldownNotice")
         verify(notice && notice.visible)
+        compare(notice.text, data.notice)
         var draw = findChild(board, "drawOfferAction")
         verify(draw && draw.visible && !draw.enabled)
         var sent = endpoint.sentMessages.length
@@ -4848,6 +4858,10 @@ TestCase {
         endpoint.reply(snapshot)
         board = screen.item
         verify(board.gameActionCoolingDown)
+        endpoint.reply({type: "GameActionCooldown", retry_after_ms: 5000,
+                        wait_reason: data.wait_reason ? undefined : "unavailable"})
+        board.showGameActions = true
+        compare(findChild(board, "gameActionCooldownNotice").text, data.notice)
         sent = endpoint.sentMessages.length
         cooldown.retryAt = Date.now() + 50
         tryCompare(board, "gameActionCoolingDown", false)
@@ -4860,7 +4874,11 @@ TestCase {
         compare(fresh.expected_position_id, 30)
     }
 
-    function test_gameActionCooldownDisarmsConfirmationAndKeepsBoardTools() {
+    function test_gameActionCooldownDisarmsConfirmationAndKeepsBoardTools_data() {
+        return test_gameActionCooldownSurvivesAnotherBoardAndLeavesMovesAvailable_data()
+    }
+
+    function test_gameActionCooldownDisarmsConfirmationAndKeepsBoardTools(data) {
         app.openGame("active")
         var snapshot = boardState("active")
         snapshot.can_offer_draw = true
@@ -4875,9 +4893,10 @@ TestCase {
 
         var sent = endpoint.sentMessages.length
         endpoint.reply({type: "GameActionFailed", game_id: "previous", action: "Draw", request_id: 90,
-                        message: "Lichess is limiting game actions.", retry_after_ms: 265})
+                        message: data.notice, retry_after_ms: 265, wait_reason: data.wait_reason})
         verify(!draw.armed && !primary.enabled)
         verify(findChild(board, "closeGameActionsButton").enabled)
+        compare(findChild(board, "gameActionCooldownNotice").text, data.notice)
         tryCompare(board, "gameActionCoolingDown", false)
         verify(primary.enabled && !draw.armed)
         compare(endpoint.sentMessages.length, sent)

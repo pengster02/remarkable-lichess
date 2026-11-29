@@ -121,7 +121,15 @@ Rectangle {
         property string message: ""
     }
     RequestCooldown { id: moveSubmissionCooldown; objectName: "moveSubmissionCooldown" }
-    RequestCooldown { id: gameActionCooldown; objectName: "gameActionCooldown" }
+    RequestCooldown {
+        id: gameActionCooldown
+        objectName: "gameActionCooldown"
+        property bool unavailable: false
+
+        function record(msg) {
+            if (extend(msg.retry_after_ms)) unavailable = msg.wait_reason === "unavailable"
+        }
+    }
     // One timer covers both formats across navigation. Per-dialog timers miss
     // other entry points, while disabling all lookups would block the archive list.
     RequestCooldown { id: gameExportCooldown; objectName: "gameExportCooldown" }
@@ -866,7 +874,7 @@ Rectangle {
             } else if (msg.type === "MoveSubmissionCooldown") {
                 moveSubmissionCooldown.extend(msg.retry_after_ms)
             } else if (msg.type === "GameActionCooldown") {
-                gameActionCooldown.extend(msg.retry_after_ms)
+                gameActionCooldown.record(msg)
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
                        msg.type === "SeekEnded" || msg.type === "ChallengeCreated" ||
                        msg.type === "ChallengeCreateFailed" ||
@@ -1002,7 +1010,7 @@ Rectangle {
             } else if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable" ||
                        msg.type === "PlayerStatuses" ||
                        msg.type === "GameActionCompleted" || msg.type === "GameActionFailed") {
-                if (msg.type === "GameActionFailed") gameActionCooldown.extend(msg.retry_after_ms)
+                if (msg.type === "GameActionFailed") gameActionCooldown.record(msg)
                 if (!root.hasToken) return
                 var hasBoardOutcome = (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") && msg.outcome
                 if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") {
@@ -1332,6 +1340,7 @@ Rectangle {
             }
             if (item.hasOwnProperty("gameActionCoolingDown")) {
                 item.gameActionCoolingDown = Qt.binding(function() { return gameActionCooldown.running })
+                item.gameActionUnavailable = Qt.binding(function() { return gameActionCooldown.unavailable })
             }
         }
     }

@@ -660,55 +660,57 @@ impl LichessClient {
         Ok(response.json().await?)
     }
 
-    async fn post_direct_authenticated(&self, context: &str, path: &str) -> Result<()> {
-        self.send_direct_authenticated(context, self.no_redirect_http.post(format!("{}{path}", self.base_url)))
+    async fn post_game_action(&self, context: &str, path: &str) -> Result<()> {
+        self.send_with_service_wait(context, self.no_redirect_http.post(format!("{}{path}", self.base_url)))
             .await.map(drop)
     }
 
     pub async fn make_move(&self, game_id: &str, uci: &str) -> Result<()> {
-        self.post_direct_authenticated("make_move", &format!("/api/board/game/{game_id}/move/{uci}")).await
+        self.send_direct_authenticated("make_move",
+            self.no_redirect_http.post(format!("{}/api/board/game/{game_id}/move/{uci}", self.base_url)),
+        ).await.map(drop)
     }
 
     pub async fn resign(&self, game_id: &str) -> Result<()> {
-        self.post_direct_authenticated("resign", &format!("/api/board/game/{game_id}/resign")).await
+        self.post_game_action("resign", &format!("/api/board/game/{game_id}/resign")).await
     }
 
     /// Same endpoint handles both offering a draw (when none is pending) and
     /// responding to the opponent's (accept=true to take it, false to decline) --
     /// confirmed against lichess-org/api's `api-board-game-gameId-draw-accept.yaml`.
     pub async fn draw(&self, game_id: &str, accept: bool) -> Result<()> {
-        self.post_direct_authenticated("draw", &format!("/api/board/game/{game_id}/draw/{accept}")).await
+        self.post_game_action("draw", &format!("/api/board/game/{game_id}/draw/{accept}")).await
     }
 
     /// Offer/accept/decline takeback -- same offer-or-respond split as `draw`.
     pub async fn takeback(&self, game_id: &str, accept: bool) -> Result<()> {
-        self.post_direct_authenticated("takeback", &format!("/api/board/game/{game_id}/takeback/{accept}")).await
+        self.post_game_action("takeback", &format!("/api/board/game/{game_id}/takeback/{accept}")).await
     }
 
     /// Only legal before either side has made a move; Lichess itself rejects a
     /// late abort rather than us trying to replicate that rule client-side.
     pub async fn abort(&self, game_id: &str) -> Result<()> {
-        self.post_direct_authenticated("abort", &format!("/api/board/game/{game_id}/abort")).await
+        self.post_game_action("abort", &format!("/api/board/game/{game_id}/abort")).await
     }
 
     pub async fn berserk(&self, game_id: &str) -> Result<()> {
-        self.post_direct_authenticated("berserk", &format!("/api/board/game/{game_id}/berserk")).await
+        self.post_game_action("berserk", &format!("/api/board/game/{game_id}/berserk")).await
     }
 
     pub async fn add_time(&self, game_id: &str, seconds: u32) -> Result<()> {
-        self.post_direct_authenticated("add_time", &format!("/api/round/{game_id}/add-time/{seconds}")).await
+        self.post_game_action("add_time", &format!("/api/round/{game_id}/add-time/{seconds}")).await
     }
 
     /// Only legal after Lichess's own `opponentGone` stream event has fired and
     /// its `claimWinInSeconds` has elapsed -- same "let the server be the
     /// authority" approach as `abort`, rather than running a local countdown.
     pub async fn claim_victory(&self, game_id: &str) -> Result<()> {
-        self.post_direct_authenticated("claim_victory", &format!("/api/board/game/{game_id}/claim-victory")).await
+        self.post_game_action("claim_victory", &format!("/api/board/game/{game_id}/claim-victory")).await
     }
 
     /// Only legal after Lichess reports that the opponent has left.
     pub async fn claim_draw(&self, game_id: &str) -> Result<()> {
-        self.post_direct_authenticated("claim_draw", &format!("/api/board/game/{game_id}/claim-draw")).await
+        self.post_game_action("claim_draw", &format!("/api/board/game/{game_id}/claim-draw")).await
     }
 
     /// GET /api/challenge returns {"in": [...], "out": [...]} -- only "in"
@@ -1017,7 +1019,8 @@ mod tests {
             "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge", "/api/account/playing",
             "/api/account", "/api/cloud-eval", "/masters", "/lichess",
             "/api/board/seek", "/api/challenge/opponent", "/api/challenge/ai", "/api/challenge/open",
-            "/api/challenge/invite01/accept", "/api/challenge/invite01/decline"] {
+            "/api/challenge/invite01/accept", "/api/challenge/invite01/decline",
+            "/api/round/testgame/add-time/15", "/api/board/game/testgame/resign"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
             let (release, hold) = oneshot::channel();
@@ -1043,6 +1046,8 @@ mod tests {
                     "/api/challenge/open" => client.create_open_challenge(10, 0, false).await.unwrap_err(),
                     "/api/challenge/invite01/accept" => client.accept_challenge("invite01").await.unwrap_err(),
                     "/api/challenge/invite01/decline" => client.decline_challenge("invite01").await.unwrap_err(),
+                    "/api/round/testgame/add-time/15" => client.add_time("testgame", 15).await.unwrap_err(),
+                    "/api/board/game/testgame/resign" => client.resign("testgame").await.unwrap_err(),
                     _ => client.stream_lines(route).await.err().unwrap(),
                 }
             }).await.expect("request waited for the error body");

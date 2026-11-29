@@ -976,8 +976,16 @@ pub enum BackendMessage {
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_reason: Option<ReadWaitReason>,
     },
-    GameActionCooldown { retry_after_ms: u64 },
+    // A failure reply can disappear when the action is settled. The move
+    // cooldown would also pause otherwise legal moves.
+    GameActionCooldown {
+        retry_after_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_reason: Option<ReadWaitReason>,
+    },
     MovePreview {
         game_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
