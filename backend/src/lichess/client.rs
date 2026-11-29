@@ -732,11 +732,15 @@ impl LichessClient {
     }
 
     pub async fn accept_challenge(&self, id: &str) -> Result<()> {
-        self.post_direct_authenticated("accept_challenge", &format!("/api/challenge/{id}/accept")).await
+        self.send_with_service_wait("accept_challenge",
+            self.no_redirect_http.post(format!("{}/api/challenge/{id}/accept", self.base_url)),
+        ).await.map(drop)
     }
 
     pub async fn decline_challenge(&self, id: &str) -> Result<()> {
-        self.post_direct_authenticated("decline_challenge", &format!("/api/challenge/{id}/decline")).await
+        self.send_with_service_wait("decline_challenge",
+            self.no_redirect_http.post(format!("{}/api/challenge/{id}/decline", self.base_url)),
+        ).await.map(drop)
     }
 
     /// `/api/board/seek` is a long-poll endpoint, confirmed live against production:
@@ -1012,7 +1016,8 @@ mod tests {
         for route in ["/api/games/user/test", "/game/export/testgame", "/api/stream/event",
             "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge", "/api/account/playing",
             "/api/account", "/api/cloud-eval", "/masters", "/lichess",
-            "/api/board/seek", "/api/challenge/opponent", "/api/challenge/ai", "/api/challenge/open"] {
+            "/api/board/seek", "/api/challenge/opponent", "/api/challenge/ai", "/api/challenge/open",
+            "/api/challenge/invite01/accept", "/api/challenge/invite01/decline"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
             let (release, hold) = oneshot::channel();
@@ -1036,6 +1041,8 @@ mod tests {
                     "/api/challenge/opponent" => client.create_challenge("opponent", 10, 0, false, "random").await.err().unwrap(),
                     "/api/challenge/ai" => client.challenge_ai(3, 10, 0, "random").await.unwrap_err(),
                     "/api/challenge/open" => client.create_open_challenge(10, 0, false).await.unwrap_err(),
+                    "/api/challenge/invite01/accept" => client.accept_challenge("invite01").await.unwrap_err(),
+                    "/api/challenge/invite01/decline" => client.decline_challenge("invite01").await.unwrap_err(),
                     _ => client.stream_lines(route).await.err().unwrap(),
                 }
             }).await.expect("request waited for the error body");

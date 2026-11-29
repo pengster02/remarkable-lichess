@@ -105,7 +105,14 @@ Rectangle {
         id: matchCreationCooldown
         property bool unavailable: false
     }
-    RequestCooldown { id: challengeActionCooldown }
+    RequestCooldown {
+        id: challengeActionCooldown
+        property bool unavailable: false
+
+        function record(msg) {
+            if (extend(msg.retry_after_ms)) unavailable = msg.wait_reason === "unavailable"
+        }
+    }
     RequestCooldown { id: challengeDetailsCooldown; objectName: "challengeDetailsCooldown" }
     RequestCooldown {
         id: challengeListCooldown
@@ -834,13 +841,13 @@ Rectangle {
                 }
                 home.handleMessage(msg)
             } else if (msg.type === "ChallengeActionCooldown") {
-                challengeActionCooldown.extend(msg.retry_after_ms)
+                challengeActionCooldown.record(msg)
             } else if (msg.type === "ChallengeDetailsCooldown") {
                 challengeDetailsCooldown.extend(msg.retry_after_ms)
             } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined" ||
                        msg.type === "ChallengeActionFailed") {
                 if (msg.type === "ChallengeActionFailed") {
-                    challengeActionCooldown.extend(msg.retry_after_ms)
+                    challengeActionCooldown.record(msg)
                     challengeDetailsCooldown.extend(msg.details_retry_after_ms)
                 }
                 root.handleChallengeResponse(msg)
@@ -1312,6 +1319,7 @@ Rectangle {
                 item.respondToChallenge = root.respondToChallenge
                 item.pendingInvitation = Qt.binding(function() { return root.pendingInvitation })
                 item.challengeActionCoolingDown = Qt.binding(function() { return challengeActionCooldown.running })
+                item.challengeActionUnavailable = Qt.binding(function() { return challengeActionCooldown.unavailable })
                 item.challengeDetailsCoolingDown = Qt.binding(function() { return challengeDetailsCooldown.running })
                 item.challengeListCoolingDown = Qt.binding(function() { return challengeListCooldown.running })
                 item.challengeCooldownMessage = Qt.binding(function() { return challengeListCooldown.message })

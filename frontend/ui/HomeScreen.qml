@@ -90,6 +90,7 @@ Rectangle {
     property string actionError: ""
     property var pendingInvitation: null
     property bool challengeActionCoolingDown: false
+    property bool challengeActionUnavailable: false
     property bool challengeDetailsCoolingDown: false
     readonly property bool canRespondToChallenge: !pendingInvitation && !challengeActionCoolingDown
     readonly property string pendingChallengeId: pendingInvitation ? pendingInvitation.challengeId : ""
@@ -389,7 +390,9 @@ Rectangle {
                     objectName: "challengeActionCooldownNotice"
                     width: parent.width
                     visible: homeScreen.challengeActionCoolingDown
-                    text: "Lichess is limiting challenge responses. Try again shortly."
+                    text: homeScreen.challengeActionUnavailable
+                        ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
+                        : "Lichess is limiting challenge responses. Try again shortly."
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.fontBody
                     color: theme.textMuted

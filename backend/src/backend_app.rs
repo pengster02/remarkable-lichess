@@ -478,7 +478,7 @@ impl MatchRequest {
             ReadWaitReason::Unavailable => "Lichess game creation is temporarily unavailable.",
         };
         self.failed_reply(
-            format!("{message} Try again in {seconds}s."), Some(retry_after_ms), reason.match_creation_reason(),
+            format!("{message} Try again in {seconds}s."), Some(retry_after_ms), reason.explicit_unavailability(),
         )
     }
 
@@ -694,14 +694,19 @@ enum ChallengeResponseError {
 
 impl ChallengeRequest {
     fn failure(&self, message: String) -> BackendMessage {
-        self.failed_reply(message, None, None)
+        self.failed_reply(message, None, None, None)
     }
 
-    fn rate_limited(&self, remaining: Duration) -> BackendMessage {
+    fn cooling_down(&self, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
         let retry_after_ms = retry_wait_ms(remaining);
         let seconds = retry_after_ms.div_ceil(1000);
+        let message = match reason {
+            ReadWaitReason::RateLimited => "Lichess is limiting challenge responses.",
+            ReadWaitReason::Unavailable => "Lichess challenge responses are temporarily unavailable.",
+        };
         self.failed_reply(
-            format!("Lichess is limiting challenge responses. Try again in {seconds}s."), Some(retry_after_ms), None,
+            format!("{message} Try again in {seconds}s."),
+            Some(retry_after_ms), None, reason.explicit_unavailability(),
         )
     }
 
@@ -710,16 +715,17 @@ impl ChallengeRequest {
         let seconds = retry_after_ms.div_ceil(1000);
         self.failed_reply(
             format!("Lichess invitation details are temporarily unavailable. Try again in {seconds}s."),
-            None, Some(retry_after_ms),
+            None, Some(retry_after_ms), None,
         )
     }
 
     fn failed_reply(
         &self, message: String, retry_after_ms: Option<u64>, details_retry_after_ms: Option<u64>,
+        wait_reason: Option<ReadWaitReason>,
     ) -> BackendMessage {
         match self.request_id {
             Some(request_id) => BackendMessage::ChallengeActionFailed {
-                challenge_id: self.challenge_id.clone(), request_id, message, retry_after_ms, details_retry_after_ms,
+                challenge_id: self.challenge_id.clone(), request_id, message, retry_after_ms, details_retry_after_ms, wait_reason,
             },
             None => BackendMessage::ErrorMsg { message },
         }
@@ -2207,8 +2213,8 @@ impl LichessBackend {
             }
         }
         stop_game_request(&mut self.pending_challenge_action).await;
-        if let Some(remaining) = self.challenge_action_cooldown.remaining() {
-            self.send(replier, &request.rate_limited(remaining));
+        if let Some((remaining, reason)) = self.challenge_action_cooldown.remaining_with_reason() {
+            self.send(replier, &request.cooling_down(remaining, reason));
             return;
         }
         let request_id = request.request_id;
@@ -2231,10 +2237,10 @@ impl LichessBackend {
                     report_account_rejection(&replier, &credential_rejected);
                     return;
                 }
-                Err(ChallengeResponseError::Request(error)) if is_rate_limited(&error) => {
-                    Some(request.rate_limited(cooldown.start_rate_limit(&error)))
-                }
-                Err(ChallengeResponseError::Request(error)) => Some(request.failure(format!("{error:#}"))),
+                Err(ChallengeResponseError::Request(error)) => Some(match cooldown.start_wait(&error) {
+                    Some((remaining, reason)) => request.cooling_down(remaining, reason),
+                    None => request.failure(format!("{error:#}")),
+                }),
                 Err(ChallengeResponseError::DetailsCoolingDown(remaining)) => {
                     Some(request.details_cooling_down(remaining))
                 }
@@ -2715,7 +2721,7 @@ enum GameExportFailure {
 }
 
 impl ReadWaitReason {
-    fn match_creation_reason(self) -> Option<Self> {
+    fn explicit_unavailability(self) -> Option<Self> {
         matches!(self, Self::Unavailable).then_some(self)
     }
 
@@ -3922,11 +3928,13 @@ impl AppLoadBackend for LichessBackend {
             self.handle_request_settings(replier);
             if let Some((remaining, reason)) = self.match_creation_cooldown.remaining_with_reason() {
                 self.send(replier, &BackendMessage::MatchCreationCooldown {
-                    retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.match_creation_reason(),
+                    retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
                 });
             }
-            if let Some(remaining) = self.challenge_action_cooldown.remaining() {
-                self.send(replier, &BackendMessage::ChallengeActionCooldown { retry_after_ms: retry_wait_ms(remaining) });
+            if let Some((remaining, reason)) = self.challenge_action_cooldown.remaining_with_reason() {
+                self.send(replier, &BackendMessage::ChallengeActionCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
+                });
             }
             if let Some(remaining) = self.challenge_details_cooldown.remaining() {
                 self.send(replier, &BackendMessage::ChallengeDetailsCooldown { retry_after_ms: retry_wait_ms(remaining) });
