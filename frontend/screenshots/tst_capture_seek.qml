@@ -256,4 +256,24 @@ TestCase {
         seek.submitComputerGame()
         shot("seek-21-creating-computer")
     }
+
+    function test_22_typing_username() {
+        boot(false)
+        showMode("challenge")
+        var field = findChild(seek, "usernameField")
+        field.forceActiveFocus()
+        field.text = "Magn"
+        shot("seek-22-typing-username")
+    }
+
+    function test_23_typing_custom_dark() {
+        boot(true)
+        showMode("computer")
+        var custom = findChild(seek, "timeControlCustom")
+        if (custom) custom.clicked()
+        var field = findChild(seek, "minutesField")
+        field.forceActiveFocus()
+        field.text = "25"
+        shot("seek-23-typing-custom-dark")
+    }
 }

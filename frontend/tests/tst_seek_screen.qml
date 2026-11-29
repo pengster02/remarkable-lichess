@@ -13,15 +13,19 @@ TestCase {
     property var sentMessages: []
     property int requestSequence: 0
 
-    SeekScreen {
-        id: seek
+    // The app's persistent top bar takes the first 96 px of the Paper Pro
+    // Move's 1696 px canvas; screens fill the rest.
+    Item {
+        id: screenArea
         width: 960
-        // The app's persistent top bar takes the first 96 px of the Paper
-        // Pro Move's 1696 px canvas; screens get the rest.
         height: 1600
-        backendSender: function(message) { testCase.sentMessages.push(message) }
-        nextRequestId: function() { return ++testCase.requestSequence }
-        navigateTo: function() {}
+
+        SeekScreen {
+            id: seek
+            backendSender: function(message) { testCase.sentMessages.push(message) }
+            nextRequestId: function() { return ++testCase.requestSequence }
+            navigateTo: function() {}
+        }
     }
 
     function init() {
@@ -90,8 +94,15 @@ TestCase {
             {tag: "link", mode: "open"},
             {tag: "computer", mode: "computer"},
             {tag: "challenge with custom clock", mode: "challenge", custom: true},
-            {tag: "computer with custom clock", mode: "computer", custom: true}
+            {tag: "computer with custom clock", mode: "computer", custom: true},
+            {tag: "link with its QR code", mode: "open", share: true}
         ]
+    }
+
+    function qrMatrix(size) {
+        var rows = []
+        for (var y = 0; y < size; ++y) rows.push(new Array(size + 1).join(y % 2 ? "10" : "01").slice(0, size))
+        return {size: size, rows: rows}
     }
 
     // Each way to start a game is one page: its form and its action are
@@ -104,12 +115,55 @@ TestCase {
         mouseClick(tab, tab.width / 2, tab.height / 2)
         compare(seek.mode, data.mode)
         if (data.custom) findChild(seek, "timeControlCustom").clicked()
+        if (data.share) {
+            seek.submitOpenChallenge()
+            // A real link is ~33 modules; the QR keeps whole-pixel modules.
+            var url = "https://lichess.org/ovdODEHx"
+            seek.handleMessage({type: "OpenChallengeCreated", request_id: sentMessages[0].request_id,
+                                game_id: "ovdODEHx", url: url, url_white: url + "?color=white",
+                                url_black: url + "?color=black",
+                                qr_codes: {join: qrMatrix(33), white: qrMatrix(33), black: qrMatrix(33)}})
+        }
         verify(waitForRendering(seek))
         compare(pager.pageCount, 1)
         verify(!findChild(pager, "pageBar").visible)
+        if (data.share) {
+            verify(inPage(findChild(seek, "openChallengeShare")))
+            verify(findChild(seek, "openChallengeQr").width >= 400)
+            return
+        }
         verify(inPage(primaryButton(data.mode)))
         verify(inPage(findChild(seek, "timeControlGrid")))
         if (data.custom) verify(inPage(findChild(seek, "customClockEditor")))
+    }
+
+    // Smaller canvases still page, but only between groups: a page never
+    // starts inside the tiles, a form section, or an action.
+    function test_overflowPagesBetweenGroups() {
+        var pager = findChild(seek, "seekFlickable")
+        var column = findChild(seek, "timeControlSection").parent
+        seek.selectMode("computer")
+        findChild(seek, "timeControlCustom").clicked()
+        screenArea.height = 900
+        try {
+            verify(waitForRendering(seek))
+            verify(pager.pageCount > 1)
+            var starts = []
+            for (var i = 0; i < column.children.length; ++i) {
+                if (column.children[i].visible) starts.push(column.children[i].y)
+            }
+            var stops = pager.effectivePageStops
+            for (var page = 1; page < stops.length - 1; ++page) {
+                verify(starts.some(function(y) { return Math.abs(y - stops[page]) < 1 }),
+                       "page " + (page + 1) + " starts at " + stops[page])
+            }
+            while (pager.currentPage < pager.pageCount) pager.pageDown()
+            verify(inPage(findChild(seek, "computerGameButton")))
+            seek.selectMode("challenge")
+            compare(pager.contentY, 0)
+        } finally {
+            screenArea.height = 1600
+        }
     }
 
     function test_modeShowsOnlyItsOwnControls_data() {

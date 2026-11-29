@@ -193,6 +193,8 @@ Rectangle {
         // A rejection belongs to the action that caused it.
         formError = ""
         mode = next
+        // A new form starts at its top on canvases where it still pages.
+        seekPager.moveTo(0)
     }
 
     function choosePreset(minutes, increment) {
