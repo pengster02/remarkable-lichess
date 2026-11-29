@@ -735,7 +735,7 @@ impl LichessClient {
         let mut url = reqwest::Url::parse(&self.base_url)?;
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "challenge", id, "show"]);
-        let resp = self.send_direct_authenticated("get_challenge_terms", self.no_redirect_http.get(url)).await?;
+        let resp = self.send_retryable_read("get_challenge_terms", self.no_redirect_http.get(url)).await?;
         let detail = resp.json::<ChallengeDetails>().await?;
         anyhow::ensure!(detail.id == id, "Lichess returned details for another challenge");
         Ok(detail.terms)

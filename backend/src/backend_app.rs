@@ -681,23 +681,39 @@ struct ChallengeRequest {
     action: ChallengeAction,
 }
 
+enum ChallengeResponseError {
+    Request(anyhow::Error),
+    DetailsCoolingDown(Duration),
+}
+
 impl ChallengeRequest {
     fn failure(&self, message: String) -> BackendMessage {
-        self.failed_reply(message, None)
+        self.failed_reply(message, None, None)
     }
 
     fn rate_limited(&self, remaining: Duration) -> BackendMessage {
         let retry_after_ms = retry_wait_ms(remaining);
         let seconds = retry_after_ms.div_ceil(1000);
         self.failed_reply(
-            format!("Lichess is limiting challenge responses. Try again in {seconds}s."), Some(retry_after_ms),
+            format!("Lichess is limiting challenge responses. Try again in {seconds}s."), Some(retry_after_ms), None,
         )
     }
 
-    fn failed_reply(&self, message: String, retry_after_ms: Option<u64>) -> BackendMessage {
+    fn details_cooling_down(&self, remaining: Duration) -> BackendMessage {
+        let retry_after_ms = retry_wait_ms(remaining);
+        let seconds = retry_after_ms.div_ceil(1000);
+        self.failed_reply(
+            format!("Lichess invitation details are temporarily unavailable. Try again in {seconds}s."),
+            None, Some(retry_after_ms),
+        )
+    }
+
+    fn failed_reply(
+        &self, message: String, retry_after_ms: Option<u64>, details_retry_after_ms: Option<u64>,
+    ) -> BackendMessage {
         match self.request_id {
             Some(request_id) => BackendMessage::ChallengeActionFailed {
-                challenge_id: self.challenge_id.clone(), request_id, message, retry_after_ms,
+                challenge_id: self.challenge_id.clone(), request_id, message, retry_after_ms, details_retry_after_ms,
             },
             None => BackendMessage::ErrorMsg { message },
         }
@@ -809,6 +825,7 @@ pub struct LichessBackend {
     // Per-action waits allow a switch to submit early. A single wait for
     // responses and reads would also pause the incoming list.
     challenge_action_cooldown: HeaderRetryCooldown,
+    challenge_details_cooldown: HeaderRetryCooldown,
     challenge_list_cooldown: HeaderRetryCooldown,
     home_games: Option<tokio::task::JoinHandle<()>>,
     home_ratings: Option<tokio::task::JoinHandle<()>>,
@@ -880,6 +897,7 @@ impl LichessBackend {
             board_read_cooldowns: BoardReadCooldowns::default(),
             pending_challenge_action: None,
             challenge_action_cooldown: HeaderRetryCooldown::default(),
+            challenge_details_cooldown: HeaderRetryCooldown::default(),
             challenge_list_cooldown: HeaderRetryCooldown::default(),
             home_games: None,
             home_ratings: None,
@@ -2191,25 +2209,30 @@ impl LichessBackend {
         let replier = replier.clone();
         let write_lock = self.write_lock.clone();
         let cooldown = self.challenge_action_cooldown.clone();
+        let details_cooldown = self.challenge_details_cooldown.clone();
         let (done, completion) = oneshot::channel();
         let task = tokio::spawn(async move {
             let result = match request.action {
                 ChallengeAction::Accept => {
-                    accept_playable_challenge(&client, &list, &request.challenge_id).await
+                    accept_playable_challenge(&client, &list, &request.challenge_id, &details_cooldown).await
                 }
-                ChallengeAction::Decline => client.decline_challenge(&request.challenge_id).await,
+                ChallengeAction::Decline => client.decline_challenge(&request.challenge_id).await
+                    .map_err(ChallengeResponseError::Request),
             };
-            if result.as_ref().err().is_some_and(is_unauthorized) {
-                report_account_rejection(&replier, &credential_rejected);
-                return;
-            }
-            let failure = result.err().map(|error| {
-                if is_rate_limited(&error) {
-                    request.rate_limited(cooldown.start_rate_limit(&error))
-                } else {
-                    request.failure(format!("{error:#}"))
+            let failure = match result {
+                Ok(()) => None,
+                Err(ChallengeResponseError::Request(error)) if is_unauthorized(&error) => {
+                    report_account_rejection(&replier, &credential_rejected);
+                    return;
                 }
-            });
+                Err(ChallengeResponseError::Request(error)) if is_rate_limited(&error) => {
+                    Some(request.rate_limited(cooldown.start_rate_limit(&error)))
+                }
+                Err(ChallengeResponseError::Request(error)) => Some(request.failure(format!("{error:#}"))),
+                Err(ChallengeResponseError::DetailsCoolingDown(remaining)) => {
+                    Some(request.details_cooling_down(remaining))
+                }
+            };
             if let Some(reply) = failure {
                 drop(done);
                 send_locked(&replier, &write_lock, &reply);
@@ -2233,25 +2256,35 @@ async fn accept_playable_challenge(
     client: &LichessClient,
     list: &std::sync::Mutex<ChallengeList>,
     id: &str,
-) -> anyhow::Result<()> {
+    details_cooldown: &HeaderRetryCooldown,
+) -> Result<(), ChallengeResponseError> {
     // Challenge IDs keep their terms. Reading every invite again adds latency,
     // while trusting the frontend can accept a game the board cannot open.
     let cached = list.lock().expect("challenge list lock poisoned").support.get(id).cloned();
     let board_support = match cached {
         Some(support) => support,
         None => {
-            let terms = client.get_challenge_terms(id).await
-                .map_err(|error| error.context("Couldn't verify the challenge details"))?;
+            if let Some(remaining) = details_cooldown.remaining() {
+                return Err(ChallengeResponseError::DetailsCoolingDown(remaining));
+            }
+            let terms = client.get_challenge_terms(id).await.map_err(|error| {
+                if let Some(wait @ RetryWait { reason: ReadWaitReason::Unavailable, .. }) = RetryWait::after_error(&error) {
+                    details_cooldown.set(wait);
+                    return ChallengeResponseError::DetailsCoolingDown(wait.duration);
+                }
+                ChallengeResponseError::Request(error.context("Couldn't verify the challenge details"))
+            })?;
             challenge_board_support(&terms)
         }
     };
-    match board_support {
+    let result = match board_support {
         BoardSupport::Playable => client.accept_challenge(id).await,
         BoardSupport::Unavailable(reason) => Err(anyhow::anyhow!(reason)),
         BoardSupport::Unknown => {
             Err(anyhow::anyhow!("Couldn't verify that this invitation can be played on the tablet."))
         }
-    }
+    };
+    result.map_err(ChallengeResponseError::Request)
 }
 
 fn board_support(variant: Option<&Variant>, clock: BoardSupport) -> BoardSupport {
@@ -3882,6 +3915,9 @@ impl AppLoadBackend for LichessBackend {
             }
             if let Some(remaining) = self.challenge_action_cooldown.remaining() {
                 self.send(replier, &BackendMessage::ChallengeActionCooldown { retry_after_ms: retry_wait_ms(remaining) });
+            }
+            if let Some(remaining) = self.challenge_details_cooldown.remaining() {
+                self.send(replier, &BackendMessage::ChallengeDetailsCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
             if let Some((remaining, reason)) = self.challenge_list_cooldown.remaining_with_reason() {
                 self.send(replier, &challenge_list_wait(remaining, reason));

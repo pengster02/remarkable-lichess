@@ -90,6 +90,7 @@ Rectangle {
     property string actionError: ""
     property var pendingInvitation: null
     property bool challengeActionCoolingDown: false
+    property bool challengeDetailsCoolingDown: false
     readonly property bool canRespondToChallenge: !pendingInvitation && !challengeActionCoolingDown
     readonly property string pendingChallengeId: pendingInvitation ? pendingInvitation.challengeId : ""
     readonly property string pendingChallengeAction: pendingInvitation ? pendingInvitation.action : ""
@@ -183,8 +184,15 @@ Rectangle {
         homeScreen.backendSender({type: "RequestChallenges"})
     }
 
+    function canAcceptChallenge(challenge) {
+        var support = challenge ? challenge.board_supported : undefined
+        return support !== false && (!homeScreen.challengeDetailsCoolingDown || support === true)
+    }
+
     function submitChallengeAction(action, challengeId) {
         if (!homeScreen.canRespondToChallenge || !homeScreen.respondToChallenge) return
+        if (action === "accept" && !homeScreen.canAcceptChallenge(
+                homeScreen.pendingChallenges.find(function(challenge) { return challenge.id === challengeId }))) return
         homeScreen.actionError = ""
         homeScreen.respondToChallenge(action, challengeId)
     }
@@ -387,6 +395,18 @@ Rectangle {
                     color: theme.textMuted
                 }
                 Text {
+                    objectName: "challengeDetailsCooldownNotice"
+                    width: parent.width
+                    visible: !homeScreen.challengeActionCoolingDown && homeScreen.challengeDetailsCoolingDown &&
+                        homeScreen.pendingChallenges.some(function(challenge) {
+                            return challenge.board_supported !== true && challenge.board_supported !== false
+                        })
+                    text: "Lichess invitation details are temporarily unavailable. Try again shortly."
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: theme.fontBody
+                    color: theme.textMuted
+                }
+                Text {
                     objectName: "pendingInvitationStatus"
                     width: parent.width
                     visible: homeScreen.pendingInvitation !== null &&
@@ -443,7 +463,7 @@ Rectangle {
                                     ? "Accepting…"
                                     : "Accept"
                                 highlighted: true
-                                enabled: invitationRow.canAccept && homeScreen.canRespondToChallenge
+                                enabled: homeScreen.canRespondToChallenge && homeScreen.canAcceptChallenge(modelData)
                                 onClicked: homeScreen.submitChallengeAction("accept", modelData.id)
                             }
                             AppButton {
@@ -696,7 +716,7 @@ Rectangle {
                 return challenge.id !== id
             })
         } else if (msg.type === "ChallengeActionFailed") {
-            homeScreen.actionError = msg.retry_after_ms > 0
+            homeScreen.actionError = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
                 ? ""
                 : msg.message || "Lichess could not complete that action."
         } else if (msg.type === "ConnectivityState") {

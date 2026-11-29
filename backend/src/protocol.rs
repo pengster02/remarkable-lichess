@@ -769,8 +769,12 @@ pub enum BackendMessage {
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
+        // A general wait disables Decline. A message alone leaves the lookup enabled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details_retry_after_ms: Option<u64>,
     },
     ChallengeActionCooldown { retry_after_ms: u64 },
+    ChallengeDetailsCooldown { retry_after_ms: u64 },
     ComputerGameCreated {
         game_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1782,14 +1786,24 @@ mod tests {
     fn invitation_cooldown_does_not_change_ordinary_failure_payload() {
         let ordinary = BackendMessage::ChallengeActionFailed {
             challenge_id: "invite01".into(), request_id: 42, message: "Expired".into(), retry_after_ms: None,
+            details_retry_after_ms: None,
         };
         assert_eq!(serde_json::to_value(ordinary).unwrap(), serde_json::json!({
             "type": "ChallengeActionFailed", "challenge_id": "invite01", "request_id": 42, "message": "Expired",
         }));
         let limited = BackendMessage::ChallengeActionFailed {
             challenge_id: "invite01".into(), request_id: 43, message: "Wait".into(), retry_after_ms: Some(60000),
+            details_retry_after_ms: None,
         };
         assert_eq!(serde_json::to_value(limited).unwrap()["retry_after_ms"], 60000);
+        let details_wait = BackendMessage::ChallengeActionFailed {
+            challenge_id: "invite01".into(), request_id: 44, message: "Unavailable".into(), retry_after_ms: None,
+            details_retry_after_ms: Some(4000),
+        };
+        assert_eq!(serde_json::to_value(details_wait).unwrap(), serde_json::json!({
+            "type": "ChallengeActionFailed", "challenge_id": "invite01", "request_id": 44,
+            "message": "Unavailable", "details_retry_after_ms": 4000,
+        }));
     }
 
     #[test]
