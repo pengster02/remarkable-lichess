@@ -1,5 +1,9 @@
-import QtQuick 2.5
+import QtQuick 2.9
 
+// A score-sheet line: move number, White's move, Black's move (the column
+// layout of Lichess's move list and of a paper score sheet). Rows stay one
+// touch target tall with or without clocks -- a clock sits beside or under the
+// move inside the cell -- so timed games page as densely as untimed ones.
 Item {
     id: moveRow
     property bool darkMode: false
@@ -15,14 +19,20 @@ Item {
     readonly property bool hasClock:
         (whiteMove && whiteMove.clockLabel && whiteMove.clockLabel.length > 0) ||
         (blackMove && blackMove.clockLabel && blackMove.clockLabel.length > 0)
-    readonly property int numberColumnWidth: theme.touchTarget
+    // Full-width rows keep the touch-target number column; half-width sheet
+    // columns narrow it so both moves keep room for their glyphs.
+    readonly property int numberColumnWidth: Math.min(theme.touchTarget, Math.round(width * 0.165))
+    // Narrow rows rely on the cells' own margins for separation.
+    readonly property int columnSpacing: width < theme.touchTarget * 6 ? 0 : theme.spacingXs
 
-    height: hasClock ? theme.moveRowWithClockHeight : theme.touchTarget
+    height: theme.touchTarget
 
     Row {
         id: columns
         anchors.fill: parent
-        spacing: theme.spacingXs
+        // Keeps the displayed move's outline off a card frame or column rule.
+        anchors.rightMargin: moveRow.columnSpacing > 0 ? theme.spacingXs : theme.spacingXs / 2
+        spacing: moveRow.columnSpacing
 
         Text {
             id: moveNumberLabel
@@ -32,7 +42,8 @@ Item {
             text: moveRow.moveNumber + "."
             font.pixelSize: theme.fontSmall
             font.bold: true
-            horizontalAlignment: Text.AlignHCenter
+            horizontalAlignment: Text.AlignRight
+            rightPadding: theme.spacingXs / 2
             verticalAlignment: Text.AlignVCenter
             color: theme.textMuted
         }
@@ -40,10 +51,11 @@ Item {
         MoveListCell {
             objectName: "whiteMoveCell"
             mouseObjectName: "whiteMoveMouseArea"
-            width: (columns.width - moveRow.numberColumnWidth - theme.spacingXs * 2) / 2
+            width: (columns.width - moveRow.numberColumnWidth - columns.spacing * 2) / 2
             height: columns.height
             darkMode: moveRow.darkMode
             moveData: moveRow.whiteMove
+            placeholder: moveRow.blackMove ? "…" : ""
             currentIndex: moveRow.currentIndex
             selectionEnabled: moveRow.selectionEnabled
             onSelected: (fenIndex) => moveRow.moveSelected(fenIndex)
@@ -52,7 +64,7 @@ Item {
         MoveListCell {
             objectName: "blackMoveCell"
             mouseObjectName: "blackMoveMouseArea"
-            width: (columns.width - moveRow.numberColumnWidth - theme.spacingXs * 2) / 2
+            width: (columns.width - moveRow.numberColumnWidth - columns.spacing * 2) / 2
             height: columns.height
             darkMode: moveRow.darkMode
             moveData: moveRow.blackMove

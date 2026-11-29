@@ -98,13 +98,30 @@ function line(root, nodeIndex, baseFen) {
     return {moves: moves.reverse(), fens: fens.reverse()}
 }
 
+// Score-sheet numbering from the root FEN: "7… O-O 8. c3". Bare SAN lists
+// lose which side moved first and where the line sits in the game.
+function notation(moves, fen) {
+    var fields = String(fen || "").trim().split(/\s+/)
+    var number = parseInt(fields[5], 10) || 1
+    var blackToMove = fields[1] === "b"
+    var parts = []
+    for (var i = 0; i < moves.length; i++) {
+        if (!blackToMove) parts.push(number + ". " + moves[i])
+        else parts.push((i === 0 ? number + "… " : "") + moves[i])
+        if (blackToMove) number++
+        blackToMove = !blackToMove
+    }
+    return parts.join(" ")
+}
+
 function tips(root) {
     var parents = new Set(root.nodes.map(function(node) { return node.parent }))
     var rows = []
     for (var index = 0; index < root.nodes.length; index++) {
         if (parents.has(index)) continue
         var moves = line(root, index, root.fen).moves
-        rows.push({nodeIndex: index, label: moves.join(" ")})
+        rows.push({nodeIndex: index, label: moves.join(" "), notation: notation(moves, root.fen),
+                   length: moves.length})
     }
     return rows
 }
