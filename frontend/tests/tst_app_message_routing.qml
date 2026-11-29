@@ -4599,7 +4599,14 @@ TestCase {
         compare(review.cloudEvaluationPhase, "unavailable")
     }
 
-    function test_cloudCooldownBlocksRetriesAcrossPositionsAndReviews() {
+    function test_cloudCooldownBlocksRetriesAcrossPositionsAndReviews_data() {
+        return [
+            {tag: "rate limit", message: "Lichess is limiting cloud evaluations."},
+            {tag: "maintenance", message: "Lichess cloud evaluations are temporarily unavailable."}
+        ]
+    }
+
+    function test_cloudCooldownBlocksRetriesAcrossPositionsAndReviews(data) {
         var reviewId = choose("rate-limited-cloud")
         var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
         endpoint.reply({type: "GameMoves", request_id: reviewId, moves: ["e4"], fens: [startFen, afterE4]})
@@ -4614,9 +4621,10 @@ TestCase {
         var waitStarted = Date.now()
         var delay = 5000000000
         endpoint.reply({type: "CloudEvaluationFailed", request_id: limited.request_id,
-                        requested_fen: afterE4, message: "Lichess is limiting cloud evaluations.",
+                        requested_fen: afterE4, message: data.message,
                         retry_after_ms: delay})
-        verify(!review.canRequestCloudEvaluation, "the rate-limited position should wait before retry")
+        verify(!review.canRequestCloudEvaluation)
+        compare(review.cloudEvaluationLabel(), data.message)
         var deadline = app.cloudEvaluationRetryAt
         verify(deadline >= waitStarted + delay && deadline <= Date.now() + delay)
         review.goPrev()
@@ -4636,6 +4644,7 @@ TestCase {
         endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen]})
         review = screen.item
         verify(!review.canRequestCloudEvaluation)
+        compare(review.cloudEvaluationLabel(), data.message)
         review.showReviewOptions = true
         var button = findChild(review, "requestCloudEvaluationButton")
         verify(button.visible && !button.enabled)
@@ -4646,6 +4655,7 @@ TestCase {
 
         app.cloudEvaluationRetryAt = Date.now() + 50
         tryVerify(function() { return button.enabled })
+        compare(review.cloudEvaluationLabel(), "")
         verify(button.visible)
         button.clicked()
         var resumed = endpoint.sentMessages.slice(-1)[0]

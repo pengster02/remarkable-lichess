@@ -76,7 +76,12 @@ Rectangle {
     readonly property bool canReopenVariationDraft: hasToken && recoverableVariationGames.length > 0 &&
         !gameExportCooldown.running && pendingReview === null
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
-    RequestCooldown { id: cloudCooldown }
+    RequestCooldown {
+        id: cloudCooldown
+        // A position-local error would disappear on navigation. The delay
+        // alone cannot distinguish rate limiting from temporary unavailability.
+        property string message: ""
+    }
     // A per-screen wait can be bypassed by changing sign-in methods. Sharing
     // the ratings timer would also transfer its automatic retry to sign-in.
     RequestCooldown {
@@ -938,6 +943,9 @@ Rectangle {
                         cloudEvaluationCoolingDown: Qt.binding(function() {
                             return cloudCooldown.running
                         }),
+                        cloudEvaluationCooldownMessage: Qt.binding(function() {
+                            return cloudCooldown.message
+                        }),
                         openingExplorerCoolingDown: Qt.binding(function() {
                             return openingCooldown.running
                         }),
@@ -954,7 +962,9 @@ Rectangle {
                        msg.type === "CloudEvaluation" ||
                        msg.type === "CloudEvaluationUnavailable" ||
                        msg.type === "CloudEvaluationFailed") {
-                if (msg.type === "CloudEvaluationFailed") cloudCooldown.extend(msg.retry_after_ms)
+                if (msg.type === "CloudEvaluationFailed" && cloudCooldown.extend(msg.retry_after_ms)) {
+                    cloudCooldown.message = msg.message || ""
+                }
                 if (msg.type === "OpeningExplorerFailed") openingCooldown.extend(msg.retry_after_ms)
                 if (msg.type === "ReviewVariationsSaved" || msg.type === "ReviewVariationsSaveFailed")
                     root.handleVariationSaveReply(msg)

@@ -134,6 +134,7 @@ Rectangle {
     readonly property var currentCloudState: cloudEvaluationByFen[cloudFen] || null
     readonly property string cloudEvaluationPhase: currentCloudState ? currentCloudState.phase : ""
     property bool cloudEvaluationCoolingDown: false
+    property string cloudEvaluationCooldownMessage: ""
     readonly property bool canRequestCloudEvaluation: !cloudEvaluationCoolingDown && cloudFen.length > 0 &&
         (cloudEvaluationPhase === "" || cloudEvaluationPhase === "failed")
     readonly property var cloudBestMoves: {
@@ -554,6 +555,11 @@ Rectangle {
         }
         if (gameReviewScreen.cloudEvaluationPhase === "unavailable") {
             return "No cached cloud evaluation for this position."
+        }
+        if (gameReviewScreen.cloudEvaluationCoolingDown &&
+                (gameReviewScreen.cloudEvaluationPhase === "" || gameReviewScreen.cloudEvaluationPhase === "failed") &&
+                gameReviewScreen.cloudEvaluationCooldownMessage) {
+            return gameReviewScreen.cloudEvaluationCooldownMessage
         }
         if (gameReviewScreen.cloudEvaluationPhase === "failed") {
             return gameReviewScreen.currentCloudState.message
