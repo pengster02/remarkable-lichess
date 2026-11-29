@@ -735,17 +735,17 @@ Rectangle {
         })) homeScreen.ongoingGames = next
     }
 
-    function showGamePreview(game) {
+    function showGamePreview(game, receivedAtMs) {
         if ((!homeScreen.displayingGamesCache && homeScreen.loadError.length === 0) ||
                 homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
-        homeScreen.correspondenceNowMs = Date.now()
+        homeScreen.correspondenceNowMs = receivedAtMs
         var preview = homeScreen.readState.mergePreview(homeScreen.ongoingGames, homeScreen.correspondenceClocks,
-                                                       game, homeScreen.correspondenceNowMs)
+                                                       game, receivedAtMs)
         homeScreen.correspondenceClocks = preview.clocks
         homeScreen.updateGameRows(preview.games)
     }
 
-    function handleMessage(msg) {
+    function handleMessage(msg, receivedAtMs) {
         if (msg.type === "HomeGamesCached") {
             if (!homeScreen.gamesLoadPending || !homeScreen.acceptsHomeReply(msg)) return
             homeScreen.displayingGamesCache = true
@@ -783,12 +783,12 @@ Rectangle {
             homeScreen.ratingsLoadPending = false
         } else if (msg.type === "GameStarted") {
             var alreadyListed = homeScreen.ongoingGames.some(function(game) { return game.game_id === msg.game_id })
-            if (msg.home_game) homeScreen.showGamePreview(msg.home_game)
+            if (msg.home_game) homeScreen.showGamePreview(msg.home_game, receivedAtMs)
             if (!alreadyListed && homeScreen.finishedGameIds.indexOf(msg.game_id) === -1) {
                 homeScreen.queueGamesRefresh()
             }
         } else if (msg.type === "HomeGameUpdated") {
-            homeScreen.showGamePreview(msg.game)
+            homeScreen.showGamePreview(msg.game, receivedAtMs)
         } else if (msg.type === "RatingDiff") {
             // The delta can arrive without mode or speed. Applying it directly
             // can use a stale base; requiring finish metadata loses that update.

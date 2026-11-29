@@ -2373,6 +2373,7 @@ TestCase {
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
         compare(home.correspondenceTimeLeftMs(start.game_id), 62000)
         var previewClock = home.correspondenceClocks[start.game_id]
+        compare(previewClock, home.readState.gamesWait.clocks[start.game_id])
         var banner = findChild(home, "homeGamesLoadStatus")
         verify(banner.visible)
         compare(banner.text, maintenance + "\nShowing the last loaded games.")
@@ -2419,6 +2420,7 @@ TestCase {
         endpoint.reply({type: "HomeGameUpdated", game: Object.assign({}, nowPlaying, {correspondence_seconds_left: 80})})
         compare(findChild(home, "homeResumeButton"), resume)
         compare(home.correspondenceTimeLeftMs(waiting.game_id), 80000)
+        compare(home.correspondenceClocks[waiting.game_id], home.readState.gamesWait.clocks[waiting.game_id])
         endpoint.reply({type: "HomeGameUpdated", game: waiting})
         verify(!home.ongoingGames[0].is_my_turn)
         compare(home.correspondenceTimeLeftMs(waiting.game_id), null)
