@@ -1578,8 +1578,15 @@ impl LichessBackend {
         };
         let initial_fen = match &export.initial_fen {
             ExportText::Missing if requires_initial_fen || variant == Some("fromPosition") => {
-                fail("Lichess did not provide this game's starting position. Try again or export its PGN.", None, None, Some(true));
-                return;
+                // The FEN alone can replay an older line. Requiring the archive to
+                // repeat it discards proof when the terminal digest also agrees.
+                let Some(fen) = expected_initial_fen.as_deref().filter(|fen| {
+                    !fen.is_empty() && expected_line_hash.as_ref().is_some_and(|hash| !hash.is_empty())
+                }) else {
+                    fail("Lichess did not provide this game's starting position. Try again or export its PGN.", None, None, Some(true));
+                    return;
+                };
+                Some(fen)
             }
             ExportText::Missing => None,
             ExportText::Value(fen) => Some(fen.as_str()),
