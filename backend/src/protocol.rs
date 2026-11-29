@@ -1066,6 +1066,9 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
+    // A fresh frontend has no History request ID. Putting the wait on
+    // TokenVerified would tie archive controls to authentication.
+    GameHistoryCooldown { retry_after_ms: u64, message: String },
     PgnExported { game_id: String, request_id: u32, path: String },
     PgnExportFailed {
         game_id: String,

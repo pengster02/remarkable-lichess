@@ -94,6 +94,10 @@ Rectangle {
     RequestCooldown {
         id: historyCooldown
         property string message: ""
+
+        function record(reply) {
+            if (extend(reply.retry_after_ms)) message = reply.message || ""
+        }
     }
     RequestCooldown {
         id: openingCooldown
@@ -883,6 +887,8 @@ Rectangle {
                 moveSubmissionCooldown.record(msg)
             } else if (msg.type === "GameActionCooldown") {
                 gameActionCooldown.record(msg)
+            } else if (msg.type === "GameHistoryCooldown") {
+                historyCooldown.record(msg)
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
                        msg.type === "SeekEnded" || msg.type === "ChallengeCreated" ||
                        msg.type === "ChallengeCreateFailed" ||
@@ -894,8 +900,8 @@ Rectangle {
                        msg.type === "ChallengesLoadFailed" ||
                        msg.type === "GameHistory" || msg.type === "GameHistoryFailed") {
                 if (msg.type === "GameStarted" && !root.hasToken) return
-                if (msg.type === "GameHistoryFailed" && historyCooldown.extend(msg.retry_after_ms)) {
-                    historyCooldown.message = msg.message || ""
+                if (msg.type === "GameHistoryFailed") {
+                    historyCooldown.record(msg)
                 }
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""

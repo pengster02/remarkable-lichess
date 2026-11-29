@@ -3961,6 +3961,12 @@ impl AppLoadBackend for LichessBackend {
             if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
                 self.send(replier, &game_action_wait(remaining, reason));
             }
+            let history_wait = self.history_retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
+            if let Some((remaining, reason)) = history_wait {
+                self.send(replier, &BackendMessage::GameHistoryCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), message: reason.history_message().into(),
+                });
+            }
             // Both export tasks have stopped, so the mutex cannot be held by a download.
             let export_wait = self.game_export_retry_after.lock().await.as_ref().and_then(RetryWait::remaining_duration);
             if let Some(remaining) = export_wait {
