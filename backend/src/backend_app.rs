@@ -746,21 +746,33 @@ enum GameActionFailure {
     Rejected(anyhow::Error),
     // Keep the full wait until IPC encoding. u32 milliseconds truncate long
     // hints, and wall clock timestamps can shift while the backend is waiting.
-    RateLimited(Duration),
+    CoolingDown(Duration, ReadWaitReason),
 }
 
 impl GameActionFailure {
     fn reply(self, game_id: Option<&str>, request: GameActionRequest) -> BackendMessage {
-        let (message, retry_after_ms) = match self {
-            Self::Rejected(error) => (error.to_string(), None),
-            Self::RateLimited(wait) => (GAME_ACTION_RATE_LIMIT_MESSAGE.into(), Some(retry_wait_ms(wait))),
+        let (message, retry_after_ms, wait_reason) = match self {
+            Self::Rejected(error) => (error.to_string(), None, None),
+            Self::CoolingDown(wait, reason) => {
+                let notice = match reason {
+                    ReadWaitReason::RateLimited => GAME_ACTION_RATE_LIMIT_MESSAGE,
+                    ReadWaitReason::Unavailable => "Lichess game actions are temporarily unavailable. Wait before trying again.",
+                };
+                (notice.into(), Some(retry_wait_ms(wait)), reason.explicit_unavailability())
+            }
         };
         match game_id {
             Some(id) => BackendMessage::GameActionFailed {
-                game_id: id.to_owned(), request, message, retry_after_ms,
+                game_id: id.to_owned(), request, message, retry_after_ms, wait_reason,
             },
             None => BackendMessage::ErrorMsg { message },
         }
+    }
+}
+
+fn game_action_wait(remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
+    BackendMessage::GameActionCooldown {
+        retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
     }
 }
 
@@ -1977,8 +1989,8 @@ impl LichessBackend {
                     return;
                 }
             }
-            if let Some(remaining) = self.game_action_cooldown.remaining() {
-                self.send(replier, &GameActionFailure::RateLimited(remaining)
+            if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
+                self.send(replier, &GameActionFailure::CoolingDown(remaining, reason)
                     .reply(scoped.then_some(game.game_id.as_str()), request));
                 return;
             }
@@ -2007,17 +2019,14 @@ impl LichessBackend {
                             .map_err(rejected)?;
                         game.validate_offer(request.action, offer).map_err(rejected)?;
                     }
-                    if let Some(remaining) = cooldown.remaining() {
-                        return Err(GameActionFailure::RateLimited(remaining));
+                    if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
+                        return Err(GameActionFailure::CoolingDown(remaining, reason));
                     }
                     post(client, game_id.clone()).await.map_err(|error| {
-                        if is_rate_limited(&error) {
+                        if let Some((remaining, reason)) = cooldown.start_wait(&error) {
                             // Record and publish before the Board can settle this action.
-                            let wait = cooldown.start_rate_limit(&error);
-                            send_locked(&replier, &write_lock, &BackendMessage::GameActionCooldown {
-                                retry_after_ms: retry_wait_ms(wait),
-                            });
-                            GameActionFailure::RateLimited(wait)
+                            send_locked(&replier, &write_lock, &game_action_wait(remaining, reason));
+                            GameActionFailure::CoolingDown(remaining, reason)
                         } else {
                             GameActionFailure::Rejected(error)
                         }
@@ -3945,8 +3954,8 @@ impl AppLoadBackend for LichessBackend {
             if let Some(remaining) = self.move_submission_cooldown.remaining() {
                 self.send(replier, &BackendMessage::MoveSubmissionCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
-            if let Some(remaining) = self.game_action_cooldown.remaining() {
-                self.send(replier, &BackendMessage::GameActionCooldown { retry_after_ms: retry_wait_ms(remaining) });
+            if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
+                self.send(replier, &game_action_wait(remaining, reason));
             }
             if self.account_stream.as_ref().is_some_and(|account| account.credential_rejected.load(Ordering::Relaxed)) {
                 self.reject_authenticated_account(replier).await;
