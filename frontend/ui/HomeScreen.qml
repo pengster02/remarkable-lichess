@@ -179,7 +179,7 @@ Rectangle {
         if (gameRetryDelay.running) homeScreen.refreshRatings()
         else homeScreen.refreshGames(ratingsRetryDelay.running)
         if (homeScreen.challengesRetryable)
-            homeScreen.backendSender({type: "RequestChallenges"})
+            homeScreen.backendSender({type: "RequestChallenges", replay_cached: true})
     }
 
     function refreshRatings() {
