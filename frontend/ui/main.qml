@@ -363,11 +363,12 @@ Rectangle {
 
         var priorGame = review.game
         var fullHistory = chessDisplay.hasFullBoardHistory(msg)
+        var omittedHistoryStart = chessDisplay.omittedBoardHistoryStart(msg)
         var finalPosition = msg.type === "BoardState" && !!msg.outcome && typeof msg.fen === "string" && !!msg.fen
-        var restoredInitialFen = (history && history.position_history[0]) || (fullHistory && initialFen) ||
+        var restoredInitialFen = (history && history.position_history[0]) || (fullHistory && initialFen) || omittedHistoryStart ||
             (priorGame && priorGame.review_initial_fen) || ""
         var frozenSnapshot = msg.type === "BoardState" && !msg.outcome &&
-            msg.awaiting_final_position === true && fullHistory
+            msg.awaiting_final_position === true && (fullHistory || (!!omittedHistoryStart && !!msg.fen))
         var retainedRetry = requiresInitialFen && review.initialFenInferred && review.archiveRetained &&
             review.reviewRequestId > 0 && restoredInitialFen && (terminalLineHash || frozenSnapshot)
             ? {id: review.reviewRequestId, gameId: msg.game_id, archiveRetained: true} : null

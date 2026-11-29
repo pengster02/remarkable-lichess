@@ -84,8 +84,15 @@ QtObject {
     }
 
     function boardInitialFen(msg) {
-        var positions = msg.type === "BoardState" ? msg.position_history : null
-        return positions && typeof positions[0] === "string" && positions[0] ? positions[0] : null
+        if (msg.type !== "BoardState") return null
+        var positions = msg.position_history
+        if (positions != null) return typeof positions[0] === "string" && positions[0] ? positions[0] : null
+        return omittedBoardHistoryStart(msg)
+    }
+
+    function omittedBoardHistoryStart(msg) {
+        return typeof msg.omitted_history_initial_fen === "string" && msg.omitted_history_initial_fen
+            ? msg.omitted_history_initial_fen : null
     }
 
     function terminalBoardLineHash(msg) {

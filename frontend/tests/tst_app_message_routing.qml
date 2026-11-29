@@ -9194,6 +9194,7 @@ TestCase {
         return [
             {tag: "terminal appends a move", retained: true, append: true},
             {tag: "terminal leaves the position unchanged", retained: true},
+            {tag: "frozen history is too large to send", retained: true, append: true, omitted: true},
             {tag: "legacy archive has no retained moves"},
             {tag: "explicit archive conflicts", retained: true, explicit: true},
             {tag: "selection changes before terminal proof", retained: true, abandon: true}
@@ -9224,13 +9225,19 @@ TestCase {
             awaiting_final_position: true, review_requires_initial_fen: true,
             initial_clock_ms: 600000, game_details: "From Position"
         })
+        if (data.omitted) {
+            delete frozen.position_history
+            delete frozen.move_history
+            frozen.omitted_history_initial_fen = initial
+        }
         endpoint.reply(frozen)
         var board = screen.item
         verify(String(screen.source).endsWith("BoardScreen.qml"))
         verify(board.awaitingFinalPosition && !board.gameOver && !board.moveInputAvailable)
         compare(board.liveFen, afterFirst)
-        compare(board.positionHistory, [initial, afterFirst])
-        compare(board.moveHistory, ["e4"])
+        compare(board.positionHistory, data.omitted ? [afterFirst] : [initial, afterFirst])
+        compare(board.moveHistory, data.omitted ? [] : ["e4"])
+        compare(board.reviewInitialFen, initial)
         compare(board.reviewTerminalLineHash, "")
         var waiting = findChild(board, "reviewWaitingGameButton")
         verify(waiting.visible && !waiting.enabled)
@@ -9263,12 +9270,13 @@ TestCase {
         }
         endpoint.reply(Object.assign({}, terminal, {game_id: "other001"}))
         verify(board.awaitingFinalPosition)
-        compare(board.moveHistory, ["e4"])
+        compare(board.moveHistory, data.omitted ? [] : ["e4"])
         endpoint.reply(terminal)
         verify(board.gameOver && !board.awaitingFinalPosition && !board.moveInputAvailable)
         compare(board.gameResult, "win")
-        compare(board.moveHistory, data.append ? ["e4", "e5"] : ["e4"])
-        compare(board.positionHistory, data.append ? [initial, afterFirst, finalFen] : [initial, afterFirst])
+        compare(board.moveHistory, data.omitted ? [] : data.append ? ["e4", "e5"] : ["e4"])
+        compare(board.positionHistory, data.omitted ? [finalFen] :
+                data.append ? [initial, afterFirst, finalFen] : [initial, afterFirst])
         compare(gameMoveRequests().length, 1)
         var retry = findChild(board, "reviewFinishedGameButton")
         verify(retry.visible)
@@ -9383,6 +9391,7 @@ TestCase {
             {tag: "terminal gap without a cached reply", terminal: true},
             {tag: "terminal gap after an earlier live request", terminal: true, cached: true, priorGap: true},
             {tag: "live gap with recovery"},
+            {tag: "cold compact snapshot skips a known unavailable repair", omitted: true},
             {tag: "legacy gap recovers once a predecessor is available", legacyGap: true},
             {tag: "legacy adjacent update still appends", legacyAdjacent: true},
             {tag: "another Board replaces the incomplete line", switchGame: true}
@@ -9400,9 +9409,16 @@ TestCase {
         var initial = Object.assign(boardState(gameId), {
             position_id: 10, fen: e4, position_history: [startFen, e4], move_history: ["e4"], capture_history: []
         })
-        endpoint.reply(initial)
-        board.showHistoryPosition(0)
-        verify(board.viewingHistory)
+        if (data.omitted) {
+            endpoint.reply(Object.assign({}, initial, {position_history: null, move_history: null,
+                capture_history: null, omitted_history_initial_fen: startFen}))
+            verify(board.moveHistoryIncomplete && board.moveInputAvailable)
+            compare(board.reviewInitialFen, startFen)
+        } else {
+            endpoint.reply(initial)
+            board.showHistoryPosition(0)
+            verify(board.viewingHistory)
+        }
         var snapshots = function() {
             return endpoint.sentMessages.filter(function(message) { return message.type === "RequestBoardSnapshot" })
         }
@@ -9443,7 +9459,8 @@ TestCase {
         compare(board.reviewInitialFen, startFen)
         verify(board.moveHistoryIncomplete && !board.viewingHistory && !board.reviewHistoryComplete)
         compare(board.gameOver, data.terminal === true)
-        var snapshotCount = data.terminal ? (data.cached ? 1 : 0) + (data.priorGap ? 1 : 0) : data.legacyGap ? 0 : 1
+        var snapshotCount = data.terminal ? (data.cached ? 1 : 0) + (data.priorGap ? 1 : 0) :
+            (data.legacyGap || data.omitted ? 0 : 1)
         compare(snapshots().length, snapshotCount)
 
         if (data.switchGame) {
@@ -9466,7 +9483,7 @@ TestCase {
                 turn: "white", appended_move: "Nf6", appended_capture: null})
             endpoint.reply(missed)
             endpoint.reply(missed)
-            compare(snapshots(), [{type: "RequestBoardSnapshot", game_id: gameId}])
+            compare(snapshots(), data.omitted ? [] : [{type: "RequestBoardSnapshot", game_id: gameId}])
             compare(board.positionHistory, [knight])
             positions.push(knight)
             moves.push("Nf6")

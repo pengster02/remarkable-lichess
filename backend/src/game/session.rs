@@ -288,6 +288,7 @@ fn to_board_state(
         move_history,
         initial_in_check: position_history.as_ref().map(|_| session.initial_in_check),
         position_history,
+        omitted_history_initial_fen: None,
         appended_move,
         previous_position_id,
         captured_by_white: session.captured_by_white.clone().into_boxed_slice(),
