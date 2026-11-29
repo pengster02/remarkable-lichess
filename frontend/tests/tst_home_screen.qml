@@ -78,6 +78,27 @@ TestCase {
         verify(findChild(home, "retryChallengesButton").visible)
     }
 
+    function test_cachedInvitationsStayVisibleUntilManualRetrySucceeds() {
+        var cached = [{id: "invite01", challenger: "Clock Owl", board_supported: true}]
+        home.handleMessage({type: "PendingChallenges", challenges: cached})
+        var error = "Couldn't load challenges. Retry when connected."
+        home.handleMessage({type: "ChallengesLoadFailed", message: error})
+        var status = findChild(home, "challengeListStatusCard")
+        var message = findChild(status, "challengeListWaitMessage")
+        compare(status.title, "Challenge refresh failed")
+        compare(message.text, error + "\nShowing the last loaded invitations.")
+        verify(findChild(home, "homeDeclineChallenge").enabled)
+        findChild(status, "retryChallengesButton").clicked()
+        compare(sentMessages, [{type: "RequestChallenges"}])
+        compare(home.pendingChallenges, cached)
+        verify(status.visible)
+
+        var updated = [{id: "newinv01", challenger: "Other Owl"}]
+        home.handleMessage({type: "PendingChallenges", challenges: updated})
+        compare(home.pendingChallenges, updated)
+        verify(!status.visible)
+    }
+
     function test_missingChallengePermissionKeepsGameRefreshAvailable() {
         home.online = true
         home.pendingChallenges = [{id: "old", challenger: "Opponent"}]

@@ -84,6 +84,7 @@ Rectangle {
     // ordinary outages, and a separate flag can outlive a successful refresh.
     readonly property bool showingLastLoadedGames: loadError.length > 0 && ongoingGames.length > 0
     property string challengesError: ""
+    readonly property bool showingLastLoadedChallenges: challengesError.length > 0 && pendingChallenges.length > 0
     property bool challengesRetryable: true
     property bool challengeListCoolingDown: false
     property string challengeCooldownMessage: ""
@@ -170,7 +171,7 @@ Rectangle {
 
     function refresh() {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return
-        if (homeScreen.challengesRetryable) homeScreen.challengesError = ""
+        if (homeScreen.challengesRetryable && !homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
         homeScreen.actionError = ""
         if (gameRetryDelay.running) homeScreen.refreshRatings()
         else homeScreen.refreshGames(ratingsRetryDelay.running)
@@ -211,7 +212,7 @@ Rectangle {
 
     function refreshChallenges() {
         if (!homeScreen.challengesRetryable || homeScreen.challengeRefreshPaused) return
-        homeScreen.challengesError = ""
+        if (!homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
         homeScreen.backendSender({type: "RequestChallenges"})
     }
 
@@ -366,7 +367,8 @@ Rectangle {
             SectionCard {
                 objectName: "challengeListStatusCard"
                 darkMode: homeScreen.darkMode
-                title: homeScreen.challengeRefreshPaused ? "Challenge updates paused" : "Challenges unavailable"
+                title: homeScreen.challengeRefreshPaused ? "Challenge updates paused"
+                    : homeScreen.showingLastLoadedChallenges ? "Challenge refresh failed" : "Challenges unavailable"
                 visible: homeScreen.challengeRefreshPaused || homeScreen.challengesError.length > 0
 
                 Text {
@@ -374,7 +376,8 @@ Rectangle {
                     width: parent.width
                     text: homeScreen.challengeRefreshPaused
                         ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
-                        : homeScreen.challengesError
+                        : homeScreen.challengesError + (homeScreen.showingLastLoadedChallenges
+                            ? "\nShowing the last loaded invitations." : "")
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.fontBody
                     color: theme.errorText

@@ -2212,19 +2212,22 @@ impl LichessBackend {
                         break;
                     }
                     if let Some((remaining, reason)) = result.as_ref().err().and_then(|error| list_cooldown.start_wait(error)) {
-                        send_challenge_list_wait(&replier, &write_lock, &list, remaining, reason);
+                        send_challenge_list_failure(&replier, &write_lock, &list, &challenge_list_wait(remaining, reason));
                         retry_queued = true;
                         continue;
                     }
                     retry_queued = false;
                     let reply = challenge_list_reply(result, &mut list, &games);
-                    let missing_scope = matches!(reply, BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. });
-                    if missing_scope {
-                        denied.store(true, Ordering::Relaxed);
-                    }
-                    send_locked(&replier, &write_lock, &reply);
-                    if missing_scope {
-                        break;
+                    match &reply {
+                        BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. } => {
+                            denied.store(true, Ordering::Relaxed);
+                            send_locked(&replier, &write_lock, &reply);
+                            break;
+                        }
+                        BackendMessage::ChallengesLoadFailed { .. } => {
+                            send_challenge_list_failure(&replier, &write_lock, &list, &reply);
+                        }
+                        _ => send_locked(&replier, &write_lock, &reply),
                     }
                 }
             };
@@ -2251,7 +2254,7 @@ impl LichessBackend {
             } else {
                 let list = account.challenge_list.lock().expect("challenge list lock poisoned");
                 if let Some((remaining, reason)) = self.challenge_list_cooldown.remaining_with_reason() {
-                    send_challenge_list_wait(replier, &self.write_lock, &list, remaining, reason);
+                    send_challenge_list_failure(replier, &self.write_lock, &list, &challenge_list_wait(remaining, reason));
                 }
                 let _ = account.challenge_refresh.try_send(());
             }
@@ -2854,18 +2857,17 @@ mod challenge_list_tests {
     }
 }
 
-fn send_challenge_list_wait(
+fn send_challenge_list_failure(
     replier: &BackendReplier<LichessBackend>,
     write_lock: &Arc<std::sync::Mutex<()>>,
     list: &ChallengeList,
-    remaining: Duration,
-    reason: ReadWaitReason,
+    failure: &BackendMessage,
 ) {
-    // A screen copy misses reloads. A wait alone hides rows on a fresh Home.
+    // A screen copy misses reloads. A failure alone hides rows on a fresh Home.
     if let Some(challenges) = &list.snapshot {
         send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges: challenges.clone() });
     }
-    send_locked(replier, write_lock, &challenge_list_wait(remaining, reason));
+    send_locked(replier, write_lock, failure);
 }
 
 fn challenge_list_wait(remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
