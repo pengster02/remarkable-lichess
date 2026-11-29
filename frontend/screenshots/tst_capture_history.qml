@@ -165,15 +165,24 @@ TestCase {
         shot("09-empty")
     }
 
-    function test_10_filtered_empty() {
-        boot(false)
+    function filteredEmpty(dark) {
+        boot(dark)
         var history = openHistory({type: "GameHistory", games: games(4)})
         history.openFilters()
         history.draftSpeed = "ultraBullet"
         history.draftColor = "black"
         history.applyFilters()
         endpoint.reply({type: "GameHistory", request_id: history.pendingHistoryRequest, games: []})
+    }
+
+    function test_10_filtered_empty() {
+        filteredEmpty(false)
         shot("10-filtered-empty")
+    }
+
+    function test_10b_filtered_empty_dark() {
+        filteredEmpty(true)
+        shot("10b-filtered-empty-dark")
     }
 
     function test_11_loading() {
@@ -211,13 +220,22 @@ TestCase {
         shot("15-unavailable")
     }
 
-    function test_16_review_failed_fallback() {
-        var history = fullHistory(false)
+    function reviewFallback(dark) {
+        var history = fullHistory(dark)
         history.selectGameForReview(history.games[0])
         var request = lastRequest("RequestGameMoves")
         endpoint.reply({type: "GameMovesFailed", request_id: request.request_id,
                         pgn_fallback: true, message: "Could not replay this game. Try again or export its PGN."})
+    }
+
+    function test_16_review_failed_fallback() {
+        reviewFallback(false)
         shot("16-review-fallback")
+    }
+
+    function test_16b_review_failed_fallback_dark() {
+        reviewFallback(true)
+        shot("16b-review-fallback-dark")
     }
 
     function test_17_opening_review() {
