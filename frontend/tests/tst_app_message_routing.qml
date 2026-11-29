@@ -8416,6 +8416,86 @@ TestCase {
         compare(findChild(screen.item, "gameDescriptionText").text, other.game_description)
     }
 
+    function test_boardReviewWaitsForTheArchiveOrAVerifiedTerminalLine_data() {
+        return [
+            {tag: "archive still active while Board waits", proof: "none"},
+            {tag: "verified terminal line differs", proof: "different"},
+            {tag: "verified terminal line matches", proof: "matching"},
+            {tag: "known outcome without a final line", proof: "unavailable"}
+        ]
+    }
+
+    function test_boardReviewWaitsForTheArchiveOrAVerifiedTerminalLine(data) {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        var waiting = findChild(board, "reviewWaitingGameButton")
+        verify(waiting.visible && waiting.enabled)
+        waiting.clicked()
+        var first = gameMoveRequests().slice(-1)[0]
+        var archive = {type: "GameMoves", request_id: first.request_id, game_id: "finished",
+                       moves: [], fens: [startFen], line_hash: "old-line", archive_in_progress: true}
+        endpoint.reply(Object.assign({}, archive, {game_id: "other"}))
+        verify(app.pendingReview && screen.item === board)
+        var terminal = Object.assign(boardState("finished"), {
+            outcome: {result: "black", reason: "Resignation"}, terminal_line_hash: "final-line"
+        })
+        if (data.proof === "different" || data.proof === "matching") endpoint.reply(terminal)
+        if (data.proof === "unavailable") {
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: "finished",
+                            your_color: "white", outcome: terminal.outcome})
+        }
+        if (data.proof === "matching") archive.line_hash = "final-line"
+        endpoint.reply(archive)
+        var cancels = endpoint.sentMessages.filter(function(packet) { return packet.type === "CancelGameReview" })
+        if (data.proof === "matching") {
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "loss")
+            compare(cancels.length, 0)
+            return
+        }
+
+        compare(cancels, [{type: "CancelGameReview", request_id: first.request_id}])
+        compare(screen.item, board)
+        compare(app.pendingReview, null)
+        compare(app.selectedGameId, "finished")
+        verify(!endpoint.sentMessages.some(function(packet) { return packet.type === "LeaveGame" }))
+        compare(board.reviewOpenError, "Lichess is still updating this game's replay. Try again shortly.")
+        verify(!board.finishedPgnFallback)
+        if (data.proof === "none") endpoint.reply(terminal)
+        var retryButton = findChild(board, "reviewFinishedGameButton")
+        verify(retryButton.visible && retryButton.enabled)
+        compare(retryButton.text, "Retry review")
+        retryButton.clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        verify(retry.request_id > first.request_id)
+        compare(retry.expected_line_hash, data.proof === "unavailable" ? undefined : "final-line")
+        endpoint.reply(archive)
+        compare(app.pendingReview.id, retry.request_id)
+        endpoint.reply({type: "GameMoves", request_id: retry.request_id, game_id: "finished",
+                        moves: [], fens: [startFen], line_hash: "final-line",
+                        archive_outcome: {termination: "Resignation"}})
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, "loss")
+    }
+
+    function test_archiveStatusDoesNotBlockLegacyBoardOrIndependentHistoryReview() {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        findChild(board, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", request_id: first.request_id, game_id: "finished",
+                        moves: [], fens: [startFen], line_hash: "no-status"})
+        compare(screen.item.pgnGameId, "finished")
+
+        app.navigateTo("GameHistoryScreen.qml")
+        var history = choose("archived")
+        endpoint.reply({type: "GameMoves", request_id: history, game_id: "archived",
+                        moves: [], fens: [startFen], line_hash: "active", archive_in_progress: true})
+        compare(screen.item.pgnGameId, "archived")
+    }
+
     function test_waitingBoardReviewUsesTheSelectedFinish() {
         app.openGame("finished")
         var board = screen.item

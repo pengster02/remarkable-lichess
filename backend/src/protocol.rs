@@ -1204,6 +1204,10 @@ pub enum BackendMessage {
         rating_diff: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         archive_outcome: Option<ReviewOutcome>,
+        // Missing outcomes also occur in old exports. Sending the raw status
+        // would make Review duplicate the archive's classification rules.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        archive_in_progress: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         variation_storage: Option<bool>,
     },
@@ -1740,6 +1744,7 @@ mod tests {
                 result: Some("loss"), termination: "Resignation".into(),
                 termination_unspecified: false, draw_compatible: None, unidentified_sides: None,
             }),
+            archive_in_progress: false,
             variation_storage: None,
         })
         .unwrap();
@@ -1752,6 +1757,7 @@ mod tests {
         assert!(!json.contains("initial_fen_inferred"));
         assert!(json.contains(r#""rating_diff":0"#));
         assert!(json.contains(r#""archive_rated":true"#));
+        assert!(!json.contains("archive_in_progress"));
         assert!(json.contains(r#""your_color":"black""#));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_opponent"],
                    serde_json::json!({"name": "Archive Owl", "rating": 1611}));
@@ -1849,10 +1855,12 @@ mod tests {
             archive_rated: None,
             rating_diff: None,
             archive_outcome: None,
+            archive_in_progress: true,
         })
         .unwrap();
         assert!(!json.contains("request_id"));
         assert!(!json.contains("archive_outcome"));
+        assert!(json.contains(r#""archive_in_progress":true"#));
         assert!(!json.contains("your_color"));
         assert!(!json.contains("archive_opponent"));
         assert!(!json.contains("archive_analysis"));

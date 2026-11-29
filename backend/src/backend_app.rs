@@ -1593,6 +1593,7 @@ impl LichessBackend {
             return;
         };
         let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
+        let archive_in_progress = export.is_in_progress();
         let archive_opponent = export.review_opponent(&player_id);
         let archive_analysis = export.review_analysis(&player_id);
         let rating_diff = export.rating_diff(&player_id);
@@ -1614,7 +1615,11 @@ impl LichessBackend {
         }
         let line_hash = crate::game::replay::review_line_hash(&replay.fens[0], &replay.moves);
         if expected_line_hash.is_some_and(|expected| expected != line_hash) {
-            fail("The export's moves differ from the finished Board. Try again or export its PGN.", None, None, Some(true));
+            if archive_in_progress {
+                fail("Lichess is still updating this game's replay. Try again shortly.", None, None, None);
+            } else {
+                fail("The export's moves differ from the finished Board. Try again or export its PGN.", None, None, Some(true));
+            }
             return;
         }
         let details = ReviewGameDetails {
@@ -1649,7 +1654,7 @@ impl LichessBackend {
             line_hash,
             initial_fen_inferred: initial_fen.is_none().then_some(true),
             clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_details, archive_rated: export.rated,
-            rating_diff, archive_outcome,
+            rating_diff, archive_outcome, archive_in_progress,
             variation_storage: request_id.map(|_| true),
         };
         let Some(json) = encode_review_reply(&mut reply) else {
@@ -4974,6 +4979,7 @@ mod review_packet_tests {
             archive_analysis: None,
             archive_details: None,
             archive_rated: Some(false), rating_diff: None, archive_outcome: None,
+            archive_in_progress: false,
             variation_storage: Some(true),
         };
         let overhead = serde_json::to_string(&reply).unwrap().len();
@@ -5032,6 +5038,7 @@ mod review_packet_tests {
             archive_analysis: None,
             archive_details: None,
             archive_rated: Some(true),
+            archive_in_progress: false,
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(),
                 termination_unspecified: false, draw_compatible: None, unidentified_sides: None,
