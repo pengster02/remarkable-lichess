@@ -578,7 +578,8 @@ Rectangle {
                     AppButton {
                         objectName: "homeGamesRefreshButton"
                         compact: true
-                        text: homeScreen.gamesLoadPending ? "Refreshing games…" :
+                        // The first load already says so in the list itself.
+                        text: homeScreen.gamesLoadPending && !gamesLoading.visible ? "Refreshing games…" :
                             homeScreen.loadError ? "Retry games" : "Refresh games"
                         enabled: homeScreen.canRefreshGames
                         onClicked: homeScreen.queueGamesRefresh()
@@ -587,6 +588,7 @@ Rectangle {
                 // Hold the rows' place while the first list loads. A bare line of
                 // text looked like an empty account and let the rows jump in.
                 HomeNotice {
+                    id: gamesLoading
                     objectName: "homeGamesLoading"
                     darkMode: homeScreen.darkMode
                     visible: !homeScreen.loadedOnce && homeScreen.ongoingGames.length === 0

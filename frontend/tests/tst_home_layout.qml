@@ -162,6 +162,9 @@ TestCase {
         verify(loading.visible && !empty.visible && !failure.visible)
         verify(loading.height >= theme.listRowHeight)
         var refreshGames = findChild(home, "homeGamesRefreshButton")
+        home.refresh()
+        verify(home.gamesLoadPending && !refreshGames.enabled)
+        compare(refreshGames.text, "Refresh games")
         var header = refreshGames.parent.parent
         verify(topOf(loading) >= bottomOf(header))
 
