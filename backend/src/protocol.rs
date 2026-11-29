@@ -1158,6 +1158,7 @@ pub enum BackendMessage {
     ReviewVariationsLoadFailed { review_id: u32, message: String },
     ReviewVariationsSaved { review_id: u32, request_id: u32 },
     ReviewVariationsSaveFailed { review_id: u32, request_id: u32, message: String },
+    CloudEvaluationCooldown { retry_after_ms: u64, message: String },
     CloudEvaluation {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
@@ -1177,6 +1178,7 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
+    OpeningExplorerCooldown { retry_after_ms: u64, message: String },
     OpeningExplorer {
         review_id: u32,
         request_id: u32,

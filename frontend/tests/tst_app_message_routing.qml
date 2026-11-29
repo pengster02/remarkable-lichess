@@ -3983,6 +3983,72 @@ TestCase {
         compare(resumed.database, "lichess")
     }
 
+    function test_reviewLookupWaitsRestoreBeforeAuthentication_data() {
+        return [
+            {tag: "cloud first", cloudFirst: true,
+             cloud: "Lichess cloud evaluations are temporarily unavailable.",
+             opening: "Lichess limited opening statistics requests."},
+            {tag: "explorer first", cloudFirst: false,
+             cloud: "Lichess is limiting cloud evaluations.",
+             opening: "Lichess opening statistics are temporarily unavailable."}
+        ]
+    }
+
+    function test_reviewLookupWaitsRestoreBeforeAuthentication(data) {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        endpoint.reply({type: "CloudEvaluationCooldown", retry_after_ms: 5000000000, message: data.cloud})
+        endpoint.reply({type: "OpeningExplorerCooldown", retry_after_ms: 5000001000, message: data.opening})
+        verify(!app.hasToken)
+        var cloudDeadline = app.cloudEvaluationRetryAt
+        var openingDeadline = app.openingExplorerRetryAt
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        app.openGameReview("archive1", {game_id: "archive1"})
+        var reviewId = endpoint.sentMessages.slice(-1)[0].request_id
+        replyWithMoves(reviewId, "e4")
+        var review = screen.item
+        review.showReviewOptions = true
+        var cloudButton = findChild(review, "requestCloudEvaluationButton")
+        verify(cloudButton.visible && !cloudButton.enabled)
+        compare(review.cloudEvaluationLabel(), data.cloud)
+        var count = endpoint.sentMessages.length
+        review.requestCloudEvaluation()
+        findChild(review, "openOpeningExplorerButton").clicked()
+        var dialog = findChild(review, "openingExplorerDialog")
+        var retry = findChild(dialog, "openingExplorerRetry")
+        verify(dialog.visible && retry.visible && !retry.enabled)
+        compare(findChild(dialog, "openingExplorerStatus").text, data.opening)
+        compare(endpoint.sentMessages.length, count)
+
+        endpoint.reply({type: "CloudEvaluationCooldown", retry_after_ms: 10, message: "Old Cloud wait"})
+        endpoint.reply({type: "OpeningExplorerCooldown", retry_after_ms: 10, message: "Old Explorer wait"})
+        compare(app.cloudEvaluationRetryAt, cloudDeadline)
+        compare(app.openingExplorerRetryAt, openingDeadline)
+        compare(review.cloudEvaluationLabel(), data.cloud)
+        compare(findChild(dialog, "openingExplorerStatus").text, data.opening)
+
+        if (data.cloudFirst) {
+            app.cloudEvaluationRetryAt = Date.now() + 50
+            tryCompare(review, "canRequestCloudEvaluation", true)
+            verify(!retry.enabled)
+            compare(endpoint.sentMessages.length, count)
+            review.requestCloudEvaluation()
+        } else {
+            app.openingExplorerRetryAt = Date.now() + 50
+            tryCompare(retry, "enabled", true)
+            verify(!review.canRequestCloudEvaluation)
+            compare(endpoint.sentMessages.length, count)
+            retry.clicked()
+        }
+        var resumed = endpoint.sentMessages.slice(-1)[0]
+        compare(endpoint.sentMessages.length, count + 1)
+        compare(resumed.type, data.cloudFirst ? "RequestCloudEvaluation" : "RequestOpeningExplorer")
+        compare(resumed.review_id, reviewId)
+        compare(resumed.fen, startFen)
+    }
+
     function test_openingExplorerLoadsOnDemandAndTriesAContinuation() {
         var reviewId = choose("openings")
         var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"

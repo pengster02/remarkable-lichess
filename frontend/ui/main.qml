@@ -81,6 +81,10 @@ Rectangle {
         // A position-local error would disappear on navigation. The delay
         // alone cannot distinguish rate limiting from temporary unavailability.
         property string message: ""
+
+        function record(reply) {
+            if (extend(reply.retry_after_ms)) message = reply.message || ""
+        }
     }
     // A per-screen wait can be bypassed by changing sign-in methods. Sharing
     // the ratings timer would also transfer its automatic retry to sign-in.
@@ -104,6 +108,10 @@ Rectangle {
         // An individual lookup loses the notice on database changes. The
         // retry delay alone cannot distinguish maintenance from rate limiting.
         property string message: ""
+
+        function record(reply) {
+            if (extend(reply.retry_after_ms)) message = reply.message || ""
+        }
     }
     RequestCooldown {
         id: matchCreationCooldown
@@ -889,6 +897,10 @@ Rectangle {
                 gameActionCooldown.record(msg)
             } else if (msg.type === "GameHistoryCooldown") {
                 historyCooldown.record(msg)
+            } else if (msg.type === "CloudEvaluationCooldown") {
+                cloudCooldown.record(msg)
+            } else if (msg.type === "OpeningExplorerCooldown") {
+                openingCooldown.record(msg)
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
                        msg.type === "SeekEnded" || msg.type === "ChallengeCreated" ||
                        msg.type === "ChallengeCreateFailed" ||
@@ -1012,12 +1024,8 @@ Rectangle {
                        msg.type === "CloudEvaluation" ||
                        msg.type === "CloudEvaluationUnavailable" ||
                        msg.type === "CloudEvaluationFailed") {
-                if (msg.type === "CloudEvaluationFailed" && cloudCooldown.extend(msg.retry_after_ms)) {
-                    cloudCooldown.message = msg.message || ""
-                }
-                if (msg.type === "OpeningExplorerFailed" && openingCooldown.extend(msg.retry_after_ms)) {
-                    openingCooldown.message = msg.message || ""
-                }
+                if (msg.type === "CloudEvaluationFailed") cloudCooldown.record(msg)
+                if (msg.type === "OpeningExplorerFailed") openingCooldown.record(msg)
                 if (msg.type === "ReviewVariationsSaved" || msg.type === "ReviewVariationsSaveFailed")
                     root.handleVariationSaveReply(msg)
                 if (screenLoader.item && screenLoader.item.handleMessage) {
