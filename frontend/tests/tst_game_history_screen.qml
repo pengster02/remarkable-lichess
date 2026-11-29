@@ -197,6 +197,8 @@ TestCase {
         compare(name.text, "vs " + data.name)
         compare(name.textFormat, Text.PlainText)
         compare(name.truncated, data.truncated)
+        // An elided name still shows its start next to the rating.
+        verify(name.width >= 40)
         verify(rating.visible && !rating.truncated)
         compare(rating.text, "(2345)")
         verify(date.visible && !date.truncated)

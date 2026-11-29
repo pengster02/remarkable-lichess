@@ -4,14 +4,15 @@ import QtQuick 2.5
 // stays in ChessDisplay; this only arranges it into the archive row's lines.
 QtObject {
     id: historyFormat
-    property ChessDisplay chessDisplay: ChessDisplay {}
+    readonly property ChessDisplay chessDisplay: ChessDisplay {}
 
     function verifiedSide(game) {
         return game ? chessDisplay.verifiedSide(game.your_color) : null
     }
 
-    // Result marker shape: Lichess's game list uses up/down arrows and a half
-    // point, which keep the result readable on a monochrome waveform.
+    // Result marker shape, after the up/down arrows in Lichess's game list, so
+    // the result stays readable on a monochrome waveform. Neutral winners and
+    // other statuses have no perspective to mark.
     function resultMarker(result) {
         if (result === "win" || result === "loss" || result === "draw" || result === "aborted") return result
         return ""

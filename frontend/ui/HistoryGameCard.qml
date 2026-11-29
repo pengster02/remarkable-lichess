@@ -3,8 +3,8 @@ import QtQuick 2.9
 // One finished game in Game History, laid out like a scoresheet row: a fixed
 // result column (shape, word, rating change) the eye can run down, then the
 // opponent and date, how the game was played, and how it ended.
-// Every line is single-line so rows keep one height and pages hold whole rows;
-// Review shows the full opening name.
+// Each field keeps to one line so rows share a height and pages hold whole
+// rows; Review shows the full opening name.
 Item {
     id: gameCard
     objectName: "historyGameRow"
@@ -22,8 +22,13 @@ Item {
     readonly property real headingTop: y + rowContent.y + gameHeading.y - (pager ? pager.contentY : 0)
     readonly property bool headingOnPage: !!pager && headingTop >= -pager.positionTolerance &&
         headingTop + gameHeading.height <= pager.visiblePageHeight + pager.positionTolerance
-    // Wide enough for "Aborted" in bold; neutral results ("White won") wrap.
-    readonly property real resultColumnWidth: 164
+    // Wide enough for "Aborted" in bold on the tablet; neutral results
+    // ("White won") wrap. Narrower windows give the name the space instead.
+    readonly property real resultColumnWidth: Math.round(Math.max(120, Math.min(164, width * 0.19)))
+    // Piece colors, not theme colors: White stays the light disc and Black the
+    // dark one in both modes.
+    readonly property color whiteSideColor: "#f8f4e9"
+    readonly property color blackSideColor: "#1f1d19"
 
     width: parent ? parent.width : implicitWidth
     // Short rows keep the height of a typical three-line row, so pages break
@@ -34,8 +39,8 @@ Item {
                      minimumRowHeight)
 
     Theme { id: theme; darkMode: gameCard.darkMode }
-    ChessDisplay { id: chessDisplay }
-    HistoryFormat { id: historyFormat; chessDisplay: chessDisplay }
+    HistoryFormat { id: historyFormat }
+    readonly property ChessDisplay chessDisplay: historyFormat.chessDisplay
 
     function resultColor(result) {
         if (result === "win") return theme.winText
@@ -170,7 +175,7 @@ Item {
                 // Cap only the name after rounding up, so the rating stays visible.
                 width: Math.min(Math.ceil(implicitWidth), Math.max(0, gameHeading.width - dateSpace -
                     (opponentRating.visible ? opponentRating.width + theme.spacingXs : 0)))
-                readonly property real dateSpace: dateLabel.visible ? dateLabel.width + theme.spacingSmall : 0
+                readonly property real dateSpace: dateLabel.visible ? dateLabel.width + theme.spacingXs : 0
                 text: chessDisplay.opponentLabel(gameCard.modelData)
                 textFormat: Text.PlainText
                 maximumLineCount: 1
@@ -201,7 +206,8 @@ Item {
                 anchors.baseline: opponentName.baseline
                 width: Math.min(Math.ceil(implicitWidth), gameHeading.width / 2)
                 text: gameCard.opening ? "Opening…"
-                    : historyFormat.dateLabel(gameCard.modelData.created_at_ms, gameCard.history ? gameCard.history.referenceTimeMs : Date.now())
+                    : historyFormat.dateLabel(gameCard.modelData.created_at_ms,
+                                              gameCard.history ? gameCard.history.referenceTimeMs : Date.now())
                 visible: text.length > 0
                 font.pixelSize: theme.fontSmall
                 font.bold: gameCard.opening
@@ -227,10 +233,8 @@ Item {
                 height: 26
                 radius: 13
                 border.width: 3
-                // Piece colors, not theme colors: White stays the light disc
-                // and Black the dark one in both modes.
-                color: side === "white" ? "#f8f4e9" : "#1f1d19"
-                border.color: gameCard.darkMode ? "#f8f4e9" : "#1f1d19"
+                color: side === "white" ? gameCard.whiteSideColor : gameCard.blackSideColor
+                border.color: gameCard.darkMode ? gameCard.whiteSideColor : gameCard.blackSideColor
             }
 
             Text {
