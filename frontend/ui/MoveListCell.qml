@@ -89,7 +89,7 @@ Rectangle {
         y: moveCell.inlineClock
             ? sanText.y + sanText.baselineOffset - baselineOffset
             : sanText.y + sanText.height
-        text: visible ? moveCell.moveData.clockLabel : ""
+        text: moveCell.hasClock ? moveCell.moveData.clockLabel : ""
         font.pixelSize: theme.fontSmall
         color: moveCellMouse.pressed
             ? theme.background

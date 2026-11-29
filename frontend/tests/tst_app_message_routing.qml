@@ -225,6 +225,27 @@ TestCase {
         compare(request.to, "e4")
     }
 
+    // Review draws coordinates inside the edge squares (rank top-left on the
+    // left file, file bottom-right on the bottom rank) instead of in a gutter.
+    function verifyReviewBoardLabels(board, flipped) {
+        var topLeft = findChild(board, flipped ? "boardSquare-h1" : "boardSquare-a8")
+        var bottomLeft = findChild(board, flipped ? "boardSquare-h8" : "boardSquare-a1")
+        var bottomRight = findChild(board, flipped ? "boardSquare-a8" : "boardSquare-h1")
+        compare(topLeft.rankLabel, flipped ? "1" : "8")
+        compare(topLeft.fileLabel, "")
+        compare(bottomLeft.rankLabel, flipped ? "8" : "1")
+        compare(bottomLeft.fileLabel, flipped ? "h" : "a")
+        compare(bottomRight.rankLabel, "")
+        compare(bottomRight.fileLabel, flipped ? "a" : "h")
+        compare(findChild(board, "boardSquare-e4").rankLabel + findChild(board, "boardSquare-e4").fileLabel, "")
+        return topLeft.mapToItem(board, 0, 0).x
+    }
+
+    function reviewCoordinatesShown(board) {
+        var corner = findChild(board, "boardSquare-a1") || findChild(board, "boardSquare-h8")
+        return corner.rankLabel.length > 0 && corner.fileLabel.length > 0
+    }
+
     function test_reviewAndExploreShareTheCenteredGrid() {
         width = 1620
         height = 2160
@@ -232,9 +253,10 @@ TestCase {
         endpoint.reply({type: "GameMoves", request_id: requestId, fens: [startFen], moves: []})
         var review = screen.item
         verify(waitForRendering(review))
-        var left = verifyBoardLabels(review, false)
+        var left = verifyReviewBoardLabels(review, false)
         var from = findChild(review, "boardSquare-e2")
         fuzzyCompare(left + from.width * 4, width / 2, 0.5)
+        compare(from.width, Math.round(from.width))
 
         review.manualFlip = true
         review.beginExploration()
@@ -242,7 +264,7 @@ TestCase {
                         requested_fen: startFen, fen: startFen,
                         legal_moves: [{from: "e2", to: "e4"}]})
         verify(review.exploreMode)
-        fuzzyCompare(verifyBoardLabels(review, true), left, 0.5)
+        fuzzyCompare(verifyReviewBoardLabels(review, true), left, 0.5)
         from = findChild(review, "boardSquare-e2")
         var to = findChild(review, "boardSquare-e4")
         mouseClick(from, from.width / 2, from.height / 2)
@@ -270,18 +292,16 @@ TestCase {
                         fens: [startFen, afterE4], moves: ["e4"]})
         var review = screen.item
         verify(waitForRendering(review))
-        var files = findChild(review, "boardFileLabels")
-        var ranks = findChild(review, "boardRankLabels")
         var pawn = findChild(review, "boardSquare-e4")
         var squarePosition = pawn.mapToItem(review, 0, 0)
         review.goNext()
         verify(pawn.flashRefresh)
         if (!data.beforeLoad) {
-            verify(files.visible && ranks.visible)
+            verify(reviewCoordinatesShown(review))
             verify(pawn.isLastMove)
             endpoint.reply(settings)
         }
-        verify(!files.visible && !ranks.visible)
+        verify(!reviewCoordinatesShown(review))
         verify(!pawn.isLastMove)
         verify(pawn.flashRefresh)
         compare(pawn.mapToItem(review, 0, 0), squarePosition)
@@ -297,10 +317,10 @@ TestCase {
         var candidatePosition = candidate.mapToItem(review, 0, 0)
         compare(review.variationMoves, ["e5"])
         verify(!candidate.isLastMove)
-        verify(!files.visible && !ranks.visible)
+        verify(!reviewCoordinatesShown(review))
 
         endpoint.reply({type: "SettingsState", show_coordinates: true, highlight_last_move: true})
-        verify(files.visible && ranks.visible)
+        verify(reviewCoordinatesShown(review))
         verify(candidate.isLastMove && findChild(review, "boardSquare-e7").isLastMove)
         compare(candidate.mapToItem(review, 0, 0), candidatePosition)
         compare(review.currentFen(), afterE5)

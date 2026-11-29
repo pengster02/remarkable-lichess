@@ -158,7 +158,6 @@ Rectangle {
     readonly property var currentOpeningLookup: openingLookups[openingLookupKey] || null
     readonly property bool canTryOpeningMove: pendingAnalysisRequestId === 0 && variationStoreState !== "loading"
     onOpeningPositionKeyChanged: showOpeningExplorer = false
-    readonly property int coordinateGutter: 52
 
     Component.onDestruction: gameReviewScreen.closeReviewSession()
 
@@ -873,35 +872,15 @@ Rectangle {
             // notices, nor a judgment line can resize or move it; the score
             // sheet keeps at least `reservedLines` lines and absorbs the rest.
             readonly property real availableHeight: gameReviewScreen.height - boardArea.y - y -
-                fileLabels.height - boardArea.spacing * 3 - navigationStrip.height -
+                boardArea.spacing * 2 - navigationStrip.height -
                 positionPanel.minimumHeight - moveList.anchors.topMargin -
                 moveList.anchors.bottomMargin - moveList.reservedHeight
 
-            Column {
-                id: rankLabels
-                objectName: "boardRankLabels"
-                width: gameReviewScreen.coordinateGutter
-                anchors.right: boardSurface.left
-                anchors.rightMargin: theme.spacingXs
-                visible: gameReviewScreen.showCoordinates
-                Repeater {
-                    model: 8
-                    Text {
-                        required property int index
-                        width: rankLabels.width
-                        height: grid.height / 8
-                        verticalAlignment: Text.AlignVCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        text: gameReviewScreen.fr.ranks[index]
-                        font.pixelSize: theme.fontSmall
-                        color: theme.text
-                    }
-                }
-            }
-
             Item {
                 id: boardSurface
-                x: chessDisplay.boardLeft(parent.width, width, rankLabels.width + theme.spacingXs)
+                // Coordinates sit inside the edge squares, so the board needs no
+                // gutter and centers on the canvas.
+                x: Math.round((parent.width - width) / 2)
                 width: grid.width
                 height: grid.height
 
@@ -909,11 +888,12 @@ Rectangle {
                 id: grid
                 columns: 8
                 rows: 8
-                width: Math.max(0, Math.min(
-                    boardArea.width - rankLabels.width - theme.spacingXs,
+                // A multiple of eight puts every square on whole pixels.
+                width: Math.max(0, Math.floor(Math.min(
+                    boardArea.width,
                     gameReviewScreen.height * 0.5,
                     boardSection.availableHeight
-                ))
+                ) / 8) * 8)
                 height: width
 
                 Repeater {
@@ -931,10 +911,10 @@ Rectangle {
                         lightSquareColor: boardStyle.lightSquare
                         darkSquareColor: boardStyle.darkSquare
                         checkSquareColor: boardStyle.checkSquare
-                        highlightSquareColor: boardStyle.highlightSquare
                         lastMoveSquareColor: boardStyle.lastMoveSquare
-                        premoveSquareColor: boardStyle.premoveSquare
                         inkColor: boardStyle.ink
+                        rankLabel: gameReviewScreen.showCoordinates && fileIdx === 0 ? gameReviewScreen.fr.ranks[rankIdx] : ""
+                        fileLabel: gameReviewScreen.showCoordinates && rankIdx === 7 ? gameReviewScreen.fr.files[fileIdx] : ""
                         pieceSet: gameReviewScreen.pieceSet
                         pieceCode: gameReviewScreen.pieceCodeFor(gameReviewScreen.currentPieceMap[squareName] || "")
                         isHighlighted: isSelected || isLegalDestination
@@ -977,33 +957,6 @@ Rectangle {
             }
 
             }
-        }
-
-        Row {
-            id: fileLabels
-            objectName: "boardFileLabels"
-            x: boardSurface.x
-            width: grid.width
-            visible: gameReviewScreen.showCoordinates
-            Repeater {
-                model: 8
-                Text {
-                    required property int index
-                    width: grid.width / 8
-                    horizontalAlignment: Text.AlignHCenter
-                    text: gameReviewScreen.fr.files[index]
-                    font.pixelSize: theme.fontSmall
-                    color: theme.text
-                }
-            }
-        }
-
-        // Holds the coordinate row's place when coordinates are hidden so the
-        // controls and score sheet stay where they were.
-        Item {
-            width: 1
-            height: fileLabels.height
-            visible: !fileLabels.visible
         }
 
         // Navigation directly under the board (first, previous, next, last as

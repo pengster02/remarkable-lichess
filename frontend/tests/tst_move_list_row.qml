@@ -59,10 +59,42 @@ TestCase {
         compare(moveSelectedSpy.signalArguments[0][0], 24)
     }
 
+    function test_rowsStayOneTouchTargetTallWithClocks() {
+        verify(moveRow.hasClock)
+        compare(moveRow.height, 96)
+        var clock = findChild(findChild(moveRow, "whiteMoveCell"), "moveClockText")
+        verify(findChild(moveRow, "whiteMoveCell").hasClock)
+        compare(clock.text, "8:42")
+        verify(clock.y + clock.height <= moveRow.height)
+    }
+
+    function test_judgmentGlyphIsDrawnApartFromTheMove() {
+        moveRow.whiteMove = {san: "Nxf7?!", baseSan: "Nxf7", glyph: "?!", fenIndex: 23,
+                             clockLabel: "", judgment: "Inaccuracy"}
+        wait(0)
+        var san = findChild(findChild(moveRow, "whiteMoveCell"), "moveSanText")
+        verify(san.text.indexOf("Nxf7<b><font color=") === 0)
+        verify(san.text.indexOf(">?!</font></b>") > 0)
+        // Older move data without the split keeps its combined text.
+        moveRow.blackMove = {san: "Kxf7", fenIndex: 24, clockLabel: "", judgment: null}
+        wait(0)
+        compare(findChild(findChild(moveRow, "blackMoveCell"), "moveSanText").text, "Kxf7")
+    }
+
+    function test_blackFirstRowShowsAPlaceholder() {
+        moveRow.whiteMove = null
+        wait(0)
+        var white = findChild(moveRow, "whiteMoveCell")
+        compare(white.hasMove, false)
+        compare(findChild(white, "moveSanText").text, "…")
+        verify(!findChild(white, "whiteMoveMouseArea").enabled)
+    }
+
     function test_missingBlackMoveLeavesAnEmptyCell() {
         moveRow.blackMove = null
         wait(0)
         var black = findChild(moveRow, "blackMoveCell")
         compare(black.hasMove, false)
+        compare(findChild(black, "moveSanText").text, "")
     }
 }

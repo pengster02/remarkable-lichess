@@ -58,6 +58,39 @@ TestCase {
         compare(display.moveRows([], [], [], initialFen).length, 0)
     }
 
+    function test_moveEntriesSplitTheJudgmentGlyph() {
+        var rows = display.moveRows(["e4", "e5"], [], [{judgment: "Inaccuracy"}, {judgment: null}])
+        compare(rows[0].white.san, "e4?!")
+        compare(rows[0].white.baseSan, "e4")
+        compare(rows[0].white.glyph, "?!")
+        compare(rows[0].black.baseSan, "e5")
+        compare(rows[0].black.glyph, "")
+    }
+
+    function test_moveLabelsNumberFromTheStartingPosition() {
+        var moves = ["e4", "e5", "Nf3"]
+        compare(display.moveLabel(moves, 1), "1. e4")
+        compare(display.moveLabel(moves, 2), "1… e5")
+        compare(display.moveLabel(moves, 3, "", [{}, {}, {judgment: "Blunder"}]), "2. Nf3??")
+        compare(display.moveLabel(moves, 0), "")
+        compare(display.moveLabel(moves, 4), "")
+        var custom = "4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"
+        compare(display.moveLabel(["e5", "a4"], 1, custom), "17… e5")
+        compare(display.moveLabel(["e5", "a4"], 2, custom), "18. a4")
+    }
+
+    function test_archiveSummaryKeepsTheHeaderToOneLine() {
+        var date = 1795500619000
+        var shortDate = new Date(date).toLocaleDateString(Qt.locale(), "d MMM yyyy")
+        compare(display.archiveSummaryLabel({rated: true, speed: "blitz", result: "win", termination: "Checkmate",
+                                             opening_name: "Ruy Lopez: Closed", created_at_ms: date}),
+                "Rated Blitz · Checkmate · " + shortDate)
+        compare(display.archiveSummaryLabel({rated: false, variant: "chess960", result: "draw", termination: "draw"}),
+                "Casual · Chess960")
+        compare(display.archiveSummaryLabel({speed: "rapid"}), "Rapid")
+        compare(display.archiveSummaryLabel(null), "")
+    }
+
     function test_resultFallbackNeverLeaksCamelCase() {
         compare(display.resultLabel("win"), "Win")
         compare(display.resultLabel("noStart"), "First move deadline missed")
