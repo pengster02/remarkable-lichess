@@ -52,7 +52,7 @@ Rectangle {
     // Alpha sets the strength of the tint blended over the square shade, so a
     // last-move square keeps its light/dark identity and piece contrast. An
     // opaque color replaces the shade outright.
-    property color lastMoveSquareColor: "#8c4f86ad"
+    property color lastMoveSquareColor: "#994f86ad"
     property color inkColor: "#191817"
     property color haloColor: "#fffdf7"
     // Legacy full-square fill colors. Selection and premoves are now drawn as
@@ -149,7 +149,7 @@ Rectangle {
     }
 
     // Legal target on an empty square: an ink dot ringed with the halo color so
-    // it reads on both square shades and in either canvas polarity.
+    // it reads on both square shades.
     Rectangle {
         objectName: "moveDot"
         anchors.centerIn: parent
