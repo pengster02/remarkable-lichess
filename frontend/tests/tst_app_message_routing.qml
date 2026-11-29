@@ -2535,6 +2535,44 @@ TestCase {
         compare(history.games[0].game_id, "new")
     }
 
+    function test_historyCooldownRestoresBeforeOpeningHistory_data() {
+        return [
+            {tag: "rate limit", message: "Lichess limited game history requests."},
+            {tag: "maintenance", message: "Lichess game history is temporarily unavailable."}
+        ]
+    }
+
+    function test_historyCooldownRestoresBeforeOpeningHistory(data) {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        endpoint.reply({type: "GameHistoryCooldown", retry_after_ms: 5000000000, message: data.message})
+        verify(!app.hasToken)
+        var deadline = app.historyRetryAt
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        app.navigateTo("GameHistoryScreen.qml")
+        var history = screen.item
+        var retry = findChild(history, "retryGameHistoryButton")
+        verify(!history.loading && retry.visible && !retry.enabled)
+        compare(history.loadError, data.message)
+        compare(historyRequests().length, 0)
+        endpoint.reply({type: "GameHistoryCooldown", retry_after_ms: 10, message: "Older wait"})
+        history.requestFiltered()
+        compare(app.historyRetryAt, deadline)
+        compare(history.loadError, data.message)
+        compare(historyRequests().length, 0)
+
+        app.openPgnExport("archive1", true)
+        compare(pgnRequests().length, 1)
+        findChild(app, "pgnExportDialog").dismissed()
+        app.historyRetryAt = Date.now() + 50
+        tryCompare(retry, "enabled", true)
+        compare(historyRequests().length, 0)
+        retry.clicked()
+        compare(historyRequests().length, 1)
+    }
+
     function test_historyRateLimitHoldsInitialRetryAcrossFilterChanges() {
         var requestId = applyHistoryFilters("rapid")
         var history = screen.item
