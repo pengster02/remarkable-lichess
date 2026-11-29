@@ -8416,6 +8416,95 @@ TestCase {
         compare(findChild(screen.item, "gameDescriptionText").text, other.game_description)
     }
 
+    function test_manualReviewRetryKeepsTheArchiveWhileWaitingForProof_data() {
+        return [
+            {tag: "missing starting position", mode: "missing", reuse: true},
+            {tag: "inferred replay is discarded", mode: "inferred", reuse: false},
+            {tag: "newer attempt replaces the first", mode: "superseded", reuse: true},
+            {tag: "proof still incomplete", mode: "unchanged", reuse: false},
+            {tag: "another failure", mode: "other error", reuse: false},
+            {tag: "changing Board", mode: "another game", reuse: false},
+            {tag: "export cancels the retry", mode: "export", reuse: false},
+            {tag: "sign-in changes", mode: "sign out", reuse: false},
+            {tag: "independent History open", mode: "history", reuse: false}
+        ]
+    }
+
+    function test_manualReviewRetryKeepsTheArchiveWhileWaitingForProof(data) {
+        app.openGame("finished")
+        var board = screen.item
+        var reconnect = {type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}}
+        endpoint.reply(reconnect)
+        findChild(board, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var snapshot = Object.assign(boardState("finished"), {
+            fen: customStart, position_history: [customStart], review_requires_initial_fen: true
+        })
+        var failure = {type: "GameMovesFailed", request_id: first.request_id, message: "Review unavailable",
+                       pgn_fallback: true, missing_initial_fen: data.mode !== "other error"}
+        if (data.mode === "inferred") {
+            endpoint.reply(snapshot)
+            endpoint.reply({type: "GameMoves", game_id: "finished", request_id: first.request_id,
+                            moves: [], fens: [startFen], initial_fen_inferred: true})
+        } else {
+            endpoint.reply(failure)
+        }
+        compare(app.pendingReview, null)
+        compare(screen.item, board)
+        compare(gameMoveRequests().length, 1)
+        verify(board.reviewOpenError.length > 0)
+        if (data.mode === "superseded") {
+            findChild(board, "reviewWaitingGameButton").clicked()
+            first = gameMoveRequests()[1]
+            compare(first.retry_from_request_id, undefined)
+            endpoint.reply(Object.assign({}, failure, {request_id: first.request_id}))
+        }
+
+        if (data.mode === "another game") {
+            app.openGame("different")
+            app.openGame("finished")
+        } else if (data.mode === "export") {
+            app.openPgnExport("finished", false)
+            findChild(app, "pgnExportDialog").dismissed()
+        } else if (data.mode === "sign out") {
+            endpoint.reply({type: "AuthenticationRequired"})
+            endpoint.reply({type: "TokenVerified", username: "replacement"})
+            app.openGame("finished")
+        } else if (data.mode === "history") {
+            app.navigateTo("GameHistoryScreen.qml")
+            choose("finished")
+            compare(gameMoveRequests().slice(-1)[0].retry_from_request_id, undefined)
+            verify(endpoint.sentMessages.some(function(packet) {
+                return packet.type === "CancelGameReview" && packet.request_id === first.request_id
+            }))
+            return
+        }
+        board = screen.item
+        if (data.mode === "unchanged") {
+            findChild(board, "reviewWaitingGameButton").clicked()
+        } else {
+            endpoint.reply(Object.assign({}, snapshot, {outcome: {result: "white", reason: "Resignation"},
+                                                        terminal_line_hash: "terminal"}))
+            findChild(board, "reviewFinishedGameButton").clicked()
+        }
+        var retry = gameMoveRequests().slice(-1)[0]
+        verify(retry.request_id > first.request_id)
+        compare(retry.expected_line_hash, data.mode === "unchanged" ? undefined : "terminal")
+        compare(retry.retry_from_request_id, data.reuse ? first.request_id : undefined)
+        if (data.mode === "another game" || data.mode === "export" || data.mode === "inferred") {
+            verify(endpoint.sentMessages.some(function(packet) {
+                return packet.type === "CancelGameReview" && packet.request_id === first.request_id
+            }))
+        }
+        if (data.reuse) {
+            endpoint.reply({type: "GameMoves", request_id: retry.request_id, game_id: "finished",
+                            moves: [], fens: [customStart], line_hash: "terminal"})
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "win")
+        }
+    }
+
     function test_reviewRetriesWithNewTerminalSetup_data() {
         return [
             {tag: "empty Board", loaded: false},
