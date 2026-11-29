@@ -44,6 +44,8 @@ frontend/resources.rcc
 
 # Offscreen UI captures (scripts/ui-screenshots.sh)
 ui-screenshots/
+ui-screenshots-before/
+ui-screenshots-after/
 
 # Local agent worktrees
 .claude/worktrees/
