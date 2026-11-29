@@ -7360,6 +7360,36 @@ TestCase {
         verify(!findChild(screen.item, "challengeListStatusCard").visible)
     }
 
+    function test_automaticChallengeRetryKeepsItsStatusAcrossHomeNavigation() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var cached = [{id: "invite01", challenger: "Clock Owl"}]
+        endpoint.reply({type: "PendingChallenges", challenges: cached})
+        endpoint.reply({type: "ChallengesLoadFailed", retry_after_ms: 4000, message: "Challenge updates paused."})
+        endpoint.reply({type: "ChallengeRetryPending", pending: true})
+        var status = findChild(home, "challengeListStatusCard")
+        compare(status.title, "Challenge updates paused")
+        app.challengeListRetryAt = Date.now() + 50
+        tryCompare(status, "title", "Refreshing challenges")
+        verify(status.visible)
+        compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded invitations.")
+        var before = endpoint.sentMessages.length
+        home.refreshChallenges()
+        compare(endpoint.sentMessages.length, before)
+
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        home = screen.item
+        status = findChild(home, "challengeListStatusCard")
+        compare(status.title, "Refreshing challenges")
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(status.visible && !findChild(status, "retryChallengesButton").visible)
+        endpoint.reply({type: "PendingChallenges", challenges: cached})
+        endpoint.reply({type: "ChallengeRetryPending", pending: false})
+        compare(home.pendingChallenges, cached)
+        verify(!status.visible)
+    }
+
     function test_invitationCooldownRestoresBeforeHomeLoads_data() {
         return test_invitationCooldownPausesBothActionsAndSurvivesHomeRemount_data()
     }

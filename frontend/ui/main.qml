@@ -184,6 +184,7 @@ Rectangle {
     // for the list keeps old rows visible, while removing a row only on its page
     // lets an in-flight list restore it.
     property var resolvedChallengeIds: []
+    property bool challengeRetryPending: false
     // A remounted Home still needs the pending response. Page-local state permits
     // another POST, while always opening on acceptance can replace a later screen.
     property var pendingInvitation: null
@@ -584,6 +585,7 @@ Rectangle {
         root.username = ""
         root.selectedGameId = ""
         root.resolvedChallengeIds = []
+        root.challengeRetryPending = false
         root.pendingInvitation = null
         root.pendingReview = null
         root.reviewVariationDrafts = {}
@@ -810,12 +812,18 @@ Rectangle {
                 root.qrSignInAvailable = msg.qr_available !== false
             } else if (msg.type === "HomeReadCooldowns") {
                 if (!root.hasToken) homeReadState.stageStartup(msg)
+            } else if (msg.type === "ChallengeRetryPending") {
+                root.challengeRetryPending = msg.pending === true
+                if (!root.challengeRetryPending) challengeListCooldown.retryAt = 0
             } else if (msg.type === "TokenVerified") {
                 var login = screenLoader.item
                 if (typeof msg.request_id === "number" &&
                         (!login || !login.acceptsCommittedSignIn || !login.acceptsCommittedSignIn(msg))) return
                 if (root.username !== (msg.username || "")) {
-                    if (root.hasToken) homeReadState.reset()
+                    if (root.hasToken) {
+                        homeReadState.reset()
+                        root.challengeRetryPending = false
+                    }
                     root.resolvedChallengeIds = []
                     root.pendingInvitation = null
                     root.reviewVariationDrafts = {}
@@ -1367,6 +1375,7 @@ Rectangle {
                 item.challengeActionUnavailable = Qt.binding(function() { return challengeActionCooldown.unavailable })
                 item.challengeDetailsCoolingDown = Qt.binding(function() { return challengeDetailsCooldown.running })
                 item.challengeListCoolingDown = Qt.binding(function() { return challengeListCooldown.running })
+                item.challengeRetryPending = Qt.binding(function() { return root.challengeRetryPending })
                 item.challengeCooldownMessage = Qt.binding(function() { return challengeListCooldown.message })
             }
             if (item.hasOwnProperty("requestedGameId")) {
