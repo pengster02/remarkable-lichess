@@ -1195,31 +1195,33 @@ TestCase {
         verify(judgment.visible)
         compare(judgment.text, e4Comment)
 
+        var afterC5 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+
         function loadBase(requestedFen) {
             endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
                             requested_fen: requestedFen, fen: afterE4,
-                            legal_moves: [{from: "e7", to: "e5"}]})
+                            legal_moves: [{from: "e7", to: "e5"}, {from: "c7", to: "c5"}]})
             compare(review.currentFen(), afterE4)
             verify(judgment.visible)
             compare(judgment.text, e4Comment)
         }
 
-        function playE5() {
-            verify(review.requestExplorationMove("e7", "e5"))
+        function playC5() {
+            verify(review.requestExplorationMove("c7", "c5"))
             verify(judgment.visible)
             endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
-                            from_fen: afterE4, fen: afterE5, san: "e5"})
-            compare(review.currentFen(), afterE5)
-            compare(review.variationMoves, ["e5"])
+                            from_fen: afterE4, fen: afterC5, san: "c5"})
+            compare(review.currentFen(), afterC5)
+            compare(review.variationMoves, ["c5"])
             verify(!judgment.visible)
         }
 
         review.beginExploration()
         loadBase(archiveE4)
-        playE5()
+        playC5()
         review.requestCloudEvaluation()
         var cloud = endpoint.sentMessages[endpoint.sentMessages.length - 1]
-        compare(cloud.fen, afterE5)
+        compare(cloud.fen, afterC5)
         endpoint.reply({type: "CloudEvaluation", request_id: cloud.request_id, requested_fen: cloud.fen,
                         evaluation: {depth: 24, knodes: 50, eval_cp: 10, best_line: ["Nf3"]}})
         compare(review.cloudBestMoves, ["Nf3"])
@@ -1228,10 +1230,10 @@ TestCase {
         review.undoExplorationMove()
         loadBase(afterE4)
         compare(review.cloudBestMoves, [])
-        playE5()
+        playC5()
         review.rebaseExploration()
         loadBase(archiveE4)
-        playE5()
+        playC5()
         review.stopExploration()
         compare(review.currentFen(), archiveE4)
         verify(judgment.visible)
@@ -1239,7 +1241,7 @@ TestCase {
 
         review.beginExploration()
         loadBase(archiveE4)
-        playE5()
+        playC5()
         var archiveRow = findChild(review, "archiveMoveRow")
         compare(archiveRow.whiteMove.judgment, "Inaccuracy")
         compare(archiveRow.blackMove.judgment, "Mistake")
@@ -1249,6 +1251,27 @@ TestCase {
         compare(review.variationMoves, [])
         verify(judgment.visible)
         compare(judgment.text, e5Comment)
+        compare(review.cloudBestMoves, [])
+
+        // Playing the game's own move follows the game, so its judgment stays visible.
+        review.goPrev()
+        loadBase(archiveE4)
+        verify(review.requestExplorationMove("e7", "e5"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                        from_fen: afterE4, fen: afterE5, san: "e5"})
+        compare(review.currentIndex, 2)
+        compare(review.variationMoves, [])
+        verify(judgment.visible)
+        compare(judgment.text, e5Comment)
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: afterE5, fen: afterE5, legal_moves: []})
+        review.requestCloudEvaluation()
+        cloud = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(cloud.fen, afterE5)
+        endpoint.reply({type: "CloudEvaluation", request_id: cloud.request_id, requested_fen: cloud.fen,
+                        evaluation: {depth: 24, knodes: 50, eval_cp: 10, best_line: ["Nf3"]}})
+        review.stopExploration()
+        compare(review.currentIndex, 2)
         compare(review.cloudBestMoves, ["Nf3"])
     }
 
@@ -1278,6 +1301,10 @@ TestCase {
         verify(review.requestExplorationMove("e2", "e4"))
         endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
                         from_fen: startFen, fen: afterE4, san: "e4", legal_moves: [{from: "e7", to: "e5"}]})
+        // The game's own move follows the game, which reloads the archived position.
+        compare(review.currentIndex, 1)
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: afterE4, fen: afterE4, legal_moves: [{from: "e7", to: "e5"}]})
         compare(review.flashSquares.slice().sort(), ["e2", "e4"])
         if (data.settleFirst) tryVerify(function() { return review.flashSquares.length === 0 })
 
@@ -1289,7 +1316,7 @@ TestCase {
         verify(findChild(e5, "refreshFlash").visible && e5.fastRefresh)
         tryVerify(function() { return review.flashSquares.length === 0 })
 
-        review.goNext()
+        review.undoExplorationMove()
         compare(review.currentFen(), afterE4)
         compare(review.variationMoves, [])
         compare(review.flashSquares.slice().sort(), data.highlights ? ["e2", "e4", "e5", "e7"] : ["e5", "e7"])
