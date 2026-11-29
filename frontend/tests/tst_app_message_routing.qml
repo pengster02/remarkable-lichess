@@ -6933,17 +6933,25 @@ TestCase {
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "DeclineChallenge")
     }
 
-    function test_challengeListCooldownKeepsInvitationsUsable() {
+    function test_challengeListCooldownKeepsInvitationsUsable_data() {
+        return [
+            {tag: "rate limit", message: "Lichess is limiting challenge updates. The list will refresh shortly."},
+            {tag: "maintenance", message: "Lichess challenge updates are temporarily unavailable. The list will refresh automatically."}
+        ]
+    }
+
+    function test_challengeListCooldownKeepsInvitationsUsable(data) {
         app.navigateTo("HomeScreen.qml")
         var incoming = {type: "PendingChallenges", challenges: [{id: "invite01", challenger: "Player"}]}
         endpoint.reply(incoming)
         var beforeReply = Date.now()
         var delay = 5000000000
-        endpoint.reply({type: "ChallengesLoadFailed", message: "Wait", retry_after_ms: delay})
+        endpoint.reply({type: "ChallengesLoadFailed", message: data.message, retry_after_ms: delay})
         var home = screen.item
         var card = findChild(home, "challengeListStatusCard")
         verify(card.visible && home.challengeRefreshPaused)
         compare(card.title, "Challenge updates paused")
+        compare(findChild(card, "challengeListWaitMessage").text, data.message)
         verify(findChild(home, "homeAcceptChallenge").enabled)
         verify(!findChild(home, "retryChallengesButton").visible)
         compare(home.pendingChallenges[0].id, "invite01")
@@ -6958,6 +6966,7 @@ TestCase {
         endpoint.reply(incoming)
         compare(app.challengeListRetryAt, deadline)
         verify(screen.item.challengeRefreshPaused)
+        compare(findChild(screen.item, "challengeListWaitMessage").text, data.message)
         compare(screen.item.pendingChallenges[0].id, "invite01")
         app.challengeListRetryAt = Date.now() + 50
         tryCompare(screen.item, "challengeRefreshPaused", false)

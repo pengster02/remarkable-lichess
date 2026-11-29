@@ -2097,15 +2097,11 @@ impl LichessBackend {
                         report_account_rejection(&replier, &rejected);
                         break;
                     }
-                    let reply = match result {
-                        Err(error) if is_rate_limited(&error) => {
-                            retry_queued = true;
-                            challenge_list_rate_limited(list_cooldown.start_rate_limit(&error))
-                        }
-                        result => {
-                            retry_queued = false;
-                            challenge_list_reply(result, &list)
-                        }
+                    let wait = result.as_ref().err().and_then(|error| list_cooldown.start_read_wait(error));
+                    retry_queued = wait.is_some();
+                    let reply = match wait {
+                        Some((delay, reason)) => challenge_list_wait(delay, reason),
+                        None => challenge_list_reply(result, &list),
                     };
                     let missing_scope = matches!(reply, BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. });
                     if missing_scope {
@@ -2138,11 +2134,11 @@ impl LichessBackend {
                 self.send(replier, &challenge_read_denial());
             } else {
                 let list = account.challenge_list.lock().expect("challenge list lock poisoned");
-                if let Some(remaining) = self.challenge_list_cooldown.remaining() {
+                if let Some((remaining, reason)) = self.challenge_list_cooldown.remaining_with_reason() {
                     if let Some(challenges) = &list.snapshot {
                         self.send(replier, &BackendMessage::PendingChallenges { challenges: challenges.clone() });
                     }
-                    self.send(replier, &challenge_list_rate_limited(remaining));
+                    self.send(replier, &challenge_list_wait(remaining, reason));
                 }
                 let _ = account.challenge_refresh.try_send(());
             }
@@ -2358,7 +2354,7 @@ async fn read_account_events(
                 report_account_rejection(replier, credential_rejected);
                 return;
             }
-            if cooldown.start_read_wait(error) {
+            if cooldown.start_read_wait(error).is_some() {
                 continue;
             }
         }
@@ -2646,9 +2642,13 @@ fn challenge_read_denial() -> BackendMessage {
     }
 }
 
-fn challenge_list_rate_limited(remaining: Duration) -> BackendMessage {
+fn challenge_list_wait(remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
+    let message = match reason {
+        ReadWaitReason::RateLimited => "Lichess is limiting challenge updates. The list will refresh shortly.",
+        ReadWaitReason::Unavailable => "Lichess challenge updates are temporarily unavailable. The list will refresh automatically.",
+    };
     BackendMessage::ChallengesLoadFailed {
-        message: "Lichess is limiting challenge updates. The list will refresh shortly.".into(),
+        message: message.into(),
         retryable: None,
         retry_after_ms: Some(retry_wait_ms(remaining)),
     }
@@ -2724,10 +2724,10 @@ impl HeaderRetryCooldown {
         wait.duration
     }
 
-    fn start_read_wait(&self, error: &anyhow::Error) -> bool {
-        let Some(wait) = RetryWait::after_error(error) else { return false };
+    fn start_read_wait(&self, error: &anyhow::Error) -> Option<(Duration, ReadWaitReason)> {
+        let wait = RetryWait::after_error(error)?;
         self.set(wait);
-        true
+        Some((wait.duration, wait.reason))
     }
 
     fn set(&self, wait: RetryWait) {
@@ -3442,7 +3442,7 @@ async fn refresh_player_statuses(
         match client.get_user_statuses(&user_ids).await {
             Ok(rows) => break rows,
             Err(error) => {
-                if !cooldown.start_read_wait(&error) {
+                if cooldown.start_read_wait(&error).is_none() {
                     log::debug!("optional player status lookup failed: {error}");
                     return;
                 }
@@ -3500,7 +3500,7 @@ fn spawn_game_stream(
                     report_account_rejection(&replier, &account.credential_rejected);
                     return;
                 }
-                if cooldowns.stream.start_read_wait(error) {
+                if cooldowns.stream.start_read_wait(error).is_some() {
                     continue;
                 }
                 if let Some(message) = board_stream_rejection(error) {
@@ -3858,8 +3858,8 @@ impl AppLoadBackend for LichessBackend {
             if let Some(remaining) = self.challenge_action_cooldown.remaining() {
                 self.send(replier, &BackendMessage::ChallengeActionCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
-            if let Some(remaining) = self.challenge_list_cooldown.remaining() {
-                self.send(replier, &challenge_list_rate_limited(remaining));
+            if let Some((remaining, reason)) = self.challenge_list_cooldown.remaining_with_reason() {
+                self.send(replier, &challenge_list_wait(remaining, reason));
             }
             if let Some(remaining) = self.move_submission_cooldown.remaining() {
                 self.send(replier, &BackendMessage::MoveSubmissionCooldown { retry_after_ms: retry_wait_ms(remaining) });
@@ -4243,16 +4243,21 @@ mod retry_wait_tests {
     async fn challenge_list_coalesces_queued_refreshes_at_the_retry_deadline() {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        for (hint, expected) in [("120", 120), ("18446744073709551615", u64::MAX)] {
+        use ReadWaitReason::{RateLimited, Unavailable};
+        for (status, hint, expected, reason) in [
+            (429, "120", 120, RateLimited),
+            (503, "4", 4, Unavailable),
+            (503, "18446744073709551615", u64::MAX, Unavailable),
+        ] {
             let mock = Mock::given(method("GET")).and(path("/api/challenge"))
-                .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", hint))
+                .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", hint))
                 .expect(1).mount_as_scoped(&server).await;
             let error = client.get_challenges().await.unwrap_err();
             drop(mock);
 
             tokio::time::pause();
             let cooldown = HeaderRetryCooldown::default();
-            assert_eq!(cooldown.start_rate_limit(&error), Duration::from_secs(expected));
+            assert_eq!(cooldown.start_read_wait(&error), Some((Duration::from_secs(expected), reason)));
             let (send, mut receive) = mpsc::channel(1);
             {
                 let scheduled = wait_for_challenge_refresh(&cooldown, &mut receive, true);
@@ -4265,7 +4270,7 @@ mod retry_wait_tests {
                     assert!(futures_util::poll!(&mut scheduled).is_pending());
                     assert_eq!(retry_wait_ms(cooldown.remaining().unwrap()), (1u64 << 53) - 1);
                 } else {
-                    tokio::time::advance(Duration::from_millis(119_999)).await;
+                    tokio::time::advance(Duration::from_millis(expected * 1000 - 1)).await;
                     assert!(futures_util::poll!(&mut scheduled).is_pending());
                     assert_eq!(cooldown.remaining(), Some(Duration::from_millis(1)));
                     tokio::time::advance(Duration::from_millis(1)).await;
