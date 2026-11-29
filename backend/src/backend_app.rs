@@ -340,6 +340,9 @@ struct ChallengeList {
     snapshot: Option<Vec<ChallengeInfo>>,
     support: HashMap<String, BoardSupport>,
     resolved: HashSet<String>,
+    // Reuse the stream's active IDs for late list reads. Screen-only removal
+    // misses replays, and polling for every start adds unrelated requests.
+    announced_games: HashSet<String>,
 }
 
 impl ChallengeList {
@@ -349,6 +352,15 @@ impl ChallengeList {
         }
         self.support.remove(id);
         self.resolved.insert(id.to_owned());
+    }
+
+    fn observe_start(&mut self, id: &str) -> (bool, Option<Vec<ChallengeInfo>>) {
+        let first = self.announced_games.insert(id.to_owned());
+        if self.snapshot.as_ref().is_some_and(|rows| rows.iter().any(|row| row.id == id)) {
+            self.resolve(id);
+            return (first, self.snapshot.clone());
+        }
+        (first, None)
     }
 }
 
@@ -2177,9 +2189,10 @@ impl LichessBackend {
                     }
                     let wait = result.as_ref().err().and_then(|error| list_cooldown.start_wait(error));
                     retry_queued = wait.is_some();
+                    let mut list = list.lock().expect("challenge list lock poisoned");
                     let reply = match wait {
                         Some((delay, reason)) => challenge_list_wait(delay, reason),
-                        None => challenge_list_reply(result, &list),
+                        None => challenge_list_reply(result, &mut list, &games),
                     };
                     let missing_scope = matches!(reply, BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. });
                     if missing_scope {
@@ -2193,7 +2206,8 @@ impl LichessBackend {
             };
             tokio::join!(
                 read_account_events(&client, &replier, &write_lock, &event_refresh, AccountEventScope {
-                    games: &games, board_session: &board_session, credential_rejected: &rejected, cooldown: &cooldown,
+                    games: &games, challenges: &list, board_session: &board_session,
+                    credential_rejected: &rejected, cooldown: &cooldown,
                 }),
                 refresh,
             );
@@ -2419,6 +2433,7 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
 
 struct AccountEventScope<'a> {
     games: &'a AccountGames,
+    challenges: &'a std::sync::Mutex<ChallengeList>,
     board_session: &'a Mutex<Option<GameSession>>,
     credential_rejected: &'a Arc<AtomicBool>,
     cooldown: &'a HeaderRetryCooldown,
@@ -2431,11 +2446,8 @@ async fn read_account_events(
     refresh_challenges: &mpsc::Sender<()>,
     scope: AccountEventScope<'_>,
 ) {
-    let AccountEventScope { games, board_session, credential_rejected, cooldown } = scope;
+    let AccountEventScope { games, challenges, board_session, credential_rejected, cooldown } = scope;
     let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(30));
-    // Reconnect replays ongoing games. A per-connection set repeats old
-    // starts, and remembering every finished game grows without bound.
-    let mut announced_games = HashSet::new();
     let mut reconnecting = false;
     loop {
         reconnecting |= cooldown.wait_until_ready().await;
@@ -2464,7 +2476,14 @@ async fn read_account_events(
                 }
                 match parse_ndjson_line::<EventStreamMessage>(&line) {
                     Some(EventStreamMessage::GameStart { game }) => {
-                        let first_announcement = announced_games.insert(game.id.clone());
+                        let first_announcement = {
+                            let mut list = challenges.lock().expect("challenge list lock poisoned");
+                            let (first, changed) = list.observe_start(&game.id);
+                            if let Some(challenges) = changed {
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges });
+                            }
+                            first
+                        };
                         if !first_announcement && previewed_games.contains(&game.id) {
                             continue;
                         }
@@ -2504,7 +2523,6 @@ async fn read_account_events(
                         let _ = refresh_challenges.try_send(());
                     }
                     Some(EventStreamMessage::GameFinish { game }) => {
-                        announced_games.remove(&game.id);
                         let mut board = board_session.lock().await;
                         let board_rated = board.as_mut().filter(|session| session.game_id == game.id)
                             .map(|session| {
@@ -2519,6 +2537,8 @@ async fn read_account_events(
                         };
                         let aborted = game.status.as_ref().is_some_and(|status| status.name == "aborted");
                         let finish = report_game_finish(replier, write_lock, &games.list, &game.id, rated, aborted);
+                        // Record the finish first so a list read cannot see the ID disappear between stores.
+                        challenges.lock().expect("challenge list lock poisoned").announced_games.remove(&game.id);
                         if finish.first {
                             games.finish_observed.notify_one();
                         }
@@ -2663,7 +2683,8 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
 
 fn challenge_list_reply(
     result: anyhow::Result<Vec<IncomingChallenge>>,
-    list: &std::sync::Mutex<ChallengeList>,
+    list: &mut ChallengeList,
+    games: &AccountGames,
 ) -> BackendMessage {
     use crate::protocol::ChallengeTimeControlKind;
     match result {
@@ -2706,16 +2727,20 @@ fn challenge_list_reply(
                     }
                 })
                 .collect();
-            let mut list = list.lock().expect("challenge list lock poisoned");
             list.resolved.retain(|id| challenges.iter().any(|challenge| challenge.id == *id));
-            challenges.retain(|challenge| !list.resolved.contains(&challenge.id));
-            known_support.retain(|id, _| !list.resolved.contains(id));
+            let games = games.list.lock().expect("home game list lock poisoned");
+            let pending = |id: &str| !list.resolved.contains(id) &&
+                !list.announced_games.contains(id) && !games.has_finished(id);
+            challenges.retain(|challenge| pending(&challenge.id));
+            known_support.retain(|id, _| pending(id));
             list.support = known_support;
             list.snapshot = Some(challenges.clone());
             BackendMessage::PendingChallenges { challenges }
         }
         Err(error) if is_challenge_read_denial(&error) => {
-            *list.lock().expect("challenge list lock poisoned") = ChallengeList::default();
+            list.snapshot = None;
+            list.support.clear();
+            list.resolved.clear();
             challenge_read_denial()
         }
         Err(e) => {
@@ -2734,6 +2759,47 @@ fn challenge_read_denial() -> BackendMessage {
         message: "To see incoming challenges, sign in with a token that has Read challenges (challenge:read) permission.".into(),
         retryable: Some(false),
         retry_after_ms: None,
+    }
+}
+
+#[cfg(test)]
+mod challenge_list_tests {
+    use super::{challenge_list_reply, AccountGames, BackendMessage, ChallengeList};
+
+    #[test]
+    fn a_started_game_leaves_the_snapshot_and_stays_out_of_late_replies() {
+        let mut list = ChallengeList::default();
+        let games = AccountGames::default();
+        let response = || serde_json::from_value(serde_json::json!([
+            {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"},
+             "speed": "rapid", "variant": {"key": "standard", "name": "Standard"}},
+            {"id": "another1", "challenger": {"id": "other", "name": "Other"},
+             "speed": "rapid", "variant": {"key": "standard", "name": "Standard"}}
+        ])).map_err(anyhow::Error::from);
+
+        assert!(matches!(challenge_list_reply(response(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges } if challenges.len() == 2));
+        assert!(list.support.contains_key("invite01"));
+        let (first, updated) = list.observe_start("invite01");
+        assert!(first);
+        let updated = updated.unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].id, "another1");
+        assert!(!list.support.contains_key("invite01"));
+        assert_eq!(list.observe_start("invite01"), (false, None));
+
+        assert!(matches!(challenge_list_reply(response(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges } if challenges == updated));
+        let late = || serde_json::from_value(serde_json::json!([
+            {"id": "newgame1", "challenger": {"id": "visitor", "name": "Visitor"}}
+        ])).map_err(anyhow::Error::from);
+        assert_eq!(list.observe_start("newgame1"), (true, None));
+        assert!(matches!(challenge_list_reply(late(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges } if challenges.is_empty()));
+        games.list.lock().unwrap().finish("newgame1", false);
+        list.announced_games.remove("newgame1");
+        assert!(matches!(challenge_list_reply(late(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges } if challenges.is_empty()));
     }
 }
 
