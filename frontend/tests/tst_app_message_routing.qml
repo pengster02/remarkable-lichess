@@ -9060,6 +9060,115 @@ TestCase {
         compare(screen.item.fens[0], customStart)
     }
 
+    function test_inferredReviewKeepsOnlyItsWaitingBoard_data() {
+        return [
+            {tag: "matching terminal replay", mode: "matching", inferred: true},
+            {tag: "terminal replay needs another start", mode: "restore", inferred: true},
+            {tag: "split proof returns attachment to Board", mode: "split", inferred: true},
+            {tag: "known final position unavailable", mode: "unavailable", inferred: true},
+            {tag: "permanent read failure", mode: "failed", inferred: true},
+            {tag: "back to History", mode: "back", inferred: true},
+            {tag: "switch boards", mode: "switch", inferred: true},
+            {tag: "sign out", mode: "signout", inferred: true},
+            {tag: "replace the account", mode: "replacement", inferred: true},
+            {tag: "ordinary explicit replay releases on entry", mode: "explicit"},
+            {tag: "already terminal Board releases on entry", mode: "settled", inferred: true},
+            {tag: "initial permanent refusal has no pending frame", mode: "refused", inferred: true}
+        ]
+    }
+
+    function test_inferredReviewKeepsOnlyItsWaitingBoard(data) {
+        var gameId = "finished"
+        app.openGame(gameId)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: gameId, finish: {aborted: false, rated: false}})
+        var start = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var terminal = Object.assign(boardState(gameId), {
+            position_id: 10, rated: false, terminal_line_hash: "same",
+            outcome: {result: "white", reason: "Resignation"}
+        })
+        if (data.mode === "settled") endpoint.reply(terminal)
+        if (data.mode === "refused") endpoint.reply({type: "GameStreamFailed", game_id: gameId})
+        var waiting = data.mode !== "settled" && data.mode !== "refused"
+        findChild(screen.item, waiting ? "reviewWaitingGameButton" : "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests()[0]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: gameId, moves: [],
+                        fens: [startFen], line_hash: "same", initial_fen_inferred: data.inferred === true,
+                        archive_retained: data.inferred === true})
+        var review = screen.item
+        compare(review.pgnGameId, gameId)
+        var attachment = function() {
+            return endpoint.sentMessages.filter(function(message) {
+                return message.type === "ResumeGame" || message.type === "LeaveGame"
+            })
+        }
+        var resumed = {type: "ResumeGame", game_id: gameId}
+        var left = {type: "LeaveGame", game_id: gameId}
+        if (!waiting || !data.inferred) {
+            compare(attachment(), [resumed, left])
+            return
+        }
+        compare(attachment(), [resumed])
+        endpoint.reply(Object.assign({}, terminal, {game_id: "other001"}))
+        endpoint.reply({type: "GameStreamFailed", game_id: "other001"})
+        endpoint.reply({type: "GameStreamReconnecting", game_id: gameId, finish: {aborted: false, rated: false}})
+        compare(attachment(), [resumed])
+        compare(screen.item, review)
+
+        if (data.mode === "matching") {
+            endpoint.reply(terminal)
+            compare(screen.item, review)
+            compare(review.game.result, "win")
+        } else if (data.mode === "restore") {
+            endpoint.reply(Object.assign({}, terminal, {
+                fen: start, position_history: [start], review_requires_initial_fen: true
+            }))
+            verify(String(screen.source).endsWith("BoardScreen.qml"))
+            compare(screen.item.reviewInitialFen, start)
+            verify(screen.item.retainedReviewAvailable)
+        } else if (data.mode === "split") {
+            endpoint.reply(Object.assign(boardState(gameId), {
+                fen: start, position_history: [start], rated: false, position_id: 10,
+                awaiting_final_position: true, review_requires_initial_fen: true
+            }))
+            var board = screen.item
+            verify(board.awaitingFinalPosition && !board.moveInputAvailable)
+            compare(attachment(), [resumed])
+            endpoint.reply(Object.assign({}, terminal, {fen: start, position_history: null, move_history: null}))
+            verify(board.gameOver && board.retainedReviewAvailable)
+            compare(attachment(), [resumed])
+            app.navigateTo("HomeScreen.qml")
+        } else if (data.mode === "unavailable" || data.mode === "failed") {
+            endpoint.reply({type: data.mode === "unavailable" ? "FinalPositionUnavailable" : "GameStreamFailed",
+                            game_id: gameId})
+            compare(screen.item, review)
+            compare(attachment(), [resumed, left])
+            findChild(review, "reviewBackButton").clicked()
+        } else if (data.mode === "back") {
+            findChild(review, "reviewBackButton").clicked()
+        } else if (data.mode === "switch") {
+            app.openGame("other001")
+            endpoint.reply(terminal)
+            compare(attachment(), [resumed, left, {type: "ResumeGame", game_id: "other001"}])
+            compare(app.selectedGameId, "other001")
+            verify(!screen.item.gameOver)
+            return
+        } else if (data.mode === "signout") {
+            endpoint.reply({type: "AuthenticationRequired"})
+            endpoint.reply(terminal)
+            verify(String(screen.source).endsWith("LoginScreen.qml"))
+            compare(app.reviewBoardGameId, "")
+            compare(attachment(), [resumed])
+            return
+        } else if (data.mode === "replacement") {
+            endpoint.reply({type: "TokenVerified", username: "other-account"})
+            endpoint.reply(terminal)
+            verify(String(screen.source).endsWith("HomeScreen.qml"))
+            compare(app.username, "other-account")
+        }
+        compare(attachment(), [resumed, left])
+        compare(app.reviewBoardGameId, "")
+    }
+
     function test_splitBoardProofKeepsTheFrozenHistory_data() {
         return [
             {tag: "terminal appends a move", retained: true, append: true},
