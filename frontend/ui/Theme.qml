@@ -93,4 +93,14 @@ QtObject {
     readonly property int playerBarHeight: 140
     readonly property int fontClock: 58
     readonly property int clockChipWidth: 240
+
+    // --- settings ---
+    // The whole settings row is the touch target, so the switch track can stay
+    // visually lighter than a 96 px button without shrinking the tap area.
+    readonly property int settingsSwitchWidth: 148
+    readonly property int settingsSwitchHeight: 76
+    // Selected picker tiles use a heavy ink outline rather than a flat color
+    // fill: outlines survive e-ink ghosting and read in grayscale.
+    readonly property int settingsSelectedBorder: 4
+    readonly property int settingsRadioSize: 34
 }

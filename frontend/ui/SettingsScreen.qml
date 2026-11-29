@@ -9,6 +9,9 @@ Rectangle {
     property var navigateTo
     property bool darkMode: false
     property var toggleDarkMode: function() {}
+    // Pushed once by main.qml on load, like darkMode; it cannot change while
+    // this screen is showing because signing out navigates away.
+    property string username: ""
     // Pushed down from main.qml's root state (same pattern as darkMode) rather
     // than fetched fresh here. The root owns saves across navigation.
     property bool autoQueenPromotion: false
@@ -33,14 +36,151 @@ Rectangle {
     property var setHighlightLastMove: function() {}
     property bool confirmResign: false
     property var setConfirmResign: function() {}
-    // Two-tap confirm, same pattern as BoardScreen's Resign button -- logging out
-    // clears the saved token entirely (see backend_app.rs's handle_log_out), not
-    // something a single mistaken tap should be able to do.
-    property bool logOutArmed: false
+    // Logging out clears the saved token entirely (see backend_app.rs's
+    // handle_log_out), so it goes through the shared ConfirmAction: one tap
+    // arms it, a second sends LogOut, and Cancel disarms.
+    readonly property bool logOutArmed: logOutAction.armed
     property bool logOutPending: false
     property string logOutError: ""
     property string saveError: ""
     property var dismissSaveError: function() { settingsScreen.saveError = "" }
+    // The row or tile the user changed last. A failed save restores the saved
+    // value, so the notice brings this control back into view to show it.
+    property var lastChangedControl: null
+    // Compact 96 px buttons for every AppButton on this screen, including the
+    // shared ConfirmAction's, which defaults to the 144 px page action size.
+    readonly property bool denseActions: true
+
+    onSaveErrorChanged: {
+        if (settingsScreen.saveError.length > 0) Qt.callLater(settingsScreen.revealLastChange)
+    }
+
+    function change(control, apply, value) {
+        settingsScreen.lastChangedControl = control
+        apply(value)
+    }
+
+    function contentYOf(item) {
+        return item.mapToItem(settingsColumn, 0, 0).y
+    }
+
+    // Pages never cut a control, so the page that starts at or above it shows
+    // it whole. EinkPagedFlickable.showPageContaining() can pick an earlier
+    // page whose viewport is clipped before the control in keepRowsTogether mode.
+    function showControl(control) {
+        if (!control || !control.visible) return
+        var y = settingsScreen.contentYOf(control)
+        var stops = settingsPager.effectivePageStops
+        for (var i = stops.length - 1; i >= 0; --i) {
+            if (stops[i] <= y + settingsPager.positionTolerance) {
+                settingsPager.moveTo(stops[i])
+                return
+            }
+        }
+    }
+
+    function revealLastChange() {
+        settingsScreen.showControl(settingsScreen.lastChangedControl)
+    }
+
+    function revealAccount() {
+        settingsScreen.showControl(accountSection)
+    }
+
+    // Page rows in settingsColumn coordinates. Offsets are summed from y
+    // reads rather than mapToItem so the pageStops binding tracks every move.
+    // A child that reports expandPageRows contributes its own children, so a
+    // stacked picker can break between options. A keepWithNext caption joins
+    // the row after it instead of ending a page alone.
+    function leafRows(items, offset, rows) {
+        for (var i = 0; i < items.length; ++i) {
+            var item = items[i]
+            if (!item.visible || item.height <= 0 || item.width <= 0) continue
+            var top = offset + item.y
+            if (item.expandPageRows === true) {
+                settingsScreen.leafRows(item.children, top, rows)
+                continue
+            }
+            var pending = rows.length > 0 && rows[rows.length - 1].keepWithNext
+            if (pending) {
+                var caption = rows.pop()
+                rows.push({y: caption.y, height: top + item.height - caption.y, keepWithNext: item.keepWithNext === true})
+            } else {
+                rows.push({y: top, height: item.height, keepWithNext: item.keepWithNext === true})
+            }
+        }
+        return rows
+    }
+
+    function pageGroups() {
+        var groups = []
+        var children = settingsColumn.children
+        var header = null
+        for (var i = 0; i < children.length; ++i) {
+            var item = children[i]
+            if (!item.visible || item.height <= 0) continue
+            if (item === pageHeader) {
+                header = {y: item.y, height: item.height}
+                continue
+            }
+            var rows = settingsScreen.leafRows(item.content, item.y + item.contentTop, [])
+            if (rows.length === 0) rows.push({y: item.y, height: item.height})
+            // The first row carries the card top and title, the last its padding.
+            rows[0].height += rows[0].y - item.y
+            rows[0].y = item.y
+            var last = rows[rows.length - 1]
+            last.height = item.y + item.height - last.y
+            // Reserve the Cancel row an armed log-out adds, so arming it never
+            // pushes the account card onto a different page.
+            if (item === accountSection && !logOutAction.armed) last.height += theme.touchTarget + theme.spacingXs
+            var group = {y: item.y, height: last.y + last.height - item.y, rows: rows}
+            // The page title stays with the first section instead of being
+            // left alone on a page.
+            if (header) {
+                group.rows.unshift(header)
+                group.height += group.y - header.y
+                group.y = header.y
+                header = null
+            }
+            groups.push(group)
+        }
+        return groups
+    }
+
+    // A section starts a new page when it does not fit below the previous one,
+    // so no card is cut at the page edge or repeated on the next page. Only a
+    // section taller than a page breaks inside, and then between its rows.
+    // A break never advances more than one page height; when the spacing above
+    // a section crosses the page edge, the next page begins inside that gap.
+    function settingsPageStops() {
+        var limit = settingsPager.pageHeight
+        if (limit < theme.touchTarget) return []
+        var tolerance = 0.5
+        var stops = []
+        var pageTop = 0
+        var groups = settingsScreen.pageGroups()
+        for (var g = 0; g < groups.length; ++g) {
+            var group = groups[g]
+            if (group.y + group.height <= pageTop + limit + tolerance) continue
+            if (group.y > pageTop + tolerance) {
+                pageTop = Math.min(group.y, pageTop + limit)
+                stops.push(pageTop)
+            }
+            for (var r = 0; r < group.rows.length; ++r) {
+                var row = group.rows[r]
+                if (row.y + row.height <= pageTop + limit + tolerance) continue
+                if (row.y > pageTop + tolerance) {
+                    pageTop = Math.min(row.y, pageTop + limit)
+                    stops.push(pageTop)
+                }
+                while (row.y + row.height > pageTop + limit + tolerance) {
+                    pageTop += limit
+                    stops.push(pageTop)
+                }
+            }
+        }
+        return stops
+    }
 
     BoardStyle {
         id: appearanceStyle
@@ -62,7 +202,8 @@ Rectangle {
         onClicked: settingsScreen.navigateTo("HomeScreen.qml")
     }
 
-    // A pinned notice keeps the current section in view. Inline errors move its page origin, while a modal blocks another edit.
+    // Pinned above Back so it is visible from every page. Inline errors would
+    // move page origins, while a modal would block the next edit.
     SectionCard {
         id: saveErrorCard
         objectName: "settingsSaveErrorCard"
@@ -74,24 +215,41 @@ Rectangle {
         darkMode: settingsScreen.darkMode
         compact: true
         title: "Settings not saved"
+        border.width: 2
+        border.color: theme.text
         visible: settingsScreen.saveError.length > 0
 
         Row {
             width: parent.width
-            height: Math.max(saveErrorMessage.implicitHeight, dismissSaveError.height)
-            spacing: theme.spacingXs
+            height: Math.max(saveErrorCopy.height, dismissSaveError.height)
+            spacing: theme.spacingSmall
 
-            Text {
-                id: saveErrorMessage
-                objectName: "settingsSaveErrorMessage"
+            Column {
+                id: saveErrorCopy
                 width: parent.width - dismissSaveError.width - parent.spacing
                 anchors.verticalCenter: parent.verticalCenter
-                text: settingsScreen.saveError.replace(/^failed to save settings: /, "")
-                font.pixelSize: theme.fontLabel
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                color: theme.errorText
+                spacing: 2
+
+                Text {
+                    id: saveErrorMessage
+                    objectName: "settingsSaveErrorMessage"
+                    width: parent.width
+                    text: settingsScreen.saveError.replace(/^failed to save settings: /, "")
+                    font.pixelSize: theme.fontLabel
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    color: theme.errorText
+                }
+
+                Text {
+                    objectName: "settingsSaveErrorDetail"
+                    width: parent.width
+                    text: "Your last saved settings are still in use."
+                    font.pixelSize: theme.fontSmall
+                    wrapMode: Text.WordWrap
+                    color: theme.textMuted
+                }
             }
 
             AppButton {
@@ -109,14 +267,8 @@ Rectangle {
     EinkPagedFlickable {
         id: settingsPager
         objectName: "settingsFlickable"
-        // Top-anchored like every other screen now (was `anchors.centerIn:
-        // parent`) -- centering made this screen's title/cards start at a
-        // different y-offset than every top-anchored screen's own header,
-        // the exact cross-page misalignment this pass exists to fix. Wrapped
-        // in a Flickable (was a plain Column) since a real account with
-        // every SectionCard's content visible plus this session's font/
-        // spacing bump is a real risk of not fitting in the vertical space
-        // above the fixed Back button on this device's actual screen height.
+        // Top-anchored like every other screen, wrapped in a pager because the
+        // sections do not fit above the fixed Back button on one page.
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
@@ -125,7 +277,10 @@ Rectangle {
         anchors.topMargin: theme.pageTopMargin
         anchors.bottomMargin: theme.spacingSmall
         contentHeight: settingsColumn.height
-        pageStops: [0, displaySection.y, gameplaySection.y]
+        // Each page ends where the next section starts (see settingsPageStops);
+        // the viewport clips there instead of showing half a card.
+        keepRowsTogether: true
+        pageStops: settingsScreen.settingsPageStops()
 
         Column {
             id: settingsColumn
@@ -134,11 +289,12 @@ Rectangle {
             spacing: theme.spacingSmall
 
             AppPageHeader {
+                id: pageHeader
                 width: parent.width
                 darkMode: settingsScreen.darkMode
                 eyebrow: "Preferences"
                 title: "Settings"
-                detail: "Board, display, and gameplay"
+                detail: "Changes save automatically"
             }
 
             SectionCard {
@@ -150,68 +306,188 @@ Rectangle {
                 width: parent.width
 
                 SettingsToggle {
+                    id: darkModeSetting
                     objectName: "darkModeSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
                     label: "Dark mode"
+                    description: "Light text on a dark page"
                     value: settingsScreen.darkMode
-                    onToggled: settingsScreen.toggleDarkMode()
+                    onToggled: settingsScreen.change(darkModeSetting, settingsScreen.toggleDarkMode)
+                }
+
+                Rectangle {
+                    readonly property bool keepWithNext: true
+                    width: parent.width
+                    height: 1
+                    color: theme.divider
+                }
+
+                // Wide canvases put the palette list beside the preview so the
+                // board can be large and still share page 1 with every option.
+                Grid {
+                    id: previewGrid
+                    objectName: "appearancePreviewGrid"
+                    readonly property bool wide: width >= 720
+                    readonly property bool expandPageRows: !wide
+                    readonly property real previewSize: wide ? Math.round(width * 0.62) : width
+                    width: parent.width
+                    columns: wide ? 2 : 1
+                    columnSpacing: theme.spacingSmall
+                    rowSpacing: theme.spacingXs
+
+                    BoardPreview {
+                        objectName: "appearanceBoardPreview"
+                        width: previewGrid.previewSize
+                        height: width
+                        darkMode: settingsScreen.darkMode
+                        boardTheme: settingsScreen.boardTheme
+                        pieceSet: settingsScreen.pieceSet
+                        showCoordinates: settingsScreen.showCoordinates
+                        highlightLastMove: settingsScreen.highlightLastMove
+                    }
+
+                    Column {
+                        id: boardThemeControl
+                        objectName: "boardThemeControl"
+                        readonly property bool expandPageRows: !previewGrid.wide
+                        readonly property real tileHeight: previewGrid.wide
+                            ? (previewGrid.previewSize - boardThemeCaption.height -
+                               spacing * appearanceStyle.boardOptions.length) / appearanceStyle.boardOptions.length
+                            : theme.touchTarget
+                        width: previewGrid.wide
+                            ? previewGrid.width - previewGrid.previewSize - previewGrid.columnSpacing
+                            : previewGrid.width
+                        spacing: theme.spacingXs
+
+                        Text {
+                            id: boardThemeCaption
+                            readonly property bool keepWithNext: true
+                            width: parent.width
+                            text: "Board"
+                            font.pixelSize: theme.fontLabel
+                            font.bold: true
+                            color: theme.text
+                        }
+
+                        Repeater {
+                            model: appearanceStyle.boardOptions
+
+                            SettingsChoiceTile {
+                                id: boardTile
+                                required property var modelData
+                                objectName: "boardThemeOption-" + modelData.id
+                                width: boardThemeControl.width
+                                darkMode: settingsScreen.darkMode
+                                label: modelData.label
+                                selected: settingsScreen.boardTheme === modelData.id
+                                sampleWidth: sampleHeight
+                                sampleHeight: Math.max(0, boardThemeControl.tileHeight - padding * 2)
+                                onClicked: settingsScreen.change(boardTile, settingsScreen.setBoardTheme, modelData.id)
+
+                                BoardStyle {
+                                    id: optionStyle
+                                    darkMode: settingsScreen.darkMode
+                                    boardTheme: boardTile.modelData.id
+                                }
+
+                                Grid {
+                                    anchors.fill: parent
+                                    columns: 2
+
+                                    Repeater {
+                                        model: 4
+                                        BoardSquare {
+                                            required property int index
+                                            width: boardTile.sampleWidth / 2
+                                            height: boardTile.sampleHeight / 2
+                                            isLight: (index % 2 + Math.floor(index / 2)) % 2 === 0
+                                            darkMode: settingsScreen.darkMode
+                                            lightSquareColor: optionStyle.lightSquare
+                                            darkSquareColor: optionStyle.darkSquare
+                                            inkColor: optionStyle.ink
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    readonly property bool keepWithNext: true
+                    width: parent.width
+                    height: 1
+                    color: theme.divider
                 }
 
                 Text {
+                    id: pieceSetCaption
+                    readonly property bool keepWithNext: true
                     width: parent.width
-                    text: "Board preview  ·  " + appearanceStyle.boardLabel() +
-                        " / " + appearanceStyle.pieceLabel()
-                    font.pixelSize: theme.fontBody
-                    font.bold: true
-                    color: theme.text
-                    horizontalAlignment: Text.AlignHCenter
-                }
-
-                BoardPreview {
-                    objectName: "appearanceBoardPreview"
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: Math.min(parent.width, 400)
-                    height: width
-                    darkMode: settingsScreen.darkMode
-                    boardTheme: settingsScreen.boardTheme
-                    pieceSet: settingsScreen.pieceSet
-                }
-
-                Text {
-                    width: parent.width
-                    text: "Board color"
+                    text: "Pieces"
                     font.pixelSize: theme.fontLabel
                     font.bold: true
                     color: theme.text
                 }
 
-                SegmentedControl {
-                    objectName: "boardThemeControl"
-                    width: parent.width
-                    darkMode: settingsScreen.darkMode
-                    options: appearanceStyle.boardOptions
-                    value: settingsScreen.boardTheme
-                    onSelected: (value) => settingsScreen.setBoardTheme(value)
-                }
-
-                Text {
-                    width: parent.width
-                    text: "Chess pieces"
-                    font.pixelSize: theme.fontLabel
-                    font.bold: true
-                    color: theme.text
-                }
-
-                SegmentedControl {
+                Grid {
+                    id: pieceSetControl
                     objectName: "pieceSetControl"
+                    readonly property bool expandPageRows: columns === 1
+                    readonly property int optionCount: appearanceStyle.pieceOptions.length
                     width: parent.width
-                    darkMode: settingsScreen.darkMode
-                    options: appearanceStyle.pieceOptions
-                    value: settingsScreen.pieceSet
-                    onSelected: (value) => settingsScreen.setPieceSet(value)
-                }
+                    columns: previewGrid.wide ? optionCount : 1
+                    columnSpacing: theme.spacingXs
+                    rowSpacing: theme.spacingXs
 
+                    Repeater {
+                        model: appearanceStyle.pieceOptions
+
+                        SettingsChoiceTile {
+                            id: pieceTile
+                            required property var modelData
+                            // The same three pieces in every set, on the chosen board.
+                            readonly property var samplePieces: ["wN", "bN", "wK"]
+                            readonly property real squareSize: vertical
+                                ? Math.min(72, (width - padding * 2) / samplePieces.length)
+                                : 64
+                            objectName: "pieceSetOption-" + modelData.id
+                            width: pieceSetControl.columns === 1
+                                ? pieceSetControl.width
+                                : (pieceSetControl.width - pieceSetControl.columnSpacing * (pieceSetControl.columns - 1)) /
+                                  pieceSetControl.columns
+                            vertical: pieceSetControl.columns > 1
+                            darkMode: settingsScreen.darkMode
+                            label: modelData.label
+                            selected: settingsScreen.pieceSet === modelData.id
+                            sampleWidth: squareSize * samplePieces.length
+                            sampleHeight: squareSize
+                            onClicked: settingsScreen.change(pieceTile, settingsScreen.setPieceSet, modelData.id)
+
+                            Row {
+                                anchors.fill: parent
+
+                                Repeater {
+                                    model: pieceTile.samplePieces
+                                    BoardSquare {
+                                        required property int index
+                                        required property string modelData
+                                        width: pieceTile.squareSize
+                                        height: pieceTile.squareSize
+                                        isLight: index % 2 === 0
+                                        darkMode: settingsScreen.darkMode
+                                        lightSquareColor: appearanceStyle.lightSquare
+                                        darkSquareColor: appearanceStyle.darkSquare
+                                        inkColor: appearanceStyle.ink
+                                        pieceSet: pieceTile.modelData.id
+                                        pieceCode: modelData
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             SectionCard {
@@ -223,39 +499,54 @@ Rectangle {
                 width: parent.width
 
                 SettingsToggle {
+                    id: minimalHighlightsSetting
                     objectName: "minimalHighlightsSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
                     label: "Minimal highlights"
+                    description: "Skip legal-move marks for faster redraws"
                     value: settingsScreen.minimalHighlights
-                    onToggled: settingsScreen.setMinimalHighlights(!settingsScreen.minimalHighlights)
+                    onToggled: settingsScreen.change(minimalHighlightsSetting, settingsScreen.setMinimalHighlights,
+                                                     !settingsScreen.minimalHighlights)
                 }
 
                 SettingsToggle {
+                    id: coordinatesSetting
                     objectName: "coordinatesSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
+                    divider: true
                     label: "Board coordinates"
+                    description: "Files and ranks beside the board"
                     value: settingsScreen.showCoordinates
-                    onToggled: settingsScreen.setShowCoordinates(!settingsScreen.showCoordinates)
+                    onToggled: settingsScreen.change(coordinatesSetting, settingsScreen.setShowCoordinates,
+                                                     !settingsScreen.showCoordinates)
                 }
 
                 SettingsToggle {
+                    id: capturedPiecesSetting
                     objectName: "capturedPiecesSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
+                    divider: true
                     label: "Captured pieces"
+                    description: "Captures and material lead by each player"
                     value: settingsScreen.showCapturedPieces
-                    onToggled: settingsScreen.setShowCapturedPieces(!settingsScreen.showCapturedPieces)
+                    onToggled: settingsScreen.change(capturedPiecesSetting, settingsScreen.setShowCapturedPieces,
+                                                     !settingsScreen.showCapturedPieces)
                 }
 
                 SettingsToggle {
+                    id: lastMoveSetting
                     objectName: "lastMoveSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
+                    divider: true
                     label: "Highlight last move"
+                    description: "Mark the two squares of the latest move"
                     value: settingsScreen.highlightLastMove
-                    onToggled: settingsScreen.setHighlightLastMove(!settingsScreen.highlightLastMove)
+                    onToggled: settingsScreen.change(lastMoveSetting, settingsScreen.setHighlightLastMove,
+                                                     !settingsScreen.highlightLastMove)
                 }
             }
 
@@ -268,86 +559,141 @@ Rectangle {
                 width: parent.width
 
                 SettingsToggle {
+                    id: autoQueenSetting
                     objectName: "autoQueenSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
                     label: "Auto-queen promotion"
+                    description: "Promote to a queen without asking"
                     value: settingsScreen.autoQueenPromotion
-                    onToggled: settingsScreen.setAutoQueenPromotion(!settingsScreen.autoQueenPromotion)
+                    onToggled: settingsScreen.change(autoQueenSetting, settingsScreen.setAutoQueenPromotion,
+                                                     !settingsScreen.autoQueenPromotion)
                 }
 
                 SettingsToggle {
+                    id: confirmMovesSetting
                     objectName: "confirmMovesSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
+                    divider: true
                     label: "Confirm moves"
+                    description: "Tap Confirm before each move is sent"
                     value: settingsScreen.moveConfirmation
-                    onToggled: settingsScreen.setMoveConfirmation(!settingsScreen.moveConfirmation)
+                    onToggled: settingsScreen.change(confirmMovesSetting, settingsScreen.setMoveConfirmation,
+                                                     !settingsScreen.moveConfirmation)
                 }
 
                 SettingsToggle {
+                    id: premovesSetting
                     objectName: "premovesSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
+                    divider: true
                     label: "Premoves"
+                    description: "Queue a move during your opponent's turn"
                     value: settingsScreen.premovesEnabled
-                    onToggled: settingsScreen.setPremovesEnabled(!settingsScreen.premovesEnabled)
+                    onToggled: settingsScreen.change(premovesSetting, settingsScreen.setPremovesEnabled,
+                                                     !settingsScreen.premovesEnabled)
                 }
 
                 SettingsToggle {
+                    id: liveClockSetting
                     objectName: "liveClockSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
+                    divider: true
                     label: "Live clock"
+                    description: "Tick the running clock between moves"
                     value: settingsScreen.liveClockEnabled
-                    onToggled: settingsScreen.setLiveClockEnabled(!settingsScreen.liveClockEnabled)
+                    onToggled: settingsScreen.change(liveClockSetting, settingsScreen.setLiveClockEnabled,
+                                                     !settingsScreen.liveClockEnabled)
                 }
 
                 SettingsToggle {
+                    id: confirmResignSetting
                     objectName: "confirmResignSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
-                    label: "Confirm resign / abort"
+                    divider: true
+                    label: "Extra resign confirmation"
+                    description: "One more tap before resigning or aborting"
                     value: settingsScreen.confirmResign
-                    onToggled: settingsScreen.setConfirmResign(!settingsScreen.confirmResign)
+                    onToggled: settingsScreen.change(confirmResignSetting, settingsScreen.setConfirmResign,
+                                                     !settingsScreen.confirmResign)
                 }
             }
 
             SectionCard {
                 id: accountSection
+                objectName: "accountSection"
                 darkMode: settingsScreen.darkMode
                 compact: true
                 title: "Account"
                 width: parent.width
 
-                AppButton {
+                Column {
                     width: parent.width
-                    compact: true
-                    enabled: !settingsScreen.logOutPending
-                    text: settingsScreen.logOutPending ? "Logging out…"
-                        : (settingsScreen.logOutArmed ? "Tap again to log out" : "Log out")
-                    onClicked: {
-                        if (settingsScreen.logOutArmed) {
-                            settingsScreen.logOutArmed = false
-                            settingsScreen.logOutError = ""
-                            settingsScreen.logOutPending = true
-                            settingsScreen.backendSender({type: "LogOut"})
-                        } else {
-                            settingsScreen.logOutArmed = true
+                    spacing: 2
+
+                    Row {
+                        objectName: "settingsSignedInAs"
+                        width: parent.width
+                        visible: settingsScreen.username.length > 0
+                        spacing: 0
+
+                        Text {
+                            id: signedInLead
+                            text: "Signed in as "
+                            font.pixelSize: theme.fontLabel
+                            color: theme.text
                         }
+
+                        Text {
+                            width: parent.width - signedInLead.width
+                            text: settingsScreen.username
+                            font.pixelSize: theme.fontLabel
+                            font.bold: true
+                            elide: Text.ElideRight
+                            color: theme.text
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: "Logging out removes the saved sign-in from this tablet."
+                        font.pixelSize: theme.fontSmall
+                        wrapMode: Text.WordWrap
+                        color: theme.textMuted
+                    }
+                }
+
+                ConfirmAction {
+                    id: logOutAction
+                    objectName: "settingsLogOutAction"
+                    width: parent.width
+                    actionText: "Log out"
+                    confirmText: "Tap again to log out"
+                    busyText: "Logging out…"
+                    busy: settingsScreen.logOutPending
+                    critical: true
+                    onArmedChanged: Qt.callLater(settingsScreen.revealAccount)
+                    onConfirmed: {
+                        settingsScreen.logOutError = ""
+                        settingsScreen.logOutPending = true
+                        settingsScreen.backendSender({type: "LogOut"})
                     }
                 }
 
                 Text {
+                    objectName: "settingsLogOutError"
                     width: parent.width
                     visible: text.length > 0
                     text: settingsScreen.logOutError
-                    font.pixelSize: theme.fontBody
+                    font.pixelSize: theme.fontLabel
                     color: theme.errorText
                     wrapMode: Text.WordWrap
                 }
             }
-
         }
     }
 
@@ -355,6 +701,7 @@ Rectangle {
         if (msg.type === "LogoutFailed") {
             settingsScreen.logOutPending = false
             settingsScreen.logOutError = msg.message
+            Qt.callLater(settingsScreen.revealAccount)
         }
     }
 }
