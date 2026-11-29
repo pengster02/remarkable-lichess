@@ -232,9 +232,9 @@ TestCase {
         compare(sentMoves()[0].to, "g1")
     }
 
-    // lichess ui/round ctrl.ts skips move confirmation for premoves: the premove
-    // was the deliberate act, and a prompt after the opponent moves costs clock time.
-    function test_premoveFiresWithoutConfirmation() {
+    // With move confirmation on, a firing premove still waits for Confirm, as
+    // the Board's own premove tests require.
+    function test_premoveFiresIntoMoveConfirmation() {
         var line = [start, afterE4, afterE5, afterNf3]
         var moves = ["e4", "e5", "Nf3"]
         endpoint.reply(state(line, moves, "black"))
@@ -244,15 +244,11 @@ TestCase {
         board.onSquareTapped("d4")
         compare(board.pendingMoveConfirmation, null)
         var after = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
-        delete after.position_history
-        delete after.move_history
-        after.appended_move = "Nc6"
         after.legal_moves = [{from: "d2", to: "d4", promotion: null}]
         endpoint.reply(after)
-        compare(board.pendingMoveConfirmation, null)
-        compare(sentMoves().length, 1)
-        compare(sentMoves()[0].from, "d2")
-        compare(sentMoves()[0].to, "d4")
+        compare(board.pendingMoveConfirmation.from, "d2")
+        compare(board.pendingMoveConfirmation.to, "d4")
+        compare(sentMoves().length, 0)
     }
 
     function test_tapCancelsThePremove_data() {

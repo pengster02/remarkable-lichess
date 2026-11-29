@@ -81,6 +81,10 @@ Rectangle {
         // A position-local error would disappear on navigation. The delay
         // alone cannot distinguish rate limiting from temporary unavailability.
         property string message: ""
+
+        function record(reply) {
+            if (extend(reply.retry_after_ms)) message = reply.message || ""
+        }
     }
     // A per-screen wait can be bypassed by changing sign-in methods. Sharing
     // the ratings timer would also transfer its automatic retry to sign-in.
@@ -94,12 +98,20 @@ Rectangle {
     RequestCooldown {
         id: historyCooldown
         property string message: ""
+
+        function record(reply) {
+            if (extend(reply.retry_after_ms)) message = reply.message || ""
+        }
     }
     RequestCooldown {
         id: openingCooldown
         // An individual lookup loses the notice on database changes. The
         // retry delay alone cannot distinguish maintenance from rate limiting.
         property string message: ""
+
+        function record(reply) {
+            if (extend(reply.retry_after_ms)) message = reply.message || ""
+        }
     }
     RequestCooldown {
         id: matchCreationCooldown
@@ -153,6 +165,9 @@ Rectangle {
     // IDs after navigation, and timestamps can collide across rapid requests.
     property int requestSequence: 0
     property var pendingReview: null
+    // Board-local feedback cannot cancel the backend request on navigation.
+    // A game ID alone could reuse an archive from a superseded request.
+    property var reviewRetryCandidate: null
 
     // Keep the last report across screens. The sign-in probe and authenticated
     // Home replies describe different phases of the connection.
@@ -165,13 +180,19 @@ Rectangle {
     property string selectedGameId: ""
     onSelectedGameIdChanged: {
         if (pgnExport.visible && pgnExport.gameId !== selectedGameId) pgnExport.reset()
-        if (selectedGameId && root.pendingReview && root.pendingReview.gameId !== selectedGameId)
+        var review = root.pendingReview || root.reviewRetryCandidate
+        if (selectedGameId && review && review.gameId !== selectedGameId)
             root.cancelPendingReview()
     }
+    // An explicit starting position still leaves the final move line unverified.
+    // Leaving immediately loses Board proof, while retaining every Board keeps unrelated reads alive.
+    property string reviewBoardGameId: ""
     // Keep resolved IDs across navigation until a newer list omits them. Waiting
     // for the list keeps old rows visible, while removing a row only on its page
     // lets an in-flight list restore it.
     property var resolvedChallengeIds: []
+    property bool challengeRetryPending: false
+    property bool challengesLoading: false
     // A remounted Home still needs the pending response. Page-local state permits
     // another POST, while always opening on acceptance can replace a later screen.
     property var pendingInvitation: null
@@ -247,7 +268,7 @@ Rectangle {
         if (!draft) return
         variationRecoveryDialog.visible = false
         var view = screenLoader.item
-        if (view && view.gameId === draft.gameId && view.finishedGameSelected && view.openFinishedGame) {
+        if (view && view.reviewableGameId === draft.gameId && view.openFinishedGame) {
             view.openFinishedGame(draft)
             return
         }
@@ -264,7 +285,7 @@ Rectangle {
         // Recheck an existing draft by exact ID. Trusting History can hide a
         // valid replay, and removing its guard would recheck every PGN-only row.
         var recoveringDraft = !!draft && draft.gameId === gameId
-        if (gameExportCooldown.running || (!recoveringDraft && game && game.review_supported === false)) return
+        if (!recoveringDraft && game && game.review_supported === false) return
         if (root.pendingReview && root.pendingReview.gameId === gameId) return
         var requiresInitialFen = [game, recoveringDraft ? draft.game : null].some(function(summary) {
             return summary && summary.game_id === gameId &&
@@ -274,14 +295,29 @@ Rectangle {
         var boardGame = boardOrigin && game && game.game_id === gameId ? game : null
         var expectedInitialFen = boardGame ? boardGame.review_initial_fen : null
         var expectedLineHash = boardGame ? boardGame.review_terminal_line_hash : null
-        root.pendingReview = {id: root.nextRequestId(), gameId: gameId, game: game || null,
-                              boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen,
-                              expectedInitialFen: expectedInitialFen, expectedLineHash: expectedLineHash,
-                              awaitingBoardOutcome: awaitingBoardOutcome === true, recoveringDraft: recoveringDraft}
-        var message = {type: "RequestGameMoves", game_id: gameId, request_id: root.pendingReview.id}
-        if (requiresInitialFen) message.requires_initial_fen = true
-        if (expectedInitialFen) message.expected_initial_fen = expectedInitialFen
-        if (expectedLineHash) message.expected_line_hash = expectedLineHash
+        var candidate = root.reviewRetryCandidate
+        var retryFromRequestId = root.hasToken && boardOrigin && expectedInitialFen && expectedLineHash &&
+            candidate && candidate.gameId === gameId ? candidate.id : undefined
+        if (gameExportCooldown.running && !(retryFromRequestId !== undefined && candidate.archiveRetained)) return
+        root.requestGameReview({gameId: gameId, game: game || null,
+                                boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen || retryFromRequestId !== undefined,
+                                expectedInitialFen: expectedInitialFen, expectedLineHash: expectedLineHash,
+                                awaitingBoardOutcome: awaitingBoardOutcome === true, recoveringDraft: recoveringDraft}, retryFromRequestId)
+    }
+
+    function requestGameReview(request, retryFromRequestId) {
+        var id = root.nextRequestId()
+        var completeProof = !!(request.expectedInitialFen && request.expectedLineHash)
+        root.reviewRetryCandidate = null
+        root.pendingReview = Object.assign({}, request, {id: id, sentTerminalProof: completeProof})
+        var message = {type: "RequestGameMoves", game_id: request.gameId, request_id: id}
+        if (request.requiresInitialFen) message.requires_initial_fen = true
+        if (request.expectedInitialFen) message.expected_initial_fen = request.expectedInitialFen
+        if (request.expectedLineHash) message.expected_line_hash = request.expectedLineHash
+        if (retryFromRequestId !== undefined) {
+            message.retry_from_request_id = retryFromRequestId
+            if (gameExportCooldown.running) message.local_archive_only = true
+        }
         root.sendToBackend(message)
     }
 
@@ -295,13 +331,20 @@ Rectangle {
         return ""
     }
 
-    function showReviewReplayError(gameId, message, recoveringDraft) {
-        screenLoader.item.handleMessage({type: "GameMovesFailed", game_id: gameId, pgn_fallback: true,
+    function showReviewReplayError(gameId, message, recoveringDraft, pgnFallback) {
+        screenLoader.item.handleMessage({type: "GameMovesFailed", game_id: gameId, pgn_fallback: pgnFallback !== false,
                                          message: message, draft_recovery: recoveringDraft === true})
     }
 
     function applyBoardReviewEvidence(msg) {
         if (!msg.game_id) return false
+        var review = screenLoader.item
+        var boardReview = review && review.boardOrigin && review.pgnGameId === msg.game_id
+        var history = null
+        if (boardReview && root.reviewBoardGameId === msg.game_id && msg.type === "BoardState") {
+            history = chessDisplay.boardHistoryAfter(review.boardHistory, msg)
+            review.boardHistory = history
+        }
         var requiresInitialFen = msg.review_requires_initial_fen === true
         var initialFen = chessDisplay.boardInitialFen(msg)
         var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
@@ -312,17 +355,29 @@ Rectangle {
             if (initialFen) request.expectedInitialFen = initialFen
             if (terminalLineHash) request.expectedLineHash = terminalLineHash
         }
-        var review = screenLoader.item
-        if (!review || !review.boardOrigin || review.pgnGameId !== msg.game_id) return false
+        if (!boardReview) return false
         var evidence = {requiresInitialFen: requiresInitialFen, expectedInitialFen: initialFen,
                         expectedLineHash: terminalLineHash}
         var message = root.reviewReplayError(evidence, review.initialFenInferred, review.fens[0], review.archiveLineHash)
         if (!message) return false
 
         var priorGame = review.game
+        var fullHistory = chessDisplay.hasFullBoardHistory(msg)
+        var omittedHistoryStart = chessDisplay.omittedBoardHistoryStart(msg)
+        var finalPosition = msg.type === "BoardState" && !!msg.outcome && typeof msg.fen === "string" && !!msg.fen
+        var restoredInitialFen = (history && history.position_history[0]) || (fullHistory && initialFen) || omittedHistoryStart ||
+            (priorGame && priorGame.review_initial_fen) || ""
+        var frozenSnapshot = msg.type === "BoardState" && !msg.outcome &&
+            msg.awaiting_final_position === true && (fullHistory || (!!omittedHistoryStart && !!msg.fen))
+        var retainedRetry = requiresInitialFen && review.initialFenInferred && review.archiveRetained &&
+            review.reviewRequestId > 0 && restoredInitialFen && (terminalLineHash || frozenSnapshot)
+            ? {id: review.reviewRequestId, gameId: msg.game_id, archiveRetained: true} : null
         var boardState = msg
-        if (msg.type === "BoardState" && (!msg.outcome || !initialFen)) {
-            // A terminal delta can verify the line but cannot restore a new Board's history.
+        if (finalPosition && !fullHistory) {
+            boardState = Object.assign({}, msg, history || {
+                position_history: null, move_history: null, capture_history: null, initial_in_check: null
+            }, {appended_move: null, appended_capture: null})
+        } else if (msg.type === "BoardState" && !frozenSnapshot && !finalPosition) {
             boardState = Object.assign({}, msg, {type: "FinalPositionUnavailable",
                 your_color: msg.your_color_unverified === true ? null : msg.your_color,
                 opponent: msg.opponent_player})
@@ -331,15 +386,21 @@ Rectangle {
             boardState = Object.assign({}, boardState, {rated: false})
         if (review.game && review.game.result === "aborted")
             boardState = Object.assign({}, boardState, {outcome: {result: "aborted", reason: "Aborted"}})
-        // Restore the finished Board from the packet already in hand. Refetching
-        // can repeat a refusal, while keeping the disputed replay risks saving a wrong line.
-        review.closeReviewSession()
+        // Restore from the packet in hand. Refetching can repeat a refusal, while
+        // showing the disputed replay risks saving a wrong line.
+        review.closeReviewSession(!!retainedRetry)
         root.clearReviewReplay()
+        var needsTerminalHistory = finalPosition && !fullHistory && !history &&
+            !!terminalLineHash && msg.terminal_snapshot_available === true
+        if (((frozenSnapshot && !boardState.outcome) || needsTerminalHistory) && root.reviewBoardGameId === msg.game_id)
+            root.reviewBoardGameId = ""
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = msg.game_id
         screenLoader.item.handleMessage(boardState)
-        screenLoader.item.reviewInitialFen = initialFen || (priorGame && priorGame.review_initial_fen) || ""
+        if (frozenSnapshot) screenLoader.item.recordObservedFinish(msg.game_id, boardState.rated, false)
+        screenLoader.item.reviewInitialFen = restoredInitialFen
         screenLoader.item.reviewTerminalLineHash = terminalLineHash || ""
+        root.reviewRetryCandidate = retainedRetry
         root.showReviewReplayError(msg.game_id, message)
         return true
     }
@@ -531,10 +592,10 @@ Rectangle {
     }
 
     function cancelPendingReview() {
-        var request = root.pendingReview
-        if (!request) return
+        var request = root.pendingReview || root.reviewRetryCandidate
         root.pendingReview = null
-        root.sendToBackend({type: "CancelGameReview", request_id: request.id})
+        root.reviewRetryCandidate = null
+        if (request) root.sendToBackend({type: "CancelGameReview", request_id: request.id})
     }
 
     function applyConnectivity(msg) {
@@ -554,6 +615,14 @@ Rectangle {
         root.sendToBackend({type: "ResumeGame", game_id: gameId})
     }
 
+    function releaseReviewBoard(gameId) {
+        if (!gameId || root.reviewBoardGameId !== gameId) return
+        root.reviewBoardGameId = ""
+        var review = screenLoader.item
+        if (review && review.pgnGameId === gameId) review.boardHistory = null
+        root.sendToBackend({type: "LeaveGame", game_id: gameId})
+    }
+
     function clearReviewReplay() {
         root.reviewGame = null
         root.reviewRequestId = 0
@@ -566,13 +635,18 @@ Rectangle {
 
     function requireAuthentication() {
         pgnExport.reset()
+        homeReadState.reset()
         root.hasToken = false
         root.authenticationState = "required"
         root.username = ""
         root.selectedGameId = ""
+        root.reviewBoardGameId = ""
         root.resolvedChallengeIds = []
+        root.challengeRetryPending = false
+        root.challengesLoading = false
         root.pendingInvitation = null
         root.pendingReview = null
+        root.reviewRetryCandidate = null
         root.reviewVariationDrafts = {}
         root.clearReviewReplay()
         screenLoader.source = "LoginScreen.qml"
@@ -786,6 +860,8 @@ Rectangle {
         // the backend process independently of this frontend.
     }
 
+    HomeReadState { id: homeReadState }
+
     AppLoad {
         id: endpoint
         applicationID: "remarkable-lichess"
@@ -793,11 +869,23 @@ Rectangle {
             var msg = JSON.parse(contents)
             if (msg.type === "SignInOptions") {
                 root.qrSignInAvailable = msg.qr_available !== false
+            } else if (msg.type === "HomeReadCooldowns") {
+                if (!root.hasToken) homeReadState.stageStartup(msg)
+            } else if (msg.type === "ChallengeRetryPending") {
+                root.challengeRetryPending = msg.pending === true
+                if (!root.challengeRetryPending) challengeListCooldown.retryAt = 0
+            } else if (msg.type === "ChallengesLoading") {
+                root.challengesLoading = msg.loading === true
             } else if (msg.type === "TokenVerified") {
                 var login = screenLoader.item
                 if (typeof msg.request_id === "number" &&
                         (!login || !login.acceptsCommittedSignIn || !login.acceptsCommittedSignIn(msg))) return
                 if (root.username !== (msg.username || "")) {
+                    if (root.hasToken) {
+                        homeReadState.reset()
+                        root.challengeRetryPending = false
+                        root.challengesLoading = false
+                    }
                     root.resolvedChallengeIds = []
                     root.pendingInvitation = null
                     root.reviewVariationDrafts = {}
@@ -814,6 +902,7 @@ Rectangle {
                 root.hasToken = true
                 root.authenticationState = "authenticated"
                 root.username = msg.username || ""
+                homeReadState.restoreStartup(root.username)
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
                 screenLoader.source = "HomeScreen.qml"
@@ -848,10 +937,11 @@ Rectangle {
             } else if (msg.type === "ConnectivityState") {
                 if (!root.hasToken) root.applyConnectivity(msg)
             } else if (msg.type === "HomeState" || msg.type === "HomeLoadFailed" ||
-                       msg.type === "HomeRatings") {
+                       msg.type === "HomeRatings" || msg.type === "HomeGamesCached" ||
+                       msg.type === "HomeRatingsCached") {
                 var home = screenLoader.item
                 if (!root.hasToken || !home || !home.acceptsHomeReply || !home.acceptsHomeReply(msg)) return
-                if (msg.type !== "HomeRatings" && !msg.retry_after_ms) {
+                if (msg.type === "HomeState" || (msg.type === "HomeLoadFailed" && !msg.retry_after_ms)) {
                     root.applyConnectivity({type: "ConnectivityState", online: msg.type === "HomeState",
                                             wifi_connected: msg.wifi_connected, message: msg.message})
                 }
@@ -870,6 +960,7 @@ Rectangle {
             } else if (msg.type === "GameFinished" || msg.type === "AccountEventsResumed" ||
                        msg.type === "HomeGameUpdated") {
                 var accountScreen = screenLoader.item
+                if (root.hasToken && msg.type !== "AccountEventsResumed") homeReadState.applyGameEvent(msg)
                 if (root.hasToken && msg.type === "GameFinished") root.applyFinishToReview(msg)
                 if (root.hasToken && accountScreen && (accountScreen.acceptsHomeReply ||
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
@@ -883,6 +974,12 @@ Rectangle {
                 moveSubmissionCooldown.record(msg)
             } else if (msg.type === "GameActionCooldown") {
                 gameActionCooldown.record(msg)
+            } else if (msg.type === "GameHistoryCooldown") {
+                historyCooldown.record(msg)
+            } else if (msg.type === "CloudEvaluationCooldown") {
+                cloudCooldown.record(msg)
+            } else if (msg.type === "OpeningExplorerCooldown") {
+                openingCooldown.record(msg)
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
                        msg.type === "SeekEnded" || msg.type === "ChallengeCreated" ||
                        msg.type === "ChallengeCreateFailed" ||
@@ -894,8 +991,9 @@ Rectangle {
                        msg.type === "ChallengesLoadFailed" ||
                        msg.type === "GameHistory" || msg.type === "GameHistoryFailed") {
                 if (msg.type === "GameStarted" && !root.hasToken) return
-                if (msg.type === "GameHistoryFailed" && historyCooldown.extend(msg.retry_after_ms)) {
-                    historyCooldown.message = msg.message || ""
+                if (msg.type === "GameStarted") homeReadState.applyGameEvent(msg)
+                if (msg.type === "GameHistoryFailed") {
+                    historyCooldown.record(msg)
                 }
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""
@@ -927,16 +1025,37 @@ Rectangle {
                 var request = root.pendingReview
                 if (!request || msg.request_id !== request.id ||
                         (msg.game_id !== undefined && msg.game_id !== request.gameId)) return
+                var missingSetup = msg.type === "GameMovesFailed" ? msg.missing_initial_fen === true
+                    : request.requiresInitialFen && msg.game_id === request.gameId && msg.initial_fen_inferred === true
+                var setupRetry = missingSetup && request.boardOrigin && root.hasToken &&
+                    root.selectedGameId === request.gameId && !request.sentTerminalProof
+                // Retry on newly complete proof. Retrying the original request
+                // can loop, and waiting for another tap discards new evidence.
+                if (setupRetry && (!gameExportCooldown.running || msg.archive_retained === true) &&
+                        request.expectedInitialFen && request.expectedLineHash) {
+                    root.requestGameReview(Object.assign({}, request, {requiresInitialFen: true}), request.id)
+                    return
+                }
                 root.pendingReview = null
                 var replayError = msg.type === "GameMoves"
                     ? root.reviewReplayError(request, msg.initial_fen_inferred === true,
                         msg.fens && msg.fens[0], msg.line_hash) : ""
+                // A terminal line can verify completeness even when export status lags.
+                // Requiring an archive outcome loses legacy results; trusting all lines can leave Board too early.
+                var archiveStillUpdating = request.boardOrigin && msg.game_id === request.gameId &&
+                    msg.archive_in_progress === true && (!request.expectedLineHash || request.expectedLineHash !== msg.line_hash)
                 if (msg.type === "GameMovesFailed") {
+                    // A failed export has no variation roots. Rejecting a built replay still cancels them.
+                    if (setupRetry) root.reviewRetryCandidate = {
+                        id: request.id, gameId: request.gameId, archiveRetained: msg.archive_retained === true
+                    }
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId,
                         draft_recovery: request.recoveringDraft}, msg))
-                } else if (replayError) {
+                } else if (archiveStillUpdating || replayError) {
                     root.sendToBackend({type: "CancelGameReview", request_id: request.id})
-                    root.showReviewReplayError(request.gameId, replayError, request.recoveringDraft)
+                    root.showReviewReplayError(request.gameId,
+                        archiveStillUpdating ? "Lichess is still updating this game's replay. Try again shortly." : replayError,
+                        request.recoveringDraft, !archiveStillUpdating)
                 } else {
                     var exactGame = msg.game_id === request.gameId
                     var archiveFields = root.reviewArchiveFields(request.gameId, request.game, msg)
@@ -959,13 +1078,19 @@ Rectangle {
                         ? sourceScreen.captureHistoryVisit(request.gameId, exactGame ? archiveFields : null) : null
                     var recovered = root.variationRecoveryFor(request.gameId,
                         msg.variation_storage === true ? root.reviewFens : null)
+                    var keepBoard = exactGame && request.boardOrigin && !request.expectedLineHash &&
+                            root.selectedGameId === request.gameId && sourceScreen &&
+                            sourceScreen.waitingReviewGameId === request.gameId
+                    if (keepBoard) root.reviewBoardGameId = request.gameId
                     // Scope the return data to this replay. A root cache can reach
                     // later visits, while saved settings would outlive sign-out.
                     screenLoader.setSource("GameReviewScreen.qml", {
                         pgnGameId: request.gameId,
                         boardOrigin: request.boardOrigin,
                         initialFenInferred: msg.initial_fen_inferred === true,
+                        archiveRetained: exactGame && msg.archive_retained === true,
                         archiveLineHash: msg.line_hash || "",
+                        boardHistory: keepBoard ? sourceScreen.reviewBoardHistory() : null,
                         rememberVariationDraft: root.rememberVariationDraft,
                         reviewVariations: recovered.variations,
                         variationSaveError: recovered.error,
@@ -1006,12 +1131,8 @@ Rectangle {
                        msg.type === "CloudEvaluation" ||
                        msg.type === "CloudEvaluationUnavailable" ||
                        msg.type === "CloudEvaluationFailed") {
-                if (msg.type === "CloudEvaluationFailed" && cloudCooldown.extend(msg.retry_after_ms)) {
-                    cloudCooldown.message = msg.message || ""
-                }
-                if (msg.type === "OpeningExplorerFailed" && openingCooldown.extend(msg.retry_after_ms)) {
-                    openingCooldown.message = msg.message || ""
-                }
+                if (msg.type === "CloudEvaluationFailed") cloudCooldown.record(msg)
+                if (msg.type === "OpeningExplorerFailed") openingCooldown.record(msg)
                 if (msg.type === "ReviewVariationsSaved" || msg.type === "ReviewVariationsSaveFailed")
                     root.handleVariationSaveReply(msg)
                 if (screenLoader.item && screenLoader.item.handleMessage) {
@@ -1028,6 +1149,8 @@ Rectangle {
                     root.applyFinishToReview(msg)
                 }
                 if (hasBoardOutcome) root.updateOpenReviewFromBoard(msg)
+                if (hasBoardOutcome || msg.type === "FinalPositionUnavailable")
+                    root.releaseReviewBoard(msg.game_id)
                 if (!root.selectedGameId || msg.game_id !== root.selectedGameId) return
                 if (msg.type === "BoardState" && msg.from_game_stream === true &&
                         (!root.connectivityKnown || !root.online)) {
@@ -1057,6 +1180,9 @@ Rectangle {
                     root.applyFinishToReview(msg)
                     root.updateOpenReviewFromBoard(msg)
                 }
+                if (msg.type === "GameStreamReconnecting" && root.hasToken && msg.finish)
+                    root.applyFinishToReview({game_id: msg.game_id, rated: msg.finish.rated, aborted: msg.finish.aborted})
+                if (msg.type === "GameStreamFailed") root.releaseReviewBoard(msg.game_id)
                 // Deliberately never navigates on its own (confirmed via the PC
                 // emulator: a bare reconnect message with no real game yet threw the
                 // user onto a genuinely empty, un-escapable Board screen). Only
@@ -1171,12 +1297,12 @@ Rectangle {
         onSourceChanged: {
             variationRecoveryDialog.visible = false
             root.cancelPendingReview()
-            // Release the board on navigation. A Home-only signal misses Review,
-            // while waiting for another ResumeGame leaves retries running.
             var previousGameId = root.selectedGameId
             root.selectedGameId = ""
-            if (previousGameId) {
-                root.sendToBackend({type: "LeaveGame", game_id: previousGameId})
+            // A match here is the handoff from Board into Review.
+            if (previousGameId !== root.reviewBoardGameId) {
+                root.releaseReviewBoard(root.reviewBoardGameId)
+                if (previousGameId) root.sendToBackend({type: "LeaveGame", game_id: previousGameId})
             }
             if (root.pendingInvitation && root.pendingInvitation.openOnSuccess) {
                 root.pendingInvitation = Object.assign({}, root.pendingInvitation, {openOnSuccess: false})
@@ -1195,6 +1321,10 @@ Rectangle {
             }
             if (item.hasOwnProperty("signInCooldownMessage")) {
                 item.signInCooldownMessage = Qt.binding(function() { return signInCooldown.message })
+            }
+            if (item.hasOwnProperty("readState")) {
+                item.readState = homeReadState
+                item.restoreReadWaits()
             }
             if (item.hasOwnProperty("backendSender")) {
                 item.backendSender = root.sendToBackend
@@ -1326,6 +1456,13 @@ Rectangle {
             if (item.hasOwnProperty("gameExportCoolingDown")) {
                 item.gameExportCoolingDown = Qt.binding(function() { return gameExportCooldown.running })
             }
+            if (item.hasOwnProperty("retainedReviewAvailable")) {
+                item.retainedReviewAvailable = Qt.binding(function() {
+                    var candidate = root.reviewRetryCandidate
+                    return root.hasToken && !!candidate && candidate.archiveRetained &&
+                        candidate.gameId === root.selectedGameId
+                })
+            }
             if (item.hasOwnProperty("matchCreationCoolingDown")) {
                 item.matchCreationCoolingDown = Qt.binding(function() { return matchCreationCooldown.running })
                 item.matchCreationUnavailable = Qt.binding(function() { return matchCreationCooldown.unavailable })
@@ -1340,6 +1477,8 @@ Rectangle {
                 item.challengeActionUnavailable = Qt.binding(function() { return challengeActionCooldown.unavailable })
                 item.challengeDetailsCoolingDown = Qt.binding(function() { return challengeDetailsCooldown.running })
                 item.challengeListCoolingDown = Qt.binding(function() { return challengeListCooldown.running })
+                item.challengeRetryPending = Qt.binding(function() { return root.challengeRetryPending })
+                item.challengesLoading = Qt.binding(function() { return root.challengesLoading })
                 item.challengeCooldownMessage = Qt.binding(function() { return challengeListCooldown.message })
             }
             if (item.hasOwnProperty("requestedGameId")) {

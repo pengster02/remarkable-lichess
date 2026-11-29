@@ -251,10 +251,8 @@ Minimum emulator smoke test:
   A new position or rewritten line cancels unsent move and promotion prompts.
   A queued premove can execute after the opponent adds one ply to the same line,
   including through a full reconnect snapshot. Takebacks cancel the queue.
-  A firing premove is sent without the move-confirmation prompt, as on Lichess:
-  queuing it was the deliberate act, and a prompt after the opponent moves
-  costs clock time. A premove can be queued once the preview of your own move
-  shows; a rejected move cancels it.
+  A premove can be queued once the preview of your own move shows; a rejected
+  move cancels it.
 - `Premove.js` follows chessground's premove geometry, ignoring other pieces.
   An own piece is a premove target only when the opponent attacks it now (a
   recapture), so tapping it still selects it. Castling premoves need the FEN

@@ -62,7 +62,7 @@ pub struct GameSession {
     // A session snapshot avoids refetching on resume and keeps status out of
     // frequent BoardState updates. None means the lookup has yet to succeed.
     pub player_statuses: Option<Box<[PlayerStatusSummary]>>,
-    pub game_description: String,
+    game_details: String,
     pub rated: bool,
     pub is_tournament: bool,
     pub berserked: bool,
@@ -149,8 +149,7 @@ fn elapsed_whole_millis(since: Instant, now: Instant) -> u64 {
     u64::try_from(elapsed / 1000 * 1000).unwrap_or(u64::MAX)
 }
 
-fn game_description(full: &GameFull) -> String {
-    let rating = if full.rated { "Rated" } else { "Casual" };
+fn game_details(full: &GameFull) -> String {
     let speed = match full.speed.as_deref() {
         Some("ultraBullet") => "UltraBullet",
         Some("bullet") => "Bullet",
@@ -160,7 +159,7 @@ fn game_description(full: &GameFull) -> String {
         Some("correspondence") => "Correspondence",
         _ => "Game",
     };
-    let mut parts = vec![format!("{rating} {speed}")];
+    let mut parts = vec![speed.to_owned()];
     if full.variant.key != "standard" {
         parts.push(full.variant.name.clone());
     }
@@ -185,7 +184,7 @@ fn game_description(full: &GameFull) -> String {
 // protocol::BackendMessage::BoardState.
 enum HistoryDelivery<'a> {
     Full,
-    Append(&'a str),
+    Append { san: &'a str, previous_position_id: PositionId },
     Unchanged,
 }
 
@@ -196,22 +195,23 @@ fn to_board_state(
 ) -> BackendMessage {
     use shakmaty::Position;
     let state = &session.state;
-    let (move_history, position_history, appended_move, capture_update) = match history {
+    let (move_history, position_history, appended_move, previous_position_id, capture_update) = match history {
         HistoryDelivery::Full => (
             Some(session.move_history.clone().into_boxed_slice()),
             Some(session.position_history.clone().into_boxed_slice()),
+            None,
             None,
             Some(CaptureHistoryUpdate::Full {
                 capture_history: session.capture_history.clone().into_boxed_slice(),
             }),
         ),
-        HistoryDelivery::Append(san) => {
+        HistoryDelivery::Append { san, previous_position_id } => {
             let capture = session.capture_history.last()
                 .filter(|capture| capture.ply == session.move_history.len())
                 .map(|capture| CaptureHistoryUpdate::Append { appended_capture: capture.piece.clone() });
-            (None, None, Some(Box::<str>::from(san)), capture)
+            (None, None, Some(Box::<str>::from(san)), Some(previous_position_id), capture)
         }
-        HistoryDelivery::Unchanged => (None, None, None, None),
+        HistoryDelivery::Unchanged => (None, None, None, None, None),
     };
     let move_count = state.moves.split_whitespace().count();
     let offers = session.game_offers();
@@ -252,6 +252,7 @@ fn to_board_state(
         terminal_line_hash: state.is_terminal().then(|| {
             super::replay::review_line_hash(&session.position_history[0], &session.move_history).into_boxed_str()
         }),
+        terminal_snapshot_available: false,
         position_id: session.position_id,
         game_stream_connected: session.game_stream_connected,
         from_game_stream: None,
@@ -287,18 +288,23 @@ fn to_board_state(
         move_history,
         initial_in_check: position_history.as_ref().map(|_| session.initial_in_check),
         position_history,
+        omitted_history_initial_fen: None,
         appended_move,
+        previous_position_id,
         captured_by_white: session.captured_by_white.clone().into_boxed_slice(),
         captured_by_black: session.captured_by_black.clone().into_boxed_slice(),
         your_player: Box::new(session.your_player.clone()),
         opponent_player: Box::new(session.opponent_player.clone()),
-        game_description: session.game_description.clone().into_boxed_str(),
+        // Use the same mode for the label and result. Caching the whole
+        // description leaves a stale prefix; rewriting it depends on copy.
+        game_description: format!("{} {}", if session.rated { "Rated" } else { "Casual" }, session.game_details).into_boxed_str(),
+        game_details: session.game_details.as_str().into(),
         first_move_time_ms: first_move_time_ms.map(Box::new),
         correspondence_time_ms,
         main_clock_paused,
         initial_clock_ms: session.initial_clock_ms.map(Box::new),
         outcome: state.is_terminal().then(|| {
-            Box::new(outcome(&state.status, state.winner).with_rating_diff(session.your_rating_diff))
+            Box::new(outcome(&state.status, state.winner).with_rating_diff(session.result_rating_diff()))
         }),
     }
 }
@@ -366,7 +372,7 @@ impl GameSession {
             opponent_player: player_identity(opp),
             your_rating_diff: local_player.rating_diff.filter(|_| full.rated && known_color.is_some()),
             player_statuses: None,
-            game_description: game_description(full),
+            game_details: game_details(full),
             rated: full.rated,
             is_tournament: full.tournament_id.is_some(),
             berserked: false,
@@ -385,13 +391,17 @@ impl GameSession {
         self.board_state_at(Instant::now())
     }
 
+    fn result_rating_diff(&self) -> Option<i32> {
+        self.your_rating_diff.filter(|_| self.rated)
+    }
+
     pub fn full_outcome_without_position(full: &GameFull, my_id: &str) -> BackendMessage {
         let your_color = known_player_color(full, my_id);
         let rating_diff = your_color.filter(|_| full.rated).and_then(|color| you(full, color).rating_diff);
         let result = outcome(&full.state.status, full.state.winner).with_rating_diff(rating_diff);
         BackendMessage::FinalPositionUnavailable {
             game_id: full.id.clone(),
-            rated: full.rated,
+            rated: Some(full.rated),
             outcome: Box::new(result),
             review_supported: supports_variant(&full.variant.key),
             review_requires_initial_fen: (full.variant.key == "fromPosition").then_some(true),
@@ -401,17 +411,42 @@ impl GameSession {
     }
 
     pub fn outcome_without_position(&self, result: GameOutcome, my_id: &str) -> BackendMessage {
-        let your_color = (!self.your_color_unverified && self.your_player.id.as_deref() == Some(my_id))
-            .then_some(self.your_color);
+        let your_color = self.verified_local_color(my_id);
         BackendMessage::FinalPositionUnavailable {
             game_id: self.game_id.clone(),
-            rated: self.rated,
-            outcome: Box::new(result.with_rating_diff(your_color.and(self.your_rating_diff))),
+            rated: Some(self.rated),
+            outcome: Box::new(result.with_rating_diff(your_color.and(self.result_rating_diff()))),
             review_supported: true,
             review_requires_initial_fen: self.review_requires_initial_fen.then_some(true),
             your_color,
             opponent: your_color.map(|_| Box::new(self.opponent_player.clone())),
         }
+    }
+
+    #[cfg(any(feature = "transport", test))]
+    pub(crate) fn refused_after_finish(
+        game_id: String, session: Option<&Self>, rated: Option<bool>, aborted: bool, my_id: &str,
+    ) -> BackendMessage {
+        let session = session.filter(|session| session.game_id == game_id);
+        let your_color = session.and_then(|session| session.verified_local_color(my_id));
+        let result = if aborted {
+            outcome("aborted", crate::lichess::models::GameWinner::Missing)
+        } else {
+            GameOutcome { result: "unknown".into(), reason: "Result unavailable".into(), rating_diff: None }
+        };
+        BackendMessage::FinalPositionUnavailable {
+            game_id,
+            rated: session.map(|session| session.rated && rated != Some(false)).or(rated),
+            outcome: Box::new(result),
+            review_supported: true,
+            review_requires_initial_fen: session.and_then(|session| session.review_requires_initial_fen.then_some(true)),
+            your_color,
+            opponent: session.filter(|_| your_color.is_some()).map(|session| Box::new(session.opponent_player.clone())),
+        }
+    }
+
+    fn verified_local_color(&self, my_id: &str) -> Option<&'static str> {
+        (!self.your_color_unverified && self.your_player.id.as_deref() == Some(my_id)).then_some(self.your_color)
     }
 
     pub fn mark_berserked(&mut self) {
@@ -519,6 +554,7 @@ impl GameSession {
         game_stream_connected: bool,
         prior_moves_before_prediction: Option<String>,
     ) -> anyhow::Result<BackendMessage> {
+        let previous_position_id = self.position_id;
         enum Change {
             Appended(String),
             Rebuilt,
@@ -566,7 +602,7 @@ impl GameSession {
         self.game_stream_connected = game_stream_connected;
         self.prior_moves_before_prediction = prior_moves_before_prediction;
         let history = match &change {
-            Change::Appended(san) => HistoryDelivery::Append(san),
+            Change::Appended(san) => HistoryDelivery::Append { san, previous_position_id },
             Change::Rebuilt => HistoryDelivery::Full,
             Change::Unchanged => HistoryDelivery::Unchanged,
         };
@@ -888,7 +924,7 @@ mod tests {
             assert_eq!(outcome.result, "black");
             assert_eq!(outcome.reason, "Resignation");
             assert!(review_supported);
-            assert!(rated);
+            assert_eq!(rated, Some(true));
             assert_eq!(outcome.rating_diff, expected_diff);
             assert_eq!(your_color, expected_color);
             assert_eq!(opponent.as_deref().and_then(|player| player.name.as_deref()), expected_opponent);
@@ -915,12 +951,64 @@ mod tests {
             GameSession::full_outcome_without_position(&full, "my-id"),
             session.outcome_without_position(outcome(&full.state.status, full.state.winner), "my-id"),
         ] {
-            let BackendMessage::FinalPositionUnavailable { rated: false, outcome, .. } = message else {
+            let BackendMessage::FinalPositionUnavailable { rated: Some(false), outcome, .. } = message else {
                 panic!("expected a Casual outcome without a position");
             };
             assert_eq!(outcome.result, "white");
             assert_eq!(outcome.rating_diff, None);
         }
+    }
+
+    #[test]
+    fn terminal_delta_uses_reconciled_casual_mode_for_the_result_and_description() {
+        let mut full = sample_full("e2e4");
+        full.rated = true;
+        full.white.rating_diff = Some(8);
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+
+        let mut terminal = full.state;
+        terminal.moves.push_str(" e7e5");
+        terminal.status = "resign".into();
+        terminal.winner = GameWinner::Color(Color::White);
+        session.rated = false;
+        let reply = session.apply_state_update(terminal).unwrap();
+        let BackendMessage::BoardState { rated: false, game_description, outcome: Some(result), .. } = reply else {
+            panic!("expected a Casual finished board");
+        };
+        assert_eq!(game_description.as_ref(), "Casual Rapid • 10 min + 0 sec/move");
+        assert_eq!(session.move_history, ["e4", "e5"]);
+        assert_eq!(result.result, "white");
+        assert_eq!(result.rating_diff, None);
+        assert!(matches!(session.outcome_without_position(*result, "my-id"),
+            BackendMessage::FinalPositionUnavailable { rated: Some(false), outcome, .. }
+                if outcome.result == "white" && outcome.rating_diff.is_none()));
+    }
+
+    #[test]
+    fn a_refused_finished_board_uses_only_verified_mode_and_side() {
+        let game_id = "finished".to_owned();
+        let cold = GameSession::refused_after_finish(game_id.clone(), None, None, false, "my-id");
+        assert!(matches!(cold, BackendMessage::FinalPositionUnavailable {
+            game_id: id, rated: None, outcome, review_supported: true, your_color: None, opponent: None, ..
+        } if id == game_id && outcome.result == "unknown" && outcome.rating_diff.is_none()));
+
+        let mut full = sample_full("e2e4");
+        full.id = game_id.clone();
+        full.rated = true;
+        full.white.rating_diff = Some(8);
+        full.variant.key = "fromPosition".into();
+        let (session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let warm = GameSession::refused_after_finish(game_id.clone(), Some(&session), Some(false), false, "my-id");
+        assert!(matches!(warm, BackendMessage::FinalPositionUnavailable {
+            rated: Some(false), outcome, your_color: Some("white"), opponent: Some(_),
+            review_requires_initial_fen: Some(true), ..
+        } if outcome.result == "unknown" && outcome.rating_diff.is_none()));
+        let unrelated = GameSession::refused_after_finish("another1".into(), Some(&session), None, false, "my-id");
+        assert!(matches!(unrelated, BackendMessage::FinalPositionUnavailable { rated: None, your_color: None, .. }));
+        let aborted = GameSession::refused_after_finish(game_id, None, Some(true), true, "my-id");
+        assert!(matches!(aborted, BackendMessage::FinalPositionUnavailable {
+            rated: Some(true), outcome, your_color: None, ..
+        } if outcome.result == "aborted" && outcome.rating_diff.is_none()));
     }
 
     #[test]
@@ -938,7 +1026,7 @@ mod tests {
             GameSession::full_outcome_without_position(&full, "my-id"),
             session.outcome_without_position(outcome(&full.state.status, full.state.winner), "my-id"),
         ] {
-            let BackendMessage::FinalPositionUnavailable { outcome, rated: true, .. } = reply else {
+            let BackendMessage::FinalPositionUnavailable { outcome, rated: Some(true), .. } = reply else {
                 panic!("expected a rated outcome without a position");
             };
             assert_eq!(outcome, result);
@@ -954,13 +1042,20 @@ mod tests {
 
         let mut full = sample_full("g1f3 g8f6 b1c3");
         let (mut session, opening) = GameSession::from_game_full(&full, "my-id").unwrap();
-        assert!(matches!(opening, BackendMessage::BoardState { terminal_line_hash: None, .. }));
+        let BackendMessage::BoardState { terminal_line_hash: None, position_id: initial_id, .. } = opening else {
+            panic!("expected a full opening snapshot");
+        };
+        let (mut reconnected, mut snapshot) = GameSession::from_game_full(&full, "my-id").unwrap();
+        reconnected.inherit_pending_requests(&mut session, &mut snapshot);
         full.state.moves.push_str(" b8c6");
         full.state.status = "resign".into();
-        let terminal = session.apply_state_update(full.state).unwrap();
+        let terminal = reconnected.apply_state_update(full.state).unwrap();
         let BackendMessage::BoardState {
-            terminal_line_hash: Some(hash), position_history: None, appended_move: Some(last_move), fen, ..
+            terminal_line_hash: Some(hash), position_history: None, appended_move: Some(last_move),
+            previous_position_id: Some(previous_position_id), position_id, fen, ..
         } = terminal else { panic!("expected a terminal delta with the full line hash"); };
+        assert_eq!(previous_position_id, initial_id);
+        assert!(position_id.0 > initial_id.0 + 1);
         assert_eq!(&*last_move, "Nc6");
         let exact = replay_export(None, None, &["Nf3", "Nf6", "Nc3", "Nc6"]).unwrap();
         let prefix = replay_export(None, None, &["Nf3", "Nf6", "Nc3"]).unwrap();
@@ -1607,8 +1702,9 @@ mod tests {
         let full = sample_full("");
         let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         match msg {
-            BackendMessage::BoardState { game_description, .. } => {
+            BackendMessage::BoardState { game_description, game_details, .. } => {
                 assert_eq!(game_description.as_ref(), "Casual Rapid • 10 min + 0 sec/move");
+                assert_eq!(game_details.as_ref(), "Rapid • 10 min + 0 sec/move");
             }
             _ => panic!("expected BoardState"),
         }
@@ -1619,11 +1715,12 @@ mod tests {
         full.days_per_turn = Some(3);
         let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         match msg {
-            BackendMessage::BoardState { game_description, .. } => {
+            BackendMessage::BoardState { game_description, game_details, .. } => {
                 assert_eq!(
                     game_description.as_ref(),
                     "Casual Correspondence • 3 days/move"
                 );
+                assert_eq!(game_details.as_ref(), "Correspondence • 3 days/move");
             }
             _ => panic!("expected BoardState"),
         }

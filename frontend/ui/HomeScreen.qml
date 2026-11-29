@@ -67,8 +67,18 @@ Rectangle {
     property int homeRequestId: 0
     property int ratingsRequestId: 0
     property string ratingsNotice: ""
+    property bool ratingsLoadPending: false
+    property bool ratingsRefreshQueued: false
+    // The saved wait lasts through automatic recovery. The timer stops early,
+    // and parsing notice text would couple retry behavior to copy.
+    readonly property bool ratingsRetryOffered: ratingsNotice.length > 0 && !readState.ratingsWait
+    readonly property bool ratingsRefreshBlocked: ratingsLoadPending || ratingsRetryDelay.running
+    readonly property bool canRetryRatings: ratingsRetryOffered && !ratingsRefreshBlocked &&
+        !!homeScreen.backendSender && !!homeScreen.nextRequestId
     property bool gamesLoadPending: false
+    property bool displayingGamesCache: false
     property bool gamesRefreshQueued: false
+    property HomeReadState readState: localReadState
     readonly property bool canRefreshGames: !!homeScreen.backendSender && !!homeScreen.nextRequestId &&
         !homeScreen.gamesLoadPending && !homeScreen.gamesRefreshQueued && !gameRetryDelay.running
     // Hide finished IDs until a later read confirms removal. Waiting for GET
@@ -83,10 +93,14 @@ Rectangle {
     // ordinary outages, and a separate flag can outlive a successful refresh.
     readonly property bool showingLastLoadedGames: loadError.length > 0 && ongoingGames.length > 0
     property string challengesError: ""
+    readonly property bool showingLastLoadedChallenges: challengesError.length > 0 && pendingChallenges.length > 0
     property bool challengesRetryable: true
     property bool challengeListCoolingDown: false
+    property bool challengeRetryPending: false
+    property bool challengesLoading: false
     property string challengeCooldownMessage: ""
     readonly property bool challengeRefreshPaused: challengesRetryable && challengeListCoolingDown
+    readonly property bool challengeRefreshInFlight: challengeRetryPending || challengesLoading
     property string actionError: ""
     property var pendingInvitation: null
     property bool challengeActionCoolingDown: false
@@ -101,12 +115,21 @@ Rectangle {
     onVisibleChanged: if (homeScreen.visible) homeScreen.correspondenceNowMs = Date.now()
     onLiveClockEnabledChanged: if (homeScreen.liveClockEnabled) homeScreen.correspondenceNowMs = Date.now()
 
+    HomeReadState { id: localReadState }
+
     // Coalesce events while a list is loading. Restarting every read can starve
     // the list, and a queue of every event repeats reads for the same snapshot.
     Timer {
         id: gameRefreshDelay
         interval: 250
         onTriggered: homeScreen.refreshGames(true)
+    }
+    // A read already in flight can predate the finish. Restarting it or
+    // refreshing once per game would repeat profile reads during a burst.
+    Timer {
+        interval: 250
+        running: homeScreen.ratingsRefreshQueued && !homeScreen.ratingsRefreshBlocked
+        onTriggered: homeScreen.refreshRatings()
     }
     RequestCooldown {
         id: gameRetryDelay
@@ -116,11 +139,7 @@ Rectangle {
     RequestCooldown {
         id: ratingsRetryDelay
         objectName: "homeRatingsCooldown"
-        onExpired: {
-            if (!homeScreen.nextRequestId || !homeScreen.backendSender) return
-            homeScreen.ratingsRequestId = homeScreen.nextRequestId()
-            homeScreen.backendSender({type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId})
-        }
+        onExpired: homeScreen.refreshRatings()
     }
     Timer {
         interval: Math.max(1, homeScreen.nextCorrespondenceRefreshMs)
@@ -142,33 +161,76 @@ Rectangle {
     }
 
     function acceptsHomeReply(msg) {
-        var expected = msg.type === "HomeRatings" ? homeScreen.ratingsRequestId : homeScreen.homeRequestId
+        var expected = (msg.type === "HomeRatings" || msg.type === "HomeRatingsCached")
+            ? homeScreen.ratingsRequestId : homeScreen.homeRequestId
         return expected > 0 && msg.request_id === expected
     }
 
-    function refresh() {
-        if (homeScreen.challengesRetryable) homeScreen.challengesError = ""
-        homeScreen.actionError = ""
-        if (homeScreen.refreshGames() && homeScreen.challengesRetryable)
-            homeScreen.backendSender({type: "RequestChallenges"})
+    function restoreReadWaits() {
+        var now = Date.now()
+        var games = readState.gamesWait
+        if (games) {
+            loadedOnce = true
+            loadError = games.message
+            ongoingGames = games.games
+            correspondenceClocks = games.clocks
+            correspondenceNowMs = now
+            finishedGameIds = games.finished
+            if (games.retryAt > now) {
+                gameRetryDelay.retryAt = games.retryAt
+                gamesRefreshQueued = true
+            }
+        }
+        var savedRatings = readState.ratingsWait
+        if (savedRatings) {
+            ratings = savedRatings.ratings
+            ratingsNotice = savedRatings.message
+            if (savedRatings.retryAt > now) ratingsRetryDelay.retryAt = savedRatings.retryAt
+        }
     }
 
-    function refreshGames(gamesOnly) {
+    function refresh() {
+        if (!homeScreen.backendSender || !homeScreen.nextRequestId) return
+        if (homeScreen.challengesRetryable && !homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
+        homeScreen.actionError = ""
+        // Restarting ratings wastes a profile read. Blocking Refresh all
+        // would also delay games and invitations.
+        if (gameRetryDelay.running) homeScreen.refreshRatings()
+        else homeScreen.refreshGames(homeScreen.ratingsRefreshBlocked, !homeScreen.loadedOnce && homeScreen.ongoingGames.length === 0)
+        if (homeScreen.challengesRetryable)
+            homeScreen.backendSender({type: "RequestChallenges", replay_cached: true})
+    }
+
+    function refreshRatings() {
+        if (!homeScreen.nextRequestId || !homeScreen.backendSender || homeScreen.ratingsRefreshBlocked) return
+        homeScreen.beginRatingsRead(homeScreen.nextRequestId())
+        var request = {type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId}
+        if (homeScreen.ratings.length === 0 && !homeScreen.ratingsNotice) request.replay_cached = true
+        homeScreen.backendSender(request)
+    }
+
+    function beginRatingsRead(requestId) {
+        homeScreen.ratingsRefreshQueued = false
+        homeScreen.ratingsRequestId = requestId
+        homeScreen.ratingsLoadPending = true
+    }
+
+    function refreshGames(gamesOnly, replayCached) {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return false
-        if (gamesOnly && gameRetryDelay.running) return false
+        if (gameRetryDelay.running) return false
         gameRefreshDelay.stop()
         homeScreen.gamesRefreshQueued = false
         homeScreen.gamesLoadPending = true
         homeScreen.homeRequestId = homeScreen.nextRequestId()
         var request = {type: "RequestHome", request_id: homeScreen.homeRequestId}
+        if (replayCached) request.replay_cached = true
         if (gamesOnly) {
             request.games_only = true
         } else {
-            ratingsRetryDelay.retryAt = 0
-            homeScreen.loadedOnce = false
+            if (!homeScreen.readState.gamesWait) homeScreen.loadedOnce = false
             homeScreen.connectivityKnown = false
-            if (!homeScreen.showingLastLoadedGames) homeScreen.loadError = ""
-            homeScreen.ratingsRequestId = homeScreen.homeRequestId
+            if (!homeScreen.showingLastLoadedGames && !homeScreen.readState.gamesWait) homeScreen.loadError = ""
+            homeScreen.beginRatingsRead(homeScreen.homeRequestId)
         }
         homeScreen.backendSender(request)
         return true
@@ -180,8 +242,8 @@ Rectangle {
     }
 
     function refreshChallenges() {
-        if (!homeScreen.challengesRetryable || homeScreen.challengeRefreshPaused) return
-        homeScreen.challengesError = ""
+        if (!homeScreen.challengesRetryable || homeScreen.challengeRefreshPaused || homeScreen.challengeRefreshInFlight) return
+        if (!homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
         homeScreen.backendSender({type: "RequestChallenges"})
     }
 
@@ -326,7 +388,7 @@ Rectangle {
             }
 
             Text {
-                visible: !homeScreen.loadedOnce
+                visible: !homeScreen.loadedOnce && (!homeScreen.displayingGamesCache || homeScreen.ongoingGames.length === 0)
                 text: "Loading your games..."
                 font.pixelSize: theme.fontLabel
                 font.italic: true
@@ -336,15 +398,21 @@ Rectangle {
             SectionCard {
                 objectName: "challengeListStatusCard"
                 darkMode: homeScreen.darkMode
-                title: homeScreen.challengeRefreshPaused ? "Challenge updates paused" : "Challenges unavailable"
-                visible: homeScreen.challengeRefreshPaused || homeScreen.challengesError.length > 0
+                title: homeScreen.challengeRefreshPaused ? "Challenge updates paused"
+                    : homeScreen.challengeRefreshInFlight ? "Refreshing challenges"
+                    : homeScreen.showingLastLoadedChallenges ? "Challenge refresh failed" : "Challenges unavailable"
+                visible: homeScreen.challengeRefreshPaused || homeScreen.challengeRefreshInFlight || homeScreen.challengesError.length > 0
 
                 Text {
                     objectName: "challengeListWaitMessage"
                     width: parent.width
                     text: homeScreen.challengeRefreshPaused
                         ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
-                        : homeScreen.challengesError
+                        : homeScreen.challengeRefreshInFlight
+                            ? (homeScreen.pendingChallenges.length > 0 ? "Showing the last loaded invitations." : "")
+                        : homeScreen.challengesError + (homeScreen.showingLastLoadedChallenges
+                            ? "\nShowing the last loaded invitations." : "")
+                    visible: text.length > 0
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.fontBody
                     color: theme.errorText
@@ -353,7 +421,7 @@ Rectangle {
                     objectName: "retryChallengesButton"
                     width: parent.width
                     text: "Retry challenges"
-                    visible: homeScreen.challengesRetryable && !homeScreen.challengeRefreshPaused
+                    visible: homeScreen.challengesRetryable && !homeScreen.challengeRefreshPaused && !homeScreen.challengeRefreshInFlight
                     onClicked: homeScreen.refreshChallenges()
                 }
             }
@@ -500,6 +568,15 @@ Rectangle {
                     color: theme.errorText
                 }
                 Text {
+                    objectName: "cachedHomeGamesStatus"
+                    width: parent.width
+                    visible: homeScreen.displayingGamesCache && homeScreen.ongoingGames.length > 0 && !homeScreen.loadError
+                    text: "Showing the last loaded games."
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: theme.fontBody
+                    color: theme.textMuted
+                }
+                Text {
                     visible: homeScreen.loadedOnce && !homeScreen.loadError && homeScreen.ongoingGames.length === 0
                     text: "No games in progress"
                     font.pixelSize: theme.fontLabel
@@ -591,9 +668,11 @@ Rectangle {
                 Text {
                     objectName: "homeRatingsStatus"
                     width: parent.width
-                    visible: homeScreen.ratingsNotice.length > 0
-                    text: homeScreen.ratingsNotice + (homeScreen.ratings.length > 0
-                        ? "\nShowing the last loaded ratings." : "")
+                    visible: text.length > 0
+                    text: homeScreen.ratingsNotice
+                        ? homeScreen.ratingsNotice + (homeScreen.ratings.length > 0 ? "\nShowing the last loaded ratings." : "")
+                        : homeScreen.ratingsLoadPending && homeScreen.ratings.length > 0
+                            ? "Refreshing ratings…\nShowing the last loaded ratings." : ""
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.fontBody
                     color: theme.textMuted
@@ -615,15 +694,18 @@ Rectangle {
                         }
                     }
                 }
+                AppButton {
+                    objectName: "homeRatingsRetryButton"
+                    width: parent.width
+                    compact: true
+                    visible: homeScreen.ratingsRetryOffered
+                    enabled: homeScreen.canRetryRatings
+                    text: homeScreen.ratingsLoadPending ? "Retrying ratings…" : "Retry ratings"
+                    onClicked: {
+                        if (homeScreen.canRetryRatings) homeScreen.refreshRatings()
+                    }
+                }
             }
-        }
-    }
-
-    function recordGameClock(clocks, game, ageMs, receivedAtMs) {
-        if (game.is_my_turn && typeof game.correspondence_seconds_left === "number") {
-            var age = typeof game.correspondence_age_ms === "number" ? game.correspondence_age_ms : ageMs
-            clocks[game.game_id] = {remainingMs: game.correspondence_seconds_left * 1000 - age,
-                                   receivedAtMs: receivedAtMs}
         }
     }
 
@@ -634,7 +716,7 @@ Rectangle {
         var clocks = {}
         var receivedAtMs = Date.now()
         for (var i = 0; i < next.length; ++i) {
-            homeScreen.recordGameClock(clocks, next[i], ageMs, receivedAtMs)
+            homeScreen.readState.recordGameClock(clocks, next[i], ageMs, receivedAtMs)
         }
         homeScreen.correspondenceNowMs = receivedAtMs
         homeScreen.correspondenceClocks = clocks
@@ -654,27 +736,28 @@ Rectangle {
     }
 
     function showGamePreview(game) {
-        if (homeScreen.loadError.length === 0 || homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
-        var clocks = Object.assign({}, homeScreen.correspondenceClocks)
-        delete clocks[game.game_id]
+        if ((!homeScreen.displayingGamesCache && homeScreen.loadError.length === 0) ||
+                homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
         homeScreen.correspondenceNowMs = Date.now()
-        homeScreen.recordGameClock(clocks, game, 0, homeScreen.correspondenceNowMs)
-        homeScreen.correspondenceClocks = clocks
-
-        var next = homeScreen.ongoingGames.slice()
-        var index = next.findIndex(function(listed) { return listed.game_id === game.game_id })
-        if (index === -1) next.push(game)
-        else next[index] = game
-        homeScreen.updateGameRows(next)
+        var preview = homeScreen.readState.mergePreview(homeScreen.ongoingGames, homeScreen.correspondenceClocks,
+                                                       game, homeScreen.correspondenceNowMs)
+        homeScreen.correspondenceClocks = preview.clocks
+        homeScreen.updateGameRows(preview.games)
     }
 
     function handleMessage(msg) {
-        if (msg.type === "HomeState") {
+        if (msg.type === "HomeGamesCached") {
+            if (!homeScreen.gamesLoadPending || !homeScreen.acceptsHomeReply(msg)) return
+            homeScreen.displayingGamesCache = true
+            homeScreen.updateGames(msg.cached_games.games, msg.cached_games.age_ms)
+        } else if (msg.type === "HomeState") {
             if (!homeScreen.acceptsHomeReply(msg)) return
             homeScreen.gamesLoadPending = false
+            homeScreen.displayingGamesCache = false
             homeScreen.loadedOnce = true
             homeScreen.loadError = ""
             gameRetryDelay.retryAt = 0
+            homeScreen.readState.gamesWait = null
             var games = msg.ongoing_games || []
             homeScreen.updateGames(games, 0)
             if (homeScreen.gamesRefreshQueued) {
@@ -685,12 +768,19 @@ Rectangle {
                     return listedIds.indexOf(id) !== -1
                 })
             }
+        } else if (msg.type === "HomeRatingsCached") {
+            if (!homeScreen.ratingsLoadPending || !homeScreen.acceptsHomeReply(msg)) return
+            homeScreen.ratings = msg.ratings || []
         } else if (msg.type === "HomeRatings") {
             if (!homeScreen.acceptsHomeReply(msg)) return
             homeScreen.ratings = msg.ratings || []
             homeScreen.ratingsNotice = msg.message || ""
             if (msg.retry_after_ms > 0) ratingsRetryDelay.extend(msg.retry_after_ms)
             else ratingsRetryDelay.retryAt = 0
+            homeScreen.readState.ratingsWait = ratingsRetryDelay.running
+                ? {retryAt: ratingsRetryDelay.retryAt, message: homeScreen.ratingsNotice, ratings: homeScreen.ratings}
+                : null
+            homeScreen.ratingsLoadPending = false
         } else if (msg.type === "GameStarted") {
             var alreadyListed = homeScreen.ongoingGames.some(function(game) { return game.game_id === msg.game_id })
             if (msg.home_game) homeScreen.showGamePreview(msg.home_game)
@@ -699,7 +789,15 @@ Rectangle {
             }
         } else if (msg.type === "HomeGameUpdated") {
             homeScreen.showGamePreview(msg.game)
+        } else if (msg.type === "RatingDiff") {
+            // The delta can arrive without mode or speed. Applying it directly
+            // can use a stale base; requiring finish metadata loses that update.
+            if (Number.isInteger(msg.rating_diff) && homeScreen.readState.rememberRatingGame(msg.game_id))
+                homeScreen.ratingsRefreshQueued = true
         } else if (msg.type === "GameFinished") {
+            if (msg.rated === true && msg.aborted !== true && homeScreen.readState.rememberRatingGame(msg.game_id))
+                homeScreen.ratingsRefreshQueued = true
+            if (msg.metadata_only === true) return
             if (homeScreen.finishedGameIds.indexOf(msg.game_id) !== -1) return
             var remaining = homeScreen.ongoingGames.filter(function(game) { return game.game_id !== msg.game_id })
             var removed = remaining.length !== homeScreen.ongoingGames.length
@@ -732,6 +830,7 @@ Rectangle {
         } else if (msg.type === "HomeLoadFailed") {
             if (!homeScreen.acceptsHomeReply(msg)) return
             homeScreen.gamesLoadPending = false
+            homeScreen.displayingGamesCache = false
             homeScreen.loadedOnce = true
             homeScreen.loadError = msg.message ||
                 "Couldn't load your games. Check Wi-Fi and retry."
@@ -742,6 +841,10 @@ Rectangle {
             } else if (homeScreen.gamesRefreshQueued) {
                 homeScreen.queueGamesRefresh()
             }
+            homeScreen.readState.gamesWait = gameRetryDelay.running
+                ? {retryAt: gameRetryDelay.retryAt, message: homeScreen.loadError, games: homeScreen.ongoingGames,
+                   clocks: homeScreen.correspondenceClocks, finished: homeScreen.finishedGameIds}
+                : null
         } else if (msg.type === "ChallengesLoadFailed") {
             homeScreen.challengesRetryable = msg.retryable !== false
             if (!homeScreen.challengesRetryable) homeScreen.pendingChallenges = []
