@@ -12,6 +12,8 @@ TestCase {
     readonly property string start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
     readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
     readonly property string afterE5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    readonly property string afterD4: "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+    readonly property string afterD4E5: "rnbqkbnr/pppp1ppp/8/4p3/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2"
     readonly property string afterNf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
     readonly property string afterNc6: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
     // Black's Bg4 attacks the knight on f3, so g2, e2 and Qd1 can premove a recapture there.
@@ -292,9 +294,22 @@ TestCase {
     }
 
     function test_premoveWhileTheOwnMoveIsSent_data() {
-        return [{tag: "move accepted", accepted: true, settled: false},
-                {tag: "move rejected", accepted: false, settled: false},
-                {tag: "move settled without landing", accepted: false, settled: true}]
+        return [
+            {tag: "separate updates", accepted: true},
+            {tag: "combined update", combined: true, send: true},
+            {tag: "combined update while the preview is hidden", combined: true, hidden: true, send: true},
+            {tag: "combined update with move confirmation", combined: true, confirm: true, send: true},
+            {tag: "combined update with a changed preview", combined: true, otherPreview: true},
+            {tag: "combined update with an unrelated request", combined: true, wrongRequest: true},
+            {tag: "combined update with a rewritten prefix", combined: true, rewrite: true},
+            {tag: "combined update with an illegal premove", combined: true, illegal: true},
+            {tag: "combined update plus another move pair", combined: true, extraPlies: true},
+            {tag: "combined terminal update", combined: true, terminal: true},
+            {tag: "different own move reaches the stream instead", replacement: true},
+            {tag: "move rejected"},
+            {tag: "move settled without landing", settled: true},
+            {tag: "move settled without landing while the preview is hidden", settled: true, hidden: true}
+        ]
     }
 
     function test_premoveWhileTheOwnMoveIsSent(row) {
@@ -317,6 +332,54 @@ TestCase {
         board.onSquareTapped("f3")
         compare(board.pendingPremove.to, "f3")
         compare(sentMoves().length, 1)
+        if (row.hidden) {
+            board.rollbackMovePreview()
+            compare(board.fen, start)
+        }
+
+        if (row.combined) {
+            var first = row.rewrite ? start.replace("0 1", "1 1") : start
+            var positions = [first, row.otherPreview ? afterD4 : afterE4, row.otherPreview ? afterD4E5 : afterE5]
+            var moves = [row.otherPreview ? "d4" : "e4", "e5"]
+            if (row.extraPlies) {
+                positions.push("rnbqkbnr/pppp1ppp/8/4p3/4P3/2P5/PP1P1PPP/RNBQKBNR b KQkq - 0 2",
+                               "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/2P5/PP1P1PPP/RNBQKBNR w KQkq - 1 3")
+                moves.push("c3", "Nc6")
+            }
+            var combined = state(positions, moves, "white")
+            combined.position_id = 4
+            combined.resolved_move_request_id = row.wrongRequest ? request.request_id + 1 : request.request_id
+            combined.legal_moves = row.illegal || row.terminal ? [] : [{from: "g1", to: "f3", promotion: null}]
+            if (row.terminal) combined.outcome = {result: "draw", reason: "Agreement"}
+            board.moveConfirmation = row.confirm === true
+            endpoint.reply(combined)
+            compare(board.fen, combined.fen)
+            compare(board.pendingPremove, null)
+            if (row.confirm) {
+                compare(sentMoves().length, 1)
+                verify(board.pendingMoveConfirmation)
+                board.confirmPendingMove()
+            }
+            if (row.illegal) verify(board.boardNotice.text.indexOf("no longer legal") >= 0)
+            endpoint.reply(combined)
+            compare(sentMoves().length, row.send ? 2 : 1)
+            if (row.send) compare(sentMoves()[1].expected_position_id, 4)
+            return
+        }
+
+        if (row.replacement) {
+            var substitute = state([start, afterD4], ["d4"], "black")
+            substitute.position_id = 2
+            substitute.resolved_move_request_id = request.request_id
+            endpoint.reply(substitute)
+            compare(board.pendingPremove, null)
+            var opponentReply = state([start, afterD4, afterD4E5], ["d4", "e5"], "white")
+            opponentReply.position_id = 3
+            opponentReply.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+            endpoint.reply(opponentReply)
+            compare(sentMoves().length, 1)
+            return
+        }
 
         if (row.settled) {
             // The request settles on the unchanged position: the move never
