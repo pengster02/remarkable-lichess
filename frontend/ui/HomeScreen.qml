@@ -87,6 +87,7 @@ Rectangle {
     readonly property bool showingLastLoadedChallenges: challengesError.length > 0 && pendingChallenges.length > 0
     property bool challengesRetryable: true
     property bool challengeListCoolingDown: false
+    property bool challengeRetryPending: false
     property string challengeCooldownMessage: ""
     readonly property bool challengeRefreshPaused: challengesRetryable && challengeListCoolingDown
     property string actionError: ""
@@ -211,7 +212,7 @@ Rectangle {
     }
 
     function refreshChallenges() {
-        if (!homeScreen.challengesRetryable || homeScreen.challengeRefreshPaused) return
+        if (!homeScreen.challengesRetryable || homeScreen.challengeRefreshPaused || homeScreen.challengeRetryPending) return
         if (!homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
         homeScreen.backendSender({type: "RequestChallenges"})
     }
@@ -368,16 +369,20 @@ Rectangle {
                 objectName: "challengeListStatusCard"
                 darkMode: homeScreen.darkMode
                 title: homeScreen.challengeRefreshPaused ? "Challenge updates paused"
+                    : homeScreen.challengeRetryPending ? "Refreshing challenges"
                     : homeScreen.showingLastLoadedChallenges ? "Challenge refresh failed" : "Challenges unavailable"
-                visible: homeScreen.challengeRefreshPaused || homeScreen.challengesError.length > 0
+                visible: homeScreen.challengeRefreshPaused || homeScreen.challengeRetryPending || homeScreen.challengesError.length > 0
 
                 Text {
                     objectName: "challengeListWaitMessage"
                     width: parent.width
                     text: homeScreen.challengeRefreshPaused
                         ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
+                        : homeScreen.challengeRetryPending
+                            ? (homeScreen.pendingChallenges.length > 0 ? "Showing the last loaded invitations." : "")
                         : homeScreen.challengesError + (homeScreen.showingLastLoadedChallenges
                             ? "\nShowing the last loaded invitations." : "")
+                    visible: text.length > 0
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.fontBody
                     color: theme.errorText
@@ -386,7 +391,7 @@ Rectangle {
                     objectName: "retryChallengesButton"
                     width: parent.width
                     text: "Retry challenges"
-                    visible: homeScreen.challengesRetryable && !homeScreen.challengeRefreshPaused
+                    visible: homeScreen.challengesRetryable && !homeScreen.challengeRefreshPaused && !homeScreen.challengeRetryPending
                     onClicked: homeScreen.refreshChallenges()
                 }
             }
