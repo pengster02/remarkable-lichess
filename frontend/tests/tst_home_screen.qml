@@ -43,6 +43,7 @@ TestCase {
         home.pendingChallenges = []
         home.ongoingGames = []
         home.ratings = []
+        home.ratingsLoadPending = false
     }
 
     function test_homeFailureStopsLoadingAndOffersRetry() {

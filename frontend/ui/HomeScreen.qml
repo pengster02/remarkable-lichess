@@ -71,7 +71,8 @@ Rectangle {
     // The saved wait lasts through automatic recovery. The timer stops early,
     // and parsing notice text would couple retry behavior to copy.
     readonly property bool ratingsRetryOffered: ratingsNotice.length > 0 && !readState.ratingsWait
-    readonly property bool canRetryRatings: ratingsRetryOffered && !ratingsLoadPending &&
+    readonly property bool ratingsRefreshBlocked: ratingsLoadPending || ratingsRetryDelay.running
+    readonly property bool canRetryRatings: ratingsRetryOffered && !ratingsRefreshBlocked &&
         !!homeScreen.backendSender && !!homeScreen.nextRequestId
     property bool gamesLoadPending: false
     property bool displayingGamesCache: false
@@ -184,14 +185,16 @@ Rectangle {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return
         if (homeScreen.challengesRetryable && !homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
         homeScreen.actionError = ""
+        // Restarting ratings wastes a profile read. Blocking Refresh all
+        // would also delay games and invitations.
         if (gameRetryDelay.running) homeScreen.refreshRatings()
-        else homeScreen.refreshGames(ratingsRetryDelay.running, !homeScreen.loadedOnce && homeScreen.ongoingGames.length === 0)
+        else homeScreen.refreshGames(homeScreen.ratingsRefreshBlocked, !homeScreen.loadedOnce && homeScreen.ongoingGames.length === 0)
         if (homeScreen.challengesRetryable)
             homeScreen.backendSender({type: "RequestChallenges", replay_cached: true})
     }
 
     function refreshRatings() {
-        if (!homeScreen.nextRequestId || !homeScreen.backendSender || ratingsRetryDelay.running) return
+        if (!homeScreen.nextRequestId || !homeScreen.backendSender || homeScreen.ratingsRefreshBlocked) return
         homeScreen.ratingsRequestId = homeScreen.nextRequestId()
         homeScreen.ratingsLoadPending = true
         var request = {type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId}
