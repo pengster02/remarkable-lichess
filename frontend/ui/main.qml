@@ -917,6 +917,8 @@ Rectangle {
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
                 }
+            } else if (msg.type === "GameExportCooldown") {
+                gameExportCooldown.extend(msg.retry_after_ms)
             } else if (msg.type === "PgnExported" || msg.type === "PgnExportFailed") {
                 if (msg.type === "PgnExportFailed") gameExportCooldown.extend(msg.retry_after_ms)
                 pgnExport.handleMessage(msg)
