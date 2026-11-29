@@ -147,7 +147,8 @@ Item {
     Column {
         id: rowContent
         x: gameCard.resultColumnWidth + theme.spacingSmall
-        width: gameCard.width - x - theme.spacingXs
+        // Clear of the press frame on the right, as the result column is on the left.
+        width: gameCard.width - x - theme.spacingSmall
         anchors.verticalCenter: parent.verticalCenter
         // Line height already carries leading; extra spacing would cost the
         // sixth row on a tablet page.

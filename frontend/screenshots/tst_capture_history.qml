@@ -228,6 +228,29 @@ TestCase {
         shot("17-opening")
     }
 
+    // Sparse and unusual rows: no side, neutral winner, first-move timeout,
+    // no rating, casual, longest names and speed labels, no date.
+    function test_18_edge_rows() {
+        boot(false)
+        var now = Date.now()
+        openHistory({type: "GameHistory", games: [
+            {game_id: "e1", opponent_name: "WWWWWWWWWWWWWWWWWWWW", opponent_rating: 2999, your_color: "black",
+             result: "loss", termination: "Checkmate", rating_diff: -25, rated: true, speed: "correspondence",
+             variant: "kingOfTheHill", opening_name: "Sicilian Defense: Najdorf Variation, English Attack",
+             created_at_ms: now - 50 * 60000},
+            {game_id: "e2", opponent_name: "Anonymous", result: "white", termination: "Resignation",
+             speed: "blitz", created_at_ms: now - 20000},
+            {game_id: "e3", opponent_name: "late_starter", opponent_rating: 1500, your_color: "white",
+             result: "noStart", termination: "noStart", rated: true, speed: "rapid"},
+            {game_id: "e4", opponent_name: "friend", your_color: "white", result: "draw",
+             termination: "Draw", rated: false, speed: "ultraBullet", opening_name: "Bongcloud Attack",
+             created_at_ms: now - 6 * 86400000},
+            {game_id: "e5", your_color: "black", result: "win", termination: "Time forfeit",
+             rating_diff: 13, rated: true, speed: "classical", created_at_ms: now - 30 * 3600000}
+        ]})
+        shot("18-edge-rows")
+    }
+
     function test_20_pgn_ready() {
         fullHistory(false)
         app.openPgnExport("g3", false)
