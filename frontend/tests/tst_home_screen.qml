@@ -145,7 +145,9 @@ TestCase {
         ]})
         var decline = findChild(home, "homeDeclineChallenge")
         verify(decline)
-        compare(decline.parent.parent.children[0].text, "Opponent challenges you (" + data.label + ")")
+        var row = decline.parent.parent
+        compare(findChild(row, "homeChallengeName").text, "Opponent")
+        compare(findChild(row, "homeChallengeDetails").text, data.label)
     }
 
     function test_successClearsAnEarlierConnectionError() {

@@ -1,0 +1,116 @@
+import QtQuick 2.5
+
+// An incoming challenge on Home: who, then the terms, then Accept / Decline.
+// The challenger's name leads on its own line so a list of invitations scans
+// like the game list below it; the sentence-with-parentheses form buried the
+// time control mid-line. Lichess's mobile challenge tiles use the same order.
+Rectangle {
+    id: challengeRow
+    required property var modelData
+    property bool darkMode: false
+    property string details: ""
+    property bool canRespond: true
+    property bool canAccept: true
+    property bool accepting: false
+    property bool declining: false
+    readonly property bool boardSupported: modelData.board_supported !== false
+    readonly property real horizontalPadding: theme.spacingSmall
+    readonly property real verticalPadding: theme.spacingSmall
+    signal acceptRequested(string challengeId)
+    signal declineRequested(string challengeId)
+
+    Theme { id: theme; darkMode: challengeRow.darkMode }
+
+    width: parent ? parent.width : implicitWidth
+    height: actions.y + actions.height + challengeRow.verticalPadding
+    radius: theme.cardRadius
+    color: theme.cardBackground
+    border.width: 1
+    border.color: theme.cardBorder
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.leftMargin: theme.spacingXs / 2
+        anchors.top: parent.top
+        anchors.topMargin: theme.spacingXs
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: theme.spacingXs
+        width: theme.sectionRailWidth
+        radius: width / 2
+        color: challengeRow.boardSupported ? theme.accentBackground : theme.divider
+    }
+
+    Text {
+        id: nameText
+        objectName: "homeChallengeName"
+        anchors.left: parent.left
+        anchors.leftMargin: challengeRow.horizontalPadding + theme.sectionRailWidth
+        anchors.right: parent.right
+        anchors.rightMargin: challengeRow.horizontalPadding
+        anchors.top: parent.top
+        anchors.topMargin: challengeRow.verticalPadding
+        text: challengeRow.modelData.challenger || "Opponent"
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font.pixelSize: theme.fontLarge
+        font.bold: true
+        color: theme.text
+    }
+
+    Text {
+        id: detailsText
+        objectName: "homeChallengeDetails"
+        anchors.left: nameText.left
+        anchors.right: nameText.right
+        anchors.top: nameText.bottom
+        anchors.topMargin: theme.spacingXs / 3
+        text: challengeRow.details
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        font.pixelSize: theme.fontLabel
+        color: theme.text
+    }
+
+    Text {
+        id: reasonText
+        objectName: "homeUnsupportedChallenge"
+        visible: !challengeRow.boardSupported
+        anchors.left: nameText.left
+        anchors.right: nameText.right
+        anchors.top: detailsText.bottom
+        anchors.topMargin: theme.spacingXs
+        text: challengeRow.modelData.board_unavailable_reason || "This variant cannot be played on the tablet."
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        font.pixelSize: theme.fontSmall
+        color: theme.textMuted
+    }
+
+    // Two half-width targets filling the row; Accept is the primary action.
+    Row {
+        id: actions
+        anchors.left: nameText.left
+        anchors.right: nameText.right
+        anchors.top: reasonText.visible ? reasonText.bottom : detailsText.bottom
+        anchors.topMargin: theme.spacingSmall
+        spacing: theme.spacingSmall
+
+        AppButton {
+            objectName: "homeAcceptChallenge"
+            width: (actions.width - actions.spacing) / 2
+            compact: true
+            text: challengeRow.accepting ? "Accepting…" : "Accept"
+            highlighted: true
+            enabled: challengeRow.canRespond && challengeRow.canAccept
+            onClicked: challengeRow.acceptRequested(challengeRow.modelData.id)
+        }
+        AppButton {
+            objectName: "homeDeclineChallenge"
+            width: (actions.width - actions.spacing) / 2
+            compact: true
+            text: challengeRow.declining ? "Declining…" : "Decline"
+            enabled: challengeRow.canRespond
+            onClicked: challengeRow.declineRequested(challengeRow.modelData.id)
+        }
+    }
+}
