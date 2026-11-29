@@ -1646,6 +1646,37 @@ TestCase {
         compare(home.ratingsNotice, "")
     }
 
+    function test_ratingsFailureOffersAnIndependentRetryWhileGamesLoad() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var games = latestHomeRequest()
+        var cached = [{speed: "rapid", rating: 1510}]
+        var failure = {type: "HomeRatings", request_id: games, ratings: cached,
+                       message: "Couldn't refresh ratings."}
+        endpoint.reply(failure)
+        var button = findChild(home, "homeRatingsRetryButton")
+        var status = findChild(home, "homeRatingsStatus")
+        verify(button.visible && button.enabled && home.gamesLoadPending)
+        var before = endpoint.sentMessages.length
+        button.clicked()
+        verify(button.visible && !button.enabled && home.ratingsLoadPending)
+        button.clicked()
+        var retry = home.ratingsRequestId
+        compare(endpoint.sentMessages.slice(before), [{type: "RequestHomeRatings", request_id: retry}])
+        compare(latestHomeRequest(), games)
+        compare(home.ratings, cached)
+        compare(status.text, failure.message + "\nShowing the last loaded ratings.")
+
+        endpoint.reply({type: "HomeRatings", request_id: games, ratings: []})
+        verify(!button.enabled && home.ratingsLoadPending)
+        endpoint.reply(Object.assign({}, failure, {request_id: retry}))
+        verify(button.visible && button.enabled)
+        button.clicked()
+        endpoint.reply({type: "HomeRatings", request_id: home.ratingsRequestId, ratings: []})
+        verify(!button.visible && !home.ratingsLoadPending)
+        verify(home.gamesLoadPending && !app.connectivityKnown)
+    }
+
     function test_homeRatingsCooldownReplaysRowsAndRetriesOnlyRatings() {
         width = 620
         app.navigateTo("HomeScreen.qml")
@@ -1669,7 +1700,9 @@ TestCase {
         compare(findChild(home, "homeRating_correspondence").text, "Correspondence  <b>1960</b>")
         verify(app.online && resume.enabled && refresh.enabled)
         var status = findChild(home, "homeRatingsStatus")
+        var retryButton = findChild(home, "homeRatingsRetryButton")
         verify(status.visible)
+        verify(!retryButton.visible)
         verify(status.text.indexOf(maintenance) !== -1)
         verify(status.text.indexOf("Showing the last loaded ratings.") !== -1)
         compare(endpoint.sentMessages.length, before)
@@ -1678,6 +1711,7 @@ TestCase {
         verify(retry.request_id > request)
         compare(retry.type, "RequestHomeRatings")
         compare(home.homeRequestId, request)
+        verify(!retryButton.visible && home.ratingsLoadPending)
 
         endpoint.reply({type: "HomeRatings", request_id: request, ratings: []})
         compare(home.ratings, cached)
