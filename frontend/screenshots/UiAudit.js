@@ -13,11 +13,12 @@ var CHECKS = {
     "eink-rule":      {rank: 5,  title: "Breaks a handoff e-ink rule (kinetic scroll, Qt Popup, animation)"},
     "small-target":   {rank: 6,  title: "Touch target smaller than Theme.touchTarget"},
     "clipped-target": {rank: 7,  title: "Touch target cut by a page/viewport edge (sliver stays tappable)"},
-    "contrast":       {rank: 8,  title: "Text contrast below WCAG AA"},
-    "small-font":     {rank: 9,  title: "Text smaller than Theme.fontSmall"},
-    "clipped-text":   {rank: 10, title: "Text cut off by a clipping container"},
-    "overflow":       {rank: 11, title: "Text overflows its own width or its container"},
-    "truncated":      {rank: 12, title: "Text elided / truncated"}
+    "page-overlap":   {rank: 8,  title: "Consecutive pages repeat or skip content"},
+    "contrast":       {rank: 9,  title: "Text contrast below WCAG AA"},
+    "small-font":     {rank: 10, title: "Text smaller than Theme.fontSmall"},
+    "clipped-text":   {rank: 11, title: "Text cut off by a clipping container"},
+    "overflow":       {rank: 12, title: "Text overflows its own width or its container"},
+    "truncated":      {rank: 13, title: "Text elided / truncated"}
 }
 
 // Qt enum values (QML type namespaces are not reachable from a library).
@@ -571,18 +572,46 @@ function inkMetrics(image, step) {
 // --------------------------------------------------------------- reporting
 
 // Merge one page's findings into the run-wide store, keyed per screen.
-function merge(store, screen, stateId, result) {
-    for (var i = 0; i < result.findings.length; ++i) {
-        var f = result.findings[i]
-        var key = screen + "|" + f.key
-        var agg = store.findings[key]
-        if (!agg) {
-            agg = store.findings[key] = {check: f.check, screen: screen, what: f.what, where: f.where,
-                                         detail: f.detail, ratio: f.ratio, states: [], occurrences: []}
-        }
-        if (agg.states.indexOf(stateId) < 0) agg.states.push(stateId)
-        agg.occurrences.push({state: stateId, rect: f.rect})
+function addFinding(store, screen, stateId, f) {
+    var key = screen + "|" + f.key
+    var agg = store.findings[key]
+    if (!agg) {
+        agg = store.findings[key] = {check: f.check, screen: screen, what: f.what, where: f.where,
+                                     detail: f.detail, ratio: f.ratio, states: [], occurrences: []}
     }
+    if (agg.states.indexOf(stateId) < 0) agg.states.push(stateId)
+    agg.occurrences.push({state: stateId, rect: f.rect})
+}
+
+// pages: {pageNumber: {y: contentY, h: visible viewport height, id: stateId}}
+// for one pager; reports repeated or skipped content between neighbours.
+// Overlaps up to one row (minRepeat, default 96 px) are deliberate context.
+function mergePaging(store, screen, pages, pagerNode, minRepeat) {
+    var d = {what: selfName(pagerNode), where: ownerPath(pagerNode)}
+    var threshold = minRepeat || 96
+    var numbers = Object.keys(pages).map(Number).sort(function(a, b) { return a - b })
+    for (var i = 0; i + 1 < numbers.length; ++i) {
+        var a = pages[numbers[i]], b = pages[numbers[i + 1]]
+        if (numbers[i + 1] !== numbers[i] + 1) continue
+        var overlap = a.y + a.h - b.y
+        var detail = null, rect = null
+        if (overlap > threshold) {
+            detail = "page " + numbers[i + 1] + " repeats the last " + Math.round(overlap) + " px of page " +
+                numbers[i] + " (" + Math.round(100 * overlap / Math.max(1, b.h)) + "% of the page)"
+            rect = {x: pagerNode.vis.x, y: pagerNode.vis.y, w: pagerNode.vis.w, h: Math.min(overlap, b.h)}
+        } else if (overlap < -4) {
+            detail = "page " + numbers[i + 1] + " skips " + Math.round(-overlap) + " px after page " + numbers[i]
+            rect = {x: pagerNode.vis.x, y: pagerNode.vis.y, w: pagerNode.vis.w, h: 8}
+        }
+        if (detail) {
+            addFinding(store, screen, b.id, {check: "page-overlap", what: d.what, where: d.where, detail: detail,
+                       rect: roundRect(rect), key: "page-overlap|" + d.what + "|" + d.where + "|" + numbers[i]})
+        }
+    }
+}
+
+function merge(store, screen, stateId, result) {
+    for (var i = 0; i < result.findings.length; ++i) addFinding(store, screen, stateId, result.findings[i])
     var s = store.stats
     function bump(map, key, value) { map[key] = (map[key] || 0) + value }
     for (var px in result.stats.fonts) {
@@ -665,7 +694,7 @@ function formatReport(store, meta) {
     // Summary matrix.
     var head = pad("SCREEN", 14)
     var shortNames = {"off-canvas": "offcv", "text-collision": "txtcol", "covered-target": "covtgt",
-                      "overlap": "ovlap", "eink-rule": "einkrl", "small-target": "smtgt", "clipped-target": "cuttgt", "contrast": "contr",
+                      "overlap": "ovlap", "eink-rule": "einkrl", "small-target": "smtgt", "clipped-target": "cuttgt", "page-overlap": "pgovl", "contrast": "contr",
                       "small-font": "smfont", "clipped-text": "cuttxt", "overflow": "ovflow", "truncated": "trunc"}
     for (var c = 0; c < checkNames.length; ++c) head += lpad(shortNames[checkNames[c]], 7)
     lines.push("SUMMARY (unique findings per screen; a finding can repeat across states/occurrences)")

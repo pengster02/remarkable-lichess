@@ -194,15 +194,27 @@ TestCase {
             auditPage(screenName, baseId)
             return
         }
-        var pager = pagers[pagers.length - 1].item
+        var pagerNode = pagers[pagers.length - 1]
+        var pager = pagerNode.item
         var count = pager.pageCount
         var start = pager.currentPage
-        auditPage(screenName, baseId + "-p" + start + "of" + count)
+        var seen = {}
+        function visit(page) {
+            var id = baseId + "-p" + page + "of" + count
+            auditPage(screenName, id)
+            if (pager.contentY !== undefined) {
+                var h = pager.visiblePageHeight !== undefined ? pager.visiblePageHeight
+                    : pager.pageHeight !== undefined ? pager.pageHeight : pagerNode.vis.h
+                seen[page] = {y: pager.contentY, h: h, id: id}
+            }
+        }
+        visit(start)
         var pages = pagesToVisit(count, start)
         for (var i = 0; i < pages.length; ++i) {
             if (!goToPage(pager, pages[i])) break
-            auditPage(screenName, baseId + "-p" + pages[i] + "of" + count)
+            visit(pages[i])
         }
+        Audit.mergePaging(store, screenName, seen, pagerNode, thresholds.touchTarget)
     }
 
     function runState(screenName, variant, dark, setup) {
@@ -378,12 +390,17 @@ TestCase {
                 }
             }', testCase, "selftest")
         settle()
-        var result = Audit.analyze(Audit.collect(scene), grabImage(scene), {
+        var nodes = Audit.collect(scene)
+        var result = Audit.analyze(nodes, grabImage(scene), {
             touchTarget: 96, fontSmall: 30, largeText: 44, boldLargeText: 34, canvasW: 954, canvasH: 1696
         })
+        var pagingStore = Audit.newStore()
+        Audit.mergePaging(pagingStore, "selftest", {1: {y: 0, h: 500, id: "a"}, 2: {y: 300, h: 500, id: "b"}},
+                          nodes[0], 96)
         scene.destroy()
         var fired = {}
         for (var i = 0; i < result.findings.length; ++i) fired[result.findings[i].check] = true
+        for (var key in pagingStore.findings) fired[pagingStore.findings[key].check] = true
         var missing = Object.keys(Audit.CHECKS).filter(function(check) { return !fired[check] })
         var total = Object.keys(Audit.CHECKS).length
         store.selfTest = missing.length ? "FAILED — no finding for: " + missing.join(", ")
