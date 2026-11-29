@@ -736,8 +736,7 @@ Rectangle {
     }
 
     function showGamePreview(game, receivedAtMs) {
-        if ((!homeScreen.displayingGamesCache && homeScreen.loadError.length === 0) ||
-                homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
+        if (homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
         homeScreen.correspondenceNowMs = receivedAtMs
         var preview = homeScreen.readState.mergePreview(homeScreen.ongoingGames, homeScreen.correspondenceClocks,
                                                        game, receivedAtMs)
@@ -783,7 +782,10 @@ Rectangle {
             homeScreen.ratingsLoadPending = false
         } else if (msg.type === "GameStarted") {
             var alreadyListed = homeScreen.ongoingGames.some(function(game) { return game.game_id === msg.game_id })
-            if (msg.home_game) homeScreen.showGamePreview(msg.home_game, receivedAtMs)
+            // A known game can first be announced on reconnect. Waiting for the list delays
+            // its turn; inserting every new start would change the normal list order.
+            if (msg.home_game && (alreadyListed || homeScreen.displayingGamesCache || homeScreen.loadError.length > 0))
+                homeScreen.showGamePreview(msg.home_game, receivedAtMs)
             if (!alreadyListed && homeScreen.finishedGameIds.indexOf(msg.game_id) === -1) {
                 homeScreen.queueGamesRefresh()
             }
