@@ -6936,7 +6936,15 @@ TestCase {
         compare(screen.item.actionError, "Challenge expired")
     }
 
-    function test_invitationCooldownPausesBothActionsAndSurvivesHomeRemount() {
+    function test_invitationCooldownPausesBothActionsAndSurvivesHomeRemount_data() {
+        return [
+            {tag: "rate limit", notice: "Lichess is limiting challenge responses. Try again shortly."},
+            {tag: "maintenance", wait_reason: "unavailable",
+             notice: "Lichess challenge responses are temporarily unavailable. Try again shortly."}
+        ]
+    }
+
+    function test_invitationCooldownPausesBothActionsAndSurvivesHomeRemount(data) {
         var incoming = {type: "PendingChallenges", challenges: [{id: "invite01", challenger: "Player"}]}
         app.navigateTo("HomeScreen.qml")
         endpoint.reply(incoming)
@@ -6945,7 +6953,7 @@ TestCase {
         var before = Date.now()
         var delay = 5000000000
         endpoint.reply({type: "ChallengeActionFailed", challenge_id: "invite01", request_id: request.request_id,
-                        message: "Wait", retry_after_ms: delay})
+                        message: "Wait", retry_after_ms: delay, wait_reason: data.wait_reason})
         compare(screen.item.pendingChallengeId, "")
         compare(screen.item.actionError, "")
         var deadline = app.challengeActionRetryAt
@@ -6955,11 +6963,14 @@ TestCase {
         verify(findChild(screen.item, "findOpponentButton").enabled)
         app.navigateTo("HomeScreen.qml")
         endpoint.reply(incoming)
+        endpoint.reply({type: "ChallengeActionCooldown", retry_after_ms: 59500,
+                        wait_reason: data.wait_reason ? undefined : "unavailable"})
         compare(app.challengeActionRetryAt, deadline)
         var notice = findChild(screen.item, "challengeActionCooldownNotice")
         var accept = findChild(screen.item, "homeAcceptChallenge")
         var decline = findChild(screen.item, "homeDeclineChallenge")
         verify(notice.visible)
+        compare(notice.text, data.notice)
         verify(!accept.enabled && !decline.enabled)
         var count = endpoint.sentMessages.length
         screen.item.submitChallengeAction("decline", "invite01")
@@ -7002,6 +7013,14 @@ TestCase {
         var decline = findChild(home, "homeDeclineChallenge")
         compare(timer.retryAt, deadline)
         verify(notice.visible && !accept.enabled && decline.enabled)
+        endpoint.reply({type: "ChallengeActionCooldown", retry_after_ms: 4000, wait_reason: "unavailable"})
+        verify(findChild(home, "challengeActionCooldownNotice").visible)
+        verify(!notice.visible && !accept.enabled && !decline.enabled)
+        var beforeExpiry = endpoint.sentMessages.length
+        app.challengeActionRetryAt = Date.now() + 50
+        tryCompare(decline, "enabled", true)
+        verify(notice.visible && !accept.enabled)
+        compare(endpoint.sentMessages.length, beforeExpiry)
         var sent = endpoint.sentMessages.length
         home.submitChallengeAction("accept", unknown.id)
         compare(endpoint.sentMessages.length, sent)
@@ -7066,11 +7085,17 @@ TestCase {
         verify(!findChild(screen.item, "challengeListStatusCard").visible)
     }
 
-    function test_invitationCooldownRestoresBeforeHomeLoads() {
-        endpoint.reply({type: "ChallengeActionCooldown", retry_after_ms: 59500})
+    function test_invitationCooldownRestoresBeforeHomeLoads_data() {
+        return test_invitationCooldownPausesBothActionsAndSurvivesHomeRemount_data()
+    }
+
+    function test_invitationCooldownRestoresBeforeHomeLoads(data) {
+        endpoint.reply({type: "ChallengeActionCooldown", retry_after_ms: 59500, wait_reason: data.wait_reason})
         app.navigateTo("HomeScreen.qml")
         endpoint.reply({type: "PendingChallenges", challenges: [{id: "invite01", challenger: "Player"}]})
-        verify(findChild(screen.item, "challengeActionCooldownNotice").visible)
+        var notice = findChild(screen.item, "challengeActionCooldownNotice")
+        verify(notice.visible)
+        compare(notice.text, data.notice)
         verify(!findChild(screen.item, "homeAcceptChallenge").enabled)
     }
 
