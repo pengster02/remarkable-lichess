@@ -3932,8 +3932,14 @@ fn spawn_game_stream(
                                 // before EOF, which would otherwise trigger a retry.
                                 GameStreamMessage::Full(mut full) => {
                                     let is_over = full.state.is_terminal();
-                                    if is_over && finish(full.rated, full.state.status == "aborted").aborted {
-                                        full.state.status = "aborted".into();
+                                    if is_over {
+                                        // Reconcile before deriving either Board reply. Filtering
+                                        // just the delta or just the UI leaves conflicting mode.
+                                        let observed = finish(full.rated, full.state.status == "aborted");
+                                        full.rated = observed.rated.unwrap_or(full.rated);
+                                        if observed.aborted {
+                                            full.state.status = "aborted".into();
+                                        }
                                     }
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, mut board_msg)) => {
@@ -3995,8 +4001,12 @@ fn spawn_game_stream(
                                     Some(s) if matches!(readiness, GameStreamReadiness::Ready(_)) && s.game_id == game_id => {
                                         let is_over = state.is_terminal();
                                         let awaiting_start = state.awaiting_start();
-                                        if is_over && finish(s.rated, state.status == "aborted").aborted {
-                                            state.status = "aborted".into();
+                                        if is_over {
+                                            let observed = finish(s.rated, state.status == "aborted");
+                                            s.rated = observed.rated.unwrap_or(s.rated);
+                                            if observed.aborted {
+                                                state.status = "aborted".into();
+                                            }
                                         }
                                         let fallback = is_over.then(|| outcome(&state.status, state.winner));
                                         let result = match s.apply_stream_update(state) {
