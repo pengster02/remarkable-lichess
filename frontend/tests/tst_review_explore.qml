@@ -1,0 +1,399 @@
+import QtQuick 2.5
+import QtTest 1.2
+
+TestCase {
+    name: "ReviewExplore"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    property var app
+    property var endpoint
+    property var screen
+    property string startFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    property string e4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    property string e5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    property string c5: "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    property string d4: "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+    property string nf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    property string blackStart: "4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"
+    property string afterBlackE5: "4k3/8/8/4p3/8/8/P7/4K3 w - - 0 18"
+    property string afterWhiteA4: "4k3/8/8/4p3/P7/8/8/4K3 b - - 0 18"
+    property var review
+
+    function init() {
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        app = createTemporaryObject(component, this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        app.navigateTo("GameHistoryScreen.qml")
+    }
+
+    function openReview(gameId, moves, fens, saved) {
+        screen.item.selectGameForReview({game_id: gameId, opponent_name: gameId})
+        var reviewId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: reviewId, moves: moves, fens: fens,
+                        variation_storage: true})
+        review = screen.item
+        compare(lastSent(), {type: "RequestReviewVariations", review_id: reviewId})
+        endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: saved || []}})
+        compare(review.variationStoreState, "ready")
+        return reviewId
+    }
+
+    function lastSent() {
+        return endpoint.sentMessages[endpoint.sentMessages.length - 1]
+    }
+
+    function sentOfType(type) {
+        return endpoint.sentMessages.filter(function(message) { return message.type === type })
+    }
+
+    function position(fen, legal, status) {
+        var request = lastSent()
+        compare(request.type, "RequestAnalysisPosition")
+        compare(request.fen, fen)
+        endpoint.reply({type: "AnalysisPosition", request_id: request.request_id, requested_fen: fen,
+                        fen: fen, legal_moves: legal || [], status: status || "playing"})
+    }
+
+    function move(from, to, san, fen, legal) {
+        verify(review.requestExplorationMove(from, to))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                        from_fen: review.exploreFen, san: san, fen: fen, legal_moves: legal || []})
+    }
+
+    function click(item) {
+        verify(item && item.visible && item.enabled)
+        verify(waitForRendering(item))
+        mouseClick(item, item.width / 2, item.height / 2)
+    }
+
+    function openLines(objectName) {
+        click(findChild(review, objectName || "showVariationsButton"))
+        var dialog = findChild(review, "variationDialog")
+        verify(dialog.visible)
+        return dialog
+    }
+
+    function test_playingTheGameMoveFollowsTheGameInsteadOfSavingACopy() {
+        var reviewId = openReview("follow-game", ["e4", "e5"], [startFen, e4, e5])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}, {from: "d2", to: "d4"}])
+        var saves = sentOfType("SaveReviewVariations").length
+        move("e2", "e4", "e4", e4)
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, [])
+        compare(review.reviewVariations.positions.length, 0)
+        compare(sentOfType("SaveReviewVariations").length, saves)
+        verify(review.exploreMode)
+        position(e4, [{from: "e7", to: "e5"}, {from: "c7", to: "c5"}])
+        compare(review.currentFen(), e4)
+
+        // A different move still branches, and the game move from the root follows the game again.
+        move("c7", "c5", "c5", c5)
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, ["c5"])
+        var saved = lastSent()
+        compare(saved.type, "SaveReviewVariations")
+        compare(saved.variations, {positions: [{ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}]}]})
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: saved.request_id})
+        click(findChild(review, "previousVariationPositionButton"))
+        position(e4, [{from: "e7", to: "e5"}])
+        move("e7", "e5", "e5", e5)
+        compare(review.currentIndex, 2)
+        compare(review.variationMoves, [])
+        compare(sentOfType("SaveReviewVariations").length, saves + 1)
+        position(e5)
+        compare(review.reviewVariations.positions[0].nodes.length, 1)
+    }
+
+    function test_openingExplorerTryOfTheGameMoveFollowsTheGame() {
+        openReview("try-game-move", ["e4", "e5"], [startFen, e4, e5])
+        findChild(review, "openOpeningExplorerButton").clicked()
+        var request = lastSent()
+        compare(request.type, "RequestOpeningExplorer")
+        endpoint.reply({type: "OpeningExplorer", request_id: request.request_id, review_id: request.review_id,
+                        database: request.database, fen: request.fen,
+                        data: {white: 6, draws: 2, black: 2, opening: null, moves: [
+                            {uci: "e2e4", san: "e4", white: 4, draws: 1, black: 1},
+                            {uci: "d2d4", san: "d4", white: 2, draws: 1, black: 1}
+                        ]}})
+        var dialog = findChild(review, "openingExplorerDialog")
+        click(findChild(dialog, "openingMove-e2e4"))
+        verify(review.exploreMode)
+        position(startFen, [{from: "e2", to: "e4"}, {from: "d2", to: "d4"}])
+        var tried = lastSent()
+        compare(tried.type, "MakeAnalysisMove")
+        endpoint.reply({type: "AnalysisMove", request_id: tried.request_id, from_fen: startFen,
+                        san: "e4", fen: e4, legal_moves: []})
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, [])
+        compare(review.reviewVariations.positions, [])
+        compare(sentOfType("SaveReviewVariations").length, 0)
+        compare(lastSent().type, "RequestAnalysisPosition")
+        compare(lastSent().fen, e4)
+    }
+
+    function test_nextFollowsTheFirstChildAndPreviousCrossesIntoTheGame() {
+        openReview("step-lines", ["e4", "c5"], [startFen, e4, c5], [
+            {ply: 1, fen: e4, nodes: [
+                {parent: null, san: "e5", fen: e5},
+                {parent: 0, san: "Nf3", fen: nf3},
+                {parent: 0, san: "d4", fen: "rnbqkbnr/pppp1ppp/8/4p3/3PP3/8/PPP2PPP/RNBQKBNR b KQkq - 0 2"}
+            ]}
+        ])
+        var previous = findChild(review, "previousVariationPositionButton")
+        var next = findChild(review, "nextVariationPositionButton")
+        review.beginExploration()
+        position(startFen)
+        verify(!previous.enabled)
+        verify(next.enabled)
+        click(next)
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, [])
+        position(e4)
+
+        review.selectVariationNode(1)
+        position(nf3)
+        compare(review.variationMoves, ["e5", "Nf3"])
+        verify(!next.enabled)
+        click(previous)
+        position(e5)
+        compare(review.variationMoves, ["e5"])
+        click(next)
+        position(nf3)
+        compare(review.variationMoves, ["e5", "Nf3"])
+        compare(review.currentFen(), nf3)
+        click(previous)
+        position(e5)
+        click(previous)
+        position(e4)
+        compare(review.variationMoves, [])
+        compare(review.currentIndex, 1)
+        // The game's own move comes first, as on the score sheet.
+        click(next)
+        compare(review.currentIndex, 2)
+        position(c5)
+        verify(!next.enabled)
+        click(previous)
+        compare(review.currentIndex, 1)
+        position(e4)
+        click(previous)
+        compare(review.currentIndex, 0)
+        position(startFen)
+        verify(!previous.enabled)
+    }
+
+    function test_nextAtTheFinalPositionEntersItsFirstSavedLine() {
+        openReview("final-lines", ["e4"], [startFen, e4], [
+            {ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}]}
+        ])
+        review.goLast()
+        review.beginExploration()
+        position(e4)
+        click(findChild(review, "nextVariationPositionButton"))
+        position(c5)
+        compare(review.variationMoves, ["c5"])
+    }
+
+    function test_deleteFromHereRemovesTheBranchAndSavesTheSnapshot() {
+        var reviewId = openReview("delete-lines", [], [startFen], [
+            {ply: 0, fen: startFen, nodes: [
+                {parent: null, san: "e4", fen: e4},
+                {parent: 0, san: "e5", fen: e5},
+                {parent: null, san: "d4", fen: d4},
+                {parent: 1, san: "Nf3", fen: nf3}
+            ]}
+        ])
+        review.beginExploration()
+        position(startFen)
+        var dialog = openLines()
+        verify(!findChild(dialog, "deleteVariationAction").visible, "the game position cannot be deleted")
+        compare(findChild(dialog, "variationLine-3").title, "1. e4 e5 2. Nf3")
+        click(findChild(dialog, "variationLine-3"))
+        position(nf3)
+        click(findChild(review, "previousVariationPositionButton"))
+        position(e5)
+        compare(review.variationMoves, ["e4", "e5"])
+
+        dialog = openLines()
+        var action = findChild(dialog, "deleteVariationAction")
+        var primary = findChild(action, "confirmActionPrimary")
+        compare(primary.text, "Delete from 1… e5")
+        var saves = sentOfType("SaveReviewVariations").length
+        click(primary)
+        compare(primary.text, "Delete 2 moves")
+        compare(sentOfType("SaveReviewVariations").length, saves, "the first tap only arms the action")
+        click(primary)
+        verify(!dialog.visible)
+        compare(review.variationMoves, ["e4"])
+        position(e4)
+        var snapshot = {positions: [{ply: 0, fen: startFen, nodes: [
+            {parent: null, san: "e4", fen: e4},
+            {parent: null, san: "d4", fen: d4}
+        ]}]}
+        var saved = sentOfType("SaveReviewVariations").slice(-1)[0]
+        compare(saved.variations, snapshot)
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: saved.request_id})
+        compare(review.savedReviewVariations, snapshot)
+
+        dialog = openLines()
+        compare(findChild(dialog, "variationLine-0").title, "1. e4")
+        compare(findChild(dialog, "variationLine-1").title, "1. d4")
+        verify(!findChild(dialog, "variationLine-3"))
+        click(findChild(findChild(dialog, "deleteVariationAction"), "confirmActionPrimary"))
+        click(findChild(findChild(dialog, "deleteVariationAction"), "confirmActionPrimary"))
+        compare(review.activeVariationNode, null)
+        position(startFen)
+        saved = sentOfType("SaveReviewVariations").slice(-1)[0]
+        compare(saved.variations, {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "d4", fen: d4}]}]})
+    }
+
+    function test_deletingIsUnavailableUntilSavedLinesLoad() {
+        screen.item.selectGameForReview({game_id: "unloaded", opponent_name: "unloaded"})
+        var reviewId = lastSent().request_id
+        endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen],
+                        variation_storage: true})
+        review = screen.item
+        endpoint.reply({type: "ReviewVariationsLoadFailed", review_id: reviewId,
+                        message: "Could not load saved variations."})
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}])
+        move("e2", "e4", "e4", e4)
+        compare(review.variationMoves, ["e4"])
+        verify(!review.canDeleteVariation)
+        var dialog = openLines()
+        verify(!findChild(dialog, "deleteVariationAction").visible)
+    }
+
+    function test_backendFullRefusalStopsRetryingUntilALineIsDeleted() {
+        var reviewId = openReview("full-ledger", [], [startFen])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}])
+        move("e2", "e4", "e4", e4, [{from: "e7", to: "e5"}])
+        var save = lastSent()
+        compare(save.type, "SaveReviewVariations")
+        endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: reviewId, request_id: save.request_id,
+                        message: "Saved variations are full for this game.", full: true})
+        verify(review.variationSnapshotFull)
+        var status = findChild(review, "reviewVariationStorageStatus")
+        compare(status.text, "Saved variations are full for this game. Delete a line to save new moves.")
+        var dialog = openLines()
+        verify(!findChild(dialog, "retrySavingVariationsButton").visible)
+        review.showVariations = false
+
+        var saves = sentOfType("SaveReviewVariations").length
+        move("e7", "e5", "e5", e5)
+        compare(review.variationMoves, ["e4", "e5"])
+        compare(sentOfType("SaveReviewVariations").length, saves, "a full ledger is not resent on every move")
+
+        dialog = openLines()
+        var primary = findChild(findChild(dialog, "deleteVariationAction"), "confirmActionPrimary")
+        click(primary)
+        click(primary)
+        compare(review.variationMoves, ["e4"])
+        save = sentOfType("SaveReviewVariations").slice(-1)[0]
+        compare(sentOfType("SaveReviewVariations").length, saves + 1)
+        compare(save.variations, {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4", fen: e4}]}]})
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: save.request_id})
+        verify(!review.variationSnapshotFull)
+        compare(review.variationSaveError, "")
+    }
+
+    function test_ordinarySaveFailureStillOffersRetry() {
+        var reviewId = openReview("retry-ledger", [], [startFen])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}])
+        move("e2", "e4", "e4", e4)
+        var save = lastSent()
+        endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: reviewId, request_id: save.request_id,
+                        message: "Could not save variations."})
+        verify(!review.variationSnapshotFull)
+        var dialog = openLines()
+        verify(findChild(dialog, "retrySavingVariationsButton").visible)
+    }
+
+    function test_linesAreNumberedFromTheirRootAndNameTheGamePosition() {
+        openReview("black-start", ["e5", "a4"], [blackStart, afterBlackE5, afterWhiteA4])
+        review.beginExploration()
+        position(blackStart, [{from: "e7", to: "e6"}])
+        var e6 = "4k3/8/4p3/8/8/8/P7/4K3 w - - 0 18"
+        move("e7", "e6", "e6", e6, [{from: "a2", to: "a3"}])
+        move("a2", "a3", "a3", "4k3/8/4p3/8/8/P7/8/4K3 b - - 0 18")
+        var dialog = openLines()
+        compare(findChild(dialog, "variationStartRow").title, "Starting position")
+        compare(findChild(dialog, "variationLine-1").title, "17… e6 18. a3")
+        compare(findChild(findChild(dialog, "deleteVariationAction"), "confirmActionPrimary").text,
+                "Delete from 18. a3")
+        review.showVariations = false
+
+        review.goNext()
+        position(afterBlackE5)
+        dialog = openLines()
+        compare(findChild(dialog, "variationStartRow").title, "Game position after 17… e5")
+        compare(findChild(dialog, "savedLine-0-1").title, "17… e6 18. a3")
+    }
+
+    function test_reviewStatusUsesScoreSheetNumbers() {
+        openReview("numbered-status", ["e5", "a4"], [blackStart, afterBlackE5, afterWhiteA4])
+        var status = findChild(review, "reviewPositionStatus")
+        compare(status.text, "Starting position")
+        review.goNext()
+        compare(status.text, "17… e5")
+        compare(review.moveRows()[0].number, 17)
+        review.goNext()
+        compare(status.text, "18. a4")
+
+        findChild(review, "reviewBackButton").clicked()
+        openReview("standard-status", ["e4", "e5", "Nf3"], [startFen, e4, e5, nf3])
+        status = findChild(review, "reviewPositionStatus")
+        review.goLast()
+        compare(status.text, "2. Nf3")
+        review.goPrev()
+        compare(status.text, "1… e5")
+    }
+
+    function test_explorePromptsFiftyMovesWithoutProgress() {
+        var fen = "8/8/4k3/8/8/4K3/8/7R w - - 100 80"
+        openReview("fifty-moves", [], [fen])
+        review.beginExploration()
+        position(fen, [{from: "h1", to: "h2"}], "fifty_moves")
+        var status = findChild(review, "reviewPositionStatus")
+        compare(status.text, "Fifty moves without progress.")
+        verify(review.requestExplorationMove("h1", "h2"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId, from_fen: fen,
+                        san: "Rh2", fen: "8/8/4k3/8/8/4K3/7R/8 b - - 101 80", legal_moves: [],
+                        status: "fifty_moves"})
+        compare(status.text, "Fifty moves without progress.")
+    }
+
+    function test_archiveLinesListBranchesSavedAtOtherMoves() {
+        openReview("hidden-roots", ["e4", "e5"], [startFen, e4, e5], [
+            {ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}]}
+        ])
+        verify(!review.exploreMode)
+        var dialog = openLines("archiveVariationsButton")
+        verify(!findChild(dialog, "variationStartRow").visible)
+        verify(findChild(dialog, "otherVariationsHeading").visible)
+        var row = findChild(dialog, "savedLine-1-0")
+        compare(row.title, "1… c5")
+        click(row)
+        verify(!dialog.visible)
+        verify(review.exploreMode)
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, ["c5"])
+        position(c5)
+        compare(review.currentFen(), c5)
+    }
+
+    function test_archiveLinesStayDisabledWithoutSavedBranches() {
+        openReview("no-roots", ["e4"], [startFen, e4])
+        verify(!findChild(review, "archiveVariationsButton").enabled)
+        verify(!findChild(review, "showVariationsButton").enabled)
+    }
+}

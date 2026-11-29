@@ -1256,7 +1256,15 @@ pub enum BackendMessage {
     ReviewVariations { review_id: u32, variations: ReviewVariations },
     ReviewVariationsLoadFailed { review_id: u32, message: String },
     ReviewVariationsSaved { review_id: u32, request_id: u32 },
-    ReviewVariationsSaveFailed { review_id: u32, request_id: u32, message: String },
+    ReviewVariationsSaveFailed {
+        review_id: u32,
+        request_id: u32,
+        message: String,
+        // Retrying a full ledger resends a snapshot that cannot fit. Matching
+        // the message text would tie the frontend to its wording.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        full: bool,
+    },
     CloudEvaluationCooldown { retry_after_ms: u64, message: String },
     CloudEvaluation {
         #[serde(skip_serializing_if = "Option::is_none")]

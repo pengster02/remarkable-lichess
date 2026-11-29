@@ -157,9 +157,9 @@ Minimum emulator smoke test:
    and select a continuation to verify it enters Explore from that position.
    Export a PGN and verify the saved file from the dialog path. Export a
    variant directly from Game History if its review is unavailable.
-4. Enter Explore and make a tap move and a drag move. Use Previous to back up,
+4. Enter Explore and make a tap move and a drag move. Use previous to back up,
    try another move, then select both lines. Reopen the review and verify the
-   saved lines are still available from their archived position.
+   saved lines are listed under Lines from any move. Delete one line.
 5. Start or resume a game and verify orientation, legal targets, promotion,
    premove behavior, fixed-width clock alignment, top status, and that Back to
    Home appears only after GameOver.
@@ -185,7 +185,8 @@ Minimum emulator smoke test:
 ## UI rules that matter
 
 - The board is the primary surface. Frequent review actions stay in one compact
-  line directly below it: Menu, Explore, previous, next.
+  line directly below it: Menu, Explore, previous, next, Lines. Explore keeps
+  the same slots with Exit in place of Explore.
 - Board palette and piece-set IDs are centralized in `BoardStyle.qml` and
   validated again in `backend/src/settings.rs`. The preview and gameplay boards
   use the same `BoardSquare` renderer; do not create a settings-only imitation.
@@ -250,6 +251,15 @@ Minimum emulator smoke test:
   A new position or rewritten line cancels unsent move and promotion prompts.
   A queued premove can execute after the opponent adds one ply to the same line,
   including through a full reconnect snapshot. Takebacks cancel the queue.
+  A premove can be queued once the preview of your own move shows; a rejected
+  move cancels it.
+- `Premove.js` follows chessground's premove geometry, ignoring other pieces.
+  An own piece is a premove target only when the opponent attacks it now (a
+  recapture), so tapping it still selects it. Castling premoves need the FEN
+  right and no own piece between king and rook. Putting the king on its own
+  rook castles, in live moves and premoves. Tapping an empty square, an
+  opponent piece, or the premove's origin cancels the premove. A piece selected
+  during the opponent's turn stays selected through their move.
 - One-shot Lichess requests have a 20-second total deadline so move and action
   gates cannot remain pending forever after a dropped response. Held-open event,
   game, seek, and challenge streams use the separate unbounded stream path.

@@ -7,6 +7,8 @@ Rectangle {
     property int currentIndex: 0
     property bool selectionEnabled: true
     property string mouseObjectName: ""
+    // Shown, muted and untappable, when the cell has no move.
+    property string placeholder: ""
     signal selected(int fenIndex)
 
     Theme { id: theme; darkMode: moveCell.darkMode }
@@ -36,8 +38,9 @@ Rectangle {
         spacing: 2
 
         Text {
+            objectName: "moveSanText"
             width: parent.width
-            text: moveCell.hasMove ? moveCell.moveData.san : ""
+            text: moveCell.hasMove ? moveCell.moveData.san : moveCell.placeholder
             font.pixelSize: theme.fontBody
             font.bold: moveCell.isCurrent
             elide: Text.ElideRight
@@ -45,9 +48,7 @@ Rectangle {
                 ? theme.background
                 : (moveCell.isCurrent
                     ? theme.accentText
-                    : moveCell.judgmentColor(
-                        moveCell.hasMove ? moveCell.moveData.judgment : null
-                    ))
+                    : (moveCell.hasMove ? moveCell.judgmentColor(moveCell.moveData.judgment) : theme.textMuted))
         }
 
         Text {

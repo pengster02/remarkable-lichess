@@ -103,6 +103,17 @@ Rectangle {
     property string exploreRootFen: ""
     readonly property var activeVariation: VariationTree.position(
         reviewVariations, currentIndex, fens[currentIndex] || "")
+    readonly property bool hasSavedLines: reviewVariations.positions.some(function(entry) {
+        return entry.nodes.length > 0
+    })
+    // Like Lichess, the game's move is the first child of an archived position.
+    readonly property bool canExplorePrevious: activeVariationNode !== null || currentIndex > 0
+    readonly property bool canExploreNext: activeVariationNode !== null
+        ? VariationTree.firstChild(activeVariation, activeVariationNode) >= 0
+        : currentIndex < fens.length - 1 || VariationTree.firstChild(activeVariation, null) >= 0
+    // A pending load can still merge the node back, and a failed load keeps it in drafts.
+    readonly property bool canDeleteVariation: exploreMode && activeVariationNode !== null &&
+        (variationStoreState === "ready" || variationStoreState === "")
     property string variationStoreState: ""
     property string variationLoadError: ""
     property string variationSaveError: ""
@@ -363,6 +374,7 @@ Rectangle {
         if (gameReviewScreen.exploreStatusCode === "insufficient_material") {
             return "Draw by insufficient material."
         }
+        if (gameReviewScreen.exploreStatusCode === "fifty_moves") return "Fifty moves without progress."
         if (gameReviewScreen.exploreStatusCode === "check") return "Check — choose a legal reply."
         return "Tap or drag to explore."
     }
@@ -441,13 +453,19 @@ Rectangle {
         backendSender({type: "RequestReviewVariations", review_id: reviewRequestId})
     }
 
+    // Stop resending a snapshot that cannot fit until a deletion frees room.
+    // Retrying on every move would rewrite the same refused ledger.
+    function markVariationsFull() {
+        variationSnapshotFull = true
+        variationSaveError = "Saved variations are full for this game. Delete a line to save new moves."
+    }
+
     function saveVariations() {
         var ready = variationStoreState === "ready"
         if (variationSnapshotFull) return
         if (!ready && (!variationStoreState || !rememberVariationDraft || reviewVariations.positions.length === 0)) return
         if (JSON.stringify(reviewVariations).length > VariationTree.maximumSavedBytes) {
-            variationSnapshotFull = true
-            variationSaveError = "Saved variations are full for this game."
+            markVariationsFull()
             return
         }
         var revision = nextRequestId()
@@ -513,8 +531,46 @@ Rectangle {
         gameReviewScreen.refreshBoard()
     }
 
+    // At an archived position the game move is the parent and first child, as in
+    // the Lichess tree. Stopping there would need Exit and archive arrows to continue.
     function undoExplorationMove() {
         if (activeVariationNode !== null) selectVariationNode(activeVariation.nodes[activeVariationNode].parent)
+        else if (currentIndex > 0) currentIndex = currentIndex - 1
+    }
+
+    function redoExplorationMove() {
+        if (activeVariationNode === null && currentIndex < fens.length - 1) {
+            currentIndex = currentIndex + 1
+            return
+        }
+        var child = VariationTree.firstChild(activeVariation, activeVariationNode)
+        if (child >= 0) selectVariationNode(child)
+    }
+
+    function openSavedLine(ply, nodeIndex) {
+        if (variationStoreState === "loading" || ply < 0 || ply >= fens.length) return
+        showVariations = false
+        currentIndex = ply
+        if (!exploreMode) beginExploration()
+        selectVariationNode(nodeIndex)
+    }
+
+    function deleteVariationFrom(nodeIndex) {
+        if (!canDeleteVariation || nodeIndex === null) return
+        var parent = activeVariation.nodes[nodeIndex].parent
+        var updated = VariationTree.removeNode(reviewVariations, activeVariation, nodeIndex)
+        reviewVariations = updated.variations
+        showVariations = false
+        // The smaller snapshot may fit again. The backend still refuses it if
+        // lines saved for another replay of this game fill the ledger.
+        variationSnapshotFull = false
+        saveVariations()
+        selectVariationNode(parent === null ? null : updated.remap[parent])
+    }
+
+    function positionLabel() {
+        if (currentIndex <= 0 || currentIndex > moves.length) return "Starting position"
+        return VariationTree.numberedLine(fens[0], [moves[currentIndex - 1]], currentIndex - 1)
     }
 
     // `analysis` may be shorter than `moves` or empty.
@@ -781,12 +837,11 @@ Rectangle {
             spacing: theme.spacingSmall
             Text {
                 objectName: "reviewPositionStatus"
+                // Score-sheet notation. A ply count disagrees with the sheet's
+                // numbers, and custom starts begin at their own move number.
                 text: gameReviewScreen.exploreMode
                     ? gameReviewScreen.exploreStatus
-                    : (gameReviewScreen.currentIndex === 0
-                        ? "Starting position"
-                        : "Move " + gameReviewScreen.currentIndex + " of " +
-                          Math.max(0, gameReviewScreen.fens.length - 1))
+                    : gameReviewScreen.positionLabel()
                 font.pixelSize: theme.fontLabel
                 font.bold: gameReviewScreen.exploreMode
                 width: gameReviewScreen.exploreMode ? boardArea.width : implicitWidth
@@ -975,34 +1030,44 @@ Rectangle {
             }
         }
 
+        // Both rows share slots, so the arrows and Lines stay put when Explore
+        // toggles. Lines here makes saved branches visible from any move.
         Row {
             width: parent.width
             spacing: theme.spacingXs
             visible: !gameReviewScreen.exploreMode
 
             BoardToolButton {
-                width: (parent.width - parent.spacing * 3) / 4
+                width: (parent.width - parent.spacing * 4) / 5
                 text: "Menu"
                 onClicked: gameReviewScreen.showReviewOptions = true
             }
             BoardToolButton {
                 objectName: "beginExplorationButton"
-                width: (parent.width - parent.spacing * 3) / 4
+                width: (parent.width - parent.spacing * 4) / 5
                 text: gameReviewScreen.variationStoreState === "loading" ? "Loading…" : "Explore"
                 enabled: gameReviewScreen.variationStoreState !== "loading"
                 onClicked: gameReviewScreen.beginExploration()
             }
             BoardToolButton {
-                width: (parent.width - parent.spacing * 3) / 4
+                width: (parent.width - parent.spacing * 4) / 5
                 text: "‹"
                 enabled: gameReviewScreen.currentIndex > 0
                 onClicked: gameReviewScreen.goPrev()
             }
             BoardToolButton {
-                width: (parent.width - parent.spacing * 3) / 4
+                width: (parent.width - parent.spacing * 4) / 5
                 text: "›"
                 enabled: gameReviewScreen.currentIndex < gameReviewScreen.fens.length - 1
                 onClicked: gameReviewScreen.goNext()
+            }
+            BoardToolButton {
+                objectName: "archiveVariationsButton"
+                width: (parent.width - parent.spacing * 4) / 5
+                text: "Lines"
+                enabled: gameReviewScreen.variationStoreState !== "loading" &&
+                         (gameReviewScreen.hasSavedLines || gameReviewScreen.variationLoadError.length > 0)
+                onClicked: gameReviewScreen.showVariations = true
             }
         }
 
@@ -1012,29 +1077,37 @@ Rectangle {
             visible: gameReviewScreen.exploreMode
 
             BoardToolButton {
-                width: (parent.width - parent.spacing * 3) / 4
+                width: (parent.width - parent.spacing * 4) / 5
                 text: "Menu"
                 onClicked: gameReviewScreen.showReviewOptions = true
             }
             BoardToolButton {
-                width: (parent.width - parent.spacing * 3) / 4
+                width: (parent.width - parent.spacing * 4) / 5
                 text: "Exit"
                 highlighted: true
                 onClicked: gameReviewScreen.stopExploration()
             }
             BoardToolButton {
                 objectName: "previousVariationPositionButton"
-                width: (parent.width - parent.spacing * 3) / 4
-                text: "Previous"
-                enabled: gameReviewScreen.variationMoves.length > 0
+                width: (parent.width - parent.spacing * 4) / 5
+                text: "‹"
+                enabled: gameReviewScreen.canExplorePrevious
                 onClicked: gameReviewScreen.undoExplorationMove()
             }
             BoardToolButton {
+                objectName: "nextVariationPositionButton"
+                width: (parent.width - parent.spacing * 4) / 5
+                text: "›"
+                enabled: gameReviewScreen.canExploreNext
+                onClicked: gameReviewScreen.redoExplorationMove()
+            }
+            BoardToolButton {
                 objectName: "showVariationsButton"
-                width: (parent.width - parent.spacing * 3) / 4
+                width: (parent.width - parent.spacing * 4) / 5
                 text: "Lines"
-                enabled: gameReviewScreen.activeVariation.nodes.length > 0 ||
-                         gameReviewScreen.variationLoadError.length > 0
+                enabled: gameReviewScreen.hasSavedLines ||
+                         gameReviewScreen.variationLoadError.length > 0 ||
+                         gameReviewScreen.variationSaveError.length > 0
                 onClicked: gameReviewScreen.showVariations = true
             }
         }
@@ -1048,7 +1121,19 @@ Rectangle {
         visible: gameReviewScreen.showVariations
         darkMode: gameReviewScreen.darkMode
         lines: visible ? VariationTree.tips(gameReviewScreen.activeVariation) : []
+        otherLines: visible ? VariationTree.savedLines(gameReviewScreen.reviewVariations).filter(function(line) {
+            return line.ply !== gameReviewScreen.currentIndex
+        }) : []
         currentNode: gameReviewScreen.activeVariationNode
+        showGamePosition: gameReviewScreen.exploreMode
+        gamePositionLabel: gameReviewScreen.currentIndex === 0
+            ? "Starting position" : "Game position after " + gameReviewScreen.positionLabel()
+        deleteLabel: visible && gameReviewScreen.canDeleteVariation
+            ? "Delete from " + VariationTree.numberedLine(gameReviewScreen.variationStartFen,
+                  gameReviewScreen.variationMoves.slice(-1), gameReviewScreen.variationMoves.length - 1)
+            : ""
+        deleteCount: visible && gameReviewScreen.canDeleteVariation
+            ? VariationTree.subtreeSize(gameReviewScreen.activeVariation, gameReviewScreen.activeVariationNode) : 0
         storageError: gameReviewScreen.variationStorageError
         showRetryLoad: gameReviewScreen.variationLoadError.length > 0
         loadingSaved: gameReviewScreen.variationStoreState === "loading"
@@ -1056,10 +1141,9 @@ Rectangle {
                       gameReviewScreen.variationSaveError.length > 0 &&
                       !gameReviewScreen.variationSnapshotFull &&
                       gameReviewScreen.pendingVariationSaveId === 0
-        onSelected: (nodeIndex) => {
-            gameReviewScreen.showVariations = false
-            gameReviewScreen.selectVariationNode(nodeIndex)
-        }
+        onSelected: (nodeIndex) => gameReviewScreen.openSavedLine(gameReviewScreen.currentIndex, nodeIndex)
+        onOpenedLine: (ply, nodeIndex) => gameReviewScreen.openSavedLine(ply, nodeIndex)
+        onDeleteConfirmed: gameReviewScreen.deleteVariationFrom(gameReviewScreen.activeVariationNode)
         onRetryLoad: gameReviewScreen.loadSavedVariations()
         onRetrySave: gameReviewScreen.saveVariations()
         onDismissed: gameReviewScreen.showVariations = false
@@ -1367,7 +1451,9 @@ Rectangle {
             pendingVariationSaveId = 0
             if (msg.type === "ReviewVariationsSaved") savedReviewVariations = pendingVariationSnapshot
             pendingVariationSnapshot = null
-            if (!variationSnapshotFull) {
+            if (msg.type === "ReviewVariationsSaveFailed" && msg.full === true) {
+                markVariationsFull()
+            } else if (!variationSnapshotFull) {
                 variationSaveError = msg.type === "ReviewVariationsSaveFailed" ? msg.message : ""
             }
         } else if (msg.type === "AnalysisPosition") {
@@ -1393,6 +1479,13 @@ Rectangle {
                     msg.request_id !== gameReviewScreen.pendingAnalysisRequestId ||
                     msg.from_fen !== gameReviewScreen.exploreFen) return
             gameReviewScreen.pendingAnalysisRequestId = 0
+            // Lichess merges a played move into the existing child. A saved copy of the
+            // game's move duplicates the score sheet and hides its judgment.
+            if (activeVariationNode === null && currentIndex + 1 < fens.length &&
+                    msg.fen === fens[currentIndex + 1]) {
+                currentIndex = currentIndex + 1
+                return
+            }
             var updated = VariationTree.addMove(reviewVariations, activeVariation, activeVariationNode, msg.san, msg.fen)
             var added = updated.variations !== reviewVariations
             reviewVariations = updated.variations

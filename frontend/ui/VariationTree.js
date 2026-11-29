@@ -98,13 +98,77 @@ function line(root, nodeIndex, baseFen) {
     return {moves: moves.reverse(), fens: fens.reverse()}
 }
 
+// Number moves from the root's own FEN fields, like the score sheet. Counting
+// from 1 mislabels custom starts and roots later in the game.
+function numberedLine(rootFen, moves, firstPly) {
+    var fields = String(rootFen).trim().split(/\s+/)
+    var number = parseInt(fields[5], 10) || 1
+    var offset = (firstPly || 0) + (fields[1] === "b" ? 1 : 0)
+    return moves.map(function(san, index) {
+        var ply = offset + index
+        var moveNumber = number + Math.floor(ply / 2)
+        var prefix = ply % 2 === 0 ? moveNumber + ". " : index === 0 ? moveNumber + "… " : ""
+        return prefix + san
+    }).join(" ")
+}
+
 function tips(root) {
     var parents = new Set(root.nodes.map(function(node) { return node.parent }))
     var rows = []
     for (var index = 0; index < root.nodes.length; index++) {
         if (parents.has(index)) continue
         var moves = line(root, index, root.fen).moves
-        rows.push({nodeIndex: index, label: moves.join(" ")})
+        rows.push({nodeIndex: index, label: numberedLine(root.fen, moves)})
     }
     return rows
+}
+
+// Every saved line in game order, so branches away from the displayed move stay reachable.
+function savedLines(variations) {
+    return variations.positions.slice().sort(function(a, b) { return a.ply - b.ply })
+        .reduce(function(rows, root) {
+            return rows.concat(tips(root).map(function(tip) {
+                return {ply: root.ply, nodeIndex: tip.nodeIndex, label: tip.label}
+            }))
+        }, [])
+}
+
+// The earliest child, as Lichess follows children[0]. Parents precede
+// children, so array order is the order in which branches were added.
+function firstChild(root, nodeIndex) {
+    return root.nodes.findIndex(function(node) { return node.parent === nodeIndex })
+}
+
+function removedNodes(root, nodeIndex) {
+    var removed = []
+    root.nodes.forEach(function(node, index) {
+        removed.push(index === nodeIndex || (node.parent !== null && removed[node.parent]))
+    })
+    return removed
+}
+
+function subtreeSize(root, nodeIndex) {
+    return removedNodes(root, nodeIndex).filter(function(removed) { return removed }).length
+}
+
+// Whole-snapshot saves drop omitted nodes, so deleting needs no backend operation.
+// Remapped parents still precede their children, as the backend requires.
+function removeNode(variations, root, nodeIndex) {
+    var removed = removedNodes(root, nodeIndex)
+    var remap = []
+    var nodes = []
+    root.nodes.forEach(function(node, index) {
+        if (removed[index]) {
+            remap.push(null)
+            return
+        }
+        remap.push(nodes.length)
+        nodes.push({parent: node.parent === null ? null : remap[node.parent], san: node.san, fen: node.fen})
+    })
+    var positions = []
+    variations.positions.forEach(function(entry) {
+        if (entry.ply !== root.ply || entry.fen !== root.fen) positions.push(entry)
+        else if (nodes.length > 0) positions.push({ply: root.ply, fen: root.fen, nodes: nodes})
+    })
+    return {variations: {positions: positions}, remap: remap}
 }

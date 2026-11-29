@@ -1,0 +1,362 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui/Premove.js" as Premove
+
+TestCase {
+    name: "Premove"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    readonly property string start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    readonly property string afterE5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    readonly property string afterNf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    readonly property string afterNc6: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    // Black's Bg4 attacks the knight on f3, so g2, e2 and Qd1 can premove a recapture there.
+    readonly property string pinned: "rn1qkbnr/ppp1pppp/8/3p4/6b1/5N2/PPPPPPPP/RNBQKB1R b KQkq - 2 3"
+
+    property var endpoint
+    property var board
+
+    function init() {
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var app = createTemporaryObject(component, this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.openGame("selected")
+        board = findChild(app, "screenLoader").item
+    }
+
+    function state(positions, moves, turn) {
+        return {
+            type: "BoardState", game_id: "selected", fen: positions[positions.length - 1],
+            your_color: "white", turn: turn, white_time_ms: 300000, black_time_ms: 300000,
+            legal_moves: [], position_history: positions, move_history: moves
+        }
+    }
+
+    function sentMoves() {
+        return endpoint.sentMessages.filter(function(message) { return message.type === "MakeMove" })
+    }
+
+    function pieces(fen) {
+        return board.buildPieceMap(fen)
+    }
+
+    function sorted(squares) {
+        return squares.slice().sort()
+    }
+
+    // Geometry from chessground's premove.ts and the lichess mobile vectors
+    // (flutter-chessground test/premove_test.dart), narrowed where an own piece
+    // stands on the target: lila only premoves there as a recapture.
+    function test_premoveTargets_data() {
+        var s = start.split(" ")[0]
+        return [
+            {tag: "pawn double push from its start rank", fen: s, castling: "KQkq", from: "e2",
+                targets: "d3 e3 e4 f3"},
+            {tag: "pawn single push off its start rank", fen: "8/8/8/8/8/4P3/8/8", castling: "-", from: "e3",
+                targets: "d4 e4 f4"},
+            {tag: "black pawn double push", fen: s, castling: "KQkq", from: "e7", targets: "d6 e5 e6 f6"},
+            {tag: "black pawn single push", fen: "8/8/4p3/8/8/8/8/8", castling: "-", from: "e6",
+                targets: "d5 e5 f5"},
+            {tag: "knight skips an unattacked own pawn", fen: s, castling: "KQkq", from: "b1", targets: "a3 c3"},
+            {tag: "bishop ignores blockers", fen: s, castling: "KQkq", from: "c1", targets: "a3 e3 f4 g5 h6"},
+            {tag: "rook ignores blockers", fen: s, castling: "KQkq", from: "a1",
+                targets: "a3 a4 a5 a6 a7 a8"},
+            {tag: "queen ignores blockers", fen: s, castling: "KQkq", from: "d1",
+                targets: "a4 b3 d3 d4 d5 d6 d7 d8 f3 g4 h5"},
+            {tag: "king castles both ways", fen: "r3k2r/8/8/8/8/8/8/R3K2R", castling: "KQkq", from: "e1",
+                targets: "a1 c1 d1 d2 e2 f2 f1 g1 h1"},
+            {tag: "black king castles both ways", fen: "r3k2r/8/8/8/8/8/8/8", castling: "kq", from: "e8",
+                targets: "a8 c8 d7 d8 e7 f7 f8 g8 h8"},
+            {tag: "no castling without the right", fen: "r3k2r/8/8/8/8/8/8/R3K2R", castling: "kq", from: "e1",
+                targets: "d1 d2 e2 f2 f1"},
+            {tag: "castling only on the side that kept its right", fen: "r3k2r/8/8/8/8/8/8/R3K2R",
+                castling: "Kkq", from: "e1", targets: "d1 d2 e2 f2 f1 g1 h1"},
+            {tag: "own piece between king and rook blocks that castle", fen: "4k3/8/8/8/8/8/8/RN2K2R",
+                castling: "KQ", from: "e1", targets: "d1 d2 e2 f2 f1 g1 h1"},
+            {tag: "an opponent piece between can still leave", fen: "4k3/8/8/8/8/8/8/R3K1nR",
+                castling: "KQ", from: "e1", targets: "a1 c1 d1 d2 e2 f2 f1 g1 h1"},
+            {tag: "no castling for a king off the e-file", fen: "8/8/8/8/8/8/8/R2K4", castling: "Q", from: "d1",
+                targets: "c1 c2 d2 e1 e2"},
+            {tag: "king beside its own pieces after e4", fen: afterE4.split(" ")[0], castling: "KQkq",
+                from: "e1", targets: "e2"},
+            {tag: "pawn recaptures on an attacked own knight", fen: pinned.split(" ")[0], castling: "KQkq",
+                from: "g2", targets: "f3 g3 g4 h3"},
+            {tag: "queen recaptures through an own pawn", fen: pinned.split(" ")[0], castling: "KQkq",
+                from: "d1", targets: "a4 b3 d3 d4 d5 d6 d7 d8 f3 g1 g4 h5"},
+            {tag: "line attack blocked by an own piece", fen: pinned.split(" ")[0], castling: "KQkq",
+                from: "f1", targets: "a6 b5 c4 d3 h3"},
+            {tag: "pawn push never lands on an own piece", fen: "4k3/8/8/2b5/8/4N3/4P3/4K3", castling: "-",
+                from: "e2", targets: "d3 e4 f3"},
+            {tag: "pawn diagonal recaptures on an attacked own piece", fen: "4k3/8/8/2b5/8/4N3/3P4/4K3",
+                castling: "-", from: "d2", targets: "c3 d3 d4 e3"},
+            {tag: "black recaptures against a white pawn", fen: "4k3/8/2p5/3n4/4P3/8/8/4K3", castling: "-",
+                from: "c6", targets: "b5 c5 d5"}
+        ]
+    }
+
+    function test_premoveTargets(row) {
+        var targets = Premove.premoveTargets(pieces(row.fen), row.castling, row.from)
+        compare(sorted(targets), sorted(row.targets.split(" ")))
+        for (var i = 0; i < targets.length; i++)
+            verify(Premove.canPremove(pieces(row.fen), row.castling, row.from, targets[i]), targets[i])
+    }
+
+    function test_canPremoveNeedsAPieceAndAMove() {
+        var map = pieces(start)
+        verify(!Premove.canPremove(map, "KQkq", "e4", "e5"))
+        verify(!Premove.canPremove(map, "KQkq", "e2", "e2"))
+        verify(!Premove.canPremove(map, "KQkq", "g1", "g3"))
+        verify(Premove.canPremove(map, "KQkq", "g1", "h3"))
+    }
+
+    function test_castlingDestination() {
+        var map = pieces("r3k2r/8/8/8/8/8/8/R3K2R")
+        compare(Premove.castlingDestination(map, "e1", "h1"), "g1")
+        compare(Premove.castlingDestination(map, "e1", "a1"), "c1")
+        compare(Premove.castlingDestination(map, "e8", "h8"), "g8")
+        compare(Premove.castlingDestination(map, "e8", "a8"), "c8")
+        compare(Premove.castlingDestination(map, "e1", "f1"), "f1")
+        compare(Premove.castlingDestination(map, "e1", "h8"), "h8")
+        compare(Premove.castlingDestination(map, "a1", "e1"), "e1")
+        compare(Premove.castlingDestination(pieces("r3k2r/8/8/8/8/8/8/R2K3R"), "d1", "h1"), "h1")
+    }
+
+    function test_impossiblePremoveIsRefused() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("b1")
+        board.onSquareTapped("h8")
+        compare(board.pendingPremove, null)
+        compare(board.selectedSquare, "")
+        board.onBoardGesture("c1", "c4")
+        compare(board.pendingPremove, null)
+        board.onBoardGesture("g1", "f3")
+        compare(board.pendingPremove.to, "f3")
+    }
+
+    function test_pawnOnlyPromotesFromTheSeventhRank() {
+        endpoint.reply(state(["7k/8/8/8/8/8/P7/4K3 b - - 0 1"], [], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("a2")
+        board.onSquareTapped("a8")
+        compare(board.pendingPromotion, null)
+        compare(board.pendingPremove, null)
+    }
+
+    function test_recapturePremoveOntoAnOwnPieceExecutes() {
+        var after = "rn1qkbnr/ppp1pppp/8/3p4/8/5b2/PPPPPPPP/RNBQKB1R w KQkq - 0 4"
+        endpoint.reply(state([pinned], [], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("g2")
+        board.onSquareTapped("f3")
+        compare(board.pendingPremove.from, "g2")
+        compare(board.pendingPremove.to, "f3")
+        var next = state([pinned, after], ["Bxf3"], "white")
+        next.legal_moves = [{from: "g2", to: "f3", promotion: null}, {from: "d1", to: "f3", promotion: null}]
+        endpoint.reply(next)
+        compare(sentMoves().length, 1)
+        compare(sentMoves()[0].from, "g2")
+        compare(sentMoves()[0].to, "f3")
+    }
+
+    function test_tappingAnUnattackedOwnPieceReselects() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("b1")
+        board.onSquareTapped("d2")
+        compare(board.pendingPremove, null)
+        compare(board.selectedSquare, "d2")
+    }
+
+    function test_premoveTargetsAreHintedLikeLegalTargets() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("g1")
+        compare(sorted(board.selectedDestinations), ["e2", "f3", "h3"])
+        verify(!findChild(board, "boardSquare-f3").isLegalDestination)
+
+        board.minimalHighlights = false
+        verify(findChild(board, "boardSquare-f3").isLegalDestination)
+        verify(findChild(board, "boardSquare-e2").isLegalDestination)
+        verify(!findChild(board, "boardSquare-g3").isLegalDestination)
+
+        board.premovesEnabled = false
+        compare(board.selectedDestinations, [])
+    }
+
+    function test_castlingPremove_data() {
+        var both = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1"
+        return [
+            {tag: "king onto the h-rook", fen: both, to: "h1", queued: "g1", selected: ""},
+            {tag: "king two squares", fen: both, to: "g1", queued: "g1", selected: ""},
+            {tag: "king onto the a-rook", fen: both, to: "a1", queued: "c1", selected: ""},
+            {tag: "lost right reselects the rook", fen: both.replace("KQkq", "Qkq"), to: "h1", queued: "",
+                selected: "h1"},
+            {tag: "own piece in the way reselects the rook", fen: both.replace("R3K2R", "R3KB1R"), to: "h1",
+                queued: "", selected: "h1"}
+        ]
+    }
+
+    function test_castlingPremove(row) {
+        endpoint.reply(state([row.fen], [], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("e1")
+        board.onSquareTapped(row.to)
+        if (row.queued) {
+            compare(board.pendingPremove.from, "e1")
+            compare(board.pendingPremove.to, row.queued)
+        } else {
+            compare(board.pendingPremove, null)
+        }
+        compare(board.selectedSquare, row.selected)
+    }
+
+    function test_castlingPremoveFiresAsTheLegalKingMove() {
+        var fen = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1"
+        endpoint.reply(state([fen], [], "black"))
+        board.premovesEnabled = true
+        board.onBoardGesture("e1", "h1")
+        compare(board.pendingPremove.to, "g1")
+        var after = state([fen, "r3k2r/1ppppppp/p7/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 2"], ["a6"], "white")
+        after.legal_moves = [{from: "e1", to: "g1", promotion: null}, {from: "e1", to: "c1", promotion: null}]
+        endpoint.reply(after)
+        compare(sentMoves().length, 1)
+        compare(sentMoves()[0].from, "e1")
+        compare(sentMoves()[0].to, "g1")
+    }
+
+    // With move confirmation on, a firing premove still waits for Confirm, as
+    // the Board's own premove tests require.
+    function test_premoveFiresIntoMoveConfirmation() {
+        var line = [start, afterE4, afterE5, afterNf3]
+        var moves = ["e4", "e5", "Nf3"]
+        endpoint.reply(state(line, moves, "black"))
+        board.premovesEnabled = true
+        board.moveConfirmation = true
+        board.onSquareTapped("d2")
+        board.onSquareTapped("d4")
+        compare(board.pendingMoveConfirmation, null)
+        var after = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
+        after.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        endpoint.reply(after)
+        compare(board.pendingMoveConfirmation.from, "d2")
+        compare(board.pendingMoveConfirmation.to, "d4")
+        compare(sentMoves().length, 0)
+    }
+
+    function test_tapCancelsThePremove_data() {
+        return [{tag: "empty square", square: "c5"}, {tag: "opponent piece", square: "g8"},
+                {tag: "premove origin", square: "d2"}]
+    }
+
+    function test_tapCancelsThePremove(row) {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("d2")
+        board.onSquareTapped("d4")
+        verify(board.pendingPremove !== null)
+        compare(board.selectedSquare, "")
+        board.onSquareTapped(row.square)
+        compare(board.pendingPremove, null)
+        compare(board.selectedSquare, "")
+    }
+
+    function test_dragOffYourPiecesCancelsThePremove() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onBoardGesture("d2", "d4")
+        verify(board.pendingPremove !== null)
+        board.onBoardGesture("c5", "c4")
+        compare(board.pendingPremove, null)
+    }
+
+    function test_selectingAnotherOwnPieceKeepsThePremove() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("d2")
+        board.onSquareTapped("d4")
+        var queued = board.pendingPremove
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "g1")
+        verify(board.pendingPremove === queued)
+        board.onSquareTapped("f3")
+        compare(board.pendingPremove.from, "g1")
+        compare(board.pendingPremove.to, "f3")
+    }
+
+    function test_premoveWhileTheOwnMoveIsSent_data() {
+        return [{tag: "move accepted", accepted: true, settled: false},
+                {tag: "move rejected", accepted: false, settled: false},
+                {tag: "move settled without landing", accepted: false, settled: true}]
+    }
+
+    function test_premoveWhileTheOwnMoveIsSent(row) {
+        var opening = state([start], [], "white")
+        opening.position_id = 1
+        opening.legal_moves = [{from: "e2", to: "e4", promotion: null}]
+        endpoint.reply(opening)
+        board.premovesEnabled = true
+        board.onSquareTapped("e2")
+        board.onSquareTapped("e4")
+        var request = sentMoves()[0]
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "")
+
+        endpoint.reply({type: "MovePreview", game_id: "selected", request_id: request.request_id,
+                        fen: afterE4, turn: "black", last_move: ["e2", "e4"],
+                        white_time_ms: 300000, black_time_ms: 300000})
+        board.onSquareTapped("g1")
+        compare(sorted(board.selectedDestinations), ["e2", "f3", "h3"])
+        board.onSquareTapped("f3")
+        compare(board.pendingPremove.to, "f3")
+        compare(sentMoves().length, 1)
+
+        if (row.settled) {
+            // The request settles on the unchanged position: the move never
+            // landed, so the premove must not fire on the old board.
+            opening.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+            opening.resolved_move_request_id = request.request_id
+            endpoint.reply(opening)
+            compare(board.fen, start)
+            compare(board.pendingPremove, null)
+            compare(sentMoves().length, 1)
+            return
+        }
+        if (!row.accepted) {
+            endpoint.reply({type: "MoveRejected", game_id: "selected", request_id: request.request_id,
+                            reason: "Not your turn"})
+            compare(board.fen, start)
+            compare(board.pendingPremove, null)
+            compare(sentMoves().length, 1)
+            return
+        }
+        var accepted = state([start, afterE4], ["e4"], "black")
+        delete accepted.position_history
+        delete accepted.move_history
+        accepted.appended_move = "e4"
+        accepted.position_id = 2
+        accepted.resolved_move_request_id = request.request_id
+        endpoint.reply(accepted)
+        compare(board.pendingPremove.to, "f3")
+        compare(sentMoves().length, 1)
+
+        var reply = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        delete reply.position_history
+        delete reply.move_history
+        reply.appended_move = "e5"
+        reply.position_id = 3
+        reply.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(reply)
+        compare(sentMoves().length, 2)
+        compare(sentMoves()[1].from, "g1")
+        compare(sentMoves()[1].to, "f3")
+        compare(sentMoves()[1].expected_position_id, 3)
+    }
+}
