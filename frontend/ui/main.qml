@@ -165,6 +165,9 @@ Rectangle {
     // IDs after navigation, and timestamps can collide across rapid requests.
     property int requestSequence: 0
     property var pendingReview: null
+    // Board-local feedback cannot cancel the backend request on navigation.
+    // A game ID alone could reuse an archive from a superseded request.
+    property var reviewRetryCandidate: null
 
     // Keep the last report across screens. The sign-in probe and authenticated
     // Home replies describe different phases of the connection.
@@ -177,7 +180,8 @@ Rectangle {
     property string selectedGameId: ""
     onSelectedGameIdChanged: {
         if (pgnExport.visible && pgnExport.gameId !== selectedGameId) pgnExport.reset()
-        if (selectedGameId && root.pendingReview && root.pendingReview.gameId !== selectedGameId)
+        var review = root.pendingReview || root.reviewRetryCandidate
+        if (selectedGameId && review && review.gameId !== selectedGameId)
             root.cancelPendingReview()
     }
     // Keep resolved IDs across navigation until a newer list omits them. Waiting
@@ -288,15 +292,19 @@ Rectangle {
         var boardGame = boardOrigin && game && game.game_id === gameId ? game : null
         var expectedInitialFen = boardGame ? boardGame.review_initial_fen : null
         var expectedLineHash = boardGame ? boardGame.review_terminal_line_hash : null
+        var candidate = root.reviewRetryCandidate
+        var retryFromRequestId = root.hasToken && boardOrigin && expectedInitialFen && expectedLineHash &&
+            candidate && candidate.gameId === gameId ? candidate.id : undefined
         root.requestGameReview({gameId: gameId, game: game || null,
-                                boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen,
+                                boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen || retryFromRequestId !== undefined,
                                 expectedInitialFen: expectedInitialFen, expectedLineHash: expectedLineHash,
-                                awaitingBoardOutcome: awaitingBoardOutcome === true, recoveringDraft: recoveringDraft})
+                                awaitingBoardOutcome: awaitingBoardOutcome === true, recoveringDraft: recoveringDraft}, retryFromRequestId)
     }
 
     function requestGameReview(request, retryFromRequestId) {
         var id = root.nextRequestId()
         var completeProof = !!(request.expectedInitialFen && request.expectedLineHash)
+        root.reviewRetryCandidate = null
         root.pendingReview = Object.assign({}, request, {id: id, sentTerminalProof: completeProof})
         var message = {type: "RequestGameMoves", game_id: request.gameId, request_id: id}
         if (request.requiresInitialFen) message.requires_initial_fen = true
@@ -552,10 +560,10 @@ Rectangle {
     }
 
     function cancelPendingReview() {
-        var request = root.pendingReview
-        if (!request) return
+        var request = root.pendingReview || root.reviewRetryCandidate
         root.pendingReview = null
-        root.sendToBackend({type: "CancelGameReview", request_id: request.id})
+        root.reviewRetryCandidate = null
+        if (request) root.sendToBackend({type: "CancelGameReview", request_id: request.id})
     }
 
     function applyConnectivity(msg) {
@@ -597,6 +605,7 @@ Rectangle {
         root.challengesLoading = false
         root.pendingInvitation = null
         root.pendingReview = null
+        root.reviewRetryCandidate = null
         root.reviewVariationDrafts = {}
         root.clearReviewReplay()
         screenLoader.source = "LoginScreen.qml"
@@ -977,11 +986,11 @@ Rectangle {
                         (msg.game_id !== undefined && msg.game_id !== request.gameId)) return
                 var missingSetup = msg.type === "GameMovesFailed" ? msg.missing_initial_fen === true
                     : request.requiresInitialFen && msg.game_id === request.gameId && msg.initial_fen_inferred === true
+                var setupRetry = missingSetup && request.boardOrigin && root.hasToken &&
+                    root.selectedGameId === request.gameId && !request.sentTerminalProof
                 // Retry on newly complete proof. Retrying the original request
                 // can loop, and waiting for another tap discards new evidence.
-                if (missingSetup && request.boardOrigin &&
-                        root.hasToken && root.selectedGameId === request.gameId && !gameExportCooldown.running &&
-                        !request.sentTerminalProof && request.expectedInitialFen && request.expectedLineHash) {
+                if (setupRetry && !gameExportCooldown.running && request.expectedInitialFen && request.expectedLineHash) {
                     root.requestGameReview(Object.assign({}, request, {requiresInitialFen: true}), request.id)
                     return
                 }
@@ -994,6 +1003,8 @@ Rectangle {
                 var archiveStillUpdating = request.boardOrigin && msg.game_id === request.gameId &&
                     msg.archive_in_progress === true && (!request.expectedLineHash || request.expectedLineHash !== msg.line_hash)
                 if (msg.type === "GameMovesFailed") {
+                    // A failed export has no variation roots. Rejecting a built replay still cancels them.
+                    if (setupRetry) root.reviewRetryCandidate = {id: request.id, gameId: request.gameId}
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId,
                         draft_recovery: request.recoveringDraft}, msg))
                 } else if (archiveStillUpdating || replayError) {
