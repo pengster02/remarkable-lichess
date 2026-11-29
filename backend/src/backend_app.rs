@@ -250,6 +250,21 @@ impl HomeGamePreview {
     }
 }
 
+fn fill_home_preview_details(game: &mut OngoingGameSummary, known: &OngoingGameSummary) {
+    // Sparse events still own the turn and deadline. Replacing the whole row loses
+    // opponent details; copying every absent field can revive an expired clock.
+    if game.opponent_name.is_none() {
+        game.opponent_name.clone_from(&known.opponent_name);
+    }
+    if game.opponent_rating.is_none() {
+        game.opponent_rating = known.opponent_rating;
+    }
+    if game.board_supported.is_none() {
+        game.board_supported = known.board_supported;
+        game.board_unavailable_reason.clone_from(&known.board_unavailable_reason);
+    }
+}
+
 impl HomeGameList {
     fn record(&mut self, requested_at: Instant, received_at: Instant, games: Vec<OngoingGameSummary>) -> Vec<OngoingGameSummary> {
         self.previews.retain(|preview| preview.observed_after() > requested_at
@@ -261,21 +276,27 @@ impl HomeGameList {
     }
 
     fn record_preview(&mut self, attachment_requested_at: Instant, received_at: Instant,
-        game: &OngoingGameSummary, previously_announced: bool,
-    ) -> bool {
+        mut game: OngoingGameSummary, previously_announced: bool,
+    ) -> Option<OngoingGameSummary> {
         if self.has_finished(&game.game_id) {
-            return false;
+            return None;
         }
         let existing = self.previews.iter().position(|preview| preview.game.game_id == game.game_id);
-        let listed = self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.games.iter().any(|listed| listed.game_id == game.game_id)
+        let listed = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot.games.iter().find(|listed| listed.game_id == game.game_id)
         });
-        let replay_requested_at = (previously_announced || listed || existing.is_some()).then_some(attachment_requested_at);
+        let replay_requested_at = (previously_announced || listed.is_some() || existing.is_some()).then_some(attachment_requested_at);
         if replay_requested_at.is_some()
             && (self.snapshot.as_ref().is_some_and(|snapshot| snapshot.requested_at >= attachment_requested_at)
                 || existing.is_some_and(|index| self.previews[index].observed_after() >= attachment_requested_at))
         {
-            return false;
+            return None;
+        }
+        if let Some(index) = existing {
+            fill_home_preview_details(&mut game, &self.previews[index].game);
+        }
+        if let Some(listed) = listed {
+            fill_home_preview_details(&mut game, listed);
         }
         let preview = HomeGamePreview { replay_requested_at, received_at, game: game.clone() };
         if let Some(index) = existing {
@@ -288,7 +309,7 @@ impl HomeGameList {
             }
             self.previews.push(preview);
         }
-        true
+        Some(game)
     }
 
     fn has_finished(&self, id: &str) -> bool {
@@ -339,6 +360,7 @@ impl HomeGameList {
             game.correspondence_age_ms = game.correspondence_seconds_left
                 .map(|_| now.saturating_duration_since(preview.received_at).as_millis() as u64);
             if let Some(listed) = games.iter_mut().find(|listed| listed.game_id == game.game_id) {
+                fill_home_preview_details(&mut game, listed);
                 *listed = game;
             } else {
                 games.push(game);
@@ -2753,8 +2775,8 @@ async fn read_account_events(
                         let board_supported = game_start_board_support(&game);
                         let mut list = games.list.lock().expect("home game list lock poisoned");
                         let home_game = ongoing_game_from_start(&game, board_supported)
-                            .filter(|preview| previewed_games.insert(game.id.clone())
-                                && list.record_preview(attachment_requested_at, Instant::now(), preview, !first_announcement))
+                            .filter(|_| previewed_games.insert(game.id.clone()))
+                            .and_then(|preview| list.record_preview(attachment_requested_at, Instant::now(), preview, !first_announcement))
                             .map(Box::new);
                         if !first_announcement {
                             if let Some(game) = home_game {
@@ -3690,23 +3712,23 @@ mod game_board_support_tests {
         assert_eq!(first.opponent_rating, Some(1575));
         assert_eq!(second.board_supported, Some(false));
         assert!(second.board_unavailable_reason.is_some());
-        assert!(list.record_preview(now, now, &first, false));
-        assert!(list.record_preview(now, now + Duration::from_millis(1000), &second, false));
-        assert!(!list.record_preview(now, now + Duration::from_millis(1100), &first, true));
+        assert!(list.record_preview(now, now, first.clone(), false).is_some());
+        assert!(list.record_preview(now, now + Duration::from_millis(1000), second.clone(), false).is_some());
+        assert!(list.record_preview(now, now + Duration::from_millis(1100), first.clone(), true).is_none());
 
         let received_at = now + Duration::from_millis(1350);
         let replay = list.replay(received_at).unwrap();
         assert_eq!(replay.games[0].correspondence_age_ms, Some(1350));
         assert_eq!(replay.games[1].correspondence_age_ms, Some(350));
         assert!(list.finish("first", None, false).first);
-        assert!(!list.record_preview(received_at, received_at, &first, true));
+        assert!(list.record_preview(received_at, received_at, first.clone(), true).is_none());
         let rows = list.record(now + Duration::from_millis(500), received_at, vec![first]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].game_id, "second");
         assert_eq!(rows[0].correspondence_age_ms, Some(350));
         let rows = list.record(received_at, received_at, vec![second.clone()]);
         assert_eq!(rows, vec![second.clone()]);
-        assert!(!list.record_preview(received_at, received_at, &second, true));
+        assert!(list.record_preview(received_at, received_at, second.clone(), true).is_none());
         assert_eq!(list.replay(received_at).unwrap().games, rows);
     }
 
@@ -3718,27 +3740,51 @@ mod game_board_support_tests {
         let mut list = HomeGameList::default();
         let now = Instant::now();
         let at = |ms| now + Duration::from_millis(ms);
-        let initial_games = vec![game("other", true), game("target", false)];
+        let mut listed = game("target", false);
+        listed.opponent_name = Some("Opponent".into());
+        listed.board_supported = Some(false);
+        listed.board_unavailable_reason = Some("Unavailable".into());
+        let initial_games = vec![game("other", true), listed.clone()];
         list.record(at(100), at(150), initial_games.clone());
         let ready = game("target", true);
-        assert!(!list.record_preview(at(90), at(200), &ready, true));
-        assert!(list.record_preview(at(300), at(800), &ready, true));
-        assert!(!list.record_preview(at(300), at(900), &game("target", false), true));
+        assert!(list.record_preview(at(90), at(200), ready.clone(), true).is_none());
+        let update = list.record_preview(at(300), at(800), ready.clone(), true).unwrap();
+        assert_eq!(update.opponent_name, listed.opponent_name);
+        assert_eq!(update.board_supported, listed.board_supported);
+        assert_eq!(update.board_unavailable_reason, listed.board_unavailable_reason);
+        assert!(update.is_my_turn);
+        assert_eq!(update.correspondence_seconds_left, Some(100));
+        assert!(list.record_preview(at(300), at(900), game("target", false), true).is_none());
 
-        let overlap = list.record(at(200), at(1000), initial_games.clone());
+        let mut overlapping_games = initial_games.clone();
+        overlapping_games[1].opponent_rating = Some(1625);
+        let overlap = list.record(at(200), at(1000), overlapping_games);
         assert_eq!(overlap[0], initial_games[0]);
         assert_eq!(overlap[1].game_id, "target");
         assert!(overlap[1].is_my_turn);
+        assert_eq!(overlap[1].opponent_rating, Some(1625));
+        assert_eq!(overlap[1].opponent_name, listed.opponent_name);
+        assert_eq!(overlap[1].board_unavailable_reason, listed.board_unavailable_reason);
         assert_eq!(overlap[1].correspondence_age_ms, Some(200));
         let cached = list.replay(at(2100)).unwrap();
         assert_eq!(cached.age_ms, 1100);
         assert_eq!(cached.games[1].correspondence_age_ms, Some(1300));
 
+        let mut next_event = game("target", false);
+        next_event.board_supported = Some(true);
+        let update = list.record_preview(at(2150), at(2180), next_event, true).unwrap();
+        assert!(!update.is_my_turn);
+        assert_eq!(update.opponent_rating, Some(1625));
+        assert_eq!(update.correspondence_seconds_left, None);
+        assert_eq!(update.correspondence_age_ms, None);
+        assert_eq!(update.board_supported, Some(true));
+        assert_eq!(update.board_unavailable_reason, None);
+
         let waiting = list.record(at(2200), at(2300), initial_games.clone());
         assert_eq!(waiting, initial_games);
-        assert!(!list.record_preview(at(300), at(2400), &ready, true));
+        assert!(list.record_preview(at(300), at(2400), ready.clone(), true).is_none());
         assert!(list.finish("target", None, false).first);
-        assert!(!list.record_preview(at(2500), at(2600), &ready, true));
+        assert!(list.record_preview(at(2500), at(2600), ready, true).is_none());
         assert_eq!(list.replay(at(2700)).unwrap().games, vec![game("other", true)]);
     }
 

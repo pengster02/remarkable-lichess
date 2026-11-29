@@ -2435,6 +2435,45 @@ TestCase {
         app.setLiveClockEnabled(true)
     }
 
+    function test_reconnectedHomeShowsTheNewTurnBeforeTheListReturns_data() {
+        return [{tag: "replay before refresh", pending: false, firstStart: false},
+                {tag: "replay during refresh", pending: true, firstStart: false},
+                {tag: "first start for a listed game", pending: true, firstStart: true}]
+    }
+
+    function test_reconnectedHomeShowsTheNewTurnBeforeTheListReturns(data) {
+        app.navigateTo("HomeScreen.qml")
+        app.setLiveClockEnabled(false)
+        var home = screen.item
+        var waiting = {game_id: "replay01", opponent_name: "Replay", opponent_rating: 1525,
+                       is_my_turn: false, board_supported: true}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [waiting]})
+        verify(!home.displayingGamesCache && !home.loadError && !home.gamesLoadPending)
+        verify(findChild(home, "homeGameSummary").text.indexOf("waiting") !== -1)
+        if (data.pending) verify(home.refreshGames(true))
+        endpoint.reply({type: "AccountEventsResumed"})
+        var count = endpoint.sentMessages.length
+        var nowPlaying = Object.assign({}, waiting, {is_my_turn: true, correspondence_seconds_left: 100})
+        endpoint.reply(data.firstStart
+            ? {type: "GameStarted", game_id: waiting.game_id, home_game: nowPlaying}
+            : {type: "HomeGameUpdated", game: nowPlaying})
+        verify(home.gamesRefreshQueued)
+        compare(home.gamesLoadPending, data.pending)
+        compare(endpoint.sentMessages.length, count)
+        verify(findChild(home, "homeGameSummary").text.indexOf("your move") !== -1)
+        compare(home.correspondenceTimeLeftMs(waiting.game_id), 100000)
+
+        endpoint.reply({type: "HomeGameUpdated", game: waiting})
+        verify(findChild(home, "homeGameSummary").text.indexOf("waiting") !== -1)
+        compare(home.correspondenceTimeLeftMs(waiting.game_id), null)
+        tryVerify(function() { return home.gamesLoadPending })
+        endpoint.reply({type: "GameFinished", game_id: waiting.game_id})
+        endpoint.reply({type: "HomeGameUpdated", game: nowPlaying})
+        compare(home.ongoingGames, [])
+        compare(home.correspondenceTimeLeftMs(waiting.game_id), null)
+        app.setLiveClockEnabled(true)
+    }
+
     function test_latestSelectionGetsItsOwnReplayAndHeader() {
         var first = choose("first")
         var messageCount = endpoint.sentMessages.length
