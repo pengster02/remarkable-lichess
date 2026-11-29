@@ -18,7 +18,7 @@ use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
 use crate::pgn_export::PgnGameId;
 use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
-    GameAction, GameActionRequest, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
+    GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
     MoveAnalysis, OngoingGameSummary,
     OpeningExplorerRequest, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
@@ -3867,10 +3867,10 @@ fn spawn_game_stream(
         let mut player_status_requests = tokio::task::JoinSet::new();
         while !stream_finished {
             if let Some(wait) = cooldowns.stream.remaining_with_reason() {
-                announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id,
+                announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id,
                     Some(wait)).await;
                 cooldowns.stream.wait_until_ready().await;
-                announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id, None).await;
+                announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             }
             let mut received_for = Duration::ZERO;
             let response = client.stream_lines(&format!("/api/board/game/stream/{}", game_id)).await;
@@ -4086,7 +4086,7 @@ fn spawn_game_stream(
             }
             let delay = reconnect.after_attempt(received_for);
             log::warn!("game stream {game_id} ended; retrying in {delay:?}");
-            announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id, None).await;
+            announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             tokio::time::sleep(delay).await;
         }
     })
@@ -4096,17 +4096,27 @@ async fn announce_game_reconnect(
     replier: &BackendReplier<LichessBackend>,
     write_lock: &Arc<std::sync::Mutex<()>>,
     session_handle: &Mutex<Option<GameSession>>,
+    account_games: &AccountGames,
     game_id: &str,
     wait: Option<(Duration, ReadWaitReason)>,
 ) {
     let mut guard = session_handle.lock().await;
+    let games = account_games.list.lock().expect("home game list lock poisoned");
+    let finish = games.finished_game(game_id).map(|game| GameStreamFinish {
+        aborted: game.aborted,
+        rated: game.rated,
+    });
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) {
         session.mark_stream_disconnected();
+        if finish.is_some() && !session.awaiting_final_position() {
+            session.wait_for_final_position();
+        }
     }
     send_locked(replier, write_lock, &BackendMessage::GameStreamReconnecting {
         game_id: game_id.to_owned(),
         retry_after_ms: wait.map(|(delay, _)| retry_wait_ms(delay)),
         wait_reason: wait.map(|(_, reason)| reason),
+        finish,
     });
 }
 
