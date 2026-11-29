@@ -944,9 +944,9 @@ pub enum BackendMessage {
         request: GameActionRequest,
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        retry_after_ms: Option<u32>,
+        retry_after_ms: Option<u64>,
     },
-    GameActionCooldown { retry_after_ms: u32 },
+    GameActionCooldown { retry_after_ms: u64 },
     MovePreview {
         game_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
