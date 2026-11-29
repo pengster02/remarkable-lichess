@@ -461,6 +461,7 @@ struct GameReviewRequest {
     archive_fens: Option<Arc<OnceLock<Vec<String>>>>,
     retain_for_retry: Option<Arc<OnceLock<GameExport>>>,
     retained_archive: Option<GameExport>,
+    local_archive_only: bool,
 }
 
 struct ReviewReplayProof {
@@ -1561,6 +1562,7 @@ impl LichessBackend {
         request_id: Option<u32>,
         proof: ReviewReplayProof,
         retry_from_request_id: Option<u32>,
+        local_archive_only: bool,
     ) {
         let (Some(client), Some(player_id), Some(account)) =
             (self.client.clone(), self.my_id.clone(), self.account_stream.as_ref())
@@ -1570,6 +1572,7 @@ impl LichessBackend {
                     request_id, message: "Not signed in to Lichess".into(), retry_after_ms: None,
                     review_supported: None, pgn_fallback: None,
                     missing_initial_fen: false,
+                    archive_retained: false,
                 },
                 None => BackendMessage::TokenInvalid { reason: "no token saved".into() },
             };
@@ -1596,7 +1599,7 @@ impl LichessBackend {
                 self.game_stream.as_ref().is_some_and(|stream| stream.game_id == game_id)
         }).map(|scope| scope.retained_archive.clone());
         let request = GameReviewRequest {
-            game_id, request_id, proof, player_id, credential_rejected, retain_for_retry, retained_archive,
+            game_id, request_id, proof, player_id, credential_rejected, retain_for_retry, retained_archive, local_archive_only,
             archive_fens: self.review_scope.as_ref().map(|scope| scope.archive_fens.clone()),
         };
         let task = tokio::spawn(Self::fetch_game_review(
@@ -1614,25 +1617,34 @@ impl LichessBackend {
     ) {
         let GameReviewRequest {
             game_id, request_id, proof, player_id, credential_rejected, archive_fens,
-            retain_for_retry, retained_archive,
+            retain_for_retry, retained_archive, local_archive_only,
         } = request;
         // Raw errors can overflow History, and truncating them can hide the recovery action.
-        let send_failure = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback, missing_initial_fen| {
+        let send_failure = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback, missing_initial_fen, archive_retained| {
             let message = message.into();
             let reply = match request_id {
                 Some(request_id) => BackendMessage::GameMovesFailed {
-                    request_id, message, retry_after_ms: delay.map(retry_wait_ms), review_supported, pgn_fallback, missing_initial_fen,
+                    request_id, message, retry_after_ms: delay.map(retry_wait_ms), review_supported,
+                    pgn_fallback, missing_initial_fen, archive_retained,
                 },
                 None => BackendMessage::ErrorMsg { message },
             };
             send_locked(&replier, &write_lock, &reply);
         };
-        let fail = |message, delay, supported, fallback| send_failure(message, delay, supported, fallback, false);
+        let fail = |message, delay, supported, fallback| send_failure(message, delay, supported, fallback, false, false);
         let verified_retained = retained_archive.and_then(|export| {
             proof.verify(&export).ok().map(|verified| (export, verified))
         });
         let (export, verified) = if let Some(retained) = verified_retained {
             retained
+        } else if local_archive_only {
+            let wait = retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
+            if let Some((remaining, reason)) = wait {
+                fail(reason.export_message(), Some(remaining), None, None);
+            } else {
+                fail("Could not verify the saved replay. Try again.", None, None, None);
+            }
+            return;
         } else {
             let export = match request_game_export(&retry_after, client.export_game(&game_id)).await {
                 Ok(export) => export,
@@ -1657,11 +1669,10 @@ impl LichessBackend {
                         ReviewReplayError::InvalidVariant =>
                             ("Could not verify this game's variant. Try again or export its PGN.", Some(true)),
                         ReviewReplayError::MissingInitialFen => {
-                            if let Some(cache) = retain_for_retry.filter(|_| export.moves.is_some()) {
-                                let _ = cache.set(export);
-                            }
+                            let archive_retained = retain_for_retry.filter(|_| export.moves.is_some())
+                                .is_some_and(|cache| cache.set(export).is_ok());
                             send_failure("Lichess did not provide this game's starting position. Try again or export its PGN.",
-                                None, None, Some(true), true);
+                                None, None, Some(true), true, archive_retained);
                             return;
                         }
                         ReviewReplayError::InvalidInitialFen =>
@@ -1723,6 +1734,7 @@ impl LichessBackend {
             game_id: export.id.clone(), request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
             line_hash,
             initial_fen_inferred: initial_fen_inferred.then_some(true),
+            archive_retained: initial_fen_inferred && retain_for_retry.is_some(),
             clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_details, archive_rated: export.rated,
             rating_diff, archive_outcome, archive_in_progress,
             variation_storage: request_id.map(|_| true),
@@ -2807,6 +2819,12 @@ fn encode_bounded_reply(reply: &BackendMessage) -> Option<String> {
 fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(reply) {
         return Some(json);
+    }
+    let BackendMessage::GameMoves { archive_retained, .. } = reply else { return None; };
+    if std::mem::take(archive_retained) {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
     }
     let BackendMessage::GameMoves { archive_opponent, .. } = reply else { return None; };
     if archive_opponent.take().is_some() {
@@ -4584,12 +4602,13 @@ impl AppLoadBackend for LichessBackend {
                 }).await;
             }
             FrontendMessage::RequestGameMoves {
-                game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash, retry_from_request_id,
+                game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
+                retry_from_request_id, local_archive_only,
             } => {
                 self.start_game_review_export(
                     replier, game_id, request_id, ReviewReplayProof {
                         requires_initial_fen, expected_initial_fen, expected_line_hash,
-                    }, retry_from_request_id,
+                    }, retry_from_request_id, local_archive_only,
                 ).await
             }
             FrontendMessage::CancelGameReview { request_id } => {
@@ -5050,6 +5069,7 @@ mod review_packet_tests {
             initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
             line_hash: "b".repeat(64),
             initial_fen_inferred: Some(true),
+            archive_retained: false,
             archive_opponent: None,
             archive_analysis: None,
             archive_details: None,
@@ -5062,6 +5082,10 @@ mod review_packet_tests {
         fens[0] = "a".repeat(MAX_APPLOAD_REPLY_BYTES - overhead);
         let encoded = encode_review_reply(&mut reply).unwrap();
         assert_eq!(encoded.len(), MAX_APPLOAD_REPLY_BYTES);
+        let mut with_hint = reply.clone();
+        let BackendMessage::GameMoves { archive_retained, .. } = &mut with_hint else { unreachable!() };
+        *archive_retained = true;
+        assert_eq!(encode_review_reply(&mut with_hint).as_deref(), Some(encoded.as_str()));
         assert!(encoded.contains(r#""archive_rated":false"#));
         assert!(encoded.contains(r#""initial_fen_inferred":true"#));
         let BackendMessage::GameMoves { archive_outcome, your_color, .. } = &mut reply else { unreachable!() };
@@ -5102,6 +5126,7 @@ mod review_packet_tests {
             initial_in_check: false,
             line_hash: "b".repeat(64),
             initial_fen_inferred: None,
+            archive_retained: false,
             clock_ms: vec![Some(12_345)],
             analysis: vec![MoveAnalysis {
                 eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),

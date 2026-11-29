@@ -8416,6 +8416,79 @@ TestCase {
         compare(findChild(screen.item, "gameDescriptionText").text, other.game_description)
     }
 
+    function test_retainedBoardReviewDuringExportCooldown_data() {
+        return [
+            {tag: "manual verified", retained: true, complete: true},
+            {tag: "manual stale archive", retained: true, complete: true, stale: true},
+            {tag: "manual without terminal proof", retained: true},
+            {tag: "manual without retained archive", complete: true},
+            {tag: "automatic missing setup", retained: true, complete: true, automatic: true},
+            {tag: "automatic inferred setup", retained: true, complete: true, automatic: true, inferred: true},
+            {tag: "automatic legacy failure", complete: true, automatic: true}
+        ]
+    }
+
+    function test_retainedBoardReviewDuringExportCooldown(data) {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        findChild(board, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        verify(first.local_archive_only === undefined)
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var terminal = Object.assign(boardState("finished"), {
+            fen: customStart, position_history: [customStart], review_requires_initial_fen: true,
+            outcome: {result: "white", reason: "Resignation"}, terminal_line_hash: "terminal"
+        })
+        var firstReply = data.inferred
+            ? {type: "GameMoves", game_id: "finished", moves: [], fens: [startFen], initial_fen_inferred: true}
+            : {type: "GameMovesFailed", message: "Missing setup", pgn_fallback: true, missing_initial_fen: true}
+        firstReply.request_id = first.request_id
+        if (data.retained) firstReply.archive_retained = true
+        endpoint.reply({type: "PgnExportFailed", game_id: "another1", request_id: 100, retry_after_ms: 60000})
+        var deadline = app.gameExportRetryAt
+        if (data.automatic && data.complete) endpoint.reply(terminal)
+        endpoint.reply(firstReply)
+        if (!data.automatic && data.complete) endpoint.reply(terminal)
+        var button = findChild(board, data.complete ? "reviewFinishedGameButton" : "reviewWaitingGameButton")
+        var canRetry = data.retained === true && data.complete === true
+        verify(board.gameExportCoolingDown)
+        if (!data.automatic) {
+            compare(button.enabled, canRetry)
+            compare(button.text, canRetry ? "Retry review" : "Retry available shortly")
+            if (canRetry) button.clicked()
+        }
+        if (!canRetry) {
+            verify(!button.enabled)
+            compare(gameMoveRequests().length, 1)
+            compare(app.pendingReview, null)
+            return
+        }
+        compare(gameMoveRequests().length, 2)
+        var retry = gameMoveRequests()[1]
+        compare(retry.retry_from_request_id, first.request_id)
+        compare(retry.local_archive_only, true)
+        compare(retry.expected_initial_fen, customStart)
+        compare(retry.expected_line_hash, "terminal")
+        compare(app.gameExportRetryAt, deadline)
+        verify(board.openingReview)
+        if (data.stale) {
+            endpoint.reply({type: "GameMovesFailed", request_id: retry.request_id,
+                            retry_after_ms: 50000, message: "Lichess is limiting game exports."})
+            verify(!button.enabled)
+            compare(button.text, "Retry available shortly")
+            compare(app.gameExportRetryAt, deadline)
+            compare(app.pendingReview, null)
+            compare(screen.item, board)
+        } else {
+            endpoint.reply({type: "GameMoves", request_id: retry.request_id, game_id: "finished",
+                            moves: [], fens: [customStart], line_hash: "terminal"})
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "win")
+            compare(app.gameExportRetryAt, deadline)
+        }
+    }
+
     function test_manualReviewRetryKeepsTheArchiveWhileWaitingForProof_data() {
         return [
             {tag: "missing starting position", mode: "missing", reuse: true},
