@@ -103,6 +103,7 @@ Rectangle {
     }
     RequestCooldown { id: matchCreationCooldown }
     RequestCooldown { id: challengeActionCooldown }
+    RequestCooldown { id: challengeDetailsCooldown; objectName: "challengeDetailsCooldown" }
     RequestCooldown {
         id: challengeListCooldown
         // Home can be rebuilt during a wait. Screen state loses the reason, and
@@ -831,9 +832,14 @@ Rectangle {
                 home.handleMessage(msg)
             } else if (msg.type === "ChallengeActionCooldown") {
                 challengeActionCooldown.extend(msg.retry_after_ms)
+            } else if (msg.type === "ChallengeDetailsCooldown") {
+                challengeDetailsCooldown.extend(msg.retry_after_ms)
             } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined" ||
                        msg.type === "ChallengeActionFailed") {
-                if (msg.type === "ChallengeActionFailed") challengeActionCooldown.extend(msg.retry_after_ms)
+                if (msg.type === "ChallengeActionFailed") {
+                    challengeActionCooldown.extend(msg.retry_after_ms)
+                    challengeDetailsCooldown.extend(msg.details_retry_after_ms)
+                }
                 root.handleChallengeResponse(msg)
             } else if (msg.type === "GameFinished" || msg.type === "AccountEventsResumed" ||
                        msg.type === "HomeGameUpdated") {
@@ -1300,6 +1306,7 @@ Rectangle {
                 item.respondToChallenge = root.respondToChallenge
                 item.pendingInvitation = Qt.binding(function() { return root.pendingInvitation })
                 item.challengeActionCoolingDown = Qt.binding(function() { return challengeActionCooldown.running })
+                item.challengeDetailsCoolingDown = Qt.binding(function() { return challengeDetailsCooldown.running })
                 item.challengeListCoolingDown = Qt.binding(function() { return challengeListCooldown.running })
                 item.challengeCooldownMessage = Qt.binding(function() { return challengeListCooldown.message })
             }

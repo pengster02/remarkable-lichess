@@ -6954,6 +6954,57 @@ TestCase {
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "DeclineChallenge")
     }
 
+    function test_invitationDetailsWaitPausesOnlyAcceptsThatNeedDetails() {
+        var unknown = {id: "unknown", challenger: "Opponent"}
+        var known = {id: "known", challenger: "Opponent", board_supported: true}
+        var pending = {type: "PendingChallenges", challenges: [unknown]}
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply(pending)
+        screen.item.submitChallengeAction("accept", unknown.id)
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var delay = 5000000000
+        var before = Date.now()
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: unknown.id, request_id: request.request_id,
+                        message: "Invitation details unavailable", details_retry_after_ms: delay})
+        compare(screen.item.pendingChallengeId, "")
+        compare(screen.item.actionError, "")
+        compare(app.challengeActionRetryAt, 0)
+        var timer = findChild(app, "challengeDetailsCooldown")
+        var deadline = timer.retryAt
+        verify(deadline >= before + delay && deadline <= Date.now() + delay)
+        compare(timer.interval, 2147483647)
+
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply(pending)
+        var home = screen.item
+        var notice = findChild(home, "challengeDetailsCooldownNotice")
+        var accept = findChild(home, "homeAcceptChallenge")
+        var decline = findChild(home, "homeDeclineChallenge")
+        compare(timer.retryAt, deadline)
+        verify(notice.visible && !accept.enabled && decline.enabled)
+        var sent = endpoint.sentMessages.length
+        home.submitChallengeAction("accept", unknown.id)
+        compare(endpoint.sentMessages.length, sent)
+        home.refreshChallenges()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestChallenges")
+
+        endpoint.reply({type: "PendingChallenges", challenges: [known]})
+        verify(!notice.visible && findChild(home, "homeAcceptChallenge").enabled)
+        home.submitChallengeAction("decline", known.id)
+        var response = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(response.type, "DeclineChallenge")
+        endpoint.reply({type: "ChallengeDeclined", challenge_id: known.id, request_id: response.request_id})
+        endpoint.reply(pending)
+        accept = findChild(home, "homeAcceptChallenge")
+        verify(notice.visible && !accept.enabled)
+        sent = endpoint.sentMessages.length
+        timer.retryAt = Date.now() + 50
+        tryCompare(accept, "enabled", true)
+        verify(!notice.visible)
+        compare(endpoint.sentMessages.length, sent)
+    }
+
     function test_challengeListCooldownKeepsInvitationsUsable_data() {
         return [
             {tag: "rate limit", message: "Lichess is limiting challenge updates. The list will refresh shortly."},
