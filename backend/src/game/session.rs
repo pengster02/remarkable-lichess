@@ -252,6 +252,7 @@ fn to_board_state(
         terminal_line_hash: state.is_terminal().then(|| {
             super::replay::review_line_hash(&session.position_history[0], &session.move_history).into_boxed_str()
         }),
+        terminal_snapshot_available: false,
         position_id: session.position_id,
         game_stream_connected: session.game_stream_connected,
         from_game_stream: None,

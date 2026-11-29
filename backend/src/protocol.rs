@@ -908,6 +908,8 @@ pub enum BackendMessage {
         review_requires_initial_fen: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         terminal_line_hash: Option<Box<str>>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        terminal_snapshot_available: bool,
         position_id: PositionId,
         game_stream_connected: bool,
         // A connected flag is also copied into cached and predicted positions.
@@ -2043,6 +2045,7 @@ mod tests {
             rated: false,
             review_requires_initial_fen: None,
             terminal_line_hash: None,
+            terminal_snapshot_available: false,
             position_id: PositionId(4_294_967_294),
             game_stream_connected: false,
             from_game_stream: None,
