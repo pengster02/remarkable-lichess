@@ -1563,20 +1563,27 @@ impl LichessBackend {
     }
 
     fn handle_load_variations(&mut self, replier: &BackendReplier<Self>, review_id: u32) {
+        if let Some(reply) = self.load_variations_reply(review_id) {
+            self.send(replier, &reply);
+        }
+    }
+
+    // Replies are built apart from sending so the review-scope rules can be
+    // tested without an AppLoad socket.
+    fn load_variations_reply(&mut self, review_id: u32) -> Option<BackendMessage> {
         let config_dir = self.token_path.parent().unwrap_or_else(|| Path::new("."));
         let (Some(scope), Some(account_id)) = (&mut self.review_scope, &self.my_id) else {
-            return;
+            return None;
         };
         if scope.review_id != review_id {
-            return;
+            return None;
         }
         let Some(archive_fens) = scope.archive_fens.get() else {
-            self.send(replier, &BackendMessage::ReviewVariationsLoadFailed {
+            return Some(BackendMessage::ReviewVariationsLoadFailed {
                 review_id, message: "Open this game in Review before loading saved variations.".into(),
             });
-            return;
         };
-        let reply = match variations::load(config_dir, account_id, &scope.game_id, archive_fens) {
+        Some(match variations::load(config_dir, account_id, &scope.game_id, archive_fens) {
             Ok(variations) => {
                 scope.loaded_variations = true;
                 BackendMessage::ReviewVariations { review_id, variations }
@@ -1588,41 +1595,48 @@ impl LichessBackend {
                     review_id, message: "Could not load saved variations.".into(),
                 }
             }
-        };
-        self.send(replier, &reply);
+        })
     }
 
     fn handle_save_variations(
         &self, replier: &BackendReplier<Self>, review_id: u32, request_id: u32,
         variations: ReviewVariations,
     ) {
+        if let Some(reply) = self.save_variations_reply(review_id, request_id, variations) {
+            self.send(replier, &reply);
+        }
+    }
+
+    fn save_variations_reply(
+        &self, review_id: u32, request_id: u32, variations: ReviewVariations,
+    ) -> Option<BackendMessage> {
         let config_dir = self.token_path.parent().unwrap_or_else(|| Path::new("."));
         let (Some(scope), Some(account_id)) = (&self.review_scope, &self.my_id) else {
-            return;
+            return None;
         };
         if scope.review_id != review_id {
-            return;
+            return None;
         }
-        let reply = match scope.archive_fens.get().filter(|_| scope.loaded_variations) {
+        Some(match scope.archive_fens.get().filter(|_| scope.loaded_variations) {
             Some(archive_fens) => match variations::save(config_dir, account_id, &scope.game_id, archive_fens, variations) {
                 Ok(()) => BackendMessage::ReviewVariationsSaved { review_id, request_id },
                 Err(error) => {
                     log::warn!("could not save review variations: {error}");
-                    let message = if error.kind() == std::io::ErrorKind::FileTooLarge {
+                    let full = error.kind() == std::io::ErrorKind::FileTooLarge;
+                    let message = if full {
                         "Saved variations are full for this game."
                     } else {
                         "Could not save variations."
                     };
                     BackendMessage::ReviewVariationsSaveFailed {
-                        review_id, request_id, message: message.into(),
+                        review_id, request_id, message: message.into(), full,
                     }
                 }
             },
             None => BackendMessage::ReviewVariationsSaveFailed {
-                review_id, request_id, message: "Reload the review before saving variations.".into(),
+                review_id, request_id, message: "Reload the review before saving variations.".into(), full: false,
             },
-        };
-        self.send(replier, &reply);
+        })
     }
 
     fn has_ready_review(&self, review_id: u32) -> bool {
@@ -5021,5 +5035,54 @@ mod history_summary_tests {
         let summary = history_game_to_summary(archived, "myuser").unwrap();
         assert_eq!(summary.result, "loss");
         assert_eq!(summary.termination, "Unknown");
+    }
+}
+
+#[cfg(test)]
+mod review_variation_reply_tests {
+    use super::*;
+    use crate::game::replay::{fen_string, play_san};
+    use crate::variations::{VariationNode, VariationPosition};
+
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    fn backend_with_review(dir: &Path, loaded: bool) -> LichessBackend {
+        let mut backend = LichessBackend::new(dir.join("token"));
+        backend.my_id = Some("alice".into());
+        let archive_fens = Arc::new(OnceLock::new());
+        archive_fens.set(vec![START.to_string()]).unwrap();
+        backend.review_scope = Some(ReviewScope {
+            review_id: 7, game_id: "example".into(), archive_fens, loaded_variations: loaded,
+        });
+        backend
+    }
+
+    fn knight_shuffle(plies: usize) -> ReviewVariations {
+        let mut board = starting_position(START).unwrap();
+        let nodes = ["Nf3", "Nf6", "Ng1", "Ng8"].into_iter().cycle().take(plies).enumerate()
+            .map(|(index, san)| VariationNode {
+                parent: index.checked_sub(1).map(|parent| parent as u32),
+                san: play_san(&mut board, san).unwrap(),
+                fen: fen_string(&board),
+            })
+            .collect();
+        ReviewVariations { positions: vec![VariationPosition { ply: 0, fen: START.into(), nodes }] }
+    }
+
+    #[test]
+    fn only_a_full_ledger_marks_the_save_failure_as_full() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-review-reply-{}", std::process::id()));
+        let unloaded = backend_with_review(&dir, false).save_variations_reply(7, 1, knight_shuffle(4)).unwrap();
+        assert!(matches!(unloaded, BackendMessage::ReviewVariationsSaveFailed { full: false, .. }));
+        assert!(!serde_json::to_string(&unloaded).unwrap().contains("\"full\""));
+
+        let backend = backend_with_review(&dir, true);
+        assert!(matches!(backend.save_variations_reply(7, 2, knight_shuffle(4)).unwrap(),
+            BackendMessage::ReviewVariationsSaved { request_id: 2, .. }));
+        let full = backend.save_variations_reply(7, 3, knight_shuffle(1600)).unwrap();
+        assert!(matches!(full, BackendMessage::ReviewVariationsSaveFailed { request_id: 3, full: true, .. }));
+        assert!(serde_json::to_string(&full).unwrap().contains("\"full\":true"));
+        assert!(backend.save_variations_reply(8, 4, knight_shuffle(4)).is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
