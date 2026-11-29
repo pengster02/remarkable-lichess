@@ -3856,7 +3856,14 @@ TestCase {
         verify(!findChild(dialog, "openingExplorerRetry").visible)
     }
 
-    function test_openingExplorerCooldownSurvivesAnotherReview() {
+    function test_openingExplorerCooldownSurvivesAnotherReview_data() {
+        return [
+            {tag: "rate limit", message: "Lichess limited opening statistics requests."},
+            {tag: "maintenance", message: "Lichess opening statistics are temporarily unavailable."}
+        ]
+    }
+
+    function test_openingExplorerCooldownSurvivesAnotherReview(data) {
         var reviewId = choose("limited-opening")
         replyWithMoves(reviewId, "e4")
         var review = screen.item
@@ -3867,7 +3874,7 @@ TestCase {
         var delay = 5000000000
         endpoint.reply({type: "OpeningExplorerFailed", request_id: request.request_id,
                         review_id: request.review_id, database: request.database, fen: request.fen,
-                        message: "Lichess limited opening statistics requests.", retry_after_ms: delay})
+                        message: data.message, retry_after_ms: delay})
         var deadline = app.openingExplorerRetryAt
         verify(deadline >= before + delay && deadline <= Date.now() + delay)
         findChild(review, "reviewBackButton").clicked()
@@ -3881,8 +3888,7 @@ TestCase {
         var dialog = findChild(review, "openingExplorerDialog")
         var retry = findChild(dialog, "openingExplorerRetry")
         verify(dialog.visible && retry.visible && !retry.enabled)
-        compare(findChild(dialog, "openingExplorerStatus").text,
-                "Lichess limited opening statistics requests.")
+        compare(findChild(dialog, "openingExplorerStatus").text, data.message)
         verify(review.canRequestCloudEvaluation)
         findChild(dialog, "openingDatabaseSelector").selected("lichess")
         compare(endpoint.sentMessages.length, count)
@@ -3892,8 +3898,7 @@ TestCase {
                         review_id: request.review_id, database: request.database, fen: request.fen,
                         message: "Old reply.", retry_after_ms: 1})
         compare(app.openingExplorerRetryAt, deadline)
-        compare(findChild(dialog, "openingExplorerStatus").text,
-                "Lichess limited opening statistics requests.")
+        compare(findChild(dialog, "openingExplorerStatus").text, data.message)
 
         app.openingExplorerRetryAt = Date.now() + 50
         tryCompare(retry, "enabled", true)

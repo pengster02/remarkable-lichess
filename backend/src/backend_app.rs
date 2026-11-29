@@ -829,7 +829,7 @@ pub struct LichessBackend {
     opening_explorer: Option<tokio::task::JoinHandle<()>>,
     // Switching databases must retain the Explorer wait. Per-database waits
     // would allow more requests, while sharing with cloud would block evaluations.
-    opening_retry_after: Arc<Mutex<Option<RetryWait>>>,
+    opening_cooldown: HeaderRetryCooldown,
     cloud_evaluations: Option<CloudEvaluationQueue>,
     // A per-review wait could be bypassed by opening another game. Sharing
     // it with other analysis would also stop unrelated requests.
@@ -892,7 +892,7 @@ impl LichessBackend {
             review_export: None,
             review_scope: None,
             opening_explorer: None,
-            opening_retry_after: Arc::new(Mutex::new(None)),
+            opening_cooldown: HeaderRetryCooldown::default(),
             cloud_evaluations: None,
             cloud_cooldown: HeaderRetryCooldown::default(),
             sign_in_retry_after: Arc::new(std::sync::Mutex::new(None)),
@@ -1602,9 +1602,9 @@ impl LichessBackend {
         stop_task(&mut self.opening_explorer).await;
         let replier = replier.clone();
         let write_lock = self.write_lock.clone();
-        let retry_after = self.opening_retry_after.clone();
+        let cooldown = self.opening_cooldown.clone();
         self.opening_explorer = Some(tokio::spawn(async move {
-            let reply = fetch_opening_explorer(&client, request, &retry_after).await;
+            let reply = fetch_opening_explorer(&client, request, &cooldown).await;
             send_locked(&replier, &write_lock, &reply);
         }));
     }
@@ -2690,6 +2690,13 @@ impl ReadWaitReason {
             Self::Unavailable => HISTORY_UNAVAILABLE_MESSAGE,
         }
     }
+
+    fn opening_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => OPENING_RATE_LIMIT_MESSAGE,
+            Self::Unavailable => "Lichess opening statistics are temporarily unavailable.",
+        }
+    }
 }
 
 // A shared gate would block unrelated reads, and duplicated wait calculations
@@ -2839,16 +2846,15 @@ async fn export_pgn(
 async fn fetch_opening_explorer(
     client: &LichessClient,
     request: OpeningExplorerRequest,
-    retry_after: &Mutex<Option<RetryWait>>,
+    cooldown: &HeaderRetryCooldown,
 ) -> BackendMessage {
     let OpeningExplorerRequest { request_id, review_id, database, fen, root_fen, played_san } = request;
     let failed = |message: &str, delay: Option<Duration>| BackendMessage::OpeningExplorerFailed {
         review_id, request_id, database, fen: fen.clone(), message: message.into(),
         retry_after_ms: delay.map(retry_wait_ms),
     };
-    let remaining = retry_after.lock().await.as_ref().and_then(RetryWait::remaining_duration);
-    if let Some(remaining) = remaining {
-        return failed(OPENING_RATE_LIMIT_MESSAGE, Some(remaining));
+    if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
+        return failed(reason.opening_message(), Some(remaining));
     }
     let position = match OpeningExplorerPosition::from_replay(&root_fen, &played_san, &fen) {
         Ok(position) => position,
@@ -2865,15 +2871,13 @@ async fn fetch_opening_explorer(
                 failed("Lichess returned inconsistent opening statistics. Try again.", None)
             }
         },
-        Err(error) if is_rate_limited(&error) => {
-            let wait = RetryWait::rate_limited(&error);
-            *retry_after.lock().await = Some(wait);
-            failed(OPENING_RATE_LIMIT_MESSAGE, Some(wait.duration))
-        }
         Err(error) if is_auth_rejection(&error) => {
             failed("Lichess denied access to this opening database.", None)
         }
         Err(error) => {
+            if let Some((remaining, reason)) = cooldown.start_read_wait(&error) {
+                return failed(reason.opening_message(), Some(remaining));
+            }
             log::warn!("could not load opening explorer statistics: {error}");
             failed("Could not load opening statistics.", None)
         }

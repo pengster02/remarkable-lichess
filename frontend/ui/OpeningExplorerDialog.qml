@@ -8,6 +8,7 @@ AppDialog {
     property string database: "masters"
     property var lookup: null
     property bool coolingDown: false
+    property string cooldownMessage: ""
     property bool canTryMove: false
     readonly property var statistics: lookup && lookup.phase === "ready" ? lookup.data : null
     signal databaseSelected(string database)
@@ -76,6 +77,7 @@ AppDialog {
                       (dialog.statistics.moves.length === 0 ? " · No continuations found" : "")
             }
             if (dialog.lookup && dialog.lookup.phase === "pending") return "Loading opening statistics…"
+            if (dialog.coolingDown && dialog.cooldownMessage) return dialog.cooldownMessage
             if (dialog.lookup && dialog.lookup.phase === "failed") return dialog.lookup.message
             return dialog.coolingDown ? "Lichess limited opening statistics requests." : ""
         }
