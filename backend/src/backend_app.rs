@@ -547,11 +547,7 @@ impl CloudEvaluationRequest {
     }
 
     fn cooling_down(self, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
-        let message = match reason {
-            ReadWaitReason::RateLimited => CLOUD_RATE_LIMIT_MESSAGE,
-            ReadWaitReason::Unavailable => "Lichess cloud evaluations are temporarily unavailable.",
-        };
-        self.failed(message.into(), Some(remaining))
+        self.failed(reason.cloud_message().into(), Some(remaining))
     }
 }
 
@@ -2754,6 +2750,13 @@ impl ReadWaitReason {
             Self::Unavailable => "Lichess opening statistics are temporarily unavailable.",
         }
     }
+
+    fn cloud_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => CLOUD_RATE_LIMIT_MESSAGE,
+            Self::Unavailable => "Lichess cloud evaluations are temporarily unavailable.",
+        }
+    }
 }
 
 // A shared gate would block unrelated reads, and duplicated wait calculations
@@ -3965,6 +3968,17 @@ impl AppLoadBackend for LichessBackend {
             if let Some((remaining, reason)) = history_wait {
                 self.send(replier, &BackendMessage::GameHistoryCooldown {
                     retry_after_ms: retry_wait_ms(remaining), message: reason.history_message().into(),
+                });
+            }
+            // Replayed failures would need lookup IDs. A shared Review deadline would pause both providers.
+            if let Some((remaining, reason)) = self.cloud_cooldown.remaining_with_reason() {
+                self.send(replier, &BackendMessage::CloudEvaluationCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), message: reason.cloud_message().into(),
+                });
+            }
+            if let Some((remaining, reason)) = self.opening_cooldown.remaining_with_reason() {
+                self.send(replier, &BackendMessage::OpeningExplorerCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), message: reason.opening_message().into(),
                 });
             }
             // Both export tasks have stopped, so the mutex cannot be held by a download.
