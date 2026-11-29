@@ -23,18 +23,7 @@ Rectangle {
     // anyone with more than one correspondence game going (see protocol.rs's
     // HomeState/OngoingGameSummary).
     property var ongoingGames: []
-    readonly property var gamesById: {
-        var games = new Map()
-        for (var i = 0; i < homeScreen.ongoingGames.length; ++i) {
-            var game = homeScreen.ongoingGames[i]
-            games.set(game.game_id, game)
-        }
-        return games
-    }
-    // IDs keep a press tied to its game. An array model rebuilds the cards,
-    // while index roles can retarget a pressed button when the order changes.
-    ListModel { id: gameCardIds }
-    onGamesByIdChanged: syncGameCardIds()
+    CardIds { id: gameCardIds; rows: homeScreen.ongoingGames; idField: "game_id" }
     // Update deadlines separately from the rows. Recreating buttons interrupts
     // taps, while one timer per row wakes independently for the same snapshot.
     property var correspondenceClocks: ({})
@@ -52,6 +41,7 @@ Rectangle {
     }
     property var ratings: []
     property var pendingChallenges: []
+    CardIds { id: challengeCardIds; rows: homeScreen.pendingChallenges; idField: "id" }
     readonly property real offscreenChallengeY: {
         if (pendingChallenges.length === 0) return -1
         var top = homePager.contentY
@@ -266,8 +256,7 @@ Rectangle {
 
     function submitChallengeAction(action, challengeId) {
         if (!homeScreen.canRespondToChallenge || !homeScreen.respondToChallenge) return
-        if (action === "accept" && !homeScreen.canAcceptChallenge(
-                homeScreen.pendingChallenges.find(function(challenge) { return challenge.id === challengeId }))) return
+        if (action === "accept" && !homeScreen.canAcceptChallenge(challengeCardIds.rowsById.get(challengeId))) return
         homeScreen.actionError = ""
         homeScreen.respondToChallenge(action, challengeId)
     }
@@ -503,14 +492,16 @@ Rectangle {
                     color: theme.textMuted
                 }
                 Repeater {
-                    model: homeScreen.pendingChallenges
+                    model: challengeCardIds
                     // Stacked (text above buttons) rather than one Row -- a long
                     // challenger name plus two buttons doesn't reliably fit the
                     // device's ~400px content width, and a fixed-width Column
                     // won't wrap an overflowing Row, it'll just clip.
                     Column {
                         id: invitationRow
-                        required property var modelData
+                        required property string cardId
+                        required property int index
+                        readonly property var modelData: challengeCardIds.rowsById.get(cardId) || ({})
                         readonly property bool canAccept: modelData.board_supported !== false
                         width: parent.width
                         spacing: theme.spacingXs
@@ -538,26 +529,28 @@ Rectangle {
                             spacing: theme.spacingSmall
                             // Two half-width targets filling the row -- Accept
                             // gets the accent treatment as the primary action.
-                            AppButton {
+                            CardAction {
                                 objectName: "homeAcceptChallenge"
+                                cardIndex: invitationRow.index
                                 width: (parent.width - theme.spacingSmall) / 2
                                 text: homeScreen.pendingChallengeId === modelData.id &&
                                     homeScreen.pendingChallengeAction === "accept"
                                     ? "Accepting…"
                                     : "Accept"
                                 highlighted: true
-                                enabled: homeScreen.canRespondToChallenge && homeScreen.canAcceptChallenge(modelData)
-                                onClicked: homeScreen.submitChallengeAction("accept", modelData.id)
+                                enabled: !!modelData.id && homeScreen.canRespondToChallenge && homeScreen.canAcceptChallenge(modelData)
+                                onActivated: homeScreen.submitChallengeAction("accept", invitationRow.cardId)
                             }
-                            AppButton {
+                            CardAction {
                                 objectName: "homeDeclineChallenge"
+                                cardIndex: invitationRow.index
                                 width: (parent.width - theme.spacingSmall) / 2
                                 text: homeScreen.pendingChallengeId === modelData.id &&
                                     homeScreen.pendingChallengeAction === "decline"
                                     ? "Declining…"
                                     : "Decline"
-                                enabled: homeScreen.canRespondToChallenge
-                                onClicked: homeScreen.submitChallengeAction("decline", modelData.id)
+                                enabled: !!modelData.id && homeScreen.canRespondToChallenge
+                                onActivated: homeScreen.submitChallengeAction("decline", invitationRow.cardId)
                             }
                         }
                     }
@@ -622,17 +615,14 @@ Rectangle {
                     model: gameCardIds
                     Column {
                         id: gameRow
-                        required property string gameId
+                        required property string cardId
                         required property int index
-                        readonly property var modelData: homeScreen.gamesById.get(gameId) || ({})
+                        readonly property var modelData: gameCardIds.rowsById.get(cardId) || ({})
                         readonly property bool canResume: !!modelData.game_id && modelData.board_supported !== false
                         readonly property string variantLabel: chessDisplay.variantLabel(modelData.variant)
                         readonly property var correspondenceMs: homeScreen.correspondenceTimeLeftMs(modelData.game_id)
                         width: parent.width
                         spacing: theme.spacingXs
-                        // A moved control can retain the grab. Recreating it loses
-                        // focus, and accepting its release can open a card that moved.
-                        onIndexChanged: if (resumeButton.pressed) resumeButton.pressMoved = true
 
                         Text {
                             objectName: "homeGameSummary"
@@ -662,10 +652,9 @@ Rectangle {
                             font.pixelSize: theme.fontSmall
                             color: theme.textMuted
                         }
-                        AppButton {
-                            id: resumeButton
+                        CardAction {
                             objectName: "homeResumeButton"
-                            property bool pressMoved: false
+                            cardIndex: gameRow.index
                             // Full-width row, not a shrink-wrapped button --
                             // the e-ink list convention (KOReader et al.):
                             // a row's hittability comes from spanning the
@@ -675,8 +664,7 @@ Rectangle {
                             enabled: gameRow.canResume
                             text: "Resume"
                             highlighted: modelData.is_my_turn
-                            onPressed: pressMoved = false
-                            onClicked: if (gameRow.canResume && !pressMoved) homeScreen.openGame(gameRow.gameId)
+                            onActivated: homeScreen.openGame(gameRow.cardId)
                         }
                     }
                 }
@@ -744,16 +732,48 @@ Rectangle {
         homeScreen.ongoingGames = next
     }
 
-    function syncGameCardIds() {
-        for (var i = gameCardIds.count - 1; i >= 0; --i) {
-            if (!homeScreen.gamesById.has(gameCardIds.get(i).gameId)) gameCardIds.remove(i)
+    // IDs keep presses tied to records. Array resets discard them, while index
+    // roles can retarget a pressed button when the order changes.
+    component CardIds: ListModel {
+        required property var rows
+        required property string idField
+        readonly property var rowsById: {
+            var items = new Map()
+            for (var i = 0; i < rows.length; ++i) items.set(rows[i][idField], rows[i])
+            return items
         }
-        for (var index = 0; index < homeScreen.ongoingGames.length; ++index) {
-            var gameId = homeScreen.ongoingGames[index].game_id
-            var existing = index
-            while (existing < gameCardIds.count && gameCardIds.get(existing).gameId !== gameId) ++existing
-            if (existing === gameCardIds.count) gameCardIds.insert(index, {gameId: gameId})
-            else if (existing !== index) gameCardIds.move(existing, index, 1)
+        onRowsByIdChanged: {
+            for (var i = count - 1; i >= 0; --i) {
+                if (!rowsById.has(get(i).cardId)) remove(i)
+            }
+            for (var index = 0; index < rows.length; ++index) {
+                var cardId = rows[index][idField]
+                var existing = index
+                while (existing < count && get(existing).cardId !== cardId) ++existing
+                if (existing === count) insert(index, {cardId: cardId})
+                else if (existing !== index) move(existing, index, 1)
+            }
+        }
+    }
+
+    component CardAction: AppButton {
+        required property int cardIndex
+        property bool pressMoved: false
+        property var pressPoint: null
+        signal activated()
+
+        // Qt can keep the grab after a layout move. Rebuilding the button would
+        // lose valid presses, while trusting the grab can activate a displaced card.
+        onCardIndexChanged: if (pressed) pressMoved = true
+        onPressed: {
+            pressMoved = false
+            pressPoint = mapToItem(null, pressX, pressY)
+        }
+        onCanceled: pressPoint = null
+        onClicked: {
+            var point = pressPoint
+            pressPoint = null
+            if (enabled && !pressMoved && (point === null || contains(mapFromItem(null, point.x, point.y)))) activated()
         }
     }
 

@@ -6395,6 +6395,72 @@ TestCase {
         compare(home.ongoingGames.length, 50)
     }
 
+    function test_homeKeepsAChallengePressScopedToItsInvitation_data() {
+        return [{tag: "accept while another arrives", action: "Accept", change: "append", send: true},
+                {tag: "decline while another leaves", action: "Decline", change: "remove other", send: true},
+                {tag: "invitation canceled", action: "Accept", change: "cancel", send: false},
+                {tag: "invitation becomes unsupported", action: "Accept", change: "block", send: false},
+                {tag: "invitation reordered", action: "Decline", change: "reorder", send: false},
+                {tag: "invitation displaced by new content", action: "Accept", change: "layout", send: false}]
+    }
+
+    function test_homeKeepsAChallengePressScopedToItsInvitation(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = {id: "invite01", challenger: "First", board_supported: true}
+        var other = {id: "invite02", challenger: "Second", board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: data.change === "append" ? [first] : [first, other]})
+        var buttonName = "home" + data.action + "Challenge"
+        var button = findChild(home, buttonName)
+        verify(button && button.enabled && waitForRendering(home))
+        var point = button.mapToItem(home, button.width / 2, button.height / 2)
+        mousePress(home, point.x, point.y)
+        verify(button.pressed)
+        switch (data.change) {
+            case "append":
+                endpoint.reply({type: "PendingChallenges", challenges: [first, other]})
+                break
+            case "remove other":
+                endpoint.reply({type: "PendingChallenges", challenges: [first]})
+                break
+            case "cancel":
+                endpoint.reply({type: "PendingChallenges", challenges: [other]})
+                break
+            case "block":
+                endpoint.reply({type: "PendingChallenges", challenges: [
+                    Object.assign({}, first, {board_supported: false}), other
+                ]})
+                verify(!button.enabled)
+                break
+            case "reorder":
+                endpoint.reply({type: "PendingChallenges", challenges: [other, first]})
+                verify(button.pressed)
+                break
+            case "layout":
+                endpoint.reply({type: "ErrorMsg", message: "The connection was interrupted."})
+                tryVerify(function() {
+                    return !button.contains(button.mapFromItem(home, point.x, point.y))
+                })
+                verify(button.pressed)
+                break
+        }
+        if (data.send) {
+            compare(findChild(home, buttonName), button)
+            verify(button.pressed)
+        }
+        mouseRelease(home, point.x, point.y)
+        var actions = endpoint.sentMessages.filter(function(message) {
+            return message.type === "AcceptChallenge" || message.type === "DeclineChallenge"
+        })
+        compare(actions.length, data.send ? 1 : 0)
+        if (data.send) {
+            compare(actions[0].type, data.action + "Challenge")
+            compare(actions[0].id, first.id)
+        } else {
+            compare(home.pendingInvitation, null)
+        }
+    }
+
     function test_homeShowsAndOpensAnOffscreenInvitation() {
         var home = openHomeWithFiftyGames()
         var pager = findChild(home, "homePager")
