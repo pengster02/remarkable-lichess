@@ -18,7 +18,8 @@ use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
 use crate::pgn_export::PgnGameId;
 use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
-    GameAction, GameActionRequest, HistoryCursor, HistoryGameSummary, MoveAnalysis, OngoingGameSummary,
+    GameAction, GameActionRequest, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
+    MoveAnalysis, OngoingGameSummary,
     OpeningExplorerRequest, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
     MSG_TYPE_BACKEND_TO_FRONTEND,
@@ -1195,6 +1196,32 @@ impl LichessBackend {
                     retry_after_ms: None,
                 });
             }
+        }
+    }
+
+    fn reattach_home(&self, replier: &BackendReplier<Self>, username: String) {
+        if let Some(account) = &self.account_stream {
+            let games_wait = self.home_games_cooldown.remaining_with_reason();
+            // Keep game events ordered with the cache and sign-in. Replaying a scoped
+            // failure needs a request ID, and publishing after sign-in races Home's first read.
+            let list = games_wait.map(|_| account.home_games.list.lock().expect("home game list lock poisoned"));
+            let games = games_wait.zip(list.as_ref()).map(|((remaining, reason), list)| HomeGamesWait {
+                retry_after_ms: retry_wait_ms(remaining),
+                message: reason.home_games_message(),
+                cached_games: list.replay(Instant::now()),
+            });
+            let ratings = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining())
+                .map(|(remaining, reason)| HomeRatingsWait {
+                    retry_after_ms: retry_wait_ms(remaining),
+                    message: reason.home_ratings_message(),
+                    ratings: account.ratings.lock().expect("home ratings lock poisoned").clone(),
+                });
+            if games.is_some() || ratings.is_some() {
+                self.send(replier, &BackendMessage::HomeReadCooldowns { username: username.clone(), games, ratings });
+            }
+            self.send(replier, &BackendMessage::TokenVerified { username, request_id: None });
+        } else {
+            self.send(replier, &BackendMessage::TokenVerified { username, request_id: None });
         }
     }
 
@@ -2757,6 +2784,20 @@ impl ReadWaitReason {
             Self::Unavailable => "Lichess cloud evaluations are temporarily unavailable.",
         }
     }
+
+    fn home_games_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => "Lichess is limiting game-list requests. Trying again shortly.",
+            Self::Unavailable => "Lichess game-list updates are temporarily unavailable. Retrying automatically.",
+        }
+    }
+
+    fn home_ratings_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => "Lichess is limiting rating requests. Trying again shortly.",
+            Self::Unavailable => "Lichess ratings are temporarily unavailable. Retrying automatically.",
+        }
+    }
 }
 
 // A shared gate would block unrelated reads, and duplicated wait calculations
@@ -2960,15 +3001,11 @@ async fn refresh_home_games(
     credential_rejected: Arc<AtomicBool>,
     request_id: Option<u32>,
 ) {
-    let send_wait = |remaining, reason| {
-        let message = match reason {
-            ReadWaitReason::RateLimited => "Lichess is limiting game-list requests. Trying again shortly.",
-            ReadWaitReason::Unavailable => "Lichess game-list updates are temporarily unavailable. Retrying automatically.",
-        };
+    let send_wait = |remaining, reason: ReadWaitReason| {
         let list = game_list.list.lock().expect("home game list lock poisoned");
         send_locked(&replier, &write_lock, &BackendMessage::HomeLoadFailed {
             request_id,
-            message: message.into(),
+            message: reason.home_games_message().into(),
             wifi_connected: None,
             retry_after_ms: Some(retry_wait_ms(remaining)),
             cached_games: list.replay(Instant::now()),
@@ -3032,12 +3069,8 @@ async fn refresh_home_ratings(
         }
         Err(AccountProfileError::CoolingDown(wait)) => {
             let ms = retry_wait_ms(wait.remaining_duration().unwrap_or_default());
-            let message = match wait.reason {
-                ReadWaitReason::RateLimited => "Lichess is limiting rating requests. Trying again shortly.",
-                ReadWaitReason::Unavailable => "Lichess ratings are temporarily unavailable. Retrying automatically.",
-            };
             (cache.lock().expect("home ratings lock poisoned").clone(),
-                Some(message.into()), Some(ms))
+                Some(wait.reason.home_ratings_message().into()), Some(ms))
         }
         Err(AccountProfileError::Read(error)) if is_unauthorized(&error) => {
             report_account_rejection(&replier, &credential_rejected);
@@ -3997,7 +4030,7 @@ impl AppLoadBackend for LichessBackend {
                 // nothing to move it past the token prompt, since TokenVerified is the
                 // only message that navigates it to Home (see main.qml).
                 log::info!("NEW_COORDINATOR: already logged in as {username}, resending TokenVerified");
-                self.send(replier, &BackendMessage::TokenVerified { username, request_id: None });
+                self.reattach_home(replier, username);
             }
             return;
         }

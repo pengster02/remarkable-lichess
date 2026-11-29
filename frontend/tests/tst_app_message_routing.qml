@@ -1516,6 +1516,109 @@ TestCase {
         compare(home.ratings[0].rating, 1500)
     }
 
+    function test_homeWaitsRestoreBeforeTheFirstRequest_data() {
+        return [
+            {tag: "games", games: true, ratings: false},
+            {tag: "ratings", games: false, ratings: true},
+            {tag: "both", games: true, ratings: true}
+        ]
+    }
+
+    function test_homeWaitsRestoreBeforeTheFirstRequest(data) {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        var gameNotice = "Lichess game-list updates are temporarily unavailable. Retrying automatically."
+        var ratingsNotice = "Lichess is limiting rating requests. Trying again shortly."
+        var packet = {type: "HomeReadCooldowns", username: "player"}
+        if (data.games) packet.games = {message: gameNotice, retry_after_ms: 5000000000,
+                                       cached_games: {games: [], age_ms: 1400}}
+        if (data.ratings) packet.ratings = {message: ratingsNotice, retry_after_ms: 5000001000,
+                                           ratings: [{speed: "rapid", rating: 1582}]}
+        endpoint.reply(packet)
+        verify(!app.hasToken)
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        var home = screen.item
+        var gameTimer = findChild(home, "homeGamesCooldown")
+        var ratingTimer = findChild(home, "homeRatingsCooldown")
+        compare(home.loadError, data.games ? gameNotice : "")
+        compare(home.loadedOnce, data.games)
+        compare(home.gamesLoadPending, !data.games)
+        compare(home.ratingsNotice, data.ratings ? ratingsNotice : "")
+        compare(home.ratings.length, data.ratings ? 1 : 0)
+        compare(gameTimer.running, data.games)
+        compare(ratingTimer.running, data.ratings)
+        var requests = endpoint.sentMessages.filter(function(msg) {
+            return msg.type === "RequestHome" || msg.type === "RequestHomeRatings"
+        })
+        compare(requests.length, data.games && data.ratings ? 0 : 1)
+        if (!data.games) {
+            compare(requests[0].type, "RequestHome")
+            compare(requests[0].games_only, true)
+        } else if (!data.ratings) {
+            compare(requests[0].type, "RequestHomeRatings")
+        }
+        verify(endpoint.sentMessages.some(function(msg) { return msg.type === "RequestChallenges" }))
+
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply(packet)
+        endpoint.reply({type: "TokenVerified", username: "other player"})
+        home = screen.item
+        verify(home.gamesLoadPending && !home.loadedOnce)
+        compare(home.loadError, "")
+        compare(home.ratings.length, 0)
+        verify(!findChild(home, "homeRatingsCooldown").running)
+    }
+
+    function test_homeWaitsKeepTheirClockAndApplyEventsWhileAway() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var request = latestHomeRequest()
+        var game = {game_id: "continuing", is_my_turn: true, correspondence_seconds_left: 180}
+        var finished = {game_id: "finished", is_my_turn: true}
+        var cachedRatings = [{speed: "rapid", rating: 1582}]
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 5000,
+                        message: "Games paused", cached_games: {games: [game, finished], age_ms: 17000}})
+        endpoint.reply({type: "HomeRatings", request_id: request, retry_after_ms: 6000,
+                        ratings: cachedRatings, message: "Ratings paused"})
+        var gamesDeadline = findChild(home, "homeGamesCooldown").retryAt
+        var ratingsDeadline = findChild(home, "homeRatingsCooldown").retryAt
+        var originalClock = home.correspondenceClocks.continuing
+        app.navigateTo("GameHistoryScreen.qml")
+        endpoint.reply({type: "GameFinished", game_id: "finished"})
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "finished"}})
+        var preview = {game_id: "new", is_my_turn: true, correspondence_seconds_left: 40}
+        endpoint.reply({type: "GameStarted", game_id: "new", home_game: preview})
+        app.navigateTo("HomeScreen.qml")
+        home = screen.item
+        compare(home.ongoingGames, [game, preview])
+        compare(home.correspondenceClocks.continuing, originalClock)
+        compare(home.correspondenceClocks.new.remainingMs, 40000)
+        compare(home.ratings, cachedRatings)
+        compare(findChild(home, "homeGamesCooldown").retryAt, gamesDeadline)
+        compare(findChild(home, "homeRatingsCooldown").retryAt, ratingsDeadline)
+        compare(home.loadError, "Games paused")
+        compare(home.ratingsNotice, "Ratings paused")
+        compare(latestHomeRequest(), request)
+
+        var count = endpoint.sentMessages.length
+        findChild(home, "homeGamesCooldown").retryAt = Date.now() + 50
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        var gamesRetry = endpoint.sentMessages[count]
+        compare(gamesRetry.type, "RequestHome")
+        compare(gamesRetry.games_only, true)
+        endpoint.reply({type: "HomeState", request_id: gamesRetry.request_id,
+                        ongoing_games: [game, preview]})
+        verify(!home.loadError && home.ratingsNotice === "Ratings paused")
+        findChild(home, "homeRatingsCooldown").retryAt = Date.now() + 50
+        tryCompare(endpoint.sentMessages, "length", count + 2)
+        var ratingsRetry = endpoint.sentMessages[count + 1]
+        compare(ratingsRetry.type, "RequestHomeRatings")
+        endpoint.reply({type: "HomeRatings", request_id: ratingsRetry.request_id, ratings: []})
+        compare(home.ratingsNotice, "")
+    }
+
     function test_homeRatingsCooldownReplaysRowsAndRetriesOnlyRatings() {
         width = 620
         app.navigateTo("HomeScreen.qml")
@@ -1892,6 +1995,7 @@ TestCase {
         compare(home.ongoingGames, [oldGame, start])
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
         compare(home.correspondenceTimeLeftMs(start.game_id), 62000)
+        var previewClock = home.correspondenceClocks[start.game_id]
         var banner = findChild(home, "homeGamesLoadStatus")
         verify(banner.visible)
         compare(banner.text, maintenance + "\nShowing the last loaded games.")
@@ -1902,14 +2006,12 @@ TestCase {
         app.navigateTo("SettingsScreen.qml")
         app.navigateTo("HomeScreen.qml")
         home = screen.item
-        start.correspondence_age_ms = 1420
-        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 5000, message: maintenance,
-                        cached_games: {games: [oldGame, start], age_ms: 21930}})
+        compare(latestHomeRequest(), request)
         compare(home.ongoingGames, [oldGame, start])
         compare(findChild(home, "homeGamesLoadStatus").text, maintenance + "\nShowing the last loaded games.")
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
-        compare(home.correspondenceTimeLeftMs(start.game_id), 61000)
-        compare(home.nextCorrespondenceRefreshMs, 1580)
+        compare(home.correspondenceTimeLeftMs(start.game_id), 62000)
+        compare(home.correspondenceClocks[start.game_id], previewClock)
 
         endpoint.reply({type: "GameFinished", game_id: start.game_id})
         endpoint.reply({type: "GameStarted", game_id: start.game_id, home_game: start})
