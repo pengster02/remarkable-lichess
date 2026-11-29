@@ -254,11 +254,44 @@ QtObject {
         var clock = clocks && plyIndex < clocks.length ? clocks[plyIndex] : null
         return {
             san: String(moves[plyIndex]) + judgmentSuffix(judgment),
+            // Split copies let notation draw the Lichess glyph in its own weight
+            // and color. `san` keeps the combined text for existing readers.
+            baseSan: String(moves[plyIndex]),
+            glyph: judgmentSuffix(judgment),
             fenIndex: plyIndex + 1,
             clockLabel: clock === null || clock === undefined ? "" : formatClock(clock),
             judgment: judgment,
             judgmentComment: entry ? entry.judgment_comment : null
         }
+    }
+
+    // "14. Bg5" for White, "14… b4" for Black, numbered from the replay's own
+    // starting FEN so custom positions keep their real move numbers.
+    function moveLabel(moves, fenIndex, initialFen, analysis) {
+        if (!moves || fenIndex < 1 || fenIndex > moves.length) return ""
+        var start = moveListStart(initialFen)
+        var number = start.number + moveRowIndex(fenIndex, initialFen)
+        var blackMove = (fenIndex - 1 + start.blackOffset) % 2 === 1
+        var entry = analysis && fenIndex - 1 < analysis.length ? analysis[fenIndex - 1] : null
+        return number + (blackMove ? "… " : ". ") + moves[fenIndex - 1] +
+            judgmentSuffix(entry && entry.judgment ? entry.judgment : null)
+    }
+
+    // Header-sized archive context: mode, speed, variant, finish, and a short
+    // date. The opening is left to the caller, which has room to show it apart.
+    function archiveSummaryLabel(game) {
+        if (!game) return ""
+        var parts = []
+        var mode = game.rated === true ? "Rated" : game.rated === false ? "Casual" : ""
+        var speed = game.speed ? speedLabel(game.speed) : ""
+        if (mode || speed) parts.push([mode, speed].filter(function(part) { return part }).join(" "))
+        var variant = variantLabel(game.variant)
+        if (variant) parts.push(variant)
+        var finishReason = archiveTerminationLabel(game.result, game.termination)
+        if (finishReason) parts.push(finishReason)
+        if (typeof game.created_at_ms === "number")
+            parts.push(new Date(game.created_at_ms).toLocaleDateString(Qt.locale(), "d MMM yyyy"))
+        return parts.join(" · ")
     }
 
     function moveListStart(initialFen) {

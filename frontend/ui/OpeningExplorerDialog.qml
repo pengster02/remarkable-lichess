@@ -11,6 +11,8 @@ AppDialog {
     property string cooldownMessage: ""
     property bool canTryMove: false
     readonly property var statistics: lookup && lookup.phase === "ready" ? lookup.data : null
+    readonly property real sanColumnWidth: theme.touchTarget * 1.6
+    readonly property real gamesColumnWidth: theme.touchTarget * 1.9
     signal databaseSelected(string database)
     signal lookupRequested()
     signal moveSelected(string uci)
@@ -25,9 +27,13 @@ AppDialog {
         return count === 1 ? "1 game" : count.toLocaleString(Qt.locale(), "f", 0) + " games"
     }
 
-    function results(move) {
+    function gamesCount(count) {
+        return count.toLocaleString(Qt.locale(), "f", 0)
+    }
+
+    function percentages(move) {
         var total = games(move)
-        if (total === 0) return "No recorded games"
+        if (total === 0) return [0, 0, 0]
         // Assign leftover percentage points by remainder. Independent rounding
         // can miss 100, and giving every leftover point to draws distorts the split.
         var shares = [move.white, move.draws, move.black].map(function(count) { return count / total * 100 })
@@ -37,8 +43,13 @@ AppDialog {
         })
         var leftover = 100 - percent[0] - percent[1] - percent[2]
         for (var index = 0; index < leftover; index++) percent[remainderOrder[index]]++
-        // Keep the count and results readable at tablet widths. Smaller text
-        // reduces legibility, and a details panel adds a tap for every move.
+        return percent
+    }
+
+    function results(move) {
+        var total = games(move)
+        if (total === 0) return "No recorded games"
+        var percent = percentages(move)
         return gamesLabel(total) + "\n" +
             percent[0] + "% White · " + percent[1] + "% Draw · " + percent[2] + "% Black"
     }
@@ -96,15 +107,48 @@ AppDialog {
         onClicked: dialog.lookupRequested()
     }
 
+    // Column captions for the table below, aligned with OpeningMoveRow.
+    Item {
+        objectName: "openingMovesHeader"
+        width: parent.width
+        height: Math.ceil(theme.fontSmall * 1.3)
+        visible: !!dialog.statistics && dialog.statistics.moves.length > 0
+
+        Text {
+            x: theme.spacingSmall
+            text: "Move"
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
+        Text {
+            x: dialog.sanColumnWidth
+            width: dialog.gamesColumnWidth
+            rightPadding: theme.spacingSmall
+            horizontalAlignment: Text.AlignRight
+            text: "Games"
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
+        Text {
+            x: dialog.sanColumnWidth + dialog.gamesColumnWidth
+            text: "White · Draw · Black"
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
+    }
+
     Repeater {
         model: dialog.statistics ? dialog.statistics.moves : []
-        MenuRow {
+        OpeningMoveRow {
             required property var modelData
             objectName: "openingMove-" + modelData.uci
             darkMode: dialog.darkMode
             title: modelData.san
             subtitle: dialog.results(modelData)
-            wrapSubtitle: true
+            gamesLabel: dialog.gamesCount(dialog.games(modelData))
+            shares: dialog.percentages(modelData)
+            sanColumnWidth: dialog.sanColumnWidth
+            gamesColumnWidth: dialog.gamesColumnWidth
             marker: dialog.canTryMove ? "Try" : ""
             enabled: dialog.canTryMove
             onClicked: dialog.moveSelected(modelData.uci)

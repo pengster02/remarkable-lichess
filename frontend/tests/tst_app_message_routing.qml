@@ -1024,10 +1024,11 @@ TestCase {
 
     function test_archiveReplayPagesWholeMoveRows_data() {
         return [
-            {tag: "Paper Pro Move timed", width: 954, height: 1696, timedPlies: 24},
-            {tag: "Paper Pro timed", width: 1620, height: 2160, timedPlies: 24},
-            {tag: "Paper Pro Move mixed", width: 954, height: 1696, timedPlies: 9},
-            {tag: "Paper Pro Move untimed", width: 954, height: 1696, timedPlies: 0}
+            {tag: "Paper Pro Move timed", width: 954, height: 1696, timedPlies: 24, plies: 24},
+            // The wide sheet holds three move pairs per line, so a longer game is needed to page.
+            {tag: "Paper Pro timed", width: 1620, height: 2160, timedPlies: 24, plies: 48},
+            {tag: "Paper Pro Move mixed", width: 954, height: 1696, timedPlies: 9, plies: 24},
+            {tag: "Paper Pro Move untimed", width: 954, height: 1696, timedPlies: 0, plies: 24}
         ]
     }
 
@@ -1038,7 +1039,7 @@ TestCase {
         var moves = []
         var fens = [startFen]
         var clocks = []
-        for (var i = 0; i < 24; i++) {
+        for (var i = 0; i < data.plies; i++) {
             moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][i % 4])
             fens.push(startFen)
             if (i < data.timedPlies) clocks.push(600000 - i * 1000)
@@ -1053,7 +1054,7 @@ TestCase {
             for (var i = 0; i < item.children.length; i++) collectRows(item.children[i])
         }
         collectRows(pager)
-        compare(rows.length, 12)
+        compare(rows.length, data.plies / 2)
         function rowFits(row) {
             var y = row.mapToItem(pager, 0, 0).y
             return y >= -0.5 && y + row.height <= pager.pageHeight + 0.5
@@ -1078,11 +1079,12 @@ TestCase {
         }
 
         review.goLast()
-        tryVerify(function() { return rowFits(rows[11]) })
-        verify(findChild(rows[11], "blackMoveCell").isCurrent)
-        var white = findChild(rows[11], "whiteMoveCell")
+        var lastRow = rows[rows.length - 1]
+        tryVerify(function() { return rowFits(lastRow) })
+        verify(findChild(lastRow, "blackMoveCell").isCurrent)
+        var white = findChild(lastRow, "whiteMoveCell")
         mouseClick(white, white.width / 2, white.height / 2)
-        compare(review.currentIndex, 23)
+        compare(review.currentIndex, data.plies - 1)
         verify(white.isCurrent)
         review.goFirst()
         tryCompare(pager, "contentY", 0)
@@ -1096,10 +1098,17 @@ TestCase {
                                         created_at_ms: 1795500619000, your_color: "white",
                                         your_analysis: {accuracy: 92, inaccuracies: 1, mistakes: 1, blunders: 0}})
         var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
-        var moves = ["Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6"]
+        // Enough plies to need a second page now that the sheet holds several pairs per line.
+        var moves = []
+        var fens = [startFen]
+        var clocks = []
+        for (var ply = 0; ply < 30; ply++) {
+            moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][ply % 4])
+            fens.push(startFen)
+            clocks.push(600000 - Math.floor(ply / 2) * 10000)
+        }
         endpoint.reply({type: "GameMoves", request_id: requestId, moves: moves,
-                        fens: [startFen, startFen, startFen, startFen, startFen, startFen, startFen],
-                        clock_ms: [600000, 600000, 590000, 590000, 580000, 580000],
+                        fens: fens, clock_ms: clocks,
                         analysis: [{eval_cp: 12, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. d4 was best."}]})
         var review = screen.item
         review.goNext()
@@ -3757,8 +3766,8 @@ TestCase {
         endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: retried.request_id})
         compare(review.variationSaveError, "")
         var originalLine = findChild(dialog, "variationLine-1")
-        compare(originalLine.title, "e4 e5")
-        compare(findChild(dialog, "variationLine-2").title, "d4")
+        compare(originalLine.title, "1. e4 e5")
+        compare(findChild(dialog, "variationLine-2").title, "1. d4")
         verify(waitForRendering(originalLine))
         mouseClick(originalLine, originalLine.width / 2, originalLine.height / 2)
         verify(!dialog.visible)
@@ -3771,8 +3780,8 @@ TestCase {
         position(startFen, firstMoves)
         compare(review.currentFen(), startFen)
         lines.clicked()
-        compare(findChild(dialog, "variationLine-1").title, "e4 e5")
-        compare(findChild(dialog, "variationLine-2").title, "d4")
+        compare(findChild(dialog, "variationLine-1").title, "1. e4 e5")
+        compare(findChild(dialog, "variationLine-2").title, "1. d4")
 
         var back = findChild(review, "reviewBackButton")
         back.clicked()
@@ -3786,7 +3795,7 @@ TestCase {
         position(startFen, firstMoves)
         findChild(review, "showVariationsButton").clicked()
         var secondLine = findChild(review, "variationLine-2")
-        compare(secondLine.title, "d4")
+        compare(secondLine.title, "1. d4")
         secondLine.clicked()
         compare(review.variationMoves, ["d4"])
         compare(review.currentFen(), d4)
@@ -3858,7 +3867,7 @@ TestCase {
         ]})
         endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: saved.request_id})
         var recovered = findChild(dialog, "variationLine-3")
-        compare(recovered.title, "e4 e5")
+        compare(recovered.title, "1. e4 e5")
         recovered.clicked()
         compare(review.variationMoves, ["e4", "e5"])
         compare(review.currentFen(), e5)
@@ -4000,7 +4009,9 @@ TestCase {
         compare(status.text, "10 games")
         var move = findChild(dialog, "openingMove-e7e5")
         compare(move.subtitle, "8 games\n50% White · 25% Draw · 25% Black")
-        verify(!findChild(move, "menuRowSubtitle").truncated)
+        compare(findChild(move, "openingMoveGames").text, "8")
+        compare(move.shares, [50, 25, 25])
+        verify(!findChild(move, "openingMoveGames").truncated)
 
         findChild(dialog, "closeOpeningExplorerButton").clicked()
         open.clicked()

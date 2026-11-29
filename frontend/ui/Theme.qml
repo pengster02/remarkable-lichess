@@ -93,4 +93,18 @@ QtObject {
     readonly property int playerBarHeight: 140
     readonly property int fontClock: 58
     readonly property int clockChipWidth: 240
+
+    // --- review ---
+    // Lichess's annotation hues (inaccuracy blue, mistake amber, blunder red),
+    // deepened for the warm paper and lifted for dark mode. The ?!/?/?? glyph
+    // carries the meaning on its own; color only speeds up scanning.
+    readonly property color judgmentInaccuracy: darkMode ? "#8cc3e0" : "#2a6487"
+    readonly property color judgmentMistake: darkMode ? "#e6ad55" : "#8f5200"
+    readonly property color judgmentBlunder: theme.errorText
+    // Score-sheet cell outline for the displayed move: a weight change, not a
+    // fill, so stepping through a game does not move a large flat block.
+    readonly property int currentMoveBorder: 4
+    // Chevron strokes in the review navigation strip.
+    readonly property int navIconSize: 30
+    readonly property int navIconStroke: 5
 }
