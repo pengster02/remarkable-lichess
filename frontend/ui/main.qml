@@ -184,6 +184,9 @@ Rectangle {
         if (selectedGameId && review && review.gameId !== selectedGameId)
             root.cancelPendingReview()
     }
+    // An inferred Review can still need its Board's final frame. Leaving immediately
+    // loses that proof, while retaining every Board would keep unrelated reads alive.
+    property string reviewBoardGameId: ""
     // Keep resolved IDs across navigation until a newer list omits them. Waiting
     // for the list keeps old rows visible, while removing a row only on its page
     // lets an in-flight list restore it.
@@ -374,6 +377,8 @@ Rectangle {
         // showing the disputed replay risks saving a wrong line.
         review.closeReviewSession(!!retainedRetry)
         root.clearReviewReplay()
+        if (frozenSnapshot && !boardState.outcome && root.reviewBoardGameId === msg.game_id)
+            root.reviewBoardGameId = ""
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = msg.game_id
         screenLoader.item.handleMessage(boardState)
@@ -595,6 +600,12 @@ Rectangle {
         root.sendToBackend({type: "ResumeGame", game_id: gameId})
     }
 
+    function releaseReviewBoard(gameId) {
+        if (!gameId || root.reviewBoardGameId !== gameId) return
+        root.reviewBoardGameId = ""
+        root.sendToBackend({type: "LeaveGame", game_id: gameId})
+    }
+
     function clearReviewReplay() {
         root.reviewGame = null
         root.reviewRequestId = 0
@@ -612,6 +623,7 @@ Rectangle {
         root.authenticationState = "required"
         root.username = ""
         root.selectedGameId = ""
+        root.reviewBoardGameId = ""
         root.resolvedChallengeIds = []
         root.challengeRetryPending = false
         root.challengesLoading = false
@@ -1049,6 +1061,10 @@ Rectangle {
                         ? sourceScreen.captureHistoryVisit(request.gameId, exactGame ? archiveFields : null) : null
                     var recovered = root.variationRecoveryFor(request.gameId,
                         msg.variation_storage === true ? root.reviewFens : null)
+                    if (exactGame && request.boardOrigin && msg.initial_fen_inferred === true && !request.expectedLineHash &&
+                            root.selectedGameId === request.gameId && sourceScreen &&
+                            sourceScreen.waitingReviewGameId === request.gameId)
+                        root.reviewBoardGameId = request.gameId
                     // Scope the return data to this replay. A root cache can reach
                     // later visits, while saved settings would outlive sign-out.
                     screenLoader.setSource("GameReviewScreen.qml", {
@@ -1115,6 +1131,8 @@ Rectangle {
                     root.applyFinishToReview(msg)
                 }
                 if (hasBoardOutcome) root.updateOpenReviewFromBoard(msg)
+                if (hasBoardOutcome || msg.type === "FinalPositionUnavailable")
+                    root.releaseReviewBoard(msg.game_id)
                 if (!root.selectedGameId || msg.game_id !== root.selectedGameId) return
                 if (msg.type === "BoardState" && msg.from_game_stream === true &&
                         (!root.connectivityKnown || !root.online)) {
@@ -1146,6 +1164,7 @@ Rectangle {
                 }
                 if (msg.type === "GameStreamReconnecting" && root.hasToken && msg.finish)
                     root.applyFinishToReview({game_id: msg.game_id, rated: msg.finish.rated, aborted: msg.finish.aborted})
+                if (msg.type === "GameStreamFailed") root.releaseReviewBoard(msg.game_id)
                 // Deliberately never navigates on its own (confirmed via the PC
                 // emulator: a bare reconnect message with no real game yet threw the
                 // user onto a genuinely empty, un-escapable Board screen). Only
@@ -1260,12 +1279,12 @@ Rectangle {
         onSourceChanged: {
             variationRecoveryDialog.visible = false
             root.cancelPendingReview()
-            // Release the board on navigation. A Home-only signal misses Review,
-            // while waiting for another ResumeGame leaves retries running.
             var previousGameId = root.selectedGameId
             root.selectedGameId = ""
-            if (previousGameId) {
-                root.sendToBackend({type: "LeaveGame", game_id: previousGameId})
+            // A match here is the handoff from Board into Review.
+            if (previousGameId !== root.reviewBoardGameId) {
+                root.releaseReviewBoard(root.reviewBoardGameId)
+                if (previousGameId) root.sendToBackend({type: "LeaveGame", game_id: previousGameId})
             }
             if (root.pendingInvitation && root.pendingInvitation.openOnSuccess) {
                 root.pendingInvitation = Object.assign({}, root.pendingInvitation, {openOnSuccess: false})
