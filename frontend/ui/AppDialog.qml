@@ -19,6 +19,21 @@ Item {
     // a row, the last page included (no bottom-aligned overlap).
     property bool pageByRow: false
     property Component footer: null
+    // Optional line under the title (context such as "Rated Rapid 10+5").
+    property string subtitle: ""
+    // What covers the dialog's area behind the card: "scrim" (default, the
+    // opaque scrim token), "page" (an opaque page-colored cover: the screen
+    // behind is replaced, as by a full-screen sheet), or "none" (nothing
+    // painted, so a docked prompt keeps the board beside it in view). Taps
+    // outside the card are caught in every case.
+    property string backdrop: "scrim"
+    // Where the card sits: Qt.AlignVCenter (default), Qt.AlignTop, or
+    // Qt.AlignBottom of its placement area -- the dialog's area minus
+    // placementTopMargin/placementBottomMargin. The backdrop still covers the
+    // whole dialog, so a card can dock right below a board.
+    property int verticalAlignment: Qt.AlignVCenter
+    property real placementTopMargin: 0
+    property real placementBottomMargin: 0
     default property alias content: dialogContent.data
     signal dismissed()
 
@@ -40,7 +55,9 @@ Item {
         id: scrim
         objectName: "dialogScrim"
         anchors.fill: parent
-        color: theme.dialogScrim
+        color: dialog.backdrop === "none" ? "transparent"
+            : dialog.backdrop === "page" ? theme.background
+            : theme.dialogScrim
 
         MouseArea {
             anchors.fill: parent
@@ -56,12 +73,20 @@ Item {
         readonly property real padding: theme.spacingSmall
         readonly property real chromeHeight: (header.visible ? header.height : 0) +
             (footerArea.visible ? footerArea.height : 0) + panel.padding * 2
-        anchors.centerIn: parent
+        readonly property real areaTop: dialog.placementTopMargin
+        readonly property real areaHeight: Math.max(0,
+            dialog.height - dialog.placementTopMargin - dialog.placementBottomMargin)
+        anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(parent.width - theme.pageSideMargin * 2, dialog.maximumWidth)
         height: Math.min(
-            parent.height - theme.pageTopMargin - theme.pageBottomMargin,
+            areaHeight - theme.pageTopMargin - theme.pageBottomMargin,
             dialogContent.height + chromeHeight
         )
+        y: dialog.verticalAlignment === Qt.AlignTop
+            ? areaTop + theme.pageTopMargin
+            : dialog.verticalAlignment === Qt.AlignBottom
+            ? areaTop + areaHeight - theme.pageBottomMargin - height
+            : areaTop + (areaHeight - height) / 2
         color: theme.background
         border.width: theme.dialogBorderWidth
         border.color: theme.text
@@ -79,7 +104,7 @@ Item {
             anchors.top: parent.top
             anchors.margins: panel.padding
             spacing: theme.spacingXs
-            visible: dialog.title.length > 0
+            visible: dialog.title.length > 0 || dialog.subtitle.length > 0
             // Bottom gap matches the title-to-rule gap so the rule sits
             // centered between the title and the first content row.
             height: visible ? implicitHeight + theme.spacingXs : 0
@@ -95,6 +120,20 @@ Item {
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignLeft
                 color: theme.text
+                visible: text.length > 0
+            }
+
+            Text {
+                objectName: "dialogSubtitle"
+                width: parent.width
+                text: dialog.subtitle
+                textFormat: Text.PlainText
+                visible: text.length > 0
+                font.pixelSize: theme.fontSmall
+                wrapMode: Text.WordWrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                color: theme.textMuted
             }
 
             Rectangle {

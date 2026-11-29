@@ -184,6 +184,7 @@ TestCase {
             id: dialogRoot
             property bool darkMode: false
             property bool longContent: true
+            property bool docked: false
             property alias dialog: galleryDialog
             width: 954
             height: 1696
@@ -209,22 +210,20 @@ TestCase {
                 id: galleryDialog
                 anchors.fill: parent
                 darkMode: dialogRoot.darkMode
-                title: dialogRoot.longContent ? "Unsaved variations" : "Game actions"
+                title: dialogRoot.docked ? "Confirm e2–e4"
+                    : dialogRoot.longContent ? "Unsaved variations" : "Game actions"
+                subtitle: dialogRoot.longContent ? "" : "Rated Rapid 10+5"
                 pageByRow: dialogRoot.longContent
+                // Docked below the board, which stays in view.
+                backdrop: dialogRoot.docked ? "none" : "scrim"
+                verticalAlignment: dialogRoot.docked ? Qt.AlignTop : Qt.AlignVCenter
+                placementTopMargin: dialogRoot.docked ? theme.topBarHeight + theme.pageTopMargin + 108 * 8 : 0
 
-                Text {
-                    width: parent.width
-                    visible: !dialogRoot.longContent
-                    text: "Rated Rapid 10+5"
-                    font.pixelSize: theme.fontSmall
-                    horizontalAlignment: Text.AlignHCenter
-                    color: theme.textMuted
-                }
-                AppButton { width: parent.width; visible: !dialogRoot.longContent; text: "Accept draw"; highlighted: true }
-                AppButton { width: parent.width; visible: !dialogRoot.longContent; text: "Offer takeback" }
-                AppButton { width: parent.width; visible: !dialogRoot.longContent; text: "Flip board" }
-                AppButton { width: parent.width; visible: !dialogRoot.longContent; text: "Resign"; critical: true }
-                AppButton { width: parent.width; visible: !dialogRoot.longContent; text: "Close" }
+                AppButton { width: parent.width; visible: !dialogRoot.longContent; text: dialogRoot.docked ? "Play move" : "Accept draw"; highlighted: true }
+                AppButton { width: parent.width; visible: !dialogRoot.longContent && !dialogRoot.docked; text: "Offer takeback" }
+                AppButton { width: parent.width; visible: !dialogRoot.longContent && !dialogRoot.docked; text: "Flip board" }
+                AppButton { width: parent.width; visible: !dialogRoot.longContent && !dialogRoot.docked; text: "Resign"; critical: true }
+                AppButton { width: parent.width; visible: !dialogRoot.longContent; text: dialogRoot.docked ? "Cancel" : "Close" }
 
                 Repeater {
                     model: dialogRoot.longContent ? 14 : 0
@@ -283,5 +282,8 @@ TestCase {
         root = createTemporaryObject(dialogPage, testCase, {darkMode: true, longContent: false})
         page = root
         shot("10-dialog-short-dark")
+        root = createTemporaryObject(dialogPage, testCase, {darkMode: false, longContent: false, docked: true})
+        page = root
+        shot("13-dialog-docked")
     }
 }
