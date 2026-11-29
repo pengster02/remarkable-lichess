@@ -197,8 +197,9 @@ TestCase {
         var to = findChild(board, "boardSquare-e4")
         var squareSize = from.width
         if (data.flipped) {
-            fuzzyCompare(left, 122, 0.5)
-            fuzzyCompare(squareSize * 8, 786, 0.5)
+            // The live board spans the exit-safe width; coordinates sit inside it.
+            fuzzyCompare(left, 46, 0.5)
+            fuzzyCompare(squareSize * 8, 862, 0.5)
         } else {
             fuzzyCompare(left + squareSize * 4, width / 2, 0.5)
         }

@@ -1,11 +1,23 @@
 import QtQuick 2.5
 
-// One side's identity + clock, shown as a full-width bar directly above or
+// One side's identity, material and clock, shown as a card directly above or
 // below the board -- the standard chess-client arrangement (lichess mobile,
-// chess.com): opponent bar above, your bar below, both swapping when the
-// board is flipped, active side's clock emphasized. The colored rail is the
-// turn signal; the clock inversion remains legible when color is desaturated.
-Rectangle {
+// chess.com): opponent above, you below, both swapping with Flip board.
+//
+// Every row keeps a fixed slot, so a turn change, a capture or a presence
+// update repaints only the part that changed instead of shifting the whole
+// card. The side to move gets a heavy outline and a solid clock chip; the idle
+// clock keeps a thin outline. Both read without color on e-ink.
+//
+// Material follows lichess-org/mobile's MaterialDifferenceDisplay: captured
+// pieces grouped by role (queen first, pawns last) and the "+N" score after
+// them, always in the same row of each player's own card. Same-role pieces
+// overlap like the lichess.org web board to keep long trays short.
+//
+// The top bar can also carry the game's one-line status (turn, submission,
+// check, premove, connection) in a strip under its card: `statusText` plus an
+// optional `statusAccessory` item for right-aligned details.
+Item {
     id: playerBar
     property bool darkMode: false
     property string playerName: ""
@@ -25,15 +37,27 @@ Rectangle {
     property int clockMs: 0
     property string clockLabel: ""
     property bool showClock: true
-    // This side is to move -- marks the rail and inverts the clock chip.
+    // This side is to move -- outlines the card and fills the clock chip.
     property bool active: false
     property bool opponent: false
     property bool lowTime: false
     property int materialAdvantage: 0
     property var capturedPieces: []
+    readonly property var capturedDisplay: playerBar.groupCaptured(playerBar.capturedPieces)
+    // Status strip under the card. Only the top bar uses it.
+    property bool showStatusLine: false
     property string statusText: ""
+    // Filled marker + bold text when the player has to act; hollow otherwise.
     property bool statusEmphasized: false
+    property Item statusAccessory: null
     property string pieceSet: "cburnett"
+    readonly property real cardHeight: theme.playerBarHeight
+
+    function adoptStatusAccessory() {
+        if (playerBar.statusAccessory) playerBar.statusAccessory.parent = accessorySlot
+    }
+    onStatusAccessoryChanged: playerBar.adoptStatusAccessory()
+    Component.onCompleted: playerBar.adoptStatusAccessory()
 
     function flairLabel(value) {
         if (!value || value.length === 0) return ""
@@ -54,24 +78,31 @@ Rectangle {
         return details.join(" · ")
     }
 
-    Theme { id: theme; darkMode: playerBar.darkMode }
-    height: theme.playerBarHeight
-    radius: theme.cardRadius
-    color: theme.cardBackground
-    border.width: 1
-    border.color: theme.cardBorder
-
-    Rectangle {
-        visible: playerBar.active
-        anchors.left: parent.left
-        anchors.leftMargin: theme.spacingXs / 2
-        anchors.top: parent.top
-        anchors.topMargin: theme.spacingXs
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: theme.spacingXs
-        width: theme.sectionRailWidth
-        radius: width / 2
-        color: playerBar.lowTime ? theme.errorText : theme.accentBackground
+    // Stable sort by role value. Capture order changes every few moves, so
+    // grouping keeps a tray from reshuffling between snapshots.
+    function groupCaptured(pieces) {
+        var order = {Q: 0, R: 1, B: 2, N: 3, P: 4, K: 5}
+        var items = []
+        for (var i = 0; i < pieces.length; i++) items.push({code: pieces[i], index: i})
+        items.sort(function(a, b) {
+            var roleA = order[a.code.charAt(1)]
+            var roleB = order[b.code.charAt(1)]
+            if (roleA === undefined) roleA = 6
+            if (roleB === undefined) roleB = 6
+            return roleA !== roleB ? roleA - roleB : a.index - b.index
+        })
+        // Offsets are in piece widths: 0.6 of a piece within a role, a piece
+        // plus a small gap between roles.
+        var out = []
+        var offset = 0
+        for (var j = 0; j < items.length; j++) {
+            if (j > 0) {
+                var sameRole = items[j].code.charAt(1) === items[j - 1].code.charAt(1)
+                offset += sameRole ? 0.6 : 1.2
+            }
+            out.push({code: items[j].code, offset: offset})
+        }
+        return out
     }
 
     function formatClock(ms) {
@@ -83,197 +114,266 @@ Rectangle {
         return minutes + ":" + (seconds < 10 ? "0" : "") + seconds
     }
 
-    Column {
-        anchors.left: parent.left
-        anchors.leftMargin: theme.spacingSmall +
-            (playerBar.active ? theme.sectionRailWidth : 0)
-        anchors.right: clockChip.visible ? clockChip.left : parent.right
-        anchors.rightMargin: theme.spacingSmall
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: theme.spacingXs / 3
+    Theme { id: theme; darkMode: playerBar.darkMode }
+    height: playerBar.cardHeight + (playerBar.showStatusLine ? theme.liveStatusLineHeight : 0)
 
-        Row {
-            width: parent.width
-            height: theme.fontLarge
-            spacing: theme.spacingXs
+    Rectangle {
+        id: card
+        objectName: "playerCard"
+        width: parent.width
+        height: playerBar.cardHeight
+        radius: theme.cardRadius
+        color: theme.cardBackground
+        // Weight, not color, marks the side to move; content keeps fixed
+        // margins so the heavier outline never moves the text.
+        border.width: playerBar.active ? theme.liveActiveCardBorder : 1
+        border.color: playerBar.active
+            ? (playerBar.lowTime ? theme.errorText : theme.text)
+            : theme.cardBorder
 
-            Rectangle {
-                id: titleBadge
-                visible: playerBar.playerTitle.length > 0
-                width: visible ? Math.ceil(titleLabel.implicitWidth) + theme.spacingXs : 0
-                height: parent.height
-                radius: theme.cardRadius / 2
-                color: "transparent"
-                border.width: 1
-                border.color: theme.text
+        Column {
+            id: identity
+            anchors.left: parent.left
+            anchors.leftMargin: theme.spacingSmall
+            anchors.right: clockChip.visible ? clockChip.left : parent.right
+            anchors.rightMargin: theme.spacingSmall
+            anchors.top: parent.top
+            anchors.topMargin: theme.liveCardPadding
+            spacing: theme.liveCardRowSpacing
+
+            Row {
+                id: nameRow
+                width: parent.width
+                height: theme.fontLarge
+                spacing: theme.spacingXs
+
+                Rectangle {
+                    id: titleBadge
+                    visible: playerBar.playerTitle.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: visible ? Math.ceil(titleLabel.implicitWidth) + theme.spacingXs : 0
+                    height: theme.fontLarge - 4
+                    radius: theme.cardRadius / 2
+                    color: "transparent"
+                    border.width: 2
+                    border.color: theme.text
+
+                    Text {
+                        id: titleLabel
+                        objectName: "playerTitleText"
+                        anchors.centerIn: parent
+                        text: playerBar.playerTitle
+                        font.pixelSize: theme.fontSmall
+                        font.bold: true
+                        font.letterSpacing: 1
+                        color: theme.text
+                    }
+                }
 
                 Text {
-                    id: titleLabel
-                    objectName: "playerTitleText"
-                    anchors.centerIn: parent
-                    text: playerBar.playerTitle
-                    font.pixelSize: theme.fontSmall
+                    objectName: "playerNameText"
+                    // Round the natural width up before capping it. Rounding down
+                    // truncates fitting names, while uncapped width hides ratings.
+                    width: Math.min(Math.ceil(implicitWidth), Math.max(0, parent.width
+                        - (titleBadge.visible ? titleBadge.width + parent.spacing : 0)
+                        - (ratingLabel.visible ? ratingLabel.width + parent.spacing : 0)))
+                    height: parent.height
+                    verticalAlignment: Text.AlignVCenter
+                    text: playerBar.playerName
+                    font.pixelSize: theme.fontBody
+                    font.bold: playerBar.opponent
+                    elide: Text.ElideRight
+                    color: theme.text
+                }
+
+                Text {
+                    id: ratingLabel
+                    objectName: "playerRatingText"
+                    visible: text.length > 0
+                    width: Math.ceil(implicitWidth)
+                    height: parent.height
+                    verticalAlignment: Text.AlignVCenter
+                    text: playerBar.ratingText
+                    font.pixelSize: theme.fontLabel
+                    color: theme.textMuted
+                }
+            }
+
+            // Always reserved: the first capture must not push the name up.
+            Row {
+                id: materialRow
+                objectName: "playerMaterialRow"
+                width: parent.width
+                height: theme.liveMaterialRowHeight
+                spacing: theme.spacingXs
+
+                Item {
+                    id: capturedPiecesRow
+                    objectName: "playerCapturedPieces"
+                    readonly property int pieceCount: playerBar.capturedDisplay.length
+                    readonly property real naturalUnits: pieceCount > 0
+                        ? playerBar.capturedDisplay[pieceCount - 1].offset + 1 : 0
+                    readonly property real basePiece: theme.liveCapturedPieceSize
+                    readonly property real room: Math.max(0, materialRow.width
+                        - (materialLabel.visible ? materialLabel.width + materialRow.spacing : 0))
+                    readonly property real pieceWidth: pieceCount > 0
+                        ? Math.min(basePiece, room / naturalUnits) : 0
+                    visible: pieceCount > 0
+                    width: naturalUnits * pieceWidth
+                    height: parent.height
+
+                    Repeater {
+                        model: playerBar.capturedDisplay
+                        Image {
+                            required property var modelData
+                            x: modelData.offset * capturedPiecesRow.pieceWidth
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: capturedPiecesRow.pieceWidth
+                            height: width
+                            source: "../assets/pieces/" + playerBar.pieceSet + "/" + modelData.code + ".png"
+                            fillMode: Image.PreserveAspectFit
+                            smooth: false
+                            sourceSize.width: theme.liveCapturedPieceSize
+                            sourceSize.height: theme.liveCapturedPieceSize
+                        }
+                    }
+                }
+
+                Text {
+                    id: materialLabel
+                    objectName: "playerMaterialText"
+                    visible: text.length > 0
+                    width: Math.ceil(implicitWidth)
+                    height: parent.height
+                    verticalAlignment: Text.AlignVCenter
+                    text: playerBar.materialText
+                    font.pixelSize: theme.fontLabel
                     font.bold: true
-                    font.letterSpacing: 1
                     color: theme.text
                 }
             }
 
             Text {
-                objectName: "playerNameText"
-                // Round the natural width up before capping it. Rounding down
-                // truncates fitting names, while uncapped width hides ratings.
-                width: Math.min(Math.ceil(implicitWidth), Math.max(0, parent.width
-                    - (titleBadge.visible ? titleBadge.width + parent.spacing : 0)
-                    - (ratingLabel.visible ? ratingLabel.width + parent.spacing : 0)
-                    - (materialLabel.visible ? materialLabel.width + parent.spacing : 0)))
-                height: parent.height
-                verticalAlignment: Text.AlignVCenter
-                text: playerBar.playerName
-                font.pixelSize: theme.fontLabel
-                font.bold: playerBar.opponent
-                elide: Text.ElideRight
-                color: theme.text
-            }
-
-            Text {
-                id: ratingLabel
-                objectName: "playerRatingText"
+                objectName: "playerProfileText"
                 visible: text.length > 0
-                width: Math.ceil(implicitWidth)
-                height: parent.height
+                width: parent.width
+                height: theme.fontSmall
                 verticalAlignment: Text.AlignVCenter
-                text: playerBar.ratingText
-                font.pixelSize: theme.fontLabel
-                color: theme.text
-            }
-
-            Text {
-                id: materialLabel
-                objectName: "playerMaterialText"
-                visible: text.length > 0
-                width: Math.ceil(implicitWidth)
-                height: parent.height
-                verticalAlignment: Text.AlignVCenter
-                text: playerBar.materialText
+                text: playerBar.profileText
                 font.pixelSize: theme.fontSmall
+                elide: Text.ElideRight
                 color: theme.textMuted
             }
         }
 
-        Row {
-            id: playRow
-            height: theme.fontLarge
-            width: parent.width
-            spacing: theme.spacingXs
-            visible: playerBar.statusText.length > 0 ||
-                playerBar.capturedPieces.length > 0
+        Rectangle {
+            id: clockChip
+            objectName: "playerClockChip"
+            visible: playerBar.showClock
+            anchors.right: parent.right
+            anchors.rightMargin: theme.spacingXs
+            anchors.verticalCenter: parent.verticalCenter
+            width: playerBar.clockLabel.length > 0
+                ? Math.max(theme.clockChipWidth, clockText.implicitWidth + theme.spacingXs * 2)
+                : theme.clockChipWidth
+            height: parent.height - theme.spacingXs * 2
+            radius: theme.compactControlRadius
+            // Running clock = solid ink chip; idle clock = outlined chip, so both
+            // still read as clocks and the difference survives grayscale.
+            color: playerBar.active
+                ? (playerBar.lowTime ? theme.errorText : theme.text)
+                : "transparent"
+            border.width: playerBar.active ? 0 : 2
+            border.color: playerBar.lowTime ? theme.errorText : theme.cardBorder
 
             Text {
-                id: playStatus
-                objectName: "playerStatusText"
-                visible: playerBar.statusText.length > 0
-                width: visible
-                    ? Math.min(
-                        implicitWidth,
-                        Math.max(0, parent.width
-                            - Math.min(capturedPiecesRow.naturalWidth, parent.width / 2)
-                            - (capturedPiecesRow.visible ? parent.spacing : 0))
-                    )
-                    : 0
-                height: parent.height
-                verticalAlignment: Text.AlignVCenter
-                text: playerBar.statusText
-                font.pixelSize: theme.fontLabel
-                font.bold: playerBar.statusEmphasized
-                elide: Text.ElideRight
-                color: theme.text
-
-                EinkRefreshArea {
-                    anchors.fill: parent
-                    displayMethod: EinkRefreshArea.Fast
-                }
+                id: clockText
+                objectName: "playerClockText"
+                anchors.centerIn: parent
+                text: playerBar.clockLabel || playerBar.formatClock(playerBar.clockMs)
+                font.pixelSize: theme.fontClock
+                font.bold: playerBar.active || playerBar.lowTime
+                color: playerBar.active
+                    ? theme.background
+                    : (playerBar.lowTime ? theme.errorText : theme.text)
             }
 
-            Row {
-                id: capturedPiecesRow
-                objectName: "playerCapturedPieces"
-                height: parent.height
-                spacing: 2
-                readonly property int pieceCount: playerBar.capturedPieces.length
-                readonly property real naturalWidth: Math.max(0, pieceCount * (theme.fontLarge + spacing) - spacing)
-                readonly property real pieceWidth: pieceCount > 0
-                    ? Math.min(theme.fontLarge, Math.max(0, (playRow.width - playStatus.width
-                        - (playStatus.width > 0 ? playRow.spacing : 0)
-                        - (pieceCount - 1) * spacing) / pieceCount))
-                    : 0
-                visible: pieceCount > 0
-
-                Repeater {
-                    model: playerBar.capturedPieces
-                    Image {
-                        required property string modelData
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: capturedPiecesRow.pieceWidth
-                        height: width
-                        source: "../assets/pieces/" + playerBar.pieceSet + "/" + modelData + ".png"
-                        fillMode: Image.PreserveAspectFit
-                        smooth: false
-                        sourceSize.width: theme.fontLarge
-                        sourceSize.height: theme.fontLarge
-                    }
-                }
+            EinkRefreshArea {
+                anchors.fill: parent
+                // Only the side to move is ticking locally; keep the idle chip on
+                // Content so turn swaps still look clean without Fast chatter.
+                displayMethod: playerBar.active
+                    ? EinkRefreshArea.Fast
+                    : EinkRefreshArea.Content
             }
+        }
+    }
+
+    Item {
+        id: statusLine
+        objectName: "playerStatusLine"
+        visible: playerBar.showStatusLine
+        y: card.height
+        width: parent.width
+        height: theme.liveStatusLineHeight
+
+        // Filled = you have to act, hollow = waiting or informational -- the
+        // same solid-vs-open language as the connectivity dot in main.qml.
+        Rectangle {
+            id: statusMarker
+            objectName: "playerStatusMarker"
+            visible: playStatus.visible
+            anchors.left: parent.left
+            anchors.leftMargin: theme.spacingSmall
+            anchors.verticalCenter: parent.verticalCenter
+            width: theme.liveStatusMarkerSize
+            height: width
+            radius: width / 2
+            color: playerBar.statusEmphasized ? theme.text : "transparent"
+            border.width: playerBar.statusEmphasized ? 0 : 3
+            border.color: theme.text
         }
 
         Text {
-            objectName: "playerProfileText"
-            visible: text.length > 0
-            width: parent.width
-            height: theme.fontSmall
-            verticalAlignment: Text.AlignVCenter
-            text: playerBar.profileText
-            font.pixelSize: theme.fontEyebrow
+            id: playStatus
+            objectName: "playerStatusText"
+            visible: playerBar.statusText.length > 0
+            anchors.left: statusMarker.right
+            anchors.leftMargin: theme.spacingXs
+            anchors.verticalCenter: parent.verticalCenter
+            // The status keeps at least half the line; long details elide first.
+            width: Math.max(0, Math.min(Math.ceil(implicitWidth),
+                accessorySlot.x - x - (accessorySlot.width > 0 ? theme.spacingSmall : 0)))
+            text: playerBar.statusText
+            font.pixelSize: theme.fontLabel
+            font.bold: playerBar.statusEmphasized
             elide: Text.ElideRight
-            color: theme.textMuted
-        }
-    }
-
-    Rectangle {
-        id: clockChip
-        visible: playerBar.showClock
-        anchors.right: parent.right
-        anchors.rightMargin: theme.spacingXs
-        anchors.verticalCenter: parent.verticalCenter
-        width: playerBar.clockLabel.length > 0
-            ? Math.max(theme.clockChipWidth, clockText.implicitWidth + theme.spacingXs * 2)
-            : theme.clockChipWidth
-        height: parent.height - theme.spacingXs * 2
-        radius: theme.cardRadius
-        color: playerBar.active
-            ? (playerBar.lowTime ? theme.errorText : theme.text)
-            : "transparent"
-
-        Text {
-            id: clockText
-            objectName: "playerClockText"
-            anchors.centerIn: parent
-            text: playerBar.clockLabel || playerBar.formatClock(playerBar.clockMs)
-            font.pixelSize: theme.fontClock
-            font.bold: playerBar.lowTime
-            color: playerBar.active
-                ? theme.background
-                : (playerBar.lowTime ? theme.errorText : theme.text)
+            color: theme.text
         }
 
+        // Marker and text change together on every turn: one Fast region.
         EinkRefreshArea {
-            anchors.fill: parent
-            // Only the side to move is ticking locally; keep the idle chip on
-            // Content so turn swaps still look clean without Fast chatter.
-            displayMethod: playerBar.active
-                ? EinkRefreshArea.Fast
-                : EinkRefreshArea.Content
+            anchors.left: statusMarker.left
+            anchors.right: playStatus.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            visible: playStatus.visible
+            displayMethod: EinkRefreshArea.Fast
+        }
+
+        Item {
+            id: accessorySlot
+            readonly property Item accessory: playerBar.statusAccessory
+            readonly property real wanted: accessory && accessory.visible ? Math.ceil(accessory.implicitWidth) : 0
+            readonly property real statusFloor: playStatus.visible
+                ? Math.min(Math.ceil(playStatus.implicitWidth), statusLine.width / 2) + statusMarker.width +
+                    theme.spacingXs + theme.spacingSmall * 2
+                : theme.spacingSmall
+            anchors.right: parent.right
+            anchors.rightMargin: theme.spacingXs
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: Math.max(0, Math.min(wanted, statusLine.width - theme.spacingXs - statusFloor))
         }
     }
-
 }
