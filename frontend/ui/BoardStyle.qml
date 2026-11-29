@@ -1,5 +1,21 @@
 import QtQuick 2.5
 
+// Board palettes and piece sets, shared by every board (see BoardSquare.qml
+// for how each color is used). IDs are validated again in
+// backend/src/settings.rs.
+//
+// Tuned for E Ink Gallery 3, which mutes saturation and compresses contrast
+// with a warm cast:
+// - Dark squares are mid-tones (CIE L* ~58-64 in paper mode), not deep browns,
+//   so black pieces keep ~6:1 contrast against them while white pieces still
+//   separate by their black outlines. Light squares sit near L* 88-92, keeping
+//   about 30 L* between the shades and a visible edge against the paper canvas.
+// - Dark mode dims both shades (light L* ~72, dark L* ~50) and keeps black
+//   pieces at better than 4.5:1 against the dark shade.
+// - Saturation stays modest (C* under ~30) because the panel cannot show more
+//   and strong fills ghost when they change.
+// - The last-move tint uses a hue that contrasts with each palette (slate on
+//   brown and mono, ochre on blue and green) and is blended over the shade.
 QtObject {
     id: boardStyle
     property bool darkMode: false
@@ -35,26 +51,38 @@ QtObject {
 
     readonly property color lightSquare: {
         if (boardStyle.boardTheme === "blue")
-            return boardStyle.darkMode ? "#a9b3b6" : "#dce5e8"
+            return boardStyle.darkMode ? "#adbac0" : "#dfe6e9"
         if (boardStyle.boardTheme === "green")
-            return boardStyle.darkMode ? "#acb39d" : "#dfe5d4"
+            return boardStyle.darkMode ? "#b5bda1" : "#e4e9d4"
         if (boardStyle.boardTheme === "mono")
-            return boardStyle.darkMode ? "#b5b1a8" : "#e8e6df"
-        return boardStyle.darkMode ? "#b0a48e" : "#e8e0d0"
+            return boardStyle.darkMode ? "#bbb9b3" : "#eeede8"
+        return boardStyle.darkMode ? "#c2b192" : "#ecdbbd"
     }
 
     readonly property color darkSquare: {
         if (boardStyle.boardTheme === "blue")
-            return boardStyle.darkMode ? "#687d87" : "#4e6f82"
+            return boardStyle.darkMode ? "#688091" : "#829cab"
         if (boardStyle.boardTheme === "green")
-            return boardStyle.darkMode ? "#6c7d63" : "#53704c"
+            return boardStyle.darkMode ? "#718559" : "#88a06e"
         if (boardStyle.boardTheme === "mono")
-            return boardStyle.darkMode ? "#74716a" : "#5c5a54"
-        return boardStyle.darkMode ? "#776f60" : "#5c4d3a"
+            return boardStyle.darkMode ? "#7d7b76" : "#9c9a95"
+        return boardStyle.darkMode ? "#8a755d" : "#ad8763"
     }
-    readonly property color checkSquare: boardStyle.darkMode ? "#b95b4f" : "#d1483f"
+
+    readonly property color checkSquare: boardStyle.darkMode ? "#c4574a" : "#cc4a3e"
+
+    // #AARRGGBB: the alpha is the blend strength over the square shade.
+    readonly property color lastMoveSquare: {
+        if (boardStyle.boardTheme === "blue" || boardStyle.boardTheme === "green")
+            return boardStyle.darkMode ? "#80c9a227" : "#80d0a02c"
+        return boardStyle.darkMode ? "#a65f8fb3" : "#994f86ad"
+    }
+
+    // Selection, legal targets and premoves are ink marks (BoardSquare.qml);
+    // these former fill colors stay only so existing bindings keep working.
     readonly property color highlightSquare: boardStyle.darkMode ? "#66946a" : "#4f9d55"
-    readonly property color lastMoveSquare: boardStyle.darkMode ? "#6286a3" : "#4f86ad"
     readonly property color premoveSquare: boardStyle.darkMode ? "#a48d43" : "#c9a227"
-    readonly property color ink: boardStyle.darkMode ? "#f5f0e5" : "#191817"
+    // Marks sit on the board, not the canvas, and every board stays light in
+    // dark mode, so the ink is dark in both modes.
+    readonly property color ink: "#191817"
 }
