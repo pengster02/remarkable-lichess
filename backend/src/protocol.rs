@@ -1074,6 +1074,9 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
+    // A synthetic failure would need a request ID. Tying the wait to sign-in
+    // would make export state depend on authentication replies.
+    GameExportCooldown { retry_after_ms: u64 },
     OpenChallengeCreated {
         game_id: String,
         url: String,

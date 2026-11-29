@@ -2074,6 +2074,42 @@ TestCase {
         compare(gameMoveRequests().length, 1)
     }
 
+    function test_gameExportCooldownRestoresBeforeAuthentication() {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        var game = "archive1"
+        endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+        verify(!app.hasToken)
+        var deadline = app.gameExportRetryAt
+        verify(deadline > Date.now())
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        compare(app.gameExportRetryAt, deadline)
+        app.navigateTo("GameHistoryScreen.qml")
+        compare(historyRequests().length, 1)
+        choose(game)
+        compare(gameMoveRequests().length, 0)
+
+        app.rememberVariationDraft(game, {gameId: game, revision: 1, requestId: null, error: "",
+            variations: {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4",
+                fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"}]}]}})
+        var recover = findChild(app, "variationRecoveryButton")
+        verify(recover.visible && !recover.enabled)
+        app.openPgnExport(game, true)
+        var dialog = findChild(app, "pgnExportDialog")
+        var save = findChild(dialog, "savePgnButton")
+        verify(dialog.visible && !save.enabled && !dialog.saving)
+        compare(pgnRequests().length, 0)
+
+        app.gameExportRetryAt = Date.now() + 50
+        tryCompare(save, "enabled", true)
+        compare(pgnRequests().length, 0)
+        compare(gameMoveRequests().length, 0)
+        save.clicked()
+        compare(pgnRequests().length, 1)
+    }
+
     function test_exportOutageKeepsItsReasonAndUsesNeutralSharedFeedback() {
         var game = "archive1"
         app.openPgnExport(game, true)

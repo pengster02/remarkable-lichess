@@ -3961,6 +3961,11 @@ impl AppLoadBackend for LichessBackend {
             if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
                 self.send(replier, &game_action_wait(remaining, reason));
             }
+            // Both export tasks have stopped, so the mutex cannot be held by a download.
+            let export_wait = self.game_export_retry_after.lock().await.as_ref().and_then(RetryWait::remaining_duration);
+            if let Some(remaining) = export_wait {
+                self.send(replier, &BackendMessage::GameExportCooldown { retry_after_ms: retry_wait_ms(remaining) });
+            }
             if self.account_stream.as_ref().is_some_and(|account| account.credential_rejected.load(Ordering::Relaxed)) {
                 self.reject_authenticated_account(replier).await;
             } else if self.client.is_none() {
