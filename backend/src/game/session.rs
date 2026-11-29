@@ -396,7 +396,7 @@ impl GameSession {
         let result = outcome(&full.state.status, full.state.winner).with_rating_diff(rating_diff);
         BackendMessage::FinalPositionUnavailable {
             game_id: full.id.clone(),
-            rated: full.rated,
+            rated: Some(full.rated),
             outcome: Box::new(result),
             review_supported: supports_variant(&full.variant.key),
             review_requires_initial_fen: (full.variant.key == "fromPosition").then_some(true),
@@ -406,17 +406,42 @@ impl GameSession {
     }
 
     pub fn outcome_without_position(&self, result: GameOutcome, my_id: &str) -> BackendMessage {
-        let your_color = (!self.your_color_unverified && self.your_player.id.as_deref() == Some(my_id))
-            .then_some(self.your_color);
+        let your_color = self.verified_local_color(my_id);
         BackendMessage::FinalPositionUnavailable {
             game_id: self.game_id.clone(),
-            rated: self.rated,
+            rated: Some(self.rated),
             outcome: Box::new(result.with_rating_diff(your_color.and(self.result_rating_diff()))),
             review_supported: true,
             review_requires_initial_fen: self.review_requires_initial_fen.then_some(true),
             your_color,
             opponent: your_color.map(|_| Box::new(self.opponent_player.clone())),
         }
+    }
+
+    #[cfg(any(feature = "transport", test))]
+    pub(crate) fn refused_after_finish(
+        game_id: String, session: Option<&Self>, rated: Option<bool>, aborted: bool, my_id: &str,
+    ) -> BackendMessage {
+        let session = session.filter(|session| session.game_id == game_id);
+        let your_color = session.and_then(|session| session.verified_local_color(my_id));
+        let result = if aborted {
+            outcome("aborted", crate::lichess::models::GameWinner::Missing)
+        } else {
+            GameOutcome { result: "unknown".into(), reason: "Result unavailable".into(), rating_diff: None }
+        };
+        BackendMessage::FinalPositionUnavailable {
+            game_id,
+            rated: session.map(|session| session.rated && rated != Some(false)).or(rated),
+            outcome: Box::new(result),
+            review_supported: true,
+            review_requires_initial_fen: session.and_then(|session| session.review_requires_initial_fen.then_some(true)),
+            your_color,
+            opponent: session.filter(|_| your_color.is_some()).map(|session| Box::new(session.opponent_player.clone())),
+        }
+    }
+
+    fn verified_local_color(&self, my_id: &str) -> Option<&'static str> {
+        (!self.your_color_unverified && self.your_player.id.as_deref() == Some(my_id)).then_some(self.your_color)
     }
 
     pub fn mark_berserked(&mut self) {
@@ -893,7 +918,7 @@ mod tests {
             assert_eq!(outcome.result, "black");
             assert_eq!(outcome.reason, "Resignation");
             assert!(review_supported);
-            assert!(rated);
+            assert_eq!(rated, Some(true));
             assert_eq!(outcome.rating_diff, expected_diff);
             assert_eq!(your_color, expected_color);
             assert_eq!(opponent.as_deref().and_then(|player| player.name.as_deref()), expected_opponent);
@@ -920,7 +945,7 @@ mod tests {
             GameSession::full_outcome_without_position(&full, "my-id"),
             session.outcome_without_position(outcome(&full.state.status, full.state.winner), "my-id"),
         ] {
-            let BackendMessage::FinalPositionUnavailable { rated: false, outcome, .. } = message else {
+            let BackendMessage::FinalPositionUnavailable { rated: Some(false), outcome, .. } = message else {
                 panic!("expected a Casual outcome without a position");
             };
             assert_eq!(outcome.result, "white");
@@ -949,8 +974,35 @@ mod tests {
         assert_eq!(result.result, "white");
         assert_eq!(result.rating_diff, None);
         assert!(matches!(session.outcome_without_position(*result, "my-id"),
-            BackendMessage::FinalPositionUnavailable { rated: false, outcome, .. }
+            BackendMessage::FinalPositionUnavailable { rated: Some(false), outcome, .. }
                 if outcome.result == "white" && outcome.rating_diff.is_none()));
+    }
+
+    #[test]
+    fn a_refused_finished_board_uses_only_verified_mode_and_side() {
+        let game_id = "finished".to_owned();
+        let cold = GameSession::refused_after_finish(game_id.clone(), None, None, false, "my-id");
+        assert!(matches!(cold, BackendMessage::FinalPositionUnavailable {
+            game_id: id, rated: None, outcome, review_supported: true, your_color: None, opponent: None, ..
+        } if id == game_id && outcome.result == "unknown" && outcome.rating_diff.is_none()));
+
+        let mut full = sample_full("e2e4");
+        full.id = game_id.clone();
+        full.rated = true;
+        full.white.rating_diff = Some(8);
+        full.variant.key = "fromPosition".into();
+        let (session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let warm = GameSession::refused_after_finish(game_id.clone(), Some(&session), Some(false), false, "my-id");
+        assert!(matches!(warm, BackendMessage::FinalPositionUnavailable {
+            rated: Some(false), outcome, your_color: Some("white"), opponent: Some(_),
+            review_requires_initial_fen: Some(true), ..
+        } if outcome.result == "unknown" && outcome.rating_diff.is_none()));
+        let unrelated = GameSession::refused_after_finish("another1".into(), Some(&session), None, false, "my-id");
+        assert!(matches!(unrelated, BackendMessage::FinalPositionUnavailable { rated: None, your_color: None, .. }));
+        let aborted = GameSession::refused_after_finish(game_id, None, Some(true), true, "my-id");
+        assert!(matches!(aborted, BackendMessage::FinalPositionUnavailable {
+            rated: Some(true), outcome, your_color: None, ..
+        } if outcome.result == "aborted" && outcome.rating_diff.is_none()));
     }
 
     #[test]
@@ -968,7 +1020,7 @@ mod tests {
             GameSession::full_outcome_without_position(&full, "my-id"),
             session.outcome_without_position(outcome(&full.state.status, full.state.winner), "my-id"),
         ] {
-            let BackendMessage::FinalPositionUnavailable { outcome, rated: true, .. } = reply else {
+            let BackendMessage::FinalPositionUnavailable { outcome, rated: Some(true), .. } = reply else {
                 panic!("expected a rated outcome without a position");
             };
             assert_eq!(outcome, result);

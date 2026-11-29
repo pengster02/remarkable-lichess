@@ -1005,7 +1005,10 @@ pub enum BackendMessage {
     // BoardState would mislabel the previous position and a stream error loses the result.
     FinalPositionUnavailable {
         game_id: String,
-        rated: bool,
+        // A finish can be known before either stream supplies the mode.
+        // Defaulting would invent it, and a new message would duplicate Review routing.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rated: Option<bool>,
         outcome: Box<GameOutcome>,
         // Use the same verdict as Review. A UI allowlist could drift, while
         // treating all failed positions as unsupported would hide valid reviews.

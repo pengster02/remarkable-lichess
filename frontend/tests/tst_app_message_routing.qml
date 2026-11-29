@@ -8323,6 +8323,32 @@ TestCase {
         compare(screen.item.game.opponent_name, data.loaded ? "Owl" : null)
     }
 
+    function test_coldRefusedFinishOpensReviewWithoutGuessingTheResult() {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "older",
+                        outcome: {result: "unknown", reason: "Result unavailable"}, review_supported: true})
+        verify(!board.gameOver)
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "finished",
+                        outcome: {result: "unknown", reason: "Result unavailable"}, review_supported: true})
+        verify(board.gameOver && board.finalPositionUnavailable && board.finishedGameSelected)
+        compare(board.resultRated, null)
+        compare(board.resultRatingDiff, null)
+        compare(board.resultPerspective, "")
+        compare(board.liveFen, "")
+        compare(findChild(board, "gameOverSummary").text, "Result unavailable")
+        verify(!findChild(board, "viewFinalBoardButton").visible)
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, "finished")
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                        moves: [], fens: [startFen], archive_rated: false, your_color: "white",
+                        archive_outcome: {result: "win", termination: "Resignation"}})
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, "win")
+        compare(screen.item.game.rated, false)
+    }
+
     function test_finishedStreamRefusalKeepsExportCooldownAndLateResult_data() {
         return [
             {tag: "final snapshot", type: "BoardState"},
