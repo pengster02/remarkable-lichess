@@ -68,6 +68,7 @@ Rectangle {
     property int ratingsRequestId: 0
     property string ratingsNotice: ""
     property bool ratingsLoadPending: false
+    property bool ratingsRefreshQueued: false
     // The saved wait lasts through automatic recovery. The timer stops early,
     // and parsing notice text would couple retry behavior to copy.
     readonly property bool ratingsRetryOffered: ratingsNotice.length > 0 && !readState.ratingsWait
@@ -122,6 +123,13 @@ Rectangle {
         id: gameRefreshDelay
         interval: 250
         onTriggered: homeScreen.refreshGames(true)
+    }
+    // A read already in flight can predate the finish. Restarting it or
+    // refreshing once per game would repeat profile reads during a burst.
+    Timer {
+        interval: 250
+        running: homeScreen.ratingsRefreshQueued && !homeScreen.ratingsRefreshBlocked
+        onTriggered: homeScreen.refreshRatings()
     }
     RequestCooldown {
         id: gameRetryDelay
@@ -195,11 +203,16 @@ Rectangle {
 
     function refreshRatings() {
         if (!homeScreen.nextRequestId || !homeScreen.backendSender || homeScreen.ratingsRefreshBlocked) return
-        homeScreen.ratingsRequestId = homeScreen.nextRequestId()
-        homeScreen.ratingsLoadPending = true
+        homeScreen.beginRatingsRead(homeScreen.nextRequestId())
         var request = {type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId}
         if (homeScreen.ratings.length === 0 && !homeScreen.ratingsNotice) request.replay_cached = true
         homeScreen.backendSender(request)
+    }
+
+    function beginRatingsRead(requestId) {
+        homeScreen.ratingsRefreshQueued = false
+        homeScreen.ratingsRequestId = requestId
+        homeScreen.ratingsLoadPending = true
     }
 
     function refreshGames(gamesOnly, replayCached) {
@@ -217,8 +230,7 @@ Rectangle {
             if (!homeScreen.readState.gamesWait) homeScreen.loadedOnce = false
             homeScreen.connectivityKnown = false
             if (!homeScreen.showingLastLoadedGames && !homeScreen.readState.gamesWait) homeScreen.loadError = ""
-            homeScreen.ratingsRequestId = homeScreen.homeRequestId
-            homeScreen.ratingsLoadPending = true
+            homeScreen.beginRatingsRead(homeScreen.homeRequestId)
         }
         homeScreen.backendSender(request)
         return true
@@ -778,6 +790,7 @@ Rectangle {
         } else if (msg.type === "HomeGameUpdated") {
             homeScreen.showGamePreview(msg.game)
         } else if (msg.type === "GameFinished") {
+            if (homeScreen.readState.rememberRatedFinish(msg)) homeScreen.ratingsRefreshQueued = true
             if (homeScreen.finishedGameIds.indexOf(msg.game_id) !== -1) return
             var remaining = homeScreen.ongoingGames.filter(function(game) { return game.game_id !== msg.game_id })
             var removed = remaining.length !== homeScreen.ongoingGames.length

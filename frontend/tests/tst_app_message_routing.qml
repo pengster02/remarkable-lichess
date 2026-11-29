@@ -1556,6 +1556,61 @@ TestCase {
         verify(endpoint.sentMessages[before + 2].games_only !== true)
     }
 
+    function test_ratedFinishesQueueOneRatingsReadAfterTheCurrentRead() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var original = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: original, ongoing_games: []})
+        var count = endpoint.sentMessages.length
+        endpoint.reply({type: "GameFinished", game_id: "casual", rated: false})
+        endpoint.reply({type: "GameFinished", game_id: "aborted", rated: true, aborted: true})
+        endpoint.reply({type: "GameFinished", game_id: "unknown"})
+        endpoint.reply({type: "RatingDiff", game_id: "unknown", rating_diff: 8})
+        verify(!home.ratingsRefreshQueued)
+
+        var finish = {type: "GameFinished", game_id: "rated01", rated: true}
+        endpoint.reply(finish)
+        endpoint.reply(finish)
+        endpoint.reply({type: "GameFinished", game_id: "rated02", rated: true})
+        verify(home.ratingsRefreshQueued && home.ratingsLoadPending)
+        compare(endpoint.sentMessages.length, count)
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: [{speed: "rapid", rating: 1500}]})
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        var request = home.ratingsRequestId
+        compare(endpoint.sentMessages[count], {type: "RequestHomeRatings", request_id: request})
+        verify(!home.ratingsRefreshQueued)
+        compare(latestHomeRequest(), original)
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [{speed: "rapid", rating: 1510}]})
+        endpoint.reply(finish)
+        verify(!home.ratingsRefreshQueued)
+        compare(home.ratings[0].rating, 1510)
+
+        endpoint.reply({type: "GameFinished", game_id: "rated03", rated: true})
+        tryCompare(endpoint.sentMessages, "length", count + 2)
+        compare(endpoint.sentMessages[count + 1], {type: "RequestHomeRatings", request_id: home.ratingsRequestId})
+    }
+
+    function test_ratedFinishWaitsForTheScheduledRatingsRetry() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var original = latestHomeRequest()
+        var ratings = [{speed: "rapid", rating: 1500}]
+        endpoint.reply({type: "HomeState", request_id: original, ongoing_games: []})
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: ratings,
+                        message: "Ratings paused.", retry_after_ms: 5000000000})
+        var count = endpoint.sentMessages.length
+        endpoint.reply({type: "GameFinished", game_id: "rated04", rated: true})
+        verify(home.ratingsRefreshQueued && !home.ratingsLoadPending)
+        compare(home.ratings, ratings)
+        compare(endpoint.sentMessages.length, count)
+        findChild(home, "homeRatingsCooldown").retryAt = Date.now() + 25
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        compare(endpoint.sentMessages[count], {type: "RequestHomeRatings", request_id: home.ratingsRequestId})
+        verify(home.ratingsLoadPending && !home.ratingsRefreshQueued)
+        endpoint.reply({type: "HomeRatings", request_id: home.ratingsRequestId, ratings: ratings})
+        compare(endpoint.sentMessages.length, count + 1)
+    }
+
     function test_homeRatingsDoNotMoveTheResumeButton() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
