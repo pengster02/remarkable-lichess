@@ -894,6 +894,10 @@ pub enum BackendMessage {
         can_abort: bool,
         can_berserk: bool,
         can_offer_draw: bool,
+        // "threefold" while the draw action would claim a draw instead of
+        // offering one. A bool could not name a later kind of claim.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draw_claim: Option<&'static str>,
         can_offer_takeback: bool,
         can_give_time: bool,
         // Move/position history, delivered incrementally. On a full sync (game
@@ -1914,6 +1918,7 @@ mod tests {
             can_abort: true,
             can_berserk: false,
             can_offer_draw: false,
+            draw_claim: None,
             can_offer_takeback: false,
             can_give_time: true,
             move_history: Some(vec![].into_boxed_slice()),

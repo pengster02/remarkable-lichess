@@ -265,7 +265,7 @@ Minimum emulator smoke test:
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer
   abort, Berserk, draw, takeback, or time-gift eligibility independently in QML.
 - Cached `GameSession::board_state` advances the active clock from the last
-  stream snapshot. Keep that correction when changing Resume behavior; stream
+  stream snapshot. As on Lichess, main clocks start with the second ply. Keep that correction when changing Resume behavior; stream
   clocks update on game events, not once per second.
 - Live rules currently support the Standard and From Position variant keys.
   Adding another variant requires matching `shakmaty` rules and castling/UCI
