@@ -84,6 +84,9 @@ Rectangle {
 
     color: isLastMove ? Qt.tint(baseColor, lastMoveSquareColor) : baseColor
 
+    // Check: a red disc behind the king (chessground's radial glow without the
+    // gradient, which dithers on e-ink). The paper ring keeps it apart from a
+    // dark square of similar lightness when the panel mutes the red.
     Rectangle {
         objectName: "checkMark"
         anchors.centerIn: parent
@@ -91,6 +94,8 @@ Rectangle {
         height: width
         radius: width / 2
         color: square.checkSquareColor
+        border.width: square.haloWidth
+        border.color: square.haloColor
         visible: square.isCheckSquare
     }
 

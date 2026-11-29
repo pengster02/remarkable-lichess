@@ -101,6 +101,8 @@ TestCase {
                         spacing: theme.spacingXs
 
                         Text {
+                            width: lab.boardSize
+                            elide: Text.ElideRight
                             text: boardColumn.modelData.caption
                             color: theme.text
                             font.pixelSize: theme.fontSmall
@@ -191,7 +193,8 @@ TestCase {
         labShot("board-palette-" + data.tag, {
             darkMode: data.dark, boardTheme: data.theme,
             boards: [
-                boardA(data.tag + " · selected Bg5, full targets, last move b5-b4"),
+                boardA(data.tag + " · Bg5 selected, targets, last move, check on g1",
+                       {check: "g1"}),
                 boardB("check on e8, last move Bb5+, premove Nf3xe5")
             ]
         })

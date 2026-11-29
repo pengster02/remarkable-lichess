@@ -172,6 +172,14 @@ TestCase {
         verify(disc.visible)
         verify(Qt.colorEqual(disc.color, style.checkSquare))
         verify(disc.width >= square.width * 0.85)
+        // The red can match a dark-mode dark shade in lightness; the paper
+        // ring keeps the disc's edge visible there.
+        style.darkMode = true
+        square.isLight = false
+        verify(disc.border.width >= 2)
+        verify(contrast(disc.border.color, square.color) >= 3)
+        style.darkMode = false
+        square.isLight = true
         // Selecting the checked king keeps the frame on top of the disc.
         square.isSelected = true
         square.isHighlighted = true
