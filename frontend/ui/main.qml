@@ -958,13 +958,18 @@ Rectangle {
                 }
                 root.handleChallengeResponse(msg)
             } else if (msg.type === "GameFinished" || msg.type === "AccountEventsResumed" ||
-                       msg.type === "HomeGameUpdated") {
+                       msg.type === "HomeGameUpdated" || msg.type === "GameStarted") {
+                if (!root.hasToken) return
+                // Timestamp before either list applies the event. Two samples
+                // drift on remount; replacing the visible list can lose newer rows.
+                var receivedAtMs = Date.now()
                 var accountScreen = screenLoader.item
-                if (root.hasToken && msg.type !== "AccountEventsResumed") homeReadState.applyGameEvent(msg)
-                if (root.hasToken && msg.type === "GameFinished") root.applyFinishToReview(msg)
-                if (root.hasToken && accountScreen && (accountScreen.acceptsHomeReply ||
+                if (msg.type !== "AccountEventsResumed") homeReadState.applyGameEvent(msg, receivedAtMs)
+                if (msg.type === "GameFinished") root.applyFinishToReview(msg)
+                if (accountScreen && accountScreen.handleMessage && (accountScreen.acceptsHomeReply ||
+                        msg.type === "GameStarted" ||
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
-                    accountScreen.handleMessage(msg)
+                    accountScreen.handleMessage(msg, receivedAtMs)
                 }
             } else if (msg.type === "MatchCreationCooldown") {
                 if (matchCreationCooldown.extend(msg.retry_after_ms)) {
@@ -983,15 +988,13 @@ Rectangle {
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
                        msg.type === "SeekEnded" || msg.type === "ChallengeCreated" ||
                        msg.type === "ChallengeCreateFailed" ||
-                       msg.type === "GameStarted" || msg.type === "ComputerGameCreated" ||
+                       msg.type === "ComputerGameCreated" ||
                        msg.type === "MatchCreationFailed" ||
                        msg.type === "ChallengeResolved" ||
                        msg.type === "OpenChallengeCreated" ||
                        msg.type === "PendingChallenges" ||
                        msg.type === "ChallengesLoadFailed" ||
                        msg.type === "GameHistory" || msg.type === "GameHistoryFailed") {
-                if (msg.type === "GameStarted" && !root.hasToken) return
-                if (msg.type === "GameStarted") homeReadState.applyGameEvent(msg)
                 if (msg.type === "GameHistoryFailed") {
                     historyCooldown.record(msg)
                 }

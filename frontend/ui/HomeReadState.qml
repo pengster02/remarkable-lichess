@@ -67,7 +67,7 @@ QtObject {
         }
     }
 
-    function applyGameEvent(msg) {
+    function applyGameEvent(msg, receivedAtMs) {
         if (msg.type === "GameFinished" && (msg.rated === false || msg.aborted === true))
             rememberRatingGame(msg.game_id)
         var wait = gamesWait
@@ -87,6 +87,6 @@ QtObject {
         }
         var game = msg.type === "HomeGameUpdated" ? msg.game : msg.home_game
         if (!game || wait.finished.indexOf(game.game_id) !== -1) return
-        gamesWait = Object.assign({}, wait, mergePreview(wait.games, wait.clocks, game, Date.now()))
+        gamesWait = Object.assign({}, wait, mergePreview(wait.games, wait.clocks, game, receivedAtMs))
     }
 }
