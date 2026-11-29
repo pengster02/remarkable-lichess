@@ -797,6 +797,7 @@ Rectangle {
         } else if (msg.type === "GameFinished") {
             if (msg.rated === true && msg.aborted !== true && homeScreen.readState.rememberRatingGame(msg.game_id))
                 homeScreen.ratingsRefreshQueued = true
+            if (msg.metadata_only === true) return
             if (homeScreen.finishedGameIds.indexOf(msg.game_id) !== -1) return
             var remaining = homeScreen.ongoingGames.filter(function(game) { return game.game_id !== msg.game_id })
             var removed = remaining.length !== homeScreen.ongoingGames.length

@@ -73,6 +73,7 @@ QtObject {
         var wait = gamesWait
         if (!wait) return
         if (msg.type === "GameFinished") {
+            if (msg.metadata_only === true) return
             if (wait.finished.indexOf(msg.game_id) !== -1) return
             var finished = wait.finished.concat([msg.game_id]).slice(-128)
             var clocks = Object.assign({}, wait.clocks)

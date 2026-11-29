@@ -872,6 +872,10 @@ pub enum BackendMessage {
         rated: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         aborted: Option<bool>,
+        // Enrich the existing finish without replaying list or Board transitions.
+        // A separate packet splits finish routing; repeating the original event repeats reads.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        metadata_only: Option<bool>,
     },
     // Keep preview refreshes away from matchmaking. Reusing GameStarted can
     // open a board twice, and sending a full list repeats unchanged cards.
