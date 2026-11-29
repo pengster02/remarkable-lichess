@@ -1401,11 +1401,14 @@ Rectangle {
         }
 
         Text {
+            objectName: "connectivityLabel"
             anchors.left: statusDot.right
             anchors.leftMargin: theme.spacingXs
             anchors.right: variationRecovery.visible ? variationRecovery.left
-                : challengeShortcut.visible ? challengeShortcut.left : parent.right
-            anchors.rightMargin: variationRecovery.visible || challengeShortcut.visible ? theme.spacingSmall : theme.pageSideMargin
+                : challengeShortcut.visible ? challengeShortcut.left
+                : accountLabel.visible ? accountLabel.left : parent.right
+            anchors.rightMargin: variationRecovery.visible || challengeShortcut.visible || accountLabel.visible
+                ? theme.spacingSmall : theme.pageSideMargin
             anchors.verticalCenter: parent.verticalCenter
             text: root.connectivityLabel(variationRecovery.visible || challengeShortcut.visible)
             elide: Text.ElideRight
@@ -1414,6 +1417,26 @@ Rectangle {
             color: (!root.connectivityKnown || root.online)
                 ? theme.textMuted
                 : theme.errorText
+        }
+
+        // The right edge names the signed-in account when no shortcut needs
+        // it, like a running head: which Lichess account this tablet acts as
+        // matters on a shared device. It changes only on sign-in or out.
+        Text {
+            id: accountLabel
+            objectName: "topBarAccount"
+            anchors.right: parent.right
+            anchors.rightMargin: theme.pageSideMargin
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, parent.width * 0.45)
+            visible: root.hasToken && root.username.length > 0 &&
+                !challengeShortcut.visible && !variationRecovery.visible
+            text: root.username
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            horizontalAlignment: Text.AlignRight
+            font.pixelSize: theme.fontLabel
+            color: theme.textMuted
         }
 
         // Use the fixed status bar to keep Home's page in view. A new row would
