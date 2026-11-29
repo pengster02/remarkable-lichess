@@ -68,6 +68,11 @@ Rectangle {
     property int ratingsRequestId: 0
     property string ratingsNotice: ""
     property bool ratingsLoadPending: false
+    // The saved wait lasts through automatic recovery. The timer stops early,
+    // and parsing notice text would couple retry behavior to copy.
+    readonly property bool ratingsRetryOffered: ratingsNotice.length > 0 && !readState.ratingsWait
+    readonly property bool canRetryRatings: ratingsRetryOffered && !ratingsLoadPending &&
+        !!homeScreen.backendSender && !!homeScreen.nextRequestId
     property bool gamesLoadPending: false
     property bool displayingGamesCache: false
     property bool gamesRefreshQueued: false
@@ -674,6 +679,17 @@ Rectangle {
                         }
                     }
                 }
+                AppButton {
+                    objectName: "homeRatingsRetryButton"
+                    width: parent.width
+                    compact: true
+                    visible: homeScreen.ratingsRetryOffered
+                    enabled: homeScreen.canRetryRatings
+                    text: homeScreen.ratingsLoadPending ? "Retrying ratings…" : "Retry ratings"
+                    onClicked: {
+                        if (homeScreen.canRetryRatings) homeScreen.refreshRatings()
+                    }
+                }
             }
         }
     }
@@ -742,7 +758,6 @@ Rectangle {
             homeScreen.ratings = msg.ratings || []
         } else if (msg.type === "HomeRatings") {
             if (!homeScreen.acceptsHomeReply(msg)) return
-            homeScreen.ratingsLoadPending = false
             homeScreen.ratings = msg.ratings || []
             homeScreen.ratingsNotice = msg.message || ""
             if (msg.retry_after_ms > 0) ratingsRetryDelay.extend(msg.retry_after_ms)
@@ -750,6 +765,7 @@ Rectangle {
             homeScreen.readState.ratingsWait = ratingsRetryDelay.running
                 ? {retryAt: ratingsRetryDelay.retryAt, message: homeScreen.ratingsNotice, ratings: homeScreen.ratings}
                 : null
+            homeScreen.ratingsLoadPending = false
         } else if (msg.type === "GameStarted") {
             var alreadyListed = homeScreen.ongoingGames.some(function(game) { return game.game_id === msg.game_id })
             if (msg.home_game) homeScreen.showGamePreview(msg.home_game)
