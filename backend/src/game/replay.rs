@@ -1,8 +1,8 @@
-use super::rules::{resolve_uci_move, starting_position, supports_variant};
+use super::rules::{lichess_uci, resolve_uci_move, starting_position, supports_variant};
 use crate::lichess::models::OpeningExplorerSourceMove;
 use crate::protocol::{OpeningExplorerData, OpeningExplorerMove};
 use anyhow::{Context, Result};
-use shakmaty::{fen::Fen, san::SanPlus, uci::UciMove, Chess, EnPassantMode, Move, Position};
+use shakmaty::{fen::Fen, san::SanPlus, Chess, EnPassantMode, Move, Position};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
@@ -113,7 +113,7 @@ impl OpeningExplorerPosition {
         let mut play = Vec::with_capacity(played_san.len());
         for san in played_san {
             let chess_move = resolve_san(&position, san)?;
-            play.push(UciMove::from_standard(chess_move).to_string());
+            play.push(lichess_uci(chess_move).to_string());
             position.play_unchecked(chess_move);
         }
         anyhow::ensure!(
@@ -145,7 +145,7 @@ impl OpeningExplorerPosition {
                 *remaining = remaining.checked_sub(count).context("opening moves exceed the position totals")?;
             }
             moves.push(OpeningExplorerMove {
-                uci: UciMove::from_standard(chess_move).to_string(),
+                uci: lichess_uci(chess_move).to_string(),
                 san: SanPlus::from_move(self.position.clone(), chess_move).to_string(),
                 white: row.white,
                 draws: row.draws,
@@ -359,5 +359,120 @@ mod tests {
         assert!(fens_for_export(Some("fromPosition"), None, &[]).is_err());
         assert!(fens_for_export(Some("chess960"), Some("startpos"), &[]).is_err());
         assert_eq!(fens_for_export(Some("standard"), None, &[]).unwrap(), fens_for_moves(&[]).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod conformance_tests {
+    use super::*;
+    use crate::game::rules::replay_uci_game;
+
+    // lichess.org/TUnYOoXG (O-O-O, O-O, f8=Q#) and lichess.org/4yAi3ry4 (dxe6 e.p.).
+    const LICHESS_GAMES: [&str; 2] = [
+        "d4 e5 dxe5 d6 exd6 Qxd6 Qxd6 cxd6 g3 Nc6 e3 Be6 Bb5 d5 Nc3 Bb4 a3 a6 Bxc6+ bxc6 Bd2 Bd6 Nf3 Nf6 \
+         O-O-O O-O Rde1 Rae8 Nd4 Bd7 f3 c5 Nb3 c4 Nd4 Re7 e4 Rfe8 exd5 Nxd5 Nxd5 Re2 Nxe2 Bf5 c3 g5 Nd4 \
+         Be6 Nxe6 fxe6 Nf6+ Kf7 Nxe8 Kxe8 Rxe6+ Kd7 Rhe1 Be7 Rxe7+ Kd8 Bxg5 h6 Bxh6 a5 Bg5 a4 f4 Kc8 f5 \
+         Kd8 f6 Kc8 f7 Kb8 f8=Q#",
+        "e4 d6 d4 Nf6 Nc3 g6 d5 Bg7 Nf3 e5 dxe6 Bxe6 Bg5 a5 Qe2 O-O O-O-O Na6 e5 dxe5 Rxd8 Raxd8 Bxf6 \
+         Bxf6 Qe4 Nc5 Qe1 a4 a3 b5 Bxb5 e4 Nxe4 Bg7 Nxc5 Rb8 Nxe6 Rxb5 Nxf8 Kxf8 c3 Bh6+ Kb1 Rd5",
+    ];
+
+    #[test]
+    fn lichess_games_replay_identically_from_san_and_both_uci_castling_forms() {
+        for game in LICHESS_GAMES {
+            let sans: Vec<&str> = game.split_whitespace().collect();
+            let replay = replay_export(Some("standard"), None, &sans).unwrap();
+            assert_eq!(replay.moves, sans);
+            let last = replay.fens.last().unwrap();
+            let explorer = OpeningExplorerPosition::from_replay(&replay.fens[0], &replay.moves, last).unwrap();
+            // Board API (standard) sends e1g1; fromPosition games, the explorer
+            // and cloud evals send king-takes-rook.
+            let rook_form: Vec<String> = explorer.play.iter().zip(&replay.moves).map(|(uci, san)| {
+                let rook_file = if san.starts_with("O-O-O") { "a" } else { "h" };
+                if san.starts_with("O-O") { format!("{}{rook_file}{}", &uci[..2], &uci[3..]) } else { uci.clone() }
+            }).collect();
+            for line in [explorer.play.join(" "), rook_form.join(" ")] {
+                let uci = replay_uci_game("startpos", &line).unwrap();
+                assert_eq!(uci.move_history, replay.moves);
+                assert_eq!(uci.position_history, replay.fens);
+            }
+        }
+        // Hand-checked around the en passant capture of 4yAi3ry4 (6. dxe6).
+        let sans: Vec<&str> = LICHESS_GAMES[1].split_whitespace().collect();
+        let fens = replay_export(Some("standard"), None, &sans).unwrap().fens;
+        assert_eq!(fens[10], "rnbqk2r/ppp2pbp/3p1np1/3Pp3/4P3/2N2N2/PPP2PPP/R1BQKB1R w KQkq e6 0 6");
+        assert_eq!(fens[11], "rnbqk2r/ppp2pbp/3pPnp1/8/4P3/2N2N2/PPP2PPP/R1BQKB1R b KQkq - 0 6");
+    }
+
+    #[test]
+    fn en_passant_squares_match_the_lichess_fen_writer() {
+        for (line, fen) in [
+            ("d4 e5 d5 c5", "rnbqkbnr/pp1p1ppp/8/2pPp3/8/8/PPP1PPPP/RNBQKBNR w KQkq c6 0 3"),
+            ("e4 c5 e5 f5", "rnbqkbnr/pp1pp1pp/8/2p1Pp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"),
+            ("e4 e5 Nf3 Bc5 c3 Bxf2+ Kxf2 Nf6 Bd3 Ng4+ Kf1 d6 Qe2 O-O Bc2 f5 exf5 Rxf5 Bxf5 Bxf5 Kg1 e4 Nd4 \
+              Qd7 Nxf5 Qxf5 b3 Nc6 Bb2 Rf8 Na3 Qc5+ d4",
+             "5rk1/ppp3pp/2np4/2q5/3Pp1n1/NPP5/PB2Q1PP/R5KR b - d3 0 17"),
+            ("d4 e6 c4 d5 Nf3 Nf6 Nc3 Be7 e3 O-O cxd5 exd5 Bd3 c5 h3 cxd4 Nxd4 Nc6 Nf3 h6 O-O Be6 Nb5 a6 \
+              Nbd4 Qd7 Nxe6 fxe6 Bd2 e5 Be2 e4 Nh2 Bd6 Ng4 Bc7 Bc3 Nxg4 Bxg4 Qd6 g3 Ne5 Kg2 g6 f4 Nxg4 hxg4 \
+              Bb6 Qd2 Rad8 Rh1 Kh7 g5 h5",
+             "3r1r2/1p5k/pb1q2p1/3p2Pp/4pP2/2B1P1P1/PP1Q2K1/R6R w - - 0 28"),
+        ] {
+            let sans: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(replay_export(Some("standard"), None, &sans).unwrap().fens.last().unwrap(), fen);
+        }
+    }
+
+    #[test]
+    fn san_input_is_canonicalized_or_rejected_like_the_references() {
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        for (fen, given, canonical) in [
+            (start, "Ngf3", Some("Nf3")),
+            (start, "N1f3", Some("Nf3")),
+            (start, "Ng1f3", Some("Nf3")),
+            (start, "Pe4", Some("e4")),
+            (start, "Nf3#", Some("Nf3")),
+            ("4k3/8/8/8/8/8/8/R3K2R w - - 0 1", "Rad1", Some("Rd1")),
+            ("4k3/R7/8/8/8/8/8/R3K3 w - - 0 1", "R1a4", Some("R1a4")),
+            ("4k3/R7/8/8/8/8/8/R3K3 w - - 0 1", "Ra4", None),
+            ("8/8/8/3R1P2/8/2k2K2/3p4/r7 b - - 0 82", "d1=Q", Some("d1=Q+")),
+            ("8/4P3/8/8/8/8/8/k3K3 w - - 0 1", "e8=Q#", Some("e8=Q")),
+            ("8/4P3/8/8/8/8/8/k3K3 w - - 0 1", "e8=K", None),
+            ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "O-O+", Some("O-O")),
+            ("rnbk1b1r/ppp2pp1/5n1p/4p1B1/2P5/2N5/PP2PPPP/R3KBNR w KQ - 0 7", "O-O-O", Some("O-O-O+")),
+            ("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "O-O", Some("O-O")),
+            ("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "Kg1", None),
+            ("4k3/8/8/8/8/8/8/4K2R w K - 0 1", "Kh1", None),
+            ("2rq1rk1/pb2bppp/1p2p3/n1ppPn2/2PP4/PP3N2/1B1NQPPP/RB3RK1 b - - 4 13", "c4", None),
+            ("4k3/8/8/4Pp2/8/8/8/4K3 w - f6 0 2", "f6", None),
+            ("rnbqk2r/ppppppbp/5np1/8/8/5NP1/PPPPPPBP/RNBQK2R w KQkq - 2 4", "O-O\n", None),
+            (start, "--", None),
+            (start, "N@f3", None),
+            (start, "", None),
+        ] {
+            let mut pos = starting_position(fen).unwrap();
+            assert_eq!(play_san(&mut pos, given).ok().as_deref(), canonical, "{fen} {given:?}");
+        }
+    }
+
+    // Exports of Lichess fromPosition games with extra material or a castling
+    // king off the e-file must replay for Review.
+    #[test]
+    fn from_position_exports_that_lichess_accepts_replay() {
+        let odds = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1";
+        assert_eq!(fens_for_export(Some("fromPosition"), Some(odds), &["Nc3".to_string(), "Nc6".to_string()]).ok(), Some(vec![
+            odds.to_string(),
+            "rnbqkbnr/pppppppp/8/8/8/2N5/PPPPPPPP/R1BQKBQR b KQkq - 1 1".to_string(),
+            "r1bqkbnr/pppppppp/2n5/8/8/2N5/PPPPPPPP/R1BQKBQR w KQkq - 2 2".to_string(),
+        ]));
+        let king_f1 = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4K1R w KQkq - 0 1";
+        let replay = replay_export(Some("fromPosition"), Some(king_f1), &["O-O", "O-O-O"]).unwrap();
+        assert_eq!(replay.fens[1..], [
+            "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 b kq - 1 1",
+            "2kr3r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 w - - 2 2",
+        ]);
+        // The Board API sends both castles king-takes-rook in fromPosition games.
+        assert_eq!(replay_uci_game(king_f1, "f1h1 e8a8").unwrap().position_history, replay.fens);
+        let explorer = OpeningExplorerPosition::from_replay(king_f1, &replay.moves, &replay.fens[2]).unwrap();
+        assert_eq!(explorer.play[0], "f1h1");
     }
 }

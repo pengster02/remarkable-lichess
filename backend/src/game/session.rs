@@ -2643,4 +2643,27 @@ mod lichess_round_tests {
             assert!(matches!(preview, BackendMessage::MovePreview { white_time_ms, .. } if white_time_ms == expected));
         }
     }
+
+    #[test]
+    fn custom_setups_lichess_accepts_load_and_keep_non_standard_castles() {
+        // Odds with an extra queen, a castling king on f1, and a Chess960 start.
+        for (fen, legal) in [
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1", 18),
+            ("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4K1R w KQkq - 0 1", 25),
+            ("nbbrknrq/pppppppp/8/8/8/8/PPPPPPPP/NBBRKNRQ w KQkq - 0 1", 19),
+        ] {
+            let loaded = GameSession::from_game_full(&full("fromPosition", fen, ""), "my-id");
+            assert_eq!(loaded.map(|(session, _)| session.legal.len()).ok(), Some(legal), "{fen}");
+        }
+        // A castle with the king on f1 exists only as king-takes-rook, so the
+        // predicted move and Lichess's echo agree without a rebuild.
+        let king_f1 = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4K1R w KQkq - 0 1";
+        let (mut session, _) = GameSession::from_game_full(&full("fromPosition", king_f1, ""), "my-id").unwrap();
+        assert!(session.legal.iter().any(|m| m.from == "f1" && m.to == "h1"));
+        session.apply_accepted_move("", "f1h1").unwrap().unwrap();
+        let predicted = session.position_id;
+        session.apply_stream_update(state("f1h1")).unwrap();
+        assert_eq!(session.position_id, predicted);
+        assert_eq!(session.state.moves, "f1h1");
+    }
 }
