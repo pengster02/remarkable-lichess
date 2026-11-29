@@ -813,6 +813,10 @@ impl GameExport {
             .analysis.as_ref().map(Into::into)
     }
 
+    pub(crate) fn is_in_progress(&self) -> bool {
+        matches!(&self.status, ArchiveStatus::Name(status) if matches!(status.as_str(), "created" | "started"))
+    }
+
     pub(crate) fn review_outcome(&self, account_id: &str) -> Option<crate::protocol::ReviewOutcome> {
         use crate::protocol::UnidentifiedSides;
 
@@ -1882,6 +1886,22 @@ mod tests {
         assert_eq!(export.analysis[0].score, Some(ArchivedScore::Centipawns(25)));
         assert_eq!(export.analysis[1].judgment.as_ref().unwrap().name, "Inaccuracy");
         assert_eq!(export.analysis[2].score, Some(ArchivedScore::Mate(3)));
+    }
+
+    #[test]
+    fn archive_identifies_only_explicit_active_status() {
+        use serde_json::json;
+
+        for (status, active) in [
+            (json!("created"), true), (json!("started"), true),
+            (json!("resign"), false), (json!("noStart"), false),
+            (json!("unrecognized"), false), (json!([]), false), (json!(null), false),
+        ] {
+            let export: GameExport = serde_json::from_value(json!({"id": "game0001", "status": status})).unwrap();
+            assert_eq!(export.is_in_progress(), active);
+        }
+        let legacy: GameExport = serde_json::from_value(json!({"id": "game0001"})).unwrap();
+        assert!(!legacy.is_in_progress());
     }
 
     #[test]

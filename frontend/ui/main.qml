@@ -309,8 +309,8 @@ Rectangle {
         return ""
     }
 
-    function showReviewReplayError(gameId, message, recoveringDraft) {
-        screenLoader.item.handleMessage({type: "GameMovesFailed", game_id: gameId, pgn_fallback: true,
+    function showReviewReplayError(gameId, message, recoveringDraft, pgnFallback) {
+        screenLoader.item.handleMessage({type: "GameMovesFailed", game_id: gameId, pgn_fallback: pgnFallback !== false,
                                          message: message, draft_recovery: recoveringDraft === true})
     }
 
@@ -972,12 +972,18 @@ Rectangle {
                 var replayError = msg.type === "GameMoves"
                     ? root.reviewReplayError(request, msg.initial_fen_inferred === true,
                         msg.fens && msg.fens[0], msg.line_hash) : ""
+                // A terminal line can verify completeness even when export status lags.
+                // Requiring an archive outcome loses legacy results; trusting all lines can leave Board too early.
+                var archiveStillUpdating = request.boardOrigin && msg.game_id === request.gameId &&
+                    msg.archive_in_progress === true && (!request.expectedLineHash || request.expectedLineHash !== msg.line_hash)
                 if (msg.type === "GameMovesFailed") {
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId,
                         draft_recovery: request.recoveringDraft}, msg))
-                } else if (replayError) {
+                } else if (archiveStillUpdating || replayError) {
                     root.sendToBackend({type: "CancelGameReview", request_id: request.id})
-                    root.showReviewReplayError(request.gameId, replayError, request.recoveringDraft)
+                    root.showReviewReplayError(request.gameId,
+                        archiveStillUpdating ? "Lichess is still updating this game's replay. Try again shortly." : replayError,
+                        request.recoveringDraft, !archiveStillUpdating)
                 } else {
                     var exactGame = msg.game_id === request.gameId
                     var archiveFields = root.reviewArchiveFields(request.gameId, request.game, msg)
