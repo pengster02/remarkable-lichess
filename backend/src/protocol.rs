@@ -1222,6 +1222,10 @@ pub enum BackendMessage {
         // unsupported removes retry, while matching error text is brittle.
         #[serde(skip_serializing_if = "Option::is_none")]
         pgn_fallback: Option<bool>,
+        // A text match depends on copy, and a separate message would split
+        // the existing scoped retry and PGN fallback behavior.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        missing_initial_fen: bool,
     },
     ReviewVariations { review_id: u32, variations: ReviewVariations },
     ReviewVariationsLoadFailed { review_id: u32, message: String },
@@ -1774,6 +1778,7 @@ mod tests {
             retry_after_ms: None,
             review_supported: None,
             pgn_fallback: None,
+            missing_initial_fen: false,
         }).unwrap();
         assert_eq!(failure, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 7, "message": "unavailable",
@@ -1784,6 +1789,7 @@ mod tests {
             retry_after_ms: Some(60000),
             review_supported: None,
             pgn_fallback: None,
+            missing_initial_fen: false,
         }).unwrap();
         assert_eq!(limited, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 8, "message": "limited", "retry_after_ms": 60000,
@@ -1794,19 +1800,22 @@ mod tests {
             retry_after_ms: None,
             review_supported: Some(false),
             pgn_fallback: None,
+            missing_initial_fen: false,
         }).unwrap();
         assert_eq!(unavailable, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 9, "message": "too large", "review_supported": false,
         }));
         let fallback = serde_json::to_value(BackendMessage::GameMovesFailed {
             request_id: 10,
-            message: "Could not replay this game.".into(),
+            message: "Missing starting position.".into(),
             retry_after_ms: None,
             review_supported: None,
             pgn_fallback: Some(true),
+            missing_initial_fen: true,
         }).unwrap();
         assert_eq!(fallback, serde_json::json!({
-            "type": "GameMovesFailed", "request_id": 10, "message": "Could not replay this game.", "pgn_fallback": true,
+            "type": "GameMovesFailed", "request_id": 10, "message": "Missing starting position.",
+            "pgn_fallback": true, "missing_initial_fen": true,
         }));
     }
 

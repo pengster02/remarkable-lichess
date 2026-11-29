@@ -1506,6 +1506,7 @@ impl LichessBackend {
                 Some(request_id) => BackendMessage::GameMovesFailed {
                     request_id, message: "Not signed in to Lichess".into(), retry_after_ms: None,
                     review_supported: None, pgn_fallback: None,
+                    missing_initial_fen: false,
                 },
                 None => BackendMessage::TokenInvalid { reason: "no token saved".into() },
             };
@@ -1542,16 +1543,17 @@ impl LichessBackend {
             player_id, credential_rejected, archive_fens,
         } = request;
         // Raw errors can overflow History, and truncating them can hide the recovery action.
-        let fail = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback| {
+        let send_failure = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback, missing_initial_fen| {
             let message = message.into();
             let reply = match request_id {
                 Some(request_id) => BackendMessage::GameMovesFailed {
-                    request_id, message, retry_after_ms: delay.map(retry_wait_ms), review_supported, pgn_fallback,
+                    request_id, message, retry_after_ms: delay.map(retry_wait_ms), review_supported, pgn_fallback, missing_initial_fen,
                 },
                 None => BackendMessage::ErrorMsg { message },
             };
             send_locked(&replier, &write_lock, &reply);
         };
+        let fail = |message, delay, supported, fallback| send_failure(message, delay, supported, fallback, false);
         let export = match request_game_export(&retry_after, client.export_game(&game_id)).await {
             Ok(export) => export,
             Err(GameExportFailure::CoolingDown { remaining, reason }) => {
@@ -1583,7 +1585,8 @@ impl LichessBackend {
                 let Some(fen) = expected_initial_fen.as_deref().filter(|fen| {
                     !fen.is_empty() && expected_line_hash.as_ref().is_some_and(|hash| !hash.is_empty())
                 }) else {
-                    fail("Lichess did not provide this game's starting position. Try again or export its PGN.", None, None, Some(true));
+                    send_failure("Lichess did not provide this game's starting position. Try again or export its PGN.",
+                        None, None, Some(true), true);
                     return;
                 };
                 Some(fen)
