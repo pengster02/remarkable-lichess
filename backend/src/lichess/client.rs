@@ -180,7 +180,7 @@ fn response_retry_after(headers: &reqwest::header::HeaderMap, received_at: Syste
     deadline.duration_since(server_date.unwrap_or(received_at)).ok()
 }
 
-fn service_wait_error(context: &str, response: &reqwest::Response) -> Option<anyhow::Error> {
+pub(super) fn service_wait_error(context: &str, response: &reqwest::Response) -> Option<anyhow::Error> {
     let status = response.status();
     if status != reqwest::StatusCode::SERVICE_UNAVAILABLE {
         return None;
@@ -395,6 +395,9 @@ impl LichessClient {
         ).await?;
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(rate_limit_error("get_token_grant", &resp));
+        }
+        if let Some(error) = service_wait_error("get_token_grant", &resp) {
+            return Err(error);
         }
         if !resp.status().is_success() {
             // The endpoint can echo the token in its response.
@@ -1376,16 +1379,18 @@ mod tests {
 
     #[tokio::test]
     async fn token_metadata_preserves_the_retry_hint_without_the_echoed_token() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/api/token/test"))
-            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "120")
-                .set_body_string("synthetic-test-token"))
-            .expect(1).mount(&server).await;
-        let client = LichessClient::with_base_url("synthetic-test-token".into(), server.uri());
-        let error = client.get_token_grant().await.err().unwrap();
-        assert_eq!(http_retry_after(&error, reqwest::StatusCode::TOO_MANY_REQUESTS), Some(Duration::from_secs(120)));
-        assert!(!format!("{error:#}").contains("synthetic-test-token"));
+        for status in [reqwest::StatusCode::TOO_MANY_REQUESTS, reqwest::StatusCode::SERVICE_UNAVAILABLE] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api/token/test"))
+                .respond_with(ResponseTemplate::new(status.as_u16()).insert_header("Retry-After", "120")
+                    .set_body_string("synthetic-test-token"))
+                .expect(1).mount(&server).await;
+            let client = LichessClient::with_base_url("synthetic-test-token".into(), server.uri());
+            let error = client.get_token_grant().await.err().unwrap();
+            assert_eq!(http_retry_after(&error, status), Some(Duration::from_secs(120)));
+            assert!(!format!("{error:#}").contains("synthetic-test-token"));
+        }
     }
 
     #[tokio::test]

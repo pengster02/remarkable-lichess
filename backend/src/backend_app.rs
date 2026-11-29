@@ -597,15 +597,15 @@ enum SignInError {
     Verification,
     Rejected,
     MissingBoardScope,
-    RateLimited(RetryWait),
+    CredentialCoolingDown(RetryWait),
     ProfileCoolingDown(RetryWait),
     Qr(String),
 }
 
 impl From<anyhow::Error> for SignInError {
     fn from(error: anyhow::Error) -> Self {
-        if is_rate_limited(&error) {
-            Self::RateLimited(RetryWait::rate_limited(&error))
+        if let Some(wait) = RetryWait::after_error(&error) {
+            Self::CredentialCoolingDown(wait)
         } else if is_auth_rejection(&error) {
             Self::Rejected
         } else {
@@ -639,7 +639,7 @@ impl SignInRequest {
     fn failure(self, error: SignInError) -> BackendMessage {
         let reason = match error {
             SignInError::Qr(reason) => reason,
-            SignInError::ProfileCoolingDown(wait) | SignInError::RateLimited(wait) => {
+            SignInError::ProfileCoolingDown(wait) | SignInError::CredentialCoolingDown(wait) => {
                 return self.cooling_down(wait.remaining_duration().unwrap_or_default(), wait.reason);
             }
             SignInError::Rejected => {
@@ -925,8 +925,8 @@ impl LichessBackend {
         let retry_after = self.sign_in_retry_after.clone();
         let task = tokio::spawn(async move {
             let result = verify.await;
-            // The worker must record a received limit before a screen switch can abort it at the backend lock.
-            if let Err(SignInError::RateLimited(wait)) = &result {
+            // A shared profile gate blocks ratings. Keeping the wait on the attempt loses it on screen switches.
+            if let Err(SignInError::CredentialCoolingDown(wait)) = &result {
                 *retry_after.lock().expect("sign-in retry deadline lock poisoned") = Some(*wait);
             }
             // AppLoad also uses this mutex for incoming commands. A worker
@@ -1110,10 +1110,9 @@ impl LichessBackend {
         self.spawn_sign_in(replier, request, async move {
             let token = match tokio::time::timeout(oauth::LOGIN_TIMEOUT, pending.complete(LICHESS_BASE_URL)).await {
                 Ok(Ok(token)) => token,
-                Ok(Err(error)) if is_rate_limited(&error) => {
-                    return Err(error.into());
-                }
-                Ok(Err(error)) => return Err(SignInError::Qr(error.to_string())),
+                Ok(Err(error)) => return Err(RetryWait::after_error(&error)
+                    .map(SignInError::CredentialCoolingDown)
+                    .unwrap_or_else(|| SignInError::Qr(error.to_string()))),
                 Err(_) => return Err(SignInError::Qr("The sign-in code expired. Start again.".into())),
             };
             drop(pending);

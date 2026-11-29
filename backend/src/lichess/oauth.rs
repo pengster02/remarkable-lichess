@@ -22,7 +22,7 @@
 //! instead of requiring one Wi-Fi, and PKCE keeps the relay unable to spend the
 //! code, but it means running and trusting a server for a local-only app.
 
-use super::client::{rate_limit_error, LICHESS_USER_AGENT};
+use super::client::{rate_limit_error, service_wait_error, LICHESS_USER_AGENT};
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -214,6 +214,9 @@ async fn exchange_code(
     }
     if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(rate_limit_error("exchange_code", &response));
+    }
+    if let Some(error) = service_wait_error("exchange_code", &response) {
+        return Err(error);
     }
     if !response.status().is_success() {
         let status = response.status();
@@ -603,21 +606,20 @@ mod tests {
 
     #[tokio::test]
     async fn exchange_code_preserves_the_retry_hint_without_the_echoed_form() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/api/token"))
-            .respond_with(ResponseTemplate::new(429)
-                .insert_header("Date", "Sun, 06 Nov 1994 08:49:37 GMT")
-                .insert_header("Retry-After", "Sun, 06 Nov 1994 08:52:37 GMT")
-                .set_body_json(serde_json::json!({"error_description": "fixture-verifier fixture-code"})))
-            .expect(1).mount(&server).await;
-        let error = exchange_code(&server.uri(), "http://127.0.0.1/", "fixture-verifier", "fixture-code")
-            .await.unwrap_err();
-        assert_eq!(
-            crate::lichess::client::http_retry_after(&error, reqwest::StatusCode::TOO_MANY_REQUESTS),
-            Some(Duration::from_secs(180)),
-        );
-        let message = format!("{error:#}");
-        assert!(!message.contains("fixture-verifier") && !message.contains("fixture-code"));
+        for status in [reqwest::StatusCode::TOO_MANY_REQUESTS, reqwest::StatusCode::SERVICE_UNAVAILABLE] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api/token"))
+                .respond_with(ResponseTemplate::new(status.as_u16())
+                    .insert_header("Date", "Sun, 06 Nov 1994 08:49:37 GMT")
+                    .insert_header("Retry-After", "Sun, 06 Nov 1994 08:52:37 GMT")
+                    .set_body_json(serde_json::json!({"error_description": "fixture-verifier fixture-code"})))
+                .expect(1).mount(&server).await;
+            let error = exchange_code(&server.uri(), "http://127.0.0.1/", "fixture-verifier", "fixture-code")
+                .await.unwrap_err();
+            assert_eq!(crate::lichess::client::http_retry_after(&error, status), Some(Duration::from_secs(180)));
+            let message = format!("{error:#}");
+            assert!(!message.contains("fixture-verifier") && !message.contains("fixture-code"));
+        }
     }
 }
