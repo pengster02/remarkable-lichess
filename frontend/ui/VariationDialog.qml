@@ -6,12 +6,21 @@ AppDialog {
     title: "Variations"
     pageByRow: true
     property var lines: []
+    // Lines saved at other moves of the game, each with its own ply.
+    property var otherLines: []
     property var currentNode: null
+    property bool showGamePosition: true
+    property string gamePositionLabel: "Starting position"
+    // Empty hides the action. It deletes the current move and everything after it.
+    property string deleteLabel: ""
+    property int deleteCount: 0
     property string storageError: ""
     property bool showRetryLoad: false
     property bool loadingSaved: false
     property bool canRetrySave: false
     signal selected(var nodeIndex)
+    signal openedLine(int ply, int nodeIndex)
+    signal deleteConfirmed()
     signal retryLoad()
     signal retrySave()
 
@@ -43,9 +52,23 @@ AppDialog {
         onClicked: dialog.retrySave()
     }
 
+    // Two taps, like other destructive actions. Saves replace the stored
+    // snapshot, so a deleted line cannot be restored afterwards.
+    ConfirmAction {
+        objectName: "deleteVariationAction"
+        width: parent.width
+        visible: dialog.deleteLabel.length > 0
+        actionText: dialog.deleteLabel
+        confirmText: dialog.deleteCount === 1 ? "Delete 1 move" : "Delete " + dialog.deleteCount + " moves"
+        cancelText: "Keep moves"
+        critical: true
+        onConfirmed: dialog.deleteConfirmed()
+    }
+
     MenuRow {
         objectName: "variationStartRow"
-        title: "Starting position"
+        title: dialog.gamePositionLabel
+        visible: dialog.showGamePosition
         highlighted: dialog.currentNode === null
         darkMode: dialog.darkMode
         onClicked: dialog.selected(null)
@@ -60,6 +83,27 @@ AppDialog {
             highlighted: dialog.currentNode === modelData.nodeIndex
             darkMode: dialog.darkMode
             onClicked: dialog.selected(modelData.nodeIndex)
+        }
+    }
+
+    Text {
+        objectName: "otherVariationsHeading"
+        width: parent.width
+        visible: dialog.otherLines.length > 0
+        text: "Elsewhere in the game"
+        font.pixelSize: theme.fontSmall
+        font.bold: true
+        color: theme.textMuted
+    }
+
+    Repeater {
+        model: dialog.otherLines
+        MenuRow {
+            objectName: "savedLine-" + modelData.ply + "-" + modelData.nodeIndex
+            required property var modelData
+            title: modelData.label
+            darkMode: dialog.darkMode
+            onClicked: dialog.openedLine(modelData.ply, modelData.nodeIndex)
         }
     }
 

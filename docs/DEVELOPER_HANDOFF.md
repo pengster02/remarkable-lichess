@@ -157,9 +157,9 @@ Minimum emulator smoke test:
    and select a continuation to verify it enters Explore from that position.
    Export a PGN and verify the saved file from the dialog path. Export a
    variant directly from Game History if its review is unavailable.
-4. Enter Explore and make a tap move and a drag move. Use Previous to back up,
+4. Enter Explore and make a tap move and a drag move. Use previous to back up,
    try another move, then select both lines. Reopen the review and verify the
-   saved lines are still available from their archived position.
+   saved lines are listed under Lines from any move. Delete one line.
 5. Start or resume a game and verify orientation, legal targets, promotion,
    premove behavior, fixed-width clock alignment, top status, and that Back to
    Home appears only after GameOver.
@@ -185,7 +185,8 @@ Minimum emulator smoke test:
 ## UI rules that matter
 
 - The board is the primary surface. Frequent review actions stay in one compact
-  line directly below it: Menu, Explore, previous, next.
+  line directly below it: Menu, Explore, previous, next, Lines. Explore keeps
+  the same slots with Exit in place of Explore.
 - Board palette and piece-set IDs are centralized in `BoardStyle.qml` and
   validated again in `backend/src/settings.rs`. The preview and gameplay boards
   use the same `BoardSquare` renderer; do not create a settings-only imitation.

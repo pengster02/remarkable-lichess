@@ -106,11 +106,12 @@ network analysis runs on request.
 
 **Cloud evaluation** pulls Lichess's cached analysis for the current position —
 score, depth, node count, and the best line in SAN. In **Explore**, tap or drag
-to try a move. Use **Previous** to back up and try another move from that
-position. **Lines** opens saved branches and the starting position. The app
-saves branches locally by account, game, and starting position. The score
-sheet keeps the archived moves available for choosing a different starting
-position.
+to try a move. Playing the game's own move follows the game instead of saving a
+copy. Use **‹** and **›** to step through the line and back into the game.
+**Lines** lists saved branches by move number, including those saved at other
+moves, and can delete the current move and everything after it. The app saves
+branches locally by account, game, and starting position. The score sheet keeps
+the archived moves available for choosing a different starting position.
 
 Choose **Menu → Opening explorer** to look up the displayed position in the
 Masters or Lichess rated database. The panel shows the opening name when
