@@ -168,13 +168,13 @@ TestCase {
     function test_historyHeadingFitsItsCard_data() {
         return [
             {tag: "natural name", viewport: 954, name: "Opponent", result: "win",
-                truncated: false, wrapped: false},
+                truncated: false, resultWrapped: false},
             {tag: "stored name is plain text", viewport: 954, name: "<b>Guest</b>", result: "win",
-                truncated: false, wrapped: false},
+                truncated: false, resultWrapped: false},
             {tag: "long name", viewport: 954, name: "WWWWWWWWWWWWWWWWWWWW", result: "win",
-                truncated: true, wrapped: false},
+                truncated: true, resultWrapped: false},
             {tag: "narrow card with long result and name", viewport: 620,
-                name: "WWWWWWWWWWWWWWWWWWWW", result: "noStart", truncated: true, wrapped: true}
+                name: "WWWWWWWWWWWWWWWWWWWW", result: "noStart", truncated: true, resultWrapped: true}
         ]
     }
 
@@ -182,23 +182,35 @@ TestCase {
         width = data.viewport
         tryCompare(history, "width", data.viewport)
         var row = showGame({opponent_name: data.name, opponent_rating: 2345, result: data.result,
-                            rating_diff: 0, your_analysis: null})
+                            rating_diff: 0, your_analysis: null, created_at_ms: Date.now() - 3 * 86400000})
         var name = findChild(row, "historyOpponentName")
         var rating = findChild(row, "historyOpponentRating")
+        var date = findChild(row, "historyGameDate")
         var delta = findChild(row, "historyRatingChange")
         var result = findChild(row, "historyResult")
-        var heading = name.parent.parent
+        var resultColumn = findChild(row, "historyResultColumn")
+        var heading = findChild(row, "historyGameHeading")
         compare(name.text, "vs " + data.name)
         compare(name.textFormat, Text.PlainText)
         compare(name.truncated, data.truncated)
-        compare(name.parent.y > 0, data.wrapped)
         verify(rating.visible && !rating.truncated)
         compare(rating.text, "(2345)")
+        verify(date.visible && !date.truncated)
+        compare(date.text, "3 days ago")
+        // One line: the name gives way so the rating and date stay whole.
+        compare(name.lineCount, 1)
+        verify(rating.mapToItem(heading, rating.width, 0).x <= date.mapToItem(heading, 0, 0).x)
+        verify(date.mapToItem(heading, date.width, 0).x <= heading.width)
+        verify(heading.mapToItem(row, heading.width, 0).x <= row.width)
         verify(delta.visible && !delta.truncated)
         compare(delta.text, "0")
-        for (var label of [name, rating, delta, result]) {
-            verify(label.mapToItem(heading, label.width, 0).x <= heading.width)
+        // The result keeps its own column, wrapping a long label inside it.
+        compare(result.lineCount > 1, data.resultWrapped)
+        for (var label of [result, delta]) {
+            verify(label.mapToItem(resultColumn, 0, 0).x >= 0)
+            verify(label.mapToItem(resultColumn, label.width, 0).x <= resultColumn.width)
         }
+        verify(resultColumn.width < heading.mapToItem(row, 0, 0).x)
 
         mouseClick(row, row.width / 2, row.height / 2)
         verify(selectedGame)
@@ -250,9 +262,11 @@ TestCase {
     function test_variantLabelAndReviewAvailability(data) {
         width = 620
         var row = showGame(data.fields)
+        var meta = findChild(row, "historyGameMeta")
         var details = findChild(row, "historyGameDetails")
         var unavailable = findChild(row, "historyReviewUnavailable")
-        compare(details.text, "Rated · Rapid" + (data.label ? " · " + data.label : "") + " · Resignation")
+        compare(meta.text, "Rapid" + (data.label ? " · " + data.label : "") + " · Rated")
+        compare(details.text, "Resignation")
         compare(unavailable.visible, !data.canReview)
         if (!data.canReview) compare(unavailable.text, "Review unavailable")
 
@@ -274,11 +288,21 @@ TestCase {
                 game.review_supported = false
                 game.your_analysis = {accuracy: 91, blunders: 0, mistakes: 3}
             }
-            if (oversized && (i === 4 || i === count - 1))
+            if (oversized && (i === 4 || i === count - 1)) {
+                // Rows stay single-line per field, so extra lines make the tall rows.
                 game.opening_name = "A long opening description with several words ".repeat(35)
+                game.variant = "fromPosition"
+                game.your_analysis = {accuracy: 77, blunders: 2, mistakes: 1}
+            }
             games.push(game)
         }
         return games
+    }
+
+    // Rows are bounded, so only a short viewport makes a row taller than a page.
+    function shrinkPageBetween(pager, shorter, taller) {
+        height += Math.floor((shorter + taller) / 2 - pager.pageHeight)
+        tryVerify(function() { return pager.pageHeight >= shorter && pager.pageHeight < taller })
     }
 
     function test_cardsFitOnReachablePages_data() {
@@ -307,6 +331,13 @@ TestCase {
         var next = findChild(pager, "pageDownButton")
         var previous = findChild(pager, "pageUpButton")
         var number = findChild(pager, "pageNumber")
+        if (data.oversized) {
+            var details = findChild(rows[4], "historyGameDetails")
+            compare(details.lineCount, 1)
+            verify(details.truncated)
+            verify(rows[4].height > rows[0].height)
+            shrinkPageBetween(pager, rows[0].height, rows[4].height)
+        }
         pager.moveTo(0)
         verify(next.visible && next.enabled)
         if (data.mixed) verify(rows[1].height > rows[0].height)
@@ -361,6 +392,8 @@ TestCase {
         })
         var oversized = rows[4]
         var heading = findChild(oversized, "historyOpponentName")
+        // A page that shows the heading but splits the rest of the row.
+        shrinkPageBetween(pager, heading.mapToItem(oversized, 0, heading.height).y + 10, oversized.height - 60)
         pager.showPageContaining(oversized.y, oversized.height)
         mouseClick(heading, heading.width / 2, heading.height / 2)
         compare(selectedGame.game_id, "archive-4")
@@ -376,11 +409,11 @@ TestCase {
 
     function test_cardUsesOnlyAnExplicitRatingMode_data() {
         return [
-            {tag: "rated", rated: true, details: "Rated · Rapid · Resignation"},
-            {tag: "casual", rated: false, details: "Casual · Rapid · Resignation"},
-            {tag: "unknown", rated: null, details: "Rapid · Resignation"},
-            {tag: "legacy omitted", details: "Rapid · Resignation"},
-            {tag: "legacy malformed", rated: "false", details: "Rapid · Resignation"}
+            {tag: "rated", rated: true, meta: "Rapid · Rated"},
+            {tag: "casual", rated: false, meta: "Rapid · Casual"},
+            {tag: "unknown", rated: null, meta: "Rapid"},
+            {tag: "legacy omitted", meta: "Rapid"},
+            {tag: "legacy malformed", rated: "false", meta: "Rapid"}
         ]
     }
 
@@ -388,13 +421,14 @@ TestCase {
         var game = {game_id: "rate0001", speed: "rapid", termination: "Resignation"}
         if (data.rated !== undefined) game.rated = data.rated
         loadGames([game])
-        compare(findChild(history, "historyGameDetails").text, data.details)
+        compare(findChild(history, "historyGameMeta").text, data.meta)
+        compare(findChild(history, "historyGameDetails").text, "Resignation")
     }
 
     function test_cardShowsAnExplicitEpochDate() {
         loadGames([{game_id: "epoch001", speed: "rapid", created_at_ms: 0}])
-        var date = new Date(0).toLocaleDateString()
-        compare(findChild(history, "historyGameDetails").text, "Rapid · " + date)
+        compare(findChild(history, "historyGameMeta").text, "Rapid")
+        compare(findChild(history, "historyGameDate").text, Qt.formatDate(new Date(0), "d MMM yyyy"))
     }
 
     function test_shorterResultsRemoveOldPageStops() {

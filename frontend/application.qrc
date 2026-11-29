@@ -29,6 +29,9 @@
         <file>ui/SeekScreen.qml</file>
         <file>ui/SettingsScreen.qml</file>
         <file>ui/GameHistoryScreen.qml</file>
+        <file>ui/HistoryFormat.qml</file>
+        <file>ui/HistoryGameCard.qml</file>
+        <file>ui/HistoryResultMarker.qml</file>
         <file>ui/GameReviewScreen.qml</file>
         <file>ui/VariationTree.js</file>
         <file>ui/VariationDialog.qml</file>

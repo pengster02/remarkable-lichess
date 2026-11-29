@@ -50,12 +50,19 @@ Rectangle {
     property string draftColor: "all"
     property var restoredPosition: null
     property bool revealOlderFooterPending: false
+    // The row whose Review is downloading; cleared when the request settles.
+    property string openingGameId: ""
+    // Row dates are measured once per visit. A ticking clock would redraw
+    // every visible row on the panel for a label that changes by minutes.
+    property double referenceTimeMs: Date.now()
+    readonly property bool filtersActive: filterRated !== "all" || filterSpeed !== "all" || filterColor !== "all"
 
     // Indices preserve existing cards on append and keep nested analysis in games.
     // An array model rebuilds cards, while a full ListModel mirrors game data.
     ListModel { id: historyCardIndices }
 
     onGamesChanged: syncHistoryCardIndices()
+    onOpeningReviewChanged: if (!openingReview) openingGameId = ""
     onBackendSenderChanged: if (loading) requestFiltered()
     onNextRequestIdChanged: if (loading) requestFiltered()
     Component.onDestruction: {
@@ -296,10 +303,51 @@ Rectangle {
         if (changed) requestFiltered()
     }
 
-    function resultColor(result) {
-        if (result === "win") return theme.winText
-        if (result === "loss") return theme.lossText
-        return theme.drawText
+    // Row tap: Review when supported, otherwise straight to PGN export.
+    function activateGame(game) {
+        if (errorMessage) anchorReviewCard(game.game_id)
+        errorMessage = ""
+        if (game.review_supported !== false) startReview(game)
+        else openPgnExport(game.game_id, false)
+    }
+
+    function retryReview(game) {
+        anchorReviewCard(game.game_id)
+        errorMessage = ""
+        startReview(game)
+    }
+
+    function startReview(game) {
+        // Mark the tapped row while the replay downloads. A header-only
+        // notice loses which game was chosen on a page of similar rows.
+        openingGameId = game.game_id || ""
+        selectGameForReview(game)
+        if (!openingReview) openingGameId = ""
+    }
+
+    // Only the filters that narrow the list. Spelling out every default made
+    // the unfiltered state read as busily as a filtered one.
+    function activeFilterSummary() {
+        var parts = []
+        if (filterRated !== "all") parts.push(capitalized(filterRated))
+        if (filterSpeed !== "all") parts.push(chessDisplay.speedLabel(filterSpeed))
+        if (filterColor !== "all") parts.push("Played " + capitalized(filterColor))
+        return parts.length ? parts.join(" · ") : "All games"
+    }
+
+    function resetDraftFilters() {
+        draftRated = "all"
+        draftSpeed = "all"
+        draftColor = "all"
+    }
+
+    // One tap out of a filtered-empty list, without reopening the dialog.
+    function clearFilters() {
+        if (!filtersActive) return
+        filterRated = "all"
+        filterSpeed = "all"
+        filterColor = "all"
+        requestFiltered()
     }
 
     Column {
@@ -326,24 +374,122 @@ Rectangle {
 
         // Drafting in a dialog avoids a network request on every tap; instant
         // filters chatter, while a separate filter screen loses archive context.
-        MenuRow {
+        // One touch-height bar keeps the current filter in view without the
+        // two-line menu row it replaced.
+        Rectangle {
+            id: filterBar
+            objectName: "historyFilterBar"
             width: parent.width
-            darkMode: gameHistoryScreen.darkMode
-            title: "Filters"
-            subtitle: gameHistoryScreen.filterSummary()
-            marker: "Change"
-            onClicked: gameHistoryScreen.openFilters()
+            height: theme.touchTarget
+            radius: theme.compactControlRadius
+            color: filterTap.pressed ? theme.text : theme.buttonBackground
+            // Active filters thicken the outline rather than fill the bar: the
+            // state stays obvious without a large tinted area on the panel.
+            border.width: gameHistoryScreen.filtersActive ? 3 : 1
+            border.color: gameHistoryScreen.filtersActive || filterTap.pressed ? theme.text : theme.buttonBorder
+
+            Text {
+                id: filterLabel
+                anchors.left: parent.left
+                anchors.leftMargin: theme.spacingSmall
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Showing"
+                font.pixelSize: theme.fontSmall
+                color: filterTap.pressed ? theme.background : theme.textMuted
+            }
+
+            Text {
+                objectName: "historyFilterSummary"
+                anchors.left: filterLabel.right
+                anchors.leftMargin: theme.spacingXs
+                anchors.right: filterAction.left
+                anchors.rightMargin: theme.spacingSmall
+                anchors.baseline: filterLabel.baseline
+                text: gameHistoryScreen.activeFilterSummary()
+                font.pixelSize: theme.fontLabel
+                font.bold: gameHistoryScreen.filtersActive
+                elide: Text.ElideRight
+                color: filterTap.pressed ? theme.background : theme.text
+            }
+
+            Text {
+                id: filterAction
+                anchors.right: parent.right
+                anchors.rightMargin: theme.spacingSmall
+                anchors.baseline: filterLabel.baseline
+                text: "Filter"
+                font.pixelSize: theme.fontSmall
+                font.bold: true
+                font.capitalization: Font.AllUppercase
+                font.letterSpacing: 1.5
+                color: filterTap.pressed ? theme.background : theme.text
+            }
+
+            MouseArea {
+                id: filterTap
+                anchors.fill: parent
+                onClicked: gameHistoryScreen.openFilters()
+            }
+
+            EinkRefreshArea {
+                anchors.fill: parent
+                displayMethod: filterTap.pressed ? EinkRefreshArea.Fast : EinkRefreshArea.UI
+            }
         }
 
-        Text {
-            visible: gameHistoryScreen.loading ||
-                (gameHistoryScreen.games.length === 0 && !gameHistoryScreen.loadError &&
-                 !gameHistoryScreen.olderPageEmpty && !gameHistoryScreen.hasUnavailableGames)
-            text: gameHistoryScreen.loading ? "Loading games..."
-                : gameHistoryScreen.nextHistoryCursor ? "No games to show on this page."
-                : "No games match these filters."
-            font.pixelSize: theme.fontBody
-            color: theme.text
+        // Load and Review failures stay above the list with their recovery
+        // action. An outline marks the notice without a tinted fill.
+        Rectangle {
+            id: errorPanel
+            objectName: "historyErrorPanel"
+            width: parent.width
+            visible: errorNotice.text.length > 0
+            height: visible ? errorColumn.height + theme.spacingSmall * 2 : 0
+            radius: theme.cardRadius
+            color: "transparent"
+            border.width: 2
+            border.color: theme.errorText
+
+            Column {
+                id: errorColumn
+                x: theme.spacingSmall
+                y: theme.spacingSmall
+                width: parent.width - theme.spacingSmall * 2
+                spacing: theme.spacingXs
+
+                Text {
+                    id: errorNotice
+                    objectName: "historyErrorNotice"
+                    text: gameHistoryScreen.showDraftPgnFallback ? gameHistoryScreen.errorMessage
+                        : gameHistoryScreen.loadError || gameHistoryScreen.errorMessage
+                    width: parent.width
+                    font.pixelSize: theme.fontBody
+                    color: theme.errorText
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                }
+
+                AppButton {
+                    objectName: "historyDraftExportPgn"
+                    width: parent.width
+                    compact: true
+                    visible: gameHistoryScreen.showDraftPgnFallback
+                    enabled: !gameHistoryScreen.gameExportCoolingDown && !gameHistoryScreen.openingReview
+                    text: gameHistoryScreen.gameExportCoolingDown ? "Retry available shortly" : "Export PGN"
+                    onClicked: gameHistoryScreen.openPgnExport(gameHistoryScreen.draftPgnGameId, false)
+                }
+
+                AppButton {
+                    objectName: "retryGameHistoryButton"
+                    width: parent.width
+                    compact: true
+                    visible: gameHistoryScreen.loadError.length > 0
+                    enabled: !gameHistoryScreen.historyCoolingDown
+                    highlighted: enabled
+                    text: gameHistoryScreen.historyCoolingDown ? "Retry available shortly" : "Retry"
+                    onClicked: gameHistoryScreen.requestFiltered()
+                }
+            }
         }
 
         Text {
@@ -352,38 +498,8 @@ Rectangle {
             text: "Some games have an invalid Lichess ID and cannot be opened."
             width: parent.width
             wrapMode: Text.Wrap
-            color: theme.textMuted
-            font.pixelSize: theme.fontBody
-        }
-
-        Text {
-            objectName: "historyErrorNotice"
-            visible: text.length > 0
-            text: gameHistoryScreen.showDraftPgnFallback ? gameHistoryScreen.errorMessage
-                : gameHistoryScreen.loadError || gameHistoryScreen.errorMessage
-            font.pixelSize: theme.fontBody
-            color: theme.errorText
-            wrapMode: Text.Wrap
-            width: parent.width
-            textFormat: Text.PlainText
-        }
-        AppButton {
-            objectName: "historyDraftExportPgn"
-            width: parent.width
-            compact: true
-            visible: gameHistoryScreen.showDraftPgnFallback
-            enabled: !gameHistoryScreen.gameExportCoolingDown && !gameHistoryScreen.openingReview
-            text: gameHistoryScreen.gameExportCoolingDown ? "Retry available shortly" : "Export PGN"
-            onClicked: gameHistoryScreen.openPgnExport(gameHistoryScreen.draftPgnGameId, false)
-        }
-        AppButton {
-            objectName: "retryGameHistoryButton"
-            width: parent.width
-            compact: true
-            visible: gameHistoryScreen.loadError.length > 0
-            enabled: !gameHistoryScreen.historyCoolingDown
-            text: gameHistoryScreen.historyCoolingDown ? "Retry available shortly" : "Retry"
-            onClicked: gameHistoryScreen.requestFiltered()
+            color: theme.text
+            font.pixelSize: theme.fontSmall
         }
     }
 
@@ -402,10 +518,8 @@ Rectangle {
     EinkPagedFlickable {
         id: historyList
         objectName: "historyList"
-        // Anchored between the filter header and the Back button instead of a
-        // fixed "parent.height - N" offset -- the filter Flows above can wrap to
-        // an extra line depending on content width, which a magic-number height
-        // wouldn't account for.
+        // Anchored between the header and the Back button: notices above the
+        // list wrap to a variable height that a fixed offset would not track.
         anchors.top: header.bottom
         anchors.topMargin: theme.spacingSmall
         anchors.left: parent.left
@@ -424,7 +538,8 @@ Rectangle {
         Column {
             id: historyColumn
             width: parent.width
-            spacing: theme.spacingSmall
+            // Rows carry their own rules, so a page holds whole rows with no gaps.
+            spacing: 0
             // Nested rows can reflow after their first layout at the Loader's width.
             onPositioningComplete: {
                 gameHistoryScreen.updateHistoryPageStops()
@@ -432,189 +547,83 @@ Rectangle {
                     Qt.callLater(gameHistoryScreen.revealOlderFooter)
             }
 
+            // Loading and empty states sit where the rows would, so the
+            // filter bar and its state stay visible above them.
+            Column {
+                id: emptyState
+                objectName: "historyEmptyState"
+                width: parent.width
+                topPadding: theme.spacingMedium
+                bottomPadding: theme.spacingMedium
+                spacing: theme.spacingXs
+                readonly property string kind: gameHistoryScreen.loading ? "loading"
+                    : gameHistoryScreen.games.length > 0 || gameHistoryScreen.loadError ||
+                      gameHistoryScreen.olderPageEmpty || gameHistoryScreen.hasUnavailableGames ? ""
+                    : gameHistoryScreen.nextHistoryCursor ? "page"
+                    : gameHistoryScreen.filtersActive ? "filtered" : "empty"
+                visible: kind.length > 0
+
+                Text {
+                    objectName: "historyEmptyTitle"
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: emptyState.kind === "loading" ? "Loading your games…"
+                        : emptyState.kind === "page" ? "No games to show on this page."
+                        : emptyState.kind === "filtered" ? "No games match these filters."
+                        : "No finished games yet."
+                    font.pixelSize: theme.fontLarge
+                    font.bold: emptyState.kind !== "loading"
+                    color: theme.text
+                }
+
+                Text {
+                    objectName: "historyEmptyDetail"
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: emptyState.kind === "page" ? "Older games may still match. Load the next page below."
+                        : emptyState.kind === "filtered" ? gameHistoryScreen.activeFilterSummary()
+                        : emptyState.kind === "empty" ? "Games you finish on Lichess appear here."
+                        : ""
+                    visible: text.length > 0
+                    font.pixelSize: theme.fontBody
+                    color: theme.textMuted
+                }
+
+                Item {
+                    width: parent.width
+                    height: clearFiltersButton.height + theme.spacingSmall
+                    visible: emptyState.kind === "filtered"
+
+                    AppButton {
+                        id: clearFiltersButton
+                        objectName: "historyClearFiltersButton"
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        compact: true
+                        text: "Show all games"
+                        onClicked: gameHistoryScreen.clearFilters()
+                    }
+                }
+            }
+
             Repeater {
                 id: historyRows
                 model: historyCardIndices
 
-                Rectangle {
-                id: gameCard
-                objectName: "historyGameRow"
-                required property int gameIndex
-                readonly property var modelData: gameHistoryScreen.games[gameIndex] || ({})
-                readonly property var analysis: modelData.your_analysis || null
-                readonly property bool canReview: modelData.review_supported !== false
-                readonly property bool canExport: !!gameHistoryScreen.openPgnExport && !!modelData.game_id
-                readonly property bool showReviewActions: modelData.pgn_fallback === true && canReview && canExport
-                readonly property real headingTop: y + rowContent.y + gameHeading.y - historyList.contentY
-                readonly property bool headingOnPage: headingTop >= -historyList.positionTolerance &&
-                    headingTop + gameHeading.height <= historyList.visiblePageHeight + historyList.positionTolerance
+                HistoryGameCard {
+                    width: historyColumn.width
+                    history: gameHistoryScreen
+                    pager: historyList
+                }
+            }
+
+            // Sets the footer apart from the last game's rule.
+            Item {
                 width: parent.width
-                // Never thinner than the shared list-row touch floor, however
-                // little text a row happens to have.
-                height: Math.max(rowContent.height + theme.spacingMedium, theme.listRowHeight)
-                color: theme.cardBackground
-                border.width: 1
-                border.color: theme.cardBorder
-                radius: theme.cardRadius
-                clip: true
-
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    width: theme.sectionRailWidth
-                    color: gameHistoryScreen.resultColor(modelData.result)
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: gameCard.headingOnPage && !gameCard.showReviewActions &&
-                        (gameCard.canReview ? !gameHistoryScreen.gameExportCoolingDown : gameCard.canExport)
-                    onClicked: {
-                        if (gameHistoryScreen.errorMessage) gameHistoryScreen.anchorReviewCard(modelData.game_id)
-                        gameHistoryScreen.errorMessage = ""
-                        if (gameCard.canReview) gameHistoryScreen.selectGameForReview(modelData)
-                        else gameHistoryScreen.openPgnExport(modelData.game_id, false)
-                    }
-                }
-
-                Column {
-                    id: rowContent
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: theme.spacingSmall + theme.sectionRailWidth
-                    anchors.rightMargin: theme.spacingXs
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: theme.spacingXs
-
-                    Flow {
-                        id: gameHeading
-                        width: parent.width
-                        spacing: theme.spacingXs
-                        Row {
-                            id: resultRow
-                            spacing: theme.spacingXs
-
-                            Text {
-                                objectName: "historyResult"
-                                width: Math.min(Math.ceil(implicitWidth), Math.max(0, gameHeading.width -
-                                    (ratingChange.visible ? ratingChange.width + resultRow.spacing : 0)))
-                                text: chessDisplay.resultLabel(modelData.result)
-                                font.pixelSize: theme.fontBody
-                                font.bold: true
-                                elide: Text.ElideRight
-                                color: gameHistoryScreen.resultColor(modelData.result)
-                            }
-
-                            Text {
-                                id: ratingChange
-                                objectName: "historyRatingChange"
-                                width: Math.ceil(implicitWidth)
-                                visible: modelData.result !== "aborted" && modelData.rated !== false &&
-                                    modelData.rating_diff !== null && modelData.rating_diff !== undefined
-                                text: visible ? (modelData.rating_diff > 0 ? "+" : "") + modelData.rating_diff : ""
-                                font.pixelSize: theme.fontBody
-                                color: modelData.rating_diff > 0 ? theme.winText
-                                    : (modelData.rating_diff < 0 ? theme.lossText : theme.textMuted)
-                            }
-                        }
-
-                        Row {
-                            id: opponentRow
-                            spacing: theme.spacingXs
-                            readonly property real inlineWidth: gameHeading.width - resultRow.width - gameHeading.spacing
-                            readonly property real ratingSpace: opponentRating.visible ? opponentRating.width + spacing : 0
-                            // Let the identity wrap as a unit on narrow rows. Smaller text
-                            // hurts legibility and a permanent second line wastes space.
-                            readonly property real availableWidth: inlineWidth >= ratingSpace + theme.fontBody * 3
-                                ? inlineWidth : gameHeading.width
-
-                            Text {
-                                objectName: "historyOpponentName"
-                                // Cap only the name after rounding up. A shared label can
-                                // hide the rating, and rounding down clips fitting names.
-                                width: Math.min(Math.ceil(implicitWidth), Math.max(0, opponentRow.availableWidth -
-                                    opponentRow.ratingSpace))
-                                text: chessDisplay.opponentLabel(modelData)
-                                textFormat: Text.PlainText
-                                maximumLineCount: 1
-                                font.pixelSize: theme.fontBody
-                                elide: Text.ElideRight
-                                color: theme.text
-                            }
-
-                            Text {
-                                id: opponentRating
-                                objectName: "historyOpponentRating"
-                                width: Math.ceil(implicitWidth)
-                                text: modelData.opponent_rating ? "(" + modelData.opponent_rating + ")" : ""
-                                visible: text.length > 0
-                                font.pixelSize: theme.fontBody
-                                color: theme.text
-                            }
-                        }
-                    }
-
-                    Text {
-                        objectName: "historyGameDetails"
-                        text: chessDisplay.archiveDetailsLabel(modelData)
-                        visible: text.length > 0
-                        textFormat: Text.PlainText
-                        font.pixelSize: theme.fontSmall
-                        wrapMode: Text.WordWrap
-                        width: rowContent.width
-                        color: theme.textMuted
-                    }
-
-                    Text {
-                        objectName: "historyAnalysis"
-                        visible: text.length > 0
-                        text: chessDisplay.playerAnalysisLabel(gameCard.analysis, false)
-                        font.pixelSize: theme.fontSmall
-                        wrapMode: Text.WordWrap
-                        width: rowContent.width
-                        color: theme.textMuted
-                    }
-
-                    Text {
-                        objectName: "historyReviewUnavailable"
-                        visible: !gameCard.canReview
-                        text: gameCard.canExport ? "Review unavailable · Export PGN" : "Review unavailable"
-                        font.pixelSize: theme.fontSmall
-                        width: rowContent.width
-                        wrapMode: Text.WordWrap
-                        color: theme.textMuted
-                    }
-
-                    // Keep both choices with the failed game. A shared banner
-                    // can outlive its card, and switching the card loses retry.
-                    Flow {
-                        width: parent.width
-                        spacing: theme.spacingXs
-                        visible: gameCard.showReviewActions
-
-                        AppButton {
-                            objectName: "historyRetryReview"
-                            text: "Retry Review"
-                            compact: true
-                            enabled: !gameHistoryScreen.openingReview && !gameHistoryScreen.gameExportCoolingDown
-                            onClicked: {
-                                gameHistoryScreen.anchorReviewCard(gameCard.modelData.game_id)
-                                gameHistoryScreen.errorMessage = ""
-                                gameHistoryScreen.selectGameForReview(gameCard.modelData)
-                            }
-                        }
-
-                        AppButton {
-                            objectName: "historyFallbackExportPgn"
-                            text: "Export PGN"
-                            compact: true
-                            enabled: !gameHistoryScreen.openingReview
-                            onClicked: gameHistoryScreen.openPgnExport(gameCard.modelData.game_id, false)
-                        }
-                    }
-                }
-                }
+                height: theme.spacingMedium
+                visible: olderGamesButton.visible && historyRows.count > 0
             }
 
             // Load on demand at the end of the list. Automatic loads fetch
@@ -639,73 +648,113 @@ Rectangle {
     }
 
     AppDialog {
+        id: filterDialog
+        objectName: "historyFilterDialog"
         anchors.fill: parent
         visible: gameHistoryScreen.showFilters
         darkMode: gameHistoryScreen.darkMode
         title: "Filter games"
         onDismissed: gameHistoryScreen.showFilters = false
 
-        Text { text: "Game type"; font.pixelSize: theme.fontLabel; color: theme.textMuted }
-        Flow {
-            width: parent.width
+        footer: Row {
             spacing: theme.spacingXs
-            Repeater {
-                model: ["all", "rated", "casual"]
-                AppButton {
-                    required property string modelData
-                    text: gameHistoryScreen.capitalized(modelData)
-                    highlighted: gameHistoryScreen.draftRated === modelData
-                    onClicked: gameHistoryScreen.draftRated = modelData
-                }
+
+            AppButton {
+                objectName: "historyResetFilters"
+                width: (parent.width - parent.spacing) / 2
+                text: "Reset"
+                enabled: gameHistoryScreen.draftRated !== "all" || gameHistoryScreen.draftSpeed !== "all" ||
+                    gameHistoryScreen.draftColor !== "all"
+                onClicked: gameHistoryScreen.resetDraftFilters()
+            }
+
+            AppButton {
+                objectName: "historyApplyFilters"
+                width: (parent.width - parent.spacing) / 2
+                text: "Show games"
+                highlighted: true
+                onClicked: gameHistoryScreen.applyFilters()
             }
         }
 
-        Text { text: "Speed"; font.pixelSize: theme.fontLabel; color: theme.textMuted }
-        Flow {
+        Text {
+            topPadding: theme.spacingXs
+            text: "Game type"
+            font.pixelSize: theme.fontSmall
+            font.bold: true
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: 1.5
+            color: theme.textMuted
+        }
+        SegmentedControl {
+            objectName: "historyRatedControl"
             width: parent.width
+            darkMode: gameHistoryScreen.darkMode
+            options: [
+                {id: "all", label: "All"},
+                {id: "rated", label: "Rated"},
+                {id: "casual", label: "Casual"}
+            ]
+            value: gameHistoryScreen.draftRated
+            onSelected: function(value) { gameHistoryScreen.draftRated = value }
+        }
+
+        Text {
+            topPadding: theme.spacingSmall
+            text: "Speed"
+            font.pixelSize: theme.fontSmall
+            font.bold: true
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: 1.5
+            color: theme.textMuted
+        }
+        AppButton {
+            objectName: "historySpeed_all"
+            width: parent.width
+            text: "All speeds"
+            highlighted: gameHistoryScreen.draftSpeed === "all"
+            onClicked: gameHistoryScreen.draftSpeed = "all"
+        }
+        // Equal columns read as one choice set; natural-width chips wrapped
+        // raggedly and pushed Correspondence onto a row of its own.
+        Grid {
+            id: speedGrid
+            width: parent.width
+            columns: 2
             spacing: theme.spacingXs
             Repeater {
-                model: ["all", "ultraBullet", "bullet", "blitz", "rapid", "classical", "correspondence"]
+                model: ["ultraBullet", "bullet", "blitz", "rapid", "classical", "correspondence"]
                 AppButton {
                     required property string modelData
                     objectName: "historySpeed_" + modelData
-                    text: modelData === "all" ? "All" : chessDisplay.speedLabel(modelData)
+                    width: (speedGrid.width - speedGrid.spacing) / 2
+                    text: chessDisplay.speedLabel(modelData)
                     highlighted: gameHistoryScreen.draftSpeed === modelData
                     onClicked: gameHistoryScreen.draftSpeed = modelData
                 }
             }
         }
 
-        Text { text: "Side"; font.pixelSize: theme.fontLabel; color: theme.textMuted }
-        Flow {
-            width: parent.width
-            spacing: theme.spacingXs
-            Repeater {
-                model: ["all", "white", "black"]
-                AppButton {
-                    required property string modelData
-                    text: gameHistoryScreen.capitalized(modelData)
-                    highlighted: gameHistoryScreen.draftColor === modelData
-                    onClicked: gameHistoryScreen.draftColor = modelData
-                }
-            }
+        Text {
+            topPadding: theme.spacingSmall
+            text: "Your side"
+            font.pixelSize: theme.fontSmall
+            font.bold: true
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: 1.5
+            color: theme.textMuted
         }
-
-        AppButton {
+        SegmentedControl {
+            objectName: "historyColorControl"
             width: parent.width
-            text: "Reset filters"
-            onClicked: {
-                gameHistoryScreen.draftRated = "all"
-                gameHistoryScreen.draftSpeed = "all"
-                gameHistoryScreen.draftColor = "all"
-            }
-        }
-
-        AppButton {
-            width: parent.width
-            text: "Show games"
-            highlighted: true
-            onClicked: gameHistoryScreen.applyFilters()
+            darkMode: gameHistoryScreen.darkMode
+            options: [
+                {id: "all", label: "Both"},
+                {id: "white", label: "White"},
+                {id: "black", label: "Black"}
+            ]
+            value: gameHistoryScreen.draftColor
+            onSelected: function(value) { gameHistoryScreen.draftColor = value }
         }
     }
 
