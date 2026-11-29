@@ -288,14 +288,20 @@ Rectangle {
         var boardGame = boardOrigin && game && game.game_id === gameId ? game : null
         var expectedInitialFen = boardGame ? boardGame.review_initial_fen : null
         var expectedLineHash = boardGame ? boardGame.review_terminal_line_hash : null
-        root.pendingReview = {id: root.nextRequestId(), gameId: gameId, game: game || null,
-                              boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen,
-                              expectedInitialFen: expectedInitialFen, expectedLineHash: expectedLineHash,
-                              awaitingBoardOutcome: awaitingBoardOutcome === true, recoveringDraft: recoveringDraft}
-        var message = {type: "RequestGameMoves", game_id: gameId, request_id: root.pendingReview.id}
-        if (requiresInitialFen) message.requires_initial_fen = true
-        if (expectedInitialFen) message.expected_initial_fen = expectedInitialFen
-        if (expectedLineHash) message.expected_line_hash = expectedLineHash
+        root.requestGameReview({gameId: gameId, game: game || null,
+                                boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen,
+                                expectedInitialFen: expectedInitialFen, expectedLineHash: expectedLineHash,
+                                awaitingBoardOutcome: awaitingBoardOutcome === true, recoveringDraft: recoveringDraft})
+    }
+
+    function requestGameReview(request) {
+        var id = root.nextRequestId()
+        var completeProof = !!(request.expectedInitialFen && request.expectedLineHash)
+        root.pendingReview = Object.assign({}, request, {id: id, sentTerminalProof: completeProof})
+        var message = {type: "RequestGameMoves", game_id: request.gameId, request_id: id}
+        if (request.requiresInitialFen) message.requires_initial_fen = true
+        if (request.expectedInitialFen) message.expected_initial_fen = request.expectedInitialFen
+        if (request.expectedLineHash) message.expected_line_hash = request.expectedLineHash
         root.sendToBackend(message)
     }
 
@@ -968,6 +974,16 @@ Rectangle {
                 var request = root.pendingReview
                 if (!request || msg.request_id !== request.id ||
                         (msg.game_id !== undefined && msg.game_id !== request.gameId)) return
+                var missingSetup = msg.type === "GameMovesFailed" ? msg.missing_initial_fen === true
+                    : request.requiresInitialFen && msg.game_id === request.gameId && msg.initial_fen_inferred === true
+                // Retry on newly complete proof. Retrying the original request
+                // can loop, and waiting for another tap discards new evidence.
+                if (missingSetup && request.boardOrigin &&
+                        root.hasToken && root.selectedGameId === request.gameId && !gameExportCooldown.running &&
+                        !request.sentTerminalProof && request.expectedInitialFen && request.expectedLineHash) {
+                    root.requestGameReview(Object.assign({}, request, {requiresInitialFen: true}))
+                    return
+                }
                 root.pendingReview = null
                 var replayError = msg.type === "GameMoves"
                     ? root.reviewReplayError(request, msg.initial_fen_inferred === true,

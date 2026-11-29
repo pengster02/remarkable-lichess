@@ -8416,6 +8416,116 @@ TestCase {
         compare(findChild(screen.item, "gameDescriptionText").text, other.game_description)
     }
 
+    function test_reviewRetriesWithNewTerminalSetup_data() {
+        return [
+            {tag: "empty Board", loaded: false},
+            {tag: "stale Board", loaded: true},
+            {tag: "archive inferred the start", inferred: true},
+            {tag: "second failure stays manual", repeatFailure: true}
+        ]
+    }
+
+    function test_reviewRetriesWithNewTerminalSetup(data) {
+        app.openGame("finished")
+        var board = screen.item
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var snapshot = Object.assign(boardState("finished"), {
+            fen: customStart, position_history: [customStart],
+            review_requires_initial_fen: true, awaiting_final_position: true
+        })
+        if (data.loaded) endpoint.reply(snapshot)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        findChild(board, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        compare(first.expected_initial_fen, data.loaded ? customStart : undefined)
+        compare(first.expected_line_hash, undefined)
+        endpoint.reply(Object.assign({}, snapshot, {outcome: {result: "white", reason: "Resignation"},
+                                                    terminal_line_hash: "terminal"}))
+        var reply = data.inferred
+            ? {type: "GameMoves", game_id: "finished", moves: [], fens: [startFen], initial_fen_inferred: true}
+            : {type: "GameMovesFailed", message: "Missing setup", pgn_fallback: true, missing_initial_fen: true}
+        reply.request_id = first.request_id
+        endpoint.reply(Object.assign({}, reply, {game_id: "unrelated"}))
+        compare(gameMoveRequests().length, 1)
+        endpoint.reply(reply)
+        compare(screen.item, board)
+        verify(board.openingReview)
+        compare(board.reviewOpenError, "")
+        verify(!board.finishedPgnFallback)
+        compare(gameMoveRequests().length, 2)
+        var second = gameMoveRequests()[1]
+        verify(second.request_id > first.request_id)
+        compare(second.game_id, "finished")
+        compare(second.requires_initial_fen, true)
+        compare(second.expected_initial_fen, customStart)
+        compare(second.expected_line_hash, "terminal")
+        endpoint.reply(reply)
+        compare(app.pendingReview.id, second.request_id)
+        if (data.repeatFailure) {
+            endpoint.reply(Object.assign({}, reply, {request_id: second.request_id}))
+            compare(gameMoveRequests().length, 2)
+            compare(app.pendingReview, null)
+            compare(board.reviewOpenError, reply.message)
+            verify(board.finishedPgnFallback)
+        } else {
+            endpoint.reply({type: "GameMoves", request_id: second.request_id, game_id: "finished",
+                            moves: [], fens: [customStart], line_hash: "terminal"})
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "win")
+        }
+    }
+
+    function test_reviewMissingSetupKeepsExistingFailureHandling_data() {
+        return [
+            {tag: "no new line", mode: "no proof"},
+            {tag: "terminal proof for another game", mode: "other game"},
+            {tag: "full proof already sent", mode: "already sent"},
+            {tag: "cooldown", mode: "cooldown"},
+            {tag: "unrelated error", mode: "unrelated error"},
+            {tag: "sign out", mode: "sign out"},
+            {tag: "different selection", mode: "selection"},
+            {tag: "history", mode: "history"}
+        ]
+    }
+
+    function test_reviewMissingSetupKeepsExistingFailureHandling(data) {
+        var terminal = Object.assign(boardState("finished"), {
+            review_requires_initial_fen: true, outcome: {result: "draw", reason: "Draw"},
+            terminal_line_hash: "terminal"
+        })
+        if (data.mode === "history") {
+            var id = choose("finished")
+            endpoint.reply({type: "GameMovesFailed", request_id: id, missing_initial_fen: true, message: "Missing setup"})
+            compare(gameMoveRequests().length, 1)
+            compare(screen.item.errorMessage, "Missing setup")
+            return
+        }
+        app.openGame("finished")
+        var board = screen.item
+        if (data.mode === "already sent") endpoint.reply(terminal)
+        else endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        var review = findChild(board, board.gameOver ? "reviewFinishedGameButton" : "reviewWaitingGameButton")
+        review.clicked()
+        var first = gameMoveRequests()[0]
+        if (data.mode === "other game") endpoint.reply(Object.assign({}, terminal, {game_id: "unrelated"}))
+        if (data.mode === "cooldown" || data.mode === "unrelated error") endpoint.reply(terminal)
+        if (data.mode === "sign out") endpoint.reply({type: "AuthenticationRequired"})
+        if (data.mode === "selection") app.openGame("different")
+        var reply = {type: "GameMovesFailed", request_id: first.request_id, message: "Open failed",
+                     pgn_fallback: true, missing_initial_fen: data.mode !== "unrelated error"}
+        if (data.mode === "cooldown") reply.retry_after_ms = 60000
+        endpoint.reply(reply)
+        compare(gameMoveRequests().length, 1)
+        compare(app.pendingReview, null)
+        if (data.mode === "sign out") verify(!app.hasToken)
+        else if (data.mode === "selection") compare(screen.item.reviewOpenError, "")
+        else {
+            compare(screen.item, board)
+            compare(board.reviewOpenError, reply.message)
+            verify(board.finishedPgnFallback)
+        }
+    }
+
     function test_boardReviewWaitsForTheArchiveOrAVerifiedTerminalLine_data() {
         return [
             {tag: "archive still active while Board waits", proof: "none"},
