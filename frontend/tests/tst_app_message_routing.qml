@@ -9357,7 +9357,12 @@ TestCase {
         compare(cancels, [{type: "CancelGameReview", request_id: first.request_id}])
         verify(String(screen.source).endsWith("BoardScreen.qml"))
         board = screen.item
-        compare(board.finalPositionUnavailable, !!data.delta)
+        verify(!board.finalPositionUnavailable)
+        compare(board.liveFen, late.fen)
+        if (data.delta) {
+            compare(board.positionHistory, [late.fen])
+            compare(board.moveHistory, [])
+        }
         verify(findChild(board, "finishedReviewError").text.indexOf("moves differ") >= 0)
         verify(findChild(board, "exportFinishedGameButton").visible)
         findChild(board, "reviewFinishedGameButton").clicked()
@@ -9367,6 +9372,85 @@ TestCase {
         compare(screen.item, board)
         endpoint.reply(Object.assign({}, archive, {request_id: retry.request_id, line_hash: "terminal"}))
         compare(screen.item.archiveLineHash, "terminal")
+    }
+
+    function test_rejectedReviewRestoresAuthoritativeBoardHistory_data() {
+        return [
+            {tag: "prefix arrived on Board", before: true, verified: true},
+            {tag: "prefix arrived in Review", verified: true},
+            {tag: "intermediate move and terminal capture", intermediate: true, verified: true},
+            {tag: "terminal result at the same position", unchanged: true, verified: true},
+            {tag: "final full snapshot replaces the prefix", replacement: true, verified: true},
+            {tag: "legacy adjacent terminal delta", legacy: true, verified: true},
+            {tag: "missing intermediate position", gap: true},
+            {tag: "explicit wrong predecessor", wrong: true},
+            {tag: "full prefix for another game", other: true},
+            {tag: "terminal after incomplete history", incomplete: true}
+        ]
+    }
+
+    function test_rejectedReviewRestoresAuthoritativeBoardHistory(data) {
+        var gameId = "finished"
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var afterD5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var afterCapture = "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2"
+        var afterD4 = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+        var prefix = Object.assign(boardState(data.other ? "other001" : gameId), {
+            fen: afterE4, position_id: 24, awaiting_final_position: true,
+            position_history: [startFen, afterE4], move_history: data.incomplete ? [] : ["e4"],
+            capture_history: [], initial_in_check: false
+        })
+        app.openGame(gameId)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: gameId, finish: {aborted: false, rated: false}})
+        if (data.before) endpoint.reply(prefix)
+        findChild(screen.item, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        endpoint.reply({type: "GameMoves", request_id: first.request_id, game_id: gameId,
+                        moves: ["e4"], fens: [startFen, afterE4], line_hash: "old"})
+        var review = screen.item
+        compare(review.pgnGameId, gameId)
+        if (!data.before) endpoint.reply(prefix)
+        var delta = Object.assign(boardState(gameId), {
+            position_id: 25, previous_position_id: 24, fen: afterD5,
+            position_history: null, move_history: null, appended_move: "d5", awaiting_final_position: true
+        })
+        if (data.intermediate) endpoint.reply(delta)
+        compare(screen.item, review)
+        var finalFen = data.unchanged ? afterE4 : data.intermediate ? afterCapture : data.replacement ? afterD4 : afterE5
+        var finalId = data.unchanged ? 24 : (data.legacy || data.wrong ? 25 : 27)
+        var terminal = Object.assign({}, delta, {
+            position_id: finalId, fen: finalFen, awaiting_final_position: false,
+            terminal_line_hash: "terminal", outcome: {result: "white", reason: "Resignation"}
+        })
+        terminal.previous_position_id = data.intermediate ? 25 : data.wrong ? 21 : 24
+        terminal.appended_move = data.unchanged ? null : data.intermediate ? "exd5" : "e5"
+        if (data.legacy || data.gap || data.unchanged) delete terminal.previous_position_id
+        if (data.intermediate) terminal.appended_capture = "bP"
+        if (data.replacement) {
+            terminal.position_history = [startFen, afterD4]
+            terminal.move_history = ["d4"]
+            terminal.appended_move = null
+            terminal.capture_history = []
+        }
+        endpoint.reply(terminal)
+        var board = screen.item
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        verify(board.gameOver && !board.finalPositionUnavailable && !board.moveInputAvailable)
+        compare(board.liveFen, finalFen)
+        compare(board.reviewTerminalLineHash, "terminal")
+        compare(board.reviewInitialFen, data.verified ? startFen : "")
+        var positions = data.intermediate ? [startFen, afterE4, afterD5, afterCapture]
+            : data.unchanged ? [startFen, afterE4] : data.replacement ? [startFen, afterD4] : [startFen, afterE4, afterE5]
+        var moves = data.intermediate ? ["e4", "d5", "exd5"]
+            : data.unchanged ? ["e4"] : data.replacement ? ["d4"] : ["e4", "e5"]
+        compare(board.positionHistory, data.verified ? positions : [finalFen])
+        compare(board.moveHistory, data.verified ? moves : [])
+        if (data.intermediate) compare(board.captureHistory, [{ply: 3, piece: "bP"}])
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var retry = gameMoveRequests()[1]
+        compare(retry.expected_initial_fen, data.verified ? startFen : undefined)
+        compare(retry.expected_line_hash, "terminal")
     }
 
     function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {

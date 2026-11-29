@@ -93,6 +93,43 @@ QtObject {
             ? msg.terminal_line_hash : null
     }
 
+    function hasFullBoardHistory(msg) {
+        return Array.isArray(msg.position_history) && Array.isArray(msg.move_history) &&
+            !!boardInitialFen(msg) && msg.position_history.length === msg.move_history.length + 1 &&
+            msg.position_history[msg.move_history.length] === msg.fen
+    }
+
+    function extendsBoardHistory(positionId, fen, msg) {
+        if (msg.position_history != null || msg.move_history != null ||
+                !Number.isInteger(positionId) || !Number.isInteger(msg.position_id)) return false
+        if (msg.appended_move == null) return positionId === msg.position_id && fen === msg.fen
+        return typeof msg.appended_move === "string" && !!msg.appended_move &&
+            typeof msg.fen === "string" && !!msg.fen && msg.fen !== fen && msg.position_id > positionId &&
+            (msg.previous_position_id == null ? msg.position_id === positionId + 1 : msg.previous_position_id === positionId)
+    }
+
+    function boardHistoryAfter(previous, msg) {
+        if (hasFullBoardHistory(msg)) return {
+            game_id: msg.game_id, position_id: msg.position_id, fen: msg.fen,
+            position_history: msg.position_history, move_history: msg.move_history,
+            capture_history: msg.capture_history || null,
+            initial_in_check: typeof msg.initial_in_check === "boolean" ? msg.initial_in_check :
+                msg.move_history.length === 0 && msg.in_check === true
+        }
+        if (!previous || previous.game_id !== msg.game_id ||
+                !extendsBoardHistory(previous.position_id, previous.fen, msg)) return null
+        if (msg.appended_move == null) return previous
+        var captures = previous.capture_history
+        if (captures !== null && typeof msg.appended_capture === "string") {
+            captures = captures.concat([{ply: previous.move_history.length + 1, piece: msg.appended_capture}])
+        }
+        return Object.assign({}, previous, {
+            position_id: msg.position_id, fen: msg.fen,
+            position_history: previous.position_history.concat([msg.fen]),
+            move_history: previous.move_history.concat([msg.appended_move]), capture_history: captures
+        })
+    }
+
     function resultForSide(result, side) {
         if ((result === "white" || result === "black") && verifiedSide(side))
             return result === side ? "win" : "loss"

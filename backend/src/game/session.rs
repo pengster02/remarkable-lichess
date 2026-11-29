@@ -184,7 +184,7 @@ fn game_details(full: &GameFull) -> String {
 // protocol::BackendMessage::BoardState.
 enum HistoryDelivery<'a> {
     Full,
-    Append(&'a str),
+    Append { san: &'a str, previous_position_id: PositionId },
     Unchanged,
 }
 
@@ -195,22 +195,23 @@ fn to_board_state(
 ) -> BackendMessage {
     use shakmaty::Position;
     let state = &session.state;
-    let (move_history, position_history, appended_move, capture_update) = match history {
+    let (move_history, position_history, appended_move, previous_position_id, capture_update) = match history {
         HistoryDelivery::Full => (
             Some(session.move_history.clone().into_boxed_slice()),
             Some(session.position_history.clone().into_boxed_slice()),
+            None,
             None,
             Some(CaptureHistoryUpdate::Full {
                 capture_history: session.capture_history.clone().into_boxed_slice(),
             }),
         ),
-        HistoryDelivery::Append(san) => {
+        HistoryDelivery::Append { san, previous_position_id } => {
             let capture = session.capture_history.last()
                 .filter(|capture| capture.ply == session.move_history.len())
                 .map(|capture| CaptureHistoryUpdate::Append { appended_capture: capture.piece.clone() });
-            (None, None, Some(Box::<str>::from(san)), capture)
+            (None, None, Some(Box::<str>::from(san)), Some(previous_position_id), capture)
         }
-        HistoryDelivery::Unchanged => (None, None, None, None),
+        HistoryDelivery::Unchanged => (None, None, None, None, None),
     };
     let move_count = state.moves.split_whitespace().count();
     let offers = session.game_offers();
@@ -287,6 +288,7 @@ fn to_board_state(
         initial_in_check: position_history.as_ref().map(|_| session.initial_in_check),
         position_history,
         appended_move,
+        previous_position_id,
         captured_by_white: session.captured_by_white.clone().into_boxed_slice(),
         captured_by_black: session.captured_by_black.clone().into_boxed_slice(),
         your_player: Box::new(session.your_player.clone()),
@@ -550,6 +552,7 @@ impl GameSession {
         game_stream_connected: bool,
         prior_moves_before_prediction: Option<String>,
     ) -> anyhow::Result<BackendMessage> {
+        let previous_position_id = self.position_id;
         enum Change {
             Appended(String),
             Rebuilt,
@@ -597,7 +600,7 @@ impl GameSession {
         self.game_stream_connected = game_stream_connected;
         self.prior_moves_before_prediction = prior_moves_before_prediction;
         let history = match &change {
-            Change::Appended(san) => HistoryDelivery::Append(san),
+            Change::Appended(san) => HistoryDelivery::Append { san, previous_position_id },
             Change::Rebuilt => HistoryDelivery::Full,
             Change::Unchanged => HistoryDelivery::Unchanged,
         };
@@ -1037,13 +1040,20 @@ mod tests {
 
         let mut full = sample_full("g1f3 g8f6 b1c3");
         let (mut session, opening) = GameSession::from_game_full(&full, "my-id").unwrap();
-        assert!(matches!(opening, BackendMessage::BoardState { terminal_line_hash: None, .. }));
+        let BackendMessage::BoardState { terminal_line_hash: None, position_id: initial_id, .. } = opening else {
+            panic!("expected a full opening snapshot");
+        };
+        let (mut reconnected, mut snapshot) = GameSession::from_game_full(&full, "my-id").unwrap();
+        reconnected.inherit_pending_requests(&mut session, &mut snapshot);
         full.state.moves.push_str(" b8c6");
         full.state.status = "resign".into();
-        let terminal = session.apply_state_update(full.state).unwrap();
+        let terminal = reconnected.apply_state_update(full.state).unwrap();
         let BackendMessage::BoardState {
-            terminal_line_hash: Some(hash), position_history: None, appended_move: Some(last_move), fen, ..
+            terminal_line_hash: Some(hash), position_history: None, appended_move: Some(last_move),
+            previous_position_id: Some(previous_position_id), position_id, fen, ..
         } = terminal else { panic!("expected a terminal delta with the full line hash"); };
+        assert_eq!(previous_position_id, initial_id);
+        assert!(position_id.0 > initial_id.0 + 1);
         assert_eq!(&*last_move, "Nc6");
         let exact = replay_export(None, None, &["Nf3", "Nf6", "Nc3", "Nc6"]).unwrap();
         let prefix = replay_export(None, None, &["Nf3", "Nf6", "Nc3"]).unwrap();

@@ -338,6 +338,13 @@ Rectangle {
 
     function applyBoardReviewEvidence(msg) {
         if (!msg.game_id) return false
+        var review = screenLoader.item
+        var boardReview = review && review.boardOrigin && review.pgnGameId === msg.game_id
+        var history = null
+        if (boardReview && root.reviewBoardGameId === msg.game_id && msg.type === "BoardState") {
+            history = chessDisplay.boardHistoryAfter(review.boardHistory, msg)
+            review.boardHistory = history
+        }
         var requiresInitialFen = msg.review_requires_initial_fen === true
         var initialFen = chessDisplay.boardInitialFen(msg)
         var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
@@ -348,23 +355,28 @@ Rectangle {
             if (initialFen) request.expectedInitialFen = initialFen
             if (terminalLineHash) request.expectedLineHash = terminalLineHash
         }
-        var review = screenLoader.item
-        if (!review || !review.boardOrigin || review.pgnGameId !== msg.game_id) return false
+        if (!boardReview) return false
         var evidence = {requiresInitialFen: requiresInitialFen, expectedInitialFen: initialFen,
                         expectedLineHash: terminalLineHash}
         var message = root.reviewReplayError(evidence, review.initialFenInferred, review.fens[0], review.archiveLineHash)
         if (!message) return false
 
         var priorGame = review.game
-        var restoredInitialFen = initialFen || (priorGame && priorGame.review_initial_fen) || ""
+        var fullHistory = chessDisplay.hasFullBoardHistory(msg)
+        var finalPosition = msg.type === "BoardState" && !!msg.outcome && typeof msg.fen === "string" && !!msg.fen
+        var restoredInitialFen = (history && history.position_history[0]) || (fullHistory && initialFen) ||
+            (priorGame && priorGame.review_initial_fen) || ""
         var frozenSnapshot = msg.type === "BoardState" && !msg.outcome &&
-            msg.awaiting_final_position === true && !!initialFen
+            msg.awaiting_final_position === true && fullHistory
         var retainedRetry = requiresInitialFen && review.initialFenInferred && review.archiveRetained &&
             review.reviewRequestId > 0 && restoredInitialFen && (terminalLineHash || frozenSnapshot)
             ? {id: review.reviewRequestId, gameId: msg.game_id, archiveRetained: true} : null
         var boardState = msg
-        if (msg.type === "BoardState" && !frozenSnapshot && (!msg.outcome || !initialFen)) {
-            // A terminal delta can verify the line but cannot restore a new Board's history.
+        if (finalPosition && !fullHistory) {
+            boardState = Object.assign({}, msg, history || {
+                position_history: null, move_history: null, capture_history: null, initial_in_check: null
+            }, {appended_move: null, appended_capture: null})
+        } else if (msg.type === "BoardState" && !frozenSnapshot && !finalPosition) {
             boardState = Object.assign({}, msg, {type: "FinalPositionUnavailable",
                 your_color: msg.your_color_unverified === true ? null : msg.your_color,
                 opponent: msg.opponent_player})
@@ -603,6 +615,8 @@ Rectangle {
     function releaseReviewBoard(gameId) {
         if (!gameId || root.reviewBoardGameId !== gameId) return
         root.reviewBoardGameId = ""
+        var review = screenLoader.item
+        if (review && review.pgnGameId === gameId) review.boardHistory = null
         root.sendToBackend({type: "LeaveGame", game_id: gameId})
     }
 
@@ -1061,10 +1075,10 @@ Rectangle {
                         ? sourceScreen.captureHistoryVisit(request.gameId, exactGame ? archiveFields : null) : null
                     var recovered = root.variationRecoveryFor(request.gameId,
                         msg.variation_storage === true ? root.reviewFens : null)
-                    if (exactGame && request.boardOrigin && !request.expectedLineHash &&
+                    var keepBoard = exactGame && request.boardOrigin && !request.expectedLineHash &&
                             root.selectedGameId === request.gameId && sourceScreen &&
-                            sourceScreen.waitingReviewGameId === request.gameId)
-                        root.reviewBoardGameId = request.gameId
+                            sourceScreen.waitingReviewGameId === request.gameId
+                    if (keepBoard) root.reviewBoardGameId = request.gameId
                     // Scope the return data to this replay. A root cache can reach
                     // later visits, while saved settings would outlive sign-out.
                     screenLoader.setSource("GameReviewScreen.qml", {
@@ -1073,6 +1087,7 @@ Rectangle {
                         initialFenInferred: msg.initial_fen_inferred === true,
                         archiveRetained: exactGame && msg.archive_retained === true,
                         archiveLineHash: msg.line_hash || "",
+                        boardHistory: keepBoard ? sourceScreen.reviewBoardHistory() : null,
                         rememberVariationDraft: root.rememberVariationDraft,
                         reviewVariations: recovered.variations,
                         variationSaveError: recovered.error,
