@@ -23,6 +23,18 @@ Rectangle {
     // anyone with more than one correspondence game going (see protocol.rs's
     // HomeState/OngoingGameSummary).
     property var ongoingGames: []
+    readonly property var gamesById: {
+        var games = new Map()
+        for (var i = 0; i < homeScreen.ongoingGames.length; ++i) {
+            var game = homeScreen.ongoingGames[i]
+            games.set(game.game_id, game)
+        }
+        return games
+    }
+    // IDs keep a press tied to its game. An array model rebuilds the cards,
+    // while index roles can retarget a pressed button when the order changes.
+    ListModel { id: gameCardIds }
+    onGamesByIdChanged: syncGameCardIds()
     // Update deadlines separately from the rows. Recreating buttons interrupts
     // taps, while one timer per row wakes independently for the same snapshot.
     property var correspondenceClocks: ({})
@@ -607,15 +619,20 @@ Rectangle {
                     }
                 }
                 Repeater {
-                    model: homeScreen.ongoingGames
+                    model: gameCardIds
                     Column {
                         id: gameRow
-                        required property var modelData
-                        readonly property bool canResume: modelData.board_supported !== false
+                        required property string gameId
+                        required property int index
+                        readonly property var modelData: homeScreen.gamesById.get(gameId) || ({})
+                        readonly property bool canResume: !!modelData.game_id && modelData.board_supported !== false
                         readonly property string variantLabel: chessDisplay.variantLabel(modelData.variant)
                         readonly property var correspondenceMs: homeScreen.correspondenceTimeLeftMs(modelData.game_id)
                         width: parent.width
                         spacing: theme.spacingXs
+                        // A moved control can retain the grab. Recreating it loses
+                        // focus, and accepting its release can open a card that moved.
+                        onIndexChanged: if (resumeButton.pressed) resumeButton.pressMoved = true
 
                         Text {
                             objectName: "homeGameSummary"
@@ -646,16 +663,20 @@ Rectangle {
                             color: theme.textMuted
                         }
                         AppButton {
+                            id: resumeButton
                             objectName: "homeResumeButton"
+                            property bool pressMoved: false
                             // Full-width row, not a shrink-wrapped button --
                             // the e-ink list convention (KOReader et al.):
                             // a row's hittability comes from spanning the
                             // whole content width.
                             width: parent.width
                             visible: gameRow.canResume
+                            enabled: gameRow.canResume
                             text: "Resume"
                             highlighted: modelData.is_my_turn
-                            onClicked: homeScreen.openGame(modelData.game_id)
+                            onPressed: pressMoved = false
+                            onClicked: if (gameRow.canResume && !pressMoved) homeScreen.openGame(gameRow.gameId)
                         }
                     }
                 }
@@ -720,19 +741,20 @@ Rectangle {
         }
         homeScreen.correspondenceNowMs = receivedAtMs
         homeScreen.correspondenceClocks = clocks
-        homeScreen.updateGameRows(next)
+        homeScreen.ongoingGames = next
     }
 
-    function updateGameRows(next) {
-        var shown = homeScreen.ongoingGames
-        // An equal snapshot should keep the Resume delegates and their input state.
-        if (next.length !== shown.length || next.some(function(game, index) {
-            var old = shown[index]
-            return game.game_id !== old.game_id || game.opponent_name !== old.opponent_name ||
-                game.opponent_rating !== old.opponent_rating || game.is_my_turn !== old.is_my_turn ||
-                game.variant !== old.variant || game.board_supported !== old.board_supported ||
-                game.board_unavailable_reason !== old.board_unavailable_reason
-        })) homeScreen.ongoingGames = next
+    function syncGameCardIds() {
+        for (var i = gameCardIds.count - 1; i >= 0; --i) {
+            if (!homeScreen.gamesById.has(gameCardIds.get(i).gameId)) gameCardIds.remove(i)
+        }
+        for (var index = 0; index < homeScreen.ongoingGames.length; ++index) {
+            var gameId = homeScreen.ongoingGames[index].game_id
+            var existing = index
+            while (existing < gameCardIds.count && gameCardIds.get(existing).gameId !== gameId) ++existing
+            if (existing === gameCardIds.count) gameCardIds.insert(index, {gameId: gameId})
+            else if (existing !== index) gameCardIds.move(existing, index, 1)
+        }
     }
 
     function showGamePreview(game, receivedAtMs) {
@@ -741,7 +763,7 @@ Rectangle {
         var preview = homeScreen.readState.mergePreview(homeScreen.ongoingGames, homeScreen.correspondenceClocks,
                                                        game, receivedAtMs)
         homeScreen.correspondenceClocks = preview.clocks
-        homeScreen.updateGameRows(preview.games)
+        homeScreen.ongoingGames = preview.games
     }
 
     function handleMessage(msg, receivedAtMs) {

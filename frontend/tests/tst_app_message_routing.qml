@@ -6163,6 +6163,80 @@ TestCase {
         compare(summary.text, "Opponent — your move")
     }
 
+    function test_homeKeepsResumePressedWhenAnotherGameUpdates_data() {
+        return [{tag: "list reply", snapshot: true}, {tag: "reconnect event", snapshot: false}]
+    }
+
+    function test_homeKeepsResumePressedWhenAnotherGameUpdates(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = {game_id: "first", opponent_name: "First", is_my_turn: false}
+        var second = {game_id: "second", opponent_name: "Second", is_my_turn: false}
+        endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [first, second]})
+        if (data.snapshot) verify(home.refreshGames(true))
+        var resume = findChild(home, "homeResumeButton")
+        verify(waitForRendering(home))
+        var point = resume.mapToItem(home, resume.width / 2, resume.height / 2)
+        mousePress(home, point.x, point.y)
+        verify(resume.pressed)
+        var updated = Object.assign({}, second, {is_my_turn: true, correspondence_seconds_left: 200})
+        endpoint.reply(data.snapshot
+            ? {type: "HomeState", request_id: home.homeRequestId, ongoing_games: [first, updated]}
+            : {type: "HomeGameUpdated", game: updated})
+        verify(home.ongoingGames[1].is_my_turn)
+        verify(home.correspondenceTimeLeftMs(second.game_id) > 0)
+        compare(findChild(home, "homeResumeButton"), resume)
+        verify(resume.pressed)
+        mouseRelease(home, point.x, point.y)
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" }),
+                [{type: "ResumeGame", game_id: first.game_id}])
+    }
+
+    function test_homeDoesNotRetargetAPressedResumeAfterAListChange_data() {
+        return [{tag: "finished"}, {tag: "unavailable"}, {tag: "reordered"}]
+    }
+
+    function test_homeDoesNotRetargetAPressedResumeAfterAListChange(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = {game_id: "first", opponent_name: "First", is_my_turn: false}
+        var second = {game_id: "second", opponent_name: "Second", is_my_turn: false}
+        endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [first, second]})
+        verify(home.refreshGames(true))
+        var resume = findChild(home, "homeResumeButton")
+        var rows = resume.parent.parent
+        var secondRow = Array.prototype.find.call(rows.children, function(row) {
+            return row.modelData && row.modelData.game_id === second.game_id
+        })
+        var otherResume = findChild(secondRow, "homeResumeButton")
+        verify(waitForRendering(home))
+        var point = resume.mapToItem(home, resume.width / 2, resume.height / 2)
+        mousePress(home, point.x, point.y)
+        verify(resume.pressed)
+        if (data.tag === "finished") {
+            endpoint.reply({type: "GameFinished", game_id: first.game_id})
+        } else {
+            var games = data.tag === "unavailable"
+                ? [Object.assign({}, first, {board_supported: false}), second]
+                : [second, first]
+            endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: games})
+        }
+        if (data.tag === "unavailable") {
+            verify(!resume.visible && !resume.enabled)
+        } else {
+            tryVerify(function() {
+                var otherPoint = otherResume.mapToItem(home, otherResume.width / 2, otherResume.height / 2)
+                return otherPoint.y === point.y
+            })
+        }
+        mouseRelease(home, point.x, point.y)
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" }), [])
+        compare(screen.item, home)
+        mouseClick(otherResume, otherResume.width / 2, otherResume.height / 2)
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" }),
+                [{type: "ResumeGame", game_id: second.game_id}])
+    }
+
     function test_homeOffersResumeForPlayableGames_data() {
         return [
             {tag: "standard", variant: "standard", supported: true, suffix: ""},
