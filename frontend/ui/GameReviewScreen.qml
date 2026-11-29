@@ -148,6 +148,7 @@ Rectangle {
     property var openingLookups: ({})
     property var pendingOpeningLookup: null
     property bool openingExplorerCoolingDown: false
+    property string openingExplorerCooldownMessage: ""
     readonly property string openingPositionKey: JSON.stringify(
         [currentIndex, currentFen(), exploreMode ? variationMoves : []])
     readonly property string openingLookupKey: openingDatabase + openingPositionKey
@@ -1147,6 +1148,7 @@ Rectangle {
         database: gameReviewScreen.openingDatabase
         lookup: gameReviewScreen.currentOpeningLookup
         coolingDown: gameReviewScreen.openingExplorerCoolingDown
+        cooldownMessage: gameReviewScreen.openingExplorerCooldownMessage
         canTryMove: gameReviewScreen.canTryOpeningMove
         onDatabaseSelected: (database) => {
             gameReviewScreen.openingDatabase = database

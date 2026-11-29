@@ -95,7 +95,12 @@ Rectangle {
         id: historyCooldown
         property string message: ""
     }
-    RequestCooldown { id: openingCooldown }
+    RequestCooldown {
+        id: openingCooldown
+        // An individual lookup loses the notice on database changes. The
+        // retry delay alone cannot distinguish maintenance from rate limiting.
+        property string message: ""
+    }
     RequestCooldown { id: matchCreationCooldown }
     RequestCooldown { id: challengeActionCooldown }
     RequestCooldown {
@@ -949,6 +954,9 @@ Rectangle {
                         openingExplorerCoolingDown: Qt.binding(function() {
                             return openingCooldown.running
                         }),
+                        openingExplorerCooldownMessage: Qt.binding(function() {
+                            return openingCooldown.message
+                        }),
                         returnToGameHistory: function() { root.returnToGameHistory(visit) }
                     })
                     if (msg.variation_storage === true && screenLoader.item) {
@@ -965,7 +973,9 @@ Rectangle {
                 if (msg.type === "CloudEvaluationFailed" && cloudCooldown.extend(msg.retry_after_ms)) {
                     cloudCooldown.message = msg.message || ""
                 }
-                if (msg.type === "OpeningExplorerFailed") openingCooldown.extend(msg.retry_after_ms)
+                if (msg.type === "OpeningExplorerFailed" && openingCooldown.extend(msg.retry_after_ms)) {
+                    openingCooldown.message = msg.message || ""
+                }
                 if (msg.type === "ReviewVariationsSaved" || msg.type === "ReviewVariationsSaveFailed")
                     root.handleVariationSaveReply(msg)
                 if (screenLoader.item && screenLoader.item.handleMessage) {

@@ -659,6 +659,9 @@ impl LichessClient {
         }
         let response = self.send_logged("opening explorer", request).await?;
         if !response.status().is_success() {
+            if let Some(error) = service_wait_error("opening explorer", &response) {
+                return Err(error);
+            }
             return Err(error_from_response("opening explorer", response).await);
         }
         Ok(response.json().await?)
@@ -1016,7 +1019,7 @@ mod tests {
     async fn retryable_reads_do_not_wait_for_the_service_unavailable_body() {
         for route in ["/api/games/user/test", "/game/export/testgame", "/api/stream/event",
             "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge", "/api/account/playing",
-            "/api/account", "/api/cloud-eval"] {
+            "/api/account", "/api/cloud-eval", "/masters", "/lichess"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
             let (release, hold) = oneshot::channel();
@@ -1034,6 +1037,8 @@ mod tests {
                     "/api/account/playing" => client.get_playing().await.unwrap_err(),
                     "/api/account" => client.get_account().await.unwrap_err(),
                     "/api/cloud-eval" => client.get_cloud_evaluation("test").await.unwrap_err(),
+                    "/masters" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Masters, "test", &[]).await.unwrap_err(),
+                    "/lichess" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Lichess, "test", &[]).await.unwrap_err(),
                     _ => client.stream_lines(route).await.err().unwrap(),
                 }
             }).await.expect("read waited for the error body");
