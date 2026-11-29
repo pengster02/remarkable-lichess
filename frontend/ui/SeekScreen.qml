@@ -38,10 +38,13 @@ Rectangle {
     readonly property bool canCancelMatch: matchRequestId > 0 && (connectingMatch || waiting)
     readonly property bool showingSetup: !waiting && !connectingMatch && !seekEnded
     property bool matchCreationCoolingDown: false
+    property bool matchCreationUnavailable: false
     readonly property bool canSubmit: !waiting && pendingAction.length === 0 && !matchCreationCoolingDown
     property string formError: ""
     readonly property string setupNotice: matchCreationCoolingDown
-        ? "Lichess is limiting game creation. Try again shortly."
+        ? (matchCreationUnavailable
+            ? "Lichess game creation is temporarily unavailable. Try again shortly."
+            : "Lichess is limiting game creation. Try again shortly.")
         : formError
     property Item setupRetryItem: null
     // Immediate feedback keeps the form in view. A shared floor rejects valid
