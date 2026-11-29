@@ -272,6 +272,13 @@ QtObject {
         return Math.floor((fenIndex - 1 + moveListStart(initialFen).blackOffset) / 2)
     }
 
+    // The score-sheet name of the move reaching position fenIndex ("17… e5").
+    function plyLabel(fenIndex, initialFen, san) {
+        var start = moveListStart(initialFen)
+        var ply = fenIndex - 1 + start.blackOffset
+        return (start.number + Math.floor(ply / 2)) + (ply % 2 === 1 ? "… " : ". ") + san
+    }
+
     function moveRows(moves, clocks, analysis, initialFen) {
         var rows = []
         if (!moves || moves.length === 0) return rows

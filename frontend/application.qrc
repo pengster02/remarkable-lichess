@@ -35,6 +35,7 @@
         <file>ui/OpeningExplorerDialog.qml</file>
         <file>ui/PgnExportDialog.qml</file>
         <file>ui/BoardScreen.qml</file>
+        <file>ui/Premove.js</file>
         <file>ui/BoardSquare.qml</file>
         <file>ui/BoardStyle.qml</file>
         <file>ui/BoardPreview.qml</file>

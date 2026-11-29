@@ -64,5 +64,20 @@ TestCase {
         wait(0)
         var black = findChild(moveRow, "blackMoveCell")
         compare(black.hasMove, false)
+        compare(findChild(black, "moveSanText").text, "")
+    }
+
+    // lichess fills the empty White slot of a Black-first sheet with "…".
+    function test_blackFirstRowMarksTheMissingWhiteMove() {
+        moveRow.whiteMove = null
+        moveRow.blackMove = {san: "e5", fenIndex: 1, clockLabel: "", judgment: null}
+        moveRow.currentIndex = 1
+        wait(0)
+        var white = findChild(moveRow, "whiteMoveCell")
+        compare(white.hasMove, false)
+        compare(white.isCurrent, false)
+        compare(findChild(white, "moveSanText").text, "…")
+        compare(findChild(white, "whiteMoveMouseArea").enabled, false)
+        compare(findChild(findChild(moveRow, "blackMoveCell"), "moveSanText").text, "e5")
     }
 }
