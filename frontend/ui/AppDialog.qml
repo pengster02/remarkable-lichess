@@ -9,6 +9,7 @@ Item {
     property bool denseActions: true
     property bool pageByRow: false
     property Component footer: null
+    readonly property bool atLastPage: dialogFlickable.currentPage === dialogFlickable.pageCount
     default property alias content: dialogContent.data
     signal dismissed()
 
@@ -16,6 +17,9 @@ Item {
         if (!item) return
         dialogContent.forceLayout()
         dialogFlickable.updatePageStops()
+        if (item.y >= dialogFlickable.contentY &&
+                item.y + item.height <= dialogFlickable.contentY + dialogFlickable.pageHeight +
+                    dialogFlickable.positionTolerance) return
         dialogFlickable.showPageContaining(item.y, item.height)
     }
 
