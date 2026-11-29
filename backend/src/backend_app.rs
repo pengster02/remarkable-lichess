@@ -1727,7 +1727,10 @@ impl LichessBackend {
         let archive_opponent = export.review_opponent(&player_id);
         let archive_analysis = export.review_analysis(&player_id);
         let rating_diff = export.rating_diff(&player_id);
-        let archive_outcome = export.review_outcome(&player_id);
+        let mut archive_outcome = export.review_outcome(&player_id);
+        if let Some(outcome) = archive_outcome.as_mut() {
+            export.name_final_position_reason(outcome, &replay.fens);
+        }
         let details = ReviewGameDetails {
             variant,
             speed: export.speed.clone(),
@@ -2221,6 +2224,8 @@ impl LichessBackend {
             fail("Time gift must be between 5 and 60 seconds");
             return;
         }
+        // Lichess streams neither a declined draw nor when this player last offered one.
+        let draw_answer = offer.filter(|_| request.action == GameAction::Draw).map(|offer| offer.accept);
         let offer = offer.filter(|offer| offer.offer_intent.is_some() || offer.expected_position_id.is_some());
         let scoped = expected_game_id.is_some() || request.request_id.is_some();
         let (game_id, mut canceled) = {
@@ -2293,16 +2298,23 @@ impl LichessBackend {
                 return;
             }
             game.cancel_game_action();
-            let reply = match result {
+            let (reply, board) = match result {
                 Ok(()) => {
-                    if request.action == GameAction::Berserk {
-                        game.mark_berserked();
-                    }
-                    BackendMessage::GameActionCompleted { game_id, request }
+                    let marked = match (request.action, draw_answer) {
+                        (GameAction::Berserk, _) => { game.mark_berserked(); true }
+                        (GameAction::Draw, Some(true)) => { game.mark_draw_offered(); true }
+                        (GameAction::Draw, Some(false)) => { game.mark_draw_declined(); true }
+                        _ => false,
+                    };
+                    // None of these reach the game stream before the next move.
+                    (BackendMessage::GameActionCompleted { game_id, request }, marked.then(|| game.board_update()))
                 }
-                Err(error) => error.reply(scoped.then_some(game_id.as_str()), request),
+                Err(error) => (error.reply(scoped.then_some(game_id.as_str()), request), None),
             };
             send_locked(&replier, &write_lock, &reply);
+            if let Some(board) = board {
+                send_locked(&replier, &write_lock, &board);
+            }
         }));
     }
 
@@ -4252,10 +4264,12 @@ fn spawn_game_stream(
                                         .filter(|s| s.game_id == game_id && s.is_stream_connected() && !s.awaiting_final_position())
                                         .map(|s| {
                                             s.opponent_departure = opponent_departure;
+                                            // Claims wait for the opponent's turn; that board carries them.
+                                            let claimable = s.claimable_departure();
                                             BackendMessage::OpponentGone {
                                                 game_id: game_id.clone(),
-                                                gone: gone.gone,
-                                                claim_win_in_seconds: gone.claim_win_in_seconds,
+                                                gone: claimable.is_some(),
+                                                claim_win_in_seconds: claimable.and_then(|gone| gone.claim_win_in_seconds),
                                             }
                                         })
                                 }
@@ -5510,8 +5524,8 @@ mod history_summary_tests {
             ("timeout", Missing, "draw", "Disconnection"),
             ("insufficientMaterialClaim", Missing, "draw", "Insufficient material"),
             ("outoftime", Won(Color::White), "win", "Time forfeit"),
-            ("timeout", Won(Color::Black), "loss", "Disconnection"),
-            ("noStart", Won(Color::Black), "loss", "First move deadline missed"),
+            ("timeout", Won(Color::Black), "loss", "White left the game"),
+            ("noStart", Won(Color::Black), "loss", "White didn't move"),
             ("aborted", Missing, "aborted", "Aborted"),
             ("draw", Won(Color::Black), "unknown", ""),
             ("stalemate", Won(Color::White), "unknown", ""),

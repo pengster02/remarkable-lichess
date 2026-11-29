@@ -1,14 +1,14 @@
-use crate::game::outcome::outcome;
+use crate::game::outcome::{final_position_reason, is_threefold, outcome};
 use crate::game::rules::{
-    advance_uci_game, apply_uci_move, captured_piece_code, legal_moves, replay_uci_game,
-    resolve_uci_move, supports_variant,
+    advance_uci_game, apply_uci_move, captured_piece_code, legal_moves, replay_uci_game_from_position,
+    resolve_uci_move, starting_position, supports_variant,
 };
 use crate::lichess::models::{GameFull, GameState, ParticipantPerspective};
 use crate::protocol::{
     BackendMessage, CaptureHistoryUpdate, GameAction, GameActionRequest, GameOutcome, HistoryCapture,
     LegalMove, OfferIntent, OfferRequest, OpponentDeparture, PlayerIdentity, PlayerStatusSummary, PositionId,
 };
-use shakmaty::{Chess, Position};
+use shakmaty::{uci::UciMove, Chess, Color, Move, Position, Square};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 use tokio::sync::oneshot;
@@ -79,6 +79,20 @@ pub struct GameSession {
     pub initial_clock_ms: Option<u64>,
     has_correspondence_clock: bool,
     state_received_at: Instant,
+    // `state.moves` lists castles from e1/e8 as e1g1. Lichess sends fromPosition
+    // castles king-takes-rook, so frames are compared in its own encoding:
+    // comparing the rewritten list would rebuild the board on every later frame.
+    wire_moves: String,
+    king_takes_rook_echo: bool,
+    // scalachess starts the clock with the second ply and Rewind keeps it running.
+    // `expiration` covers only lobby, arena, pool and Swiss games.
+    clock_started: bool,
+    // The draw flag a move has already declined. Lichess builds the move's frame
+    // before declining and never streams the decline, so the flag would otherwise
+    // outlive the offer until the next move.
+    lapsed_draw_offer: Option<(String, Color)>,
+    // Lichess ignores a new offer until 20 plies after your last one.
+    own_draw_offer_ply: Option<usize>,
 }
 
 fn next_position_id() -> PositionId {
@@ -89,6 +103,33 @@ fn next_position_id() -> PositionId {
     // is deprecated, and fetch_add would wrap at the end of the sequence.
     PositionId(NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .expect("position ID exhausted"))
+}
+
+/// King-two-squares for a castle from the standard squares, as Lichess accepts
+/// and highlights it outside Chess960. Any other castle only exists as
+/// king-takes-rook; rewriting it would read as an ordinary king step.
+fn session_uci(m: Move) -> UciMove {
+    match m {
+        Move::Castle { king, rook } if matches!((king, rook),
+            (Square::E1, Square::A1 | Square::H1) | (Square::E8, Square::A8 | Square::H8)) =>
+            UciMove::from_standard(m),
+        _ => UciMove::from_chess960(m),
+    }
+}
+
+/// Rewrites a Board API move list into `session_uci` form.
+fn session_uci_moves(mut position: Chess, moves: &str) -> anyhow::Result<String> {
+    let mut normalized = Vec::new();
+    for uci in moves.split_whitespace() {
+        let m = resolve_uci_move(&position, uci)?;
+        normalized.push(session_uci(m).to_string());
+        position.play_unchecked(m);
+    }
+    Ok(normalized.join(" "))
+}
+
+fn appended(moves: &str, uci: &str) -> String {
+    if moves.trim().is_empty() { uci.to_owned() } else { format!("{} {uci}", moves.trim()) }
 }
 
 fn turn_name(pos: &Chess) -> String {
@@ -224,7 +265,8 @@ fn to_board_state(
     let awaiting_final_position = session.awaiting_final_position && !state.is_terminal();
     let active = state.status == "started" && !awaiting_final_position;
     let awaiting_start = state.awaiting_start() && !awaiting_final_position;
-    let main_clock_paused = awaiting_final_position || awaiting_start || (active && state.expiration.is_some());
+    let main_clock_paused = awaiting_final_position || awaiting_start ||
+        (active && (state.expiration.is_some() || session.clock_waits_for_first_moves()));
     let mut white_time_ms = state.wtime;
     let mut black_time_ms = state.btime;
     if active && session.initial_clock_ms.is_some() && !main_clock_paused {
@@ -261,7 +303,7 @@ fn to_board_state(
         resolved_move_request_id: None,
         pending_game_action: session.pending_game_action.as_ref().filter(|_| active)
             .map(|pending| Box::new(pending.request)),
-        opponent_departure: if active { session.opponent_departure.map(Box::new) } else { None },
+        opponent_departure: if active { session.claimable_departure().map(Box::new) } else { None },
         fen: shakmaty::fen::Fen::from_position(&session.position, shakmaty::EnPassantMode::Legal)
             .to_string(),
         turn: turn_name(&session.position),
@@ -279,6 +321,10 @@ fn to_board_state(
         can_abort: active && move_count < 2 && !session.is_tournament,
         can_berserk: active && session.is_tournament && !session.berserked && !has_moved,
         can_offer_draw: offers.draw.can_offer,
+        // Lichess's draw endpoint ends a threefold position at once, but only
+        // for a player it would let offer (BotPlayer.offerDraw, Drawer.yes).
+        draw_claim: (offers.draw.can_offer && is_threefold(&session.position, &session.position_history))
+            .then_some("threefold"),
         can_offer_takeback: offers.takeback.can_offer,
         can_give_time: active && !session.rated
             && !session.is_tournament
@@ -304,7 +350,13 @@ fn to_board_state(
         main_clock_paused,
         initial_clock_ms: session.initial_clock_ms.map(Box::new),
         outcome: state.is_terminal().then(|| {
-            Box::new(outcome(&state.status, state.winner).with_rating_diff(session.result_rating_diff()))
+            let mut result = outcome(&state.status, state.winner);
+            if let Some(reason) = final_position_reason(&state.status, state.winner,
+                &session.position, &session.position_history, state.wdraw || state.bdraw)
+            {
+                result.reason = reason;
+            }
+            Box::new(result.with_rating_diff(session.result_rating_diff()))
         }),
     }
 }
@@ -338,15 +390,18 @@ impl GameSession {
             "{} games are not supported yet",
             full.variant.name
         );
-        let replay = replay_uci_game(&full.initial_fen, &full.state.moves)?;
+        let start = starting_position(&full.initial_fen)?;
+        let moves = session_uci_moves(start.clone(), &full.state.moves)?;
+        let replay = replay_uci_game_from_position(start, &moves)?;
         let position = replay.position;
         let legal = legal_moves(&position);
-        let last_move = last_move_from_uci_list(&full.state.moves);
+        let last_move = last_move_from_uci_list(&moves);
+        let clock_started = replay.move_history.len() >= 2;
         let known_color = known_player_color(full, my_id);
         let your_color = known_color.unwrap_or("white");
         let local_player = you(full, your_color);
         let opp = opponent(full, your_color);
-        let session = GameSession {
+        let mut session = GameSession {
             game_id: full.id.clone(),
             position_id: next_position_id(),
             game_stream_connected: true,
@@ -377,12 +432,18 @@ impl GameSession {
             is_tournament: full.tournament_id.is_some(),
             berserked: false,
             opponent_is_human: opp.ai_level.is_none() && opp.id.is_some(),
-            state: full.state.clone(),
+            state: GameState { moves, ..full.state.clone() },
             initial_clock_ms: full.clock.as_ref().map(|c| c.initial),
             has_correspondence_clock: full.clock.is_none()
                 && full.days_per_turn.is_some_and(|days| days > 0),
             state_received_at: Instant::now(),
+            wire_moves: full.state.moves.clone(),
+            king_takes_rook_echo: full.variant.key != "standard",
+            clock_started,
+            lapsed_draw_offer: None,
+            own_draw_offer_ply: None,
         };
+        session.note_own_draw_offer();
         let msg = session.board_state();
         Ok((session, msg))
     }
@@ -451,6 +512,61 @@ impl GameSession {
 
     pub fn mark_berserked(&mut self) {
         self.berserked = true;
+        // Lichess takes the penalty at once but streams the clock only with the
+        // next move. Berserk ends with the opening, and later snapshots include it.
+        if let Some(initial) = self.initial_clock_ms.filter(|_| !self.clock_started) {
+            // scalachess Clock.Config.berserkPenalty; the stream lists the configured increment.
+            let penalty = if initial < 40 * self.state.winc { 0 } else { initial / 2 };
+            let own = if self.your_color == "black" { &mut self.state.btime } else { &mut self.state.wtime };
+            *own = (*own).min(initial.saturating_sub(penalty));
+        }
+    }
+
+    /// The board after a change Lichess does not stream, such as a berserk or a
+    /// declined draw. The history is unchanged.
+    pub fn board_update(&self) -> BackendMessage {
+        to_board_state(self, Instant::now(), HistoryDelivery::Unchanged)
+    }
+
+    /// Lichess accepts both claims only while the opponent is to move
+    /// (Pov.mightClaimWin, DrawForce) and hides the notice on your own turn.
+    pub fn claimable_departure(&self) -> Option<OpponentDeparture> {
+        self.opponent_departure.filter(|_| self.position.turn().fold_wb("white", "black") != self.your_color)
+    }
+
+    /// Lichess saves a decline without streaming it.
+    pub fn mark_draw_declined(&mut self) {
+        let opponent = if self.your_color == "black" { Color::White } else { Color::Black };
+        self.lapsed_draw_offer = Some((self.state.moves.clone(), opponent));
+    }
+
+    /// Records an offer at the current ply, as Lichess's draw offer history does.
+    pub fn mark_draw_offered(&mut self) {
+        let ply = self.move_history.len();
+        if self.own_draw_offer_ply.is_none_or(|offered| offered + 20 < ply) {
+            self.own_draw_offer_ply = Some(ply);
+        }
+    }
+
+    fn note_own_draw_offer(&mut self) {
+        let (wdraw, bdraw) = self.draw_flags();
+        if if self.your_color == "black" { bdraw } else { wdraw } {
+            self.mark_draw_offered();
+        }
+    }
+
+    fn draw_flags(&self) -> (bool, bool) {
+        let (wdraw, bdraw) = (self.state.wdraw, self.state.bdraw);
+        match &self.lapsed_draw_offer {
+            // Lichess refuses that side a new offer for 20 plies, so the same
+            // moves with the flag set are always the declined offer.
+            Some((moves, side)) if *moves == self.state.moves => side.fold_wb((false, bdraw), (wdraw, false)),
+            _ => (wdraw, bdraw),
+        }
+    }
+
+    fn clock_waits_for_first_moves(&self) -> bool {
+        self.initial_clock_ms.is_some() && !self.clock_started
     }
 
     pub fn mark_stream_disconnected(&mut self) {
@@ -475,16 +591,19 @@ impl GameSession {
 
     fn game_offers(&self) -> GameOffers {
         let state = &self.state;
+        let (wdraw, bdraw) = self.draw_flags();
         let (draw_yours, draw_theirs, takeback_yours, takeback_theirs) =
             if self.your_color == "black" {
-                (state.bdraw, state.wdraw, state.btakeback, state.wtakeback)
+                (bdraw, wdraw, state.btakeback, state.wtakeback)
             } else {
-                (state.wdraw, state.bdraw, state.wtakeback, state.btakeback)
+                (wdraw, bdraw, state.wtakeback, state.btakeback)
             };
         let eligible = state.status == "started" && !self.awaiting_final_position
             && self.move_history.len() >= 2 && self.opponent_is_human;
+        // Lichess drops a repeated offer silently (Game.playerHasOfferedDrawRecently).
+        let draw_rested = self.own_draw_offer_ply.is_none_or(|ply| ply + 20 < self.move_history.len());
         GameOffers {
-            draw: OfferState::new(draw_yours, draw_theirs, eligible),
+            draw: OfferState::new(draw_yours, draw_theirs, eligible && draw_rested),
             takeback: OfferState::new(takeback_yours, takeback_theirs,
                 eligible && !self.rated && !self.is_tournament),
         }
@@ -528,9 +647,9 @@ impl GameSession {
     }
 
     pub fn apply_state_update(&mut self, state: GameState) -> anyhow::Result<BackendMessage> {
-        let changed = state.status != "started" || state.moves != self.state.moves;
-        let mut board = self.update_state(state, true, None)?;
-        if changed {
+        let finished = state.status != "started";
+        let (mut board, moved) = self.update_state(state, true, None)?;
+        if finished || moved {
             self.resolve_move(&mut board);
         }
         if self.state.status != "started" {
@@ -550,19 +669,43 @@ impl GameSession {
 
     fn update_state(
         &mut self,
-        state: GameState,
+        mut state: GameState,
         game_stream_connected: bool,
         prior_moves_before_prediction: Option<String>,
-    ) -> anyhow::Result<BackendMessage> {
+    ) -> anyhow::Result<(BackendMessage, bool)> {
         let previous_position_id = self.position_id;
         enum Change {
             Appended(String),
-            Rebuilt,
+            Rebuilt(String, Chess),
             Unchanged,
         }
-        let change = if state.moves != self.state.moves {
-            if let Some(uci) = single_appended_move(&self.state.moves, &state.moves) {
-                let advance = advance_uci_game(&self.position, uci)?;
+        enum Delivery {
+            Full,
+            Append(String),
+            Unchanged,
+        }
+        let wire_moves = std::mem::take(&mut state.moves);
+        let change = if wire_moves == self.wire_moves {
+            Change::Unchanged
+        } else if let Some(uci) = single_appended_move(&self.wire_moves, &wire_moves) {
+            Change::Appended(uci.to_owned())
+        } else {
+            // A frame can spell the predicted line differently. Rebuilding it
+            // would issue a new position ID and drop a queued premove.
+            let start = starting_position(&self.initial_fen)?;
+            let moves = session_uci_moves(start.clone(), &wire_moves)?;
+            if moves == self.state.moves {
+                Change::Unchanged
+            } else if let Some(uci) = single_appended_move(&self.state.moves, &moves) {
+                Change::Appended(uci.to_owned())
+            } else {
+                Change::Rebuilt(moves, start)
+            }
+        };
+        let (moves, delivery) = match change {
+            Change::Appended(uci) => {
+                let chess_move = resolve_uci_move(&self.position, &uci)?;
+                let advance = advance_uci_game(&self.position, &uci)?;
                 let san = advance.san.clone();
                 self.move_history.push(advance.san);
                 self.position_history.push(advance.fen);
@@ -578,35 +721,49 @@ impl GameSession {
                     }
                 }
                 self.position = advance.position;
-                Change::Appended(san)
-            } else {
-                let replay = replay_uci_game(&self.initial_fen, &state.moves)?;
+                (Some(appended(&self.state.moves, &session_uci(chess_move).to_string())), Delivery::Append(san))
+            }
+            Change::Rebuilt(moves, start) => {
+                let replay = replay_uci_game_from_position(start, &moves)?;
                 self.position = replay.position;
                 self.move_history = replay.move_history;
                 self.position_history = replay.position_history;
                 self.capture_history = replay.capture_history;
                 self.captured_by_white = replay.captured_by_white;
                 self.captured_by_black = replay.captured_by_black;
-                Change::Rebuilt
+                (Some(moves), Delivery::Full)
             }
-        } else {
-            Change::Unchanged
+            Change::Unchanged => (None, Delivery::Unchanged),
         };
-        if !matches!(change, Change::Unchanged) {
+        let moved = moves.is_some();
+        if let Some(moves) = &moves {
+            let previous = &self.state;
+            let extends = previous.moves.is_empty() ||
+                moves.strip_prefix(previous.moves.as_str()).is_some_and(|rest| rest.starts_with(' '));
+            // The side to move just had its standing offer declined by that move.
+            let to_move = self.position.turn();
+            let declined = to_move.fold_wb(previous.wdraw && state.wdraw, previous.bdraw && state.bdraw);
+            self.lapsed_draw_offer = (extends && declined).then(|| (moves.clone(), to_move));
+            // A takeback forgets offers from the plies it removes (lila Rewind).
+            self.own_draw_offer_ply = self.own_draw_offer_ply.filter(|&ply| ply < self.move_history.len());
+            self.clock_started |= self.move_history.len() >= 2;
             self.position_id = next_position_id();
             self.legal = legal_moves(&self.position);
-            self.last_move = last_move_from_uci_list(&state.moves);
+            self.last_move = last_move_from_uci_list(moves);
         }
+        state.moves = moves.unwrap_or_else(|| std::mem::take(&mut self.state.moves));
+        self.wire_moves = wire_moves;
         self.state = state;
+        self.note_own_draw_offer();
         self.state_received_at = Instant::now();
         self.game_stream_connected = game_stream_connected;
         self.prior_moves_before_prediction = prior_moves_before_prediction;
-        let history = match &change {
-            Change::Appended(san) => HistoryDelivery::Append { san, previous_position_id },
-            Change::Rebuilt => HistoryDelivery::Full,
-            Change::Unchanged => HistoryDelivery::Unchanged,
+        let history = match &delivery {
+            Delivery::Append(san) => HistoryDelivery::Append { san, previous_position_id },
+            Delivery::Full => HistoryDelivery::Full,
+            Delivery::Unchanged => HistoryDelivery::Unchanged,
         };
-        Ok(to_board_state(self, self.state_received_at, history))
+        Ok((to_board_state(self, self.state_received_at, history), moved))
     }
 
     pub fn apply_accepted_move(
@@ -617,15 +774,15 @@ impl GameSession {
         if self.state.moves != expected_moves || self.state.status != "started" || self.awaiting_final_position {
             return Ok(None);
         }
+        let chess_move = resolve_uci_move(&self.position, uci)?;
+        // Predict the frame Lichess will send: UciDump writes e1g1 only for Standard.
+        let echoed = if self.king_takes_rook_echo { UciMove::from_chess960(chess_move) } else { session_uci(chess_move) };
         let mut state = self.state.clone();
         (state.wtime, state.btime) = self.predicted_move_clocks();
-        state.moves = if expected_moves.trim().is_empty() {
-            uci.to_string()
-        } else {
-            format!("{} {}", expected_moves.trim(), uci)
-        };
-        let mut board = self.update_state(
-            state, self.game_stream_connected, Some(expected_moves.to_owned()),
+        (state.wdraw, state.bdraw) = self.draw_flags();
+        state.moves = appended(&self.wire_moves, &echoed.to_string());
+        let (mut board, _) = self.update_state(
+            state, self.game_stream_connected, Some(self.wire_moves.clone()),
         )?;
         self.resolve_move(&mut board);
         Ok(Some(board))
@@ -654,6 +811,19 @@ impl GameSession {
     }
 
     pub fn inherit_pending_requests(&mut self, previous: &mut Self, board: &mut BackendMessage) {
+        if self.position_history.first() == previous.position_history.first() {
+            // A snapshot cannot show that the clock kept running after a takeback
+            // into the opening, nor when this player last offered a draw.
+            let clock_started = self.clock_started || previous.clock_started;
+            let offered = self.own_draw_offer_ply.max(
+                previous.own_draw_offer_ply.filter(|&ply| ply <= self.move_history.len()));
+            if (clock_started, offered) != (self.clock_started, self.own_draw_offer_ply) {
+                (self.clock_started, self.own_draw_offer_ply) = (clock_started, offered);
+                if let BackendMessage::BoardState { .. } = board {
+                    *board = self.board_state();
+                }
+            }
+        }
         let same_position = self.state.moves == previous.state.moves &&
             self.position_history.first() == previous.position_history.first() &&
             self.your_color == previous.your_color;
@@ -692,17 +862,21 @@ impl GameSession {
 
     fn predicted_move_clocks(&self) -> (u64, u64) {
         let (white, black) = (self.state.wtime, self.state.btime);
-        if self.state.expiration.is_some() {
+        // Before the second ply Lichess neither charges time nor adds increment.
+        if self.state.expiration.is_some() || self.clock_waits_for_first_moves() {
             return (white, black);
         }
         let elapsed_ms = elapsed_whole_millis(self.state_received_at, Instant::now());
-        match self.position.turn() {
-            shakmaty::Color::White => (
-                white.saturating_sub(elapsed_ms).saturating_add(self.state.winc), black,
-            ),
-            shakmaty::Color::Black => (
-                white, black.saturating_sub(elapsed_ms).saturating_add(self.state.binc),
-            ),
+        let mover = self.position.turn();
+        // A berserked player forfeits the increment the stream still lists.
+        let increment = if self.berserked && mover.fold_wb("white", "black") == self.your_color {
+            0
+        } else {
+            mover.fold_wb(self.state.winc, self.state.binc)
+        };
+        match mover {
+            Color::White => (white.saturating_sub(elapsed_ms).saturating_add(increment), black),
+            Color::Black => (white, black.saturating_sub(elapsed_ms).saturating_add(increment)),
         }
     }
 
@@ -1774,7 +1948,7 @@ mod tests {
 
     #[test]
     fn cached_board_state_advances_only_the_active_clock() {
-        let full = sample_full("");
+        let full = sample_full("e2e4 e7e5");
         let (session, _msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         let msg = session.board_state_at(
             session.state_received_at + std::time::Duration::from_millis(3_900),
@@ -2071,6 +2245,402 @@ mod tests {
                 assert!(!can_give_time);
             }
             _ => panic!("expected BoardState"),
+        }
+    }
+}
+
+// Behavior checked against lila and scalachess rather than this app's history.
+#[cfg(test)]
+mod lichess_round_tests {
+    use super::*;
+    use crate::lichess::models::GameWinner;
+    use std::time::Duration;
+
+    const CASTLE_START: &str = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1";
+    const SHUFFLE: &str = "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8";
+
+    fn full(variant: &str, initial_fen: &str, moves: &str) -> GameFull {
+        serde_json::from_value(serde_json::json!({
+            "type": "gameFull", "id": "g1", "variant": {"key": variant, "name": variant},
+            "speed": "rapid", "rated": false, "initialFen": initial_fen,
+            "clock": {"initial": 600000, "increment": 2000},
+            "white": {"id": "my-id"}, "black": {"id": "opponent-id"},
+            "state": {"type": "gameState", "moves": moves, "wtime": 600000, "btime": 600000,
+                      "winc": 2000, "binc": 2000, "status": "started", "winner": null}
+        })).unwrap()
+    }
+
+    fn standard(moves: &str) -> GameFull {
+        full("standard", "startpos", moves)
+    }
+
+    fn state(moves: &str) -> GameState {
+        GameState { moves: moves.into(), ..standard("").state }
+    }
+
+    fn board(message: BackendMessage) -> BackendMessage {
+        assert!(matches!(message, BackendMessage::BoardState { .. }), "expected BoardState");
+        message
+    }
+
+    fn offer(session: &GameSession, intent: OfferIntent) -> OfferRequest {
+        OfferRequest {
+            accept: matches!(intent, OfferIntent::Offer | OfferIntent::Accept),
+            request_id: Some(1),
+            offer_intent: Some(intent),
+            expected_position_id: Some(session.position_id),
+        }
+    }
+
+    fn confirm_castle(variant: &str, stream_uci: &str) -> (GameSession, PositionId, Option<BackendMessage>) {
+        let (mut session, _) = GameSession::from_game_full(&full(variant, CASTLE_START, ""), "my-id").unwrap();
+        session.apply_accepted_move("", "e1g1").unwrap().unwrap();
+        let predicted = session.position_id;
+        let confirmed = session.apply_stream_update(state(stream_uci)).unwrap();
+        (session, predicted, confirmed)
+    }
+
+    #[test]
+    fn standard_castle_confirmed_by_the_stream_keeps_the_predicted_board() {
+        let (session, predicted, confirmed) = confirm_castle("standard", "e1g1");
+        assert_eq!(session.position_id, predicted);
+        assert!(matches!(confirmed, Some(BackendMessage::BoardState { move_history: None, .. })));
+        assert_eq!(session.last_move, Some(("e1".into(), "g1".into())));
+    }
+
+    // Lichess sends fromPosition castles king-takes-rook: UciDump writes the
+    // legacy e1g1 only for variant standard.
+    #[test]
+    fn from_position_castle_confirmed_as_king_takes_rook_keeps_the_predicted_board() {
+        let (mut session, predicted, confirmed) = confirm_castle("fromPosition", "e1h1");
+        assert_eq!(session.position_id, predicted);
+        assert!(matches!(confirmed, None | Some(BackendMessage::BoardState {
+            move_history: None, appended_move: None, ..
+        })));
+        assert_eq!(session.state.moves, "e1g1");
+        assert_eq!(session.last_move, Some(("e1".into(), "g1".into())));
+
+        // Later frames still append one ply instead of rebuilding the line.
+        let reply = board(session.apply_stream_update(state("e1h1 a7a6")).unwrap().unwrap());
+        assert!(matches!(reply, BackendMessage::BoardState {
+            move_history: None, appended_move: Some(ref san), ..
+        } if &**san == "a6"));
+        assert_eq!(session.state.moves, "e1g1 a7a6");
+    }
+
+    #[test]
+    fn a_castle_echo_that_overtakes_the_post_releases_the_move_once() {
+        let (mut session, _) = GameSession::from_game_full(&full("fromPosition", CASTLE_START, ""), "my-id").unwrap();
+        let (_preview, mut canceled) = session.begin_move("e1g1", Some(5)).unwrap();
+        let echo = session.apply_stream_update(state("e1h1")).unwrap().unwrap();
+        assert!(matches!(echo, BackendMessage::BoardState {
+            resolved_move_request_id: Some(5), appended_move: Some(ref san), last_move: Some(ref last), ..
+        } if &**san == "O-O" && **last == ("e1".to_string(), "g1".to_string())));
+        assert_eq!(canceled.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert!(session.apply_accepted_move("", "e1g1").unwrap().is_none());
+    }
+
+    #[test]
+    fn from_position_castle_highlights_the_king_destination() {
+        let (session, _) = GameSession::from_game_full(&full("fromPosition", CASTLE_START, "e1h1"), "my-id").unwrap();
+        assert_eq!(session.last_move, Some(("e1".into(), "g1".into())));
+
+        let (mut session, _) = GameSession::from_game_full(&full("fromPosition", CASTLE_START, "a2a3"), "my-id").unwrap();
+        let reply = board(session.apply_stream_update(state("a2a3 e8a8")).unwrap().unwrap());
+        assert!(matches!(reply, BackendMessage::BoardState {
+            appended_move: Some(ref san), last_move: Some(ref last), move_history: None, ..
+        } if &**san == "O-O-O" && **last == ("e8".to_string(), "c8".to_string())));
+        assert_eq!(session.state.moves, "a2a3 e8c8");
+    }
+
+    // e1h1 and e8a8 are castles only when the king moves to its own rook.
+    #[test]
+    fn back_rank_rook_moves_that_look_like_castles_stay_rook_moves() {
+        for (fen, moves, after, last) in [
+            ("3k4/8/8/8/8/8/8/K3R3 w - - 0 1", "e1h1", "3k4/8/8/8/8/8/8/K6R b - - 1 1", ("e1", "h1")),
+            ("4r2k/8/8/8/8/8/8/K7 b - - 0 1", "e8a8", "r6k/8/8/8/8/8/8/K7 w - - 1 2", ("e8", "a8")),
+        ] {
+            let (session, _) = GameSession::from_game_full(&full("fromPosition", fen, moves), "my-id").unwrap();
+            assert_eq!(session.position_history.last().unwrap(), after);
+            assert_eq!(session.last_move, Some((last.0.into(), last.1.into())));
+            assert_eq!(session.state.moves, moves);
+        }
+    }
+
+    #[test]
+    fn only_castles_from_the_standard_squares_take_the_two_square_form() {
+        let uci = |king, rook| session_uci(Move::Castle { king, rook }).to_string();
+        assert_eq!(uci(Square::E1, Square::H1), "e1g1");
+        assert_eq!(uci(Square::E8, Square::A8), "e8c8");
+        // Lichess knows only king-takes-rook for these; f1g1 would be a king step.
+        assert_eq!(uci(Square::F1, Square::H1), "f1h1");
+        assert_eq!(uci(Square::B1, Square::A1), "b1a1");
+        assert_eq!(uci(Square::E1, Square::G1), "e1g1");
+    }
+
+    // scalachess starts the clock with the second ply; expiration only exists
+    // for lobby, arena, pool and Swiss games.
+    #[test]
+    fn the_clock_waits_for_both_first_moves_then_survives_a_takeback() {
+        for (moves, me, first) in [("", "my-id", "e2e4"), ("e2e4", "opponent-id", "e7e5")] {
+            let (mut session, _) = GameSession::from_game_full(&standard(moves), me).unwrap();
+            let later = session.state_received_at + Duration::from_secs(7);
+            assert!(matches!(session.board_state_at(later), BackendMessage::BoardState {
+                main_clock_paused: true, white_time_ms: 600_000, black_time_ms: 600_000, ..
+            }), "{moves}");
+            // Neither time nor increment is booked for an opening move.
+            session.state_received_at -= Duration::from_secs(5);
+            let (preview, _canceled) = session.begin_move(first, Some(1)).unwrap();
+            assert!(matches!(preview, BackendMessage::MovePreview {
+                white_time_ms: 600_000, black_time_ms: 600_000, ..
+            }), "{moves}");
+        }
+
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4"), "opponent-id").unwrap();
+        session.apply_accepted_move("e2e4", "e7e5").unwrap().unwrap();
+        let later = session.state_received_at + Duration::from_secs(3);
+        assert!(matches!(session.board_state_at(later), BackendMessage::BoardState {
+            main_clock_paused: false, white_time_ms: 597_000, black_time_ms: 600_000, ..
+        }));
+
+        // lila Rewind keeps the running clock, also across a reconnect.
+        session.apply_stream_update(state("e2e4 e7e5")).unwrap().unwrap();
+        let mut takeback = state("e2e4");
+        takeback.btime = 590_000;
+        session.apply_stream_update(takeback.clone()).unwrap().unwrap();
+        let later = session.state_received_at + Duration::from_secs(2);
+        assert!(matches!(session.board_state_at(later), BackendMessage::BoardState {
+            main_clock_paused: false, black_time_ms: 588_000, ..
+        }));
+        let snapshot = GameFull { state: takeback, ..standard("e2e4") };
+        let (mut reconnected, mut resumed) = GameSession::from_game_full(&snapshot, "opponent-id").unwrap();
+        assert!(matches!(resumed, BackendMessage::BoardState { main_clock_paused: true, .. }));
+        reconnected.inherit_pending_requests(&mut session, &mut resumed);
+        assert!(matches!(resumed, BackendMessage::BoardState { main_clock_paused: false, .. }));
+
+        // Correspondence deadlines run from the start.
+        let mut correspondence = standard("");
+        correspondence.clock = None;
+        correspondence.days_per_turn = Some(3);
+        correspondence.state.wtime = 259_200_000;
+        let (session, _) = GameSession::from_game_full(&correspondence, "my-id").unwrap();
+        let later = session.state_received_at + Duration::from_secs(2);
+        assert!(matches!(session.board_state_at(later), BackendMessage::BoardState {
+            correspondence_time_ms: Some(time), ..
+        } if *time == 259_198_000));
+    }
+
+    // A move declines the other side's offer after its frame is built, and
+    // Lichess never streams a decline (MovePlayer, Drawer.no).
+    #[test]
+    fn a_move_lapses_the_other_sides_draw_offer() {
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        let mut offered = state("e2e4 e7e5");
+        offered.bdraw = true;
+        session.apply_stream_update(offered.clone()).unwrap();
+        assert!(matches!(session.board_state(), BackendMessage::BoardState {
+            draw_offered_by_opponent: true, can_offer_draw: false, ..
+        }));
+
+        let predicted = session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
+        assert!(matches!(predicted, BackendMessage::BoardState {
+            draw_offered_by_opponent: false, can_offer_draw: true, ..
+        }));
+        offered.moves.push_str(" g1f3");
+        let echo = session.apply_stream_update(offered.clone()).unwrap().unwrap();
+        assert!(matches!(echo, BackendMessage::BoardState { draw_offered_by_opponent: false, .. }));
+        // Accepting would now send a fresh offer of our own.
+        assert_eq!(session.validate_offer(GameAction::Draw, offer(&session, OfferIntent::Accept)),
+            Err("Offer changed."));
+        assert_eq!(session.validate_offer(GameAction::Draw, offer(&session, OfferIntent::Offer)), Ok(()));
+
+        // The mask belongs to that position only.
+        offered.moves.push_str(" b8c6");
+        session.apply_stream_update(offered).unwrap();
+        assert!(matches!(session.board_state(), BackendMessage::BoardState { draw_offered_by_opponent: true, .. }));
+    }
+
+    #[test]
+    fn own_offer_lapses_when_the_opponent_moves_but_not_when_we_do() {
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        let mut offered = state("e2e4 e7e5");
+        offered.wdraw = true;
+        session.apply_stream_update(offered.clone()).unwrap();
+        // An offer made on our own turn stands through our move.
+        let predicted = session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
+        assert!(matches!(predicted, BackendMessage::BoardState { draw_offered_by_you: true, .. }));
+        offered.moves.push_str(" g1f3 b8c6");
+        let replied = session.apply_stream_update(offered).unwrap().unwrap();
+        assert!(matches!(replied, BackendMessage::BoardState { draw_offered_by_you: false, .. }));
+        // Our next prediction does not revive the stale flag.
+        let predicted = session.apply_accepted_move("e2e4 e7e5 g1f3 b8c6", "f1c4").unwrap().unwrap();
+        assert!(matches!(predicted, BackendMessage::BoardState { draw_offered_by_you: false, .. }));
+    }
+
+    #[test]
+    fn a_declined_draw_stays_hidden_until_the_position_changes() {
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        let mut offered = state("e2e4 e7e5");
+        offered.bdraw = true;
+        session.apply_stream_update(offered.clone()).unwrap();
+        session.mark_draw_declined();
+        assert!(matches!(session.board_update(), BackendMessage::BoardState {
+            draw_offered_by_opponent: false, move_history: None, ..
+        }));
+        offered.btime -= 1_000;
+        session.apply_stream_update(offered).unwrap();
+        assert!(matches!(session.board_state(), BackendMessage::BoardState { draw_offered_by_opponent: false, .. }));
+        assert_eq!(session.validate_offer(GameAction::Draw, offer(&session, OfferIntent::Accept)),
+            Err("Offer changed."));
+    }
+
+    // Game.playerHasOfferedDrawRecently: a new offer needs 20 more plies.
+    #[test]
+    fn a_new_draw_offer_waits_twenty_plies_like_lichess() {
+        let line: Vec<&str> = "e2e4 e7e5".split(' ')
+            .chain(std::iter::repeat_n(SHUFFLE.split(' '), 3).flatten()).collect();
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        let mut frame = state("e2e4 e7e5");
+        frame.wdraw = true;
+        session.apply_stream_update(frame.clone()).unwrap();
+        for ply in 3..=23 {
+            frame.moves = line[..ply].join(" ");
+            // Black's reply declines it; the flag is gone after that frame.
+            frame.wdraw = ply <= 4;
+            let BackendMessage::BoardState { can_offer_draw, draw_offered_by_you, .. } =
+                session.apply_stream_update(frame.clone()).unwrap().unwrap() else { panic!() };
+            assert_eq!(can_offer_draw, ply == 23, "ply {ply}");
+            assert_eq!(draw_offered_by_you, ply == 3, "ply {ply}");
+        }
+
+        // A takeback forgets offers from the removed plies (lila Rewind).
+        session.apply_stream_update(state("e2e4 e7e5 g1f3 g8f6 f3g1")).unwrap();
+        session.mark_draw_offered();
+        assert!(matches!(session.board_update(), BackendMessage::BoardState { can_offer_draw: false, .. }));
+        let reply = session.apply_stream_update(state("e2e4 e7e5 g1f3 g8f6")).unwrap().unwrap();
+        assert!(matches!(reply, BackendMessage::BoardState { can_offer_draw: false, .. }));
+        let reply = session.apply_stream_update(state("e2e4 e7e5")).unwrap().unwrap();
+        assert!(matches!(reply, BackendMessage::BoardState { can_offer_draw: true, .. }));
+
+        // A reconnect keeps the rest period.
+        session.apply_stream_update(state("e2e4 e7e5 g1f3")).unwrap();
+        session.mark_draw_offered();
+        let (mut reconnected, mut resumed) =
+            GameSession::from_game_full(&standard("e2e4 e7e5 g1f3 g8f6"), "my-id").unwrap();
+        assert!(matches!(resumed, BackendMessage::BoardState { can_offer_draw: true, .. }));
+        reconnected.inherit_pending_requests(&mut session, &mut resumed);
+        assert!(matches!(resumed, BackendMessage::BoardState { can_offer_draw: false, .. }));
+    }
+
+    // Drawer.yes ends a threefold position at once, for a player BotPlayer
+    // lets offer a draw.
+    #[test]
+    fn a_threefold_repetition_turns_the_draw_offer_into_a_claim() {
+        let claim = |message: BackendMessage| match message {
+            BackendMessage::BoardState { draw_claim, can_offer_draw, .. } => (draw_claim, can_offer_draw),
+            _ => panic!("expected BoardState"),
+        };
+        let (mut session, repeated) = GameSession::from_game_full(&standard(SHUFFLE), "my-id").unwrap();
+        assert_eq!(claim(repeated), (Some("threefold"), true));
+        let wire = serde_json::to_value(session.board_state()).unwrap();
+        assert_eq!(wire["draw_claim"], "threefold");
+        let (_, twice) = GameSession::from_game_full(&standard(&SHUFFLE[..SHUFFLE.len() - 5]), "my-id").unwrap();
+        assert_eq!(claim(twice), (None, true));
+        assert!(serde_json::to_value(session.board_state()).unwrap().get("can_offer_draw").is_some());
+
+        session.mark_draw_offered();
+        assert_eq!(claim(session.board_update()), (None, false));
+
+        let mut ai = standard(SHUFFLE);
+        ai.black.id = None;
+        ai.black.ai_level = Some(3);
+        let (_, against_ai) = GameSession::from_game_full(&ai, "my-id").unwrap();
+        assert_eq!(claim(against_ai), (None, false));
+
+        // The opponent's standing offer is accepted instead.
+        let mut offered = standard(SHUFFLE);
+        offered.state.bdraw = true;
+        let (_, standing) = GameSession::from_game_full(&offered, "my-id").unwrap();
+        assert_eq!(claim(standing), (None, false));
+    }
+
+    #[test]
+    fn a_finished_draw_names_its_cause_like_lichess() {
+        let reason = |game: GameFull| match GameSession::from_game_full(&game, "my-id").unwrap().1 {
+            BackendMessage::BoardState { outcome: Some(outcome), .. } => (outcome.result, outcome.reason),
+            _ => panic!("expected a finished board"),
+        };
+        let finished = |mut game: GameFull, status: &str, winner| {
+            game.state.status = status.into();
+            game.state.winner = winner;
+            game
+        };
+        let draw = |reason: &str| ("draw".to_string(), reason.to_string());
+        assert_eq!(reason(finished(full("fromPosition", "4k3/8/8/8/8/8/4q3/4K3 w - - 0 1", "e1e2"),
+            "draw", GameWinner::Missing)), draw("Insufficient material"));
+        assert_eq!(reason(finished(full("fromPosition", "8/8/8/8/8/5k2/8/R3K3 w - - 99 80", "a1a2"),
+            "draw", GameWinner::Missing)), draw("Fifty moves without progress"));
+        assert_eq!(reason(finished(standard(SHUFFLE), "draw", GameWinner::Missing)), draw("Threefold repetition"));
+        let mut agreed = finished(standard("e2e4 e7e5"), "draw", GameWinner::Missing);
+        agreed.state.wdraw = true;
+        assert_eq!(reason(agreed), draw("Draw by agreement"));
+        assert_eq!(reason(finished(standard("e2e4 e7e5"), "draw", GameWinner::Missing)), draw("Draw"));
+        assert_eq!(reason(finished(standard("e2e4"), "timeout", GameWinner::Missing)), draw("Black left the game"));
+        assert_eq!(reason(finished(standard("e2e4"), "timeout", GameWinner::Color(Color::White))),
+            ("white".into(), "Black left the game".into()));
+        assert_eq!(reason(finished(standard("e2e4"), "stalemate", GameWinner::Missing)), draw("Stalemate"));
+    }
+
+    // Pov.mightClaimWin and DrawForce both require the opponent to be on move.
+    #[test]
+    fn departure_claims_appear_only_on_the_opponents_turn() {
+        let gone = OpponentDeparture { claim_win_in_seconds: Some(0) };
+        for (moves, claimable) in [("e2e4 e7e5", false), ("e2e4", true)] {
+            let (mut session, _) = GameSession::from_game_full(&standard(moves), "my-id").unwrap();
+            session.opponent_departure = Some(gone);
+            assert_eq!(session.claimable_departure(), claimable.then_some(gone), "{moves}");
+            assert!(matches!(session.board_state(), BackendMessage::BoardState { opponent_departure, .. }
+                if opponent_departure.is_some() == claimable), "{moves}");
+        }
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        session.opponent_departure = Some(gone);
+        let moved = session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
+        assert!(matches!(moved, BackendMessage::BoardState { opponent_departure: Some(_), .. }));
+    }
+
+    #[test]
+    fn berserk_halves_the_clock_at_once_and_forfeits_the_increment() {
+        for (initial, increment, me, expected) in [
+            (180_000, 0, "my-id", 90_000),
+            (180_000, 2_000, "opponent-id", 90_000),
+            // scalachess waives the penalty when the increment outweighs the base.
+            (60_000, 2_000, "my-id", 60_000),
+        ] {
+            let mut game = standard(if me == "my-id" { "" } else { "e2e4" });
+            game.tournament_id = Some("arena".into());
+            game.clock = Some(serde_json::from_value(serde_json::json!({"initial": initial, "increment": increment})).unwrap());
+            (game.state.wtime, game.state.btime, game.state.winc, game.state.binc) = (initial, initial, increment, increment);
+            let (mut session, _) = GameSession::from_game_full(&game, me).unwrap();
+            session.mark_berserked();
+            let BackendMessage::BoardState { white_time_ms, black_time_ms, can_berserk, .. } =
+                session.board_update() else { panic!() };
+            let (own, other) = if me == "my-id" { (white_time_ms, black_time_ms) } else { (black_time_ms, white_time_ms) };
+            assert_eq!((own, other, can_berserk), (expected, initial, false), "{initial}+{increment}");
+            session.mark_berserked();
+            assert_eq!(session.state.wtime.min(session.state.btime), expected);
+        }
+
+        for (berserked, expected) in [(false, 299_000), (true, 297_000)] {
+            let mut game = standard("e2e4 e7e5");
+            game.tournament_id = Some("arena".into());
+            game.state.wtime = 300_000;
+            let (mut session, _) = GameSession::from_game_full(&game, "my-id").unwrap();
+            if berserked {
+                session.mark_berserked();
+            }
+            session.state_received_at -= Duration::from_secs(3);
+            let (preview, _canceled) = session.begin_move("g1f3", Some(4)).unwrap();
+            assert!(matches!(preview, BackendMessage::MovePreview { white_time_ms, .. } if white_time_ms == expected));
         }
     }
 }

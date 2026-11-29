@@ -94,6 +94,40 @@ TestCase {
         compare(control.armLevel, 0)
     }
 
+    function test_threefoldClaimRelabelsTheSameDrawRequest() {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.position_id = 42
+        snapshot.can_offer_draw = true
+        snapshot.draw_claim = "threefold"
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var control = findChild(board, "drawOfferAction")
+        var button = findChild(control, "confirmActionPrimary")
+        verify(control.visible && control.critical)
+        compare(button.text, "Claim threefold repetition")
+        button.clicked()
+        compare(button.text, "Confirm draw claim")
+        var count = endpoint.sentMessages.length
+        button.clicked()
+        compare(endpoint.sentMessages.length, count + 1)
+        var request = endpoint.sentMessages[count]
+        compare(request.type, "DrawAction")
+        compare(request.offer_intent, "offer")
+        compare(request.accept, true)
+        compare(request.expected_position_id, 42)
+        compare(button.text, "Claiming draw")
+
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Draw",
+                        request_id: request.request_id, message: "Offer changed."})
+        delete snapshot.draw_claim
+        snapshot.white_time_ms = 299000
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        control = findChild(board, "drawOfferAction")
+        verify(control.visible && !control.critical)
+        compare(findChild(control, "confirmActionPrimary").text, "Offer draw")
+    }
+
     function test_offerButtonsSendTheDisplayedIntent_data() {
         return [
             {tag: "offer draw", action: "Draw", intent: "offer", flag: "can_offer_draw",
