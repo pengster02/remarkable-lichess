@@ -67,6 +67,7 @@ Rectangle {
     property int homeRequestId: 0
     property int ratingsRequestId: 0
     property string ratingsNotice: ""
+    property bool ratingsLoadPending: false
     property bool gamesLoadPending: false
     property bool displayingGamesCache: false
     property bool gamesRefreshQueued: false
@@ -146,7 +147,8 @@ Rectangle {
     }
 
     function acceptsHomeReply(msg) {
-        var expected = msg.type === "HomeRatings" ? homeScreen.ratingsRequestId : homeScreen.homeRequestId
+        var expected = (msg.type === "HomeRatings" || msg.type === "HomeRatingsCached")
+            ? homeScreen.ratingsRequestId : homeScreen.homeRequestId
         return expected > 0 && msg.request_id === expected
     }
 
@@ -186,7 +188,10 @@ Rectangle {
     function refreshRatings() {
         if (!homeScreen.nextRequestId || !homeScreen.backendSender || ratingsRetryDelay.running) return
         homeScreen.ratingsRequestId = homeScreen.nextRequestId()
-        homeScreen.backendSender({type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId})
+        homeScreen.ratingsLoadPending = true
+        var request = {type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId}
+        if (homeScreen.ratings.length === 0 && !homeScreen.ratingsNotice) request.replay_cached = true
+        homeScreen.backendSender(request)
     }
 
     function refreshGames(gamesOnly, replayCached) {
@@ -205,6 +210,7 @@ Rectangle {
             homeScreen.connectivityKnown = false
             if (!homeScreen.showingLastLoadedGames && !homeScreen.readState.gamesWait) homeScreen.loadError = ""
             homeScreen.ratingsRequestId = homeScreen.homeRequestId
+            homeScreen.ratingsLoadPending = true
         }
         homeScreen.backendSender(request)
         return true
@@ -642,9 +648,11 @@ Rectangle {
                 Text {
                     objectName: "homeRatingsStatus"
                     width: parent.width
-                    visible: homeScreen.ratingsNotice.length > 0
-                    text: homeScreen.ratingsNotice + (homeScreen.ratings.length > 0
-                        ? "\nShowing the last loaded ratings." : "")
+                    visible: text.length > 0
+                    text: homeScreen.ratingsNotice
+                        ? homeScreen.ratingsNotice + (homeScreen.ratings.length > 0 ? "\nShowing the last loaded ratings." : "")
+                        : homeScreen.ratingsLoadPending && homeScreen.ratings.length > 0
+                            ? "Refreshing ratings…\nShowing the last loaded ratings." : ""
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.fontBody
                     color: theme.textMuted
@@ -729,8 +737,12 @@ Rectangle {
                     return listedIds.indexOf(id) !== -1
                 })
             }
+        } else if (msg.type === "HomeRatingsCached") {
+            if (!homeScreen.ratingsLoadPending || !homeScreen.acceptsHomeReply(msg)) return
+            homeScreen.ratings = msg.ratings || []
         } else if (msg.type === "HomeRatings") {
             if (!homeScreen.acceptsHomeReply(msg)) return
+            homeScreen.ratingsLoadPending = false
             homeScreen.ratings = msg.ratings || []
             homeScreen.ratingsNotice = msg.message || ""
             if (msg.retry_after_ms > 0) ratingsRetryDelay.extend(msg.retry_after_ms)

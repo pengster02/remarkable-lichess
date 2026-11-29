@@ -880,7 +880,8 @@ Rectangle {
             } else if (msg.type === "ConnectivityState") {
                 if (!root.hasToken) root.applyConnectivity(msg)
             } else if (msg.type === "HomeState" || msg.type === "HomeLoadFailed" ||
-                       msg.type === "HomeRatings" || msg.type === "HomeGamesCached") {
+                       msg.type === "HomeRatings" || msg.type === "HomeGamesCached" ||
+                       msg.type === "HomeRatingsCached") {
                 var home = screenLoader.item
                 if (!root.hasToken || !home || !home.acceptsHomeReply || !home.acceptsHomeReply(msg)) return
                 if (msg.type === "HomeState" || (msg.type === "HomeLoadFailed" && !msg.retry_after_ms)) {

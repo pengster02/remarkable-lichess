@@ -1299,17 +1299,23 @@ impl LichessBackend {
             game_list, credential_rejected.clone(), request_id,
         )));
         if !games_only {
-            self.start_home_ratings(replier, request_id).await;
+            self.start_home_ratings(replier, request_id, replay_cached).await;
         }
     }
 
-    async fn start_home_ratings(&mut self, replier: &BackendReplier<Self>, request_id: Option<u32>) {
+    async fn start_home_ratings(&mut self, replier: &BackendReplier<Self>, request_id: Option<u32>, replay_cached: bool) {
         let (Some(client), Some(account)) = (self.client.clone(), self.account_stream.as_ref()) else {
             return;
         };
         let ratings = account.ratings.clone();
         let credential_rejected = account.credential_rejected.clone();
         stop_task(&mut self.home_ratings).await;
+        if let (true, Some(request_id)) = (replay_cached, request_id) {
+            if self.account_profile.pending_cooldown().is_none() && !credential_rejected.load(Ordering::Relaxed) {
+                let ratings = ratings.lock().expect("home ratings lock poisoned").clone();
+                self.send(replier, &BackendMessage::HomeRatingsCached { request_id, ratings });
+            }
+        }
         self.home_ratings = Some(tokio::spawn(refresh_home_ratings(
             client, replier.clone(), self.write_lock.clone(), self.account_profile.clone(),
             ratings, credential_rejected, request_id,
@@ -4275,8 +4281,8 @@ impl AppLoadBackend for LichessBackend {
             FrontendMessage::RequestHome { request_id, games_only, replay_cached } => {
                 self.start_home_refresh(replier, request_id, games_only, replay_cached).await;
             }
-            FrontendMessage::RequestHomeRatings { request_id } => {
-                self.start_home_ratings(replier, Some(request_id)).await;
+            FrontendMessage::RequestHomeRatings { request_id, replay_cached } => {
+                self.start_home_ratings(replier, Some(request_id), replay_cached).await;
             }
             FrontendMessage::ResumeGame { game_id } => self.handle_resume_game(replier, game_id).await,
             FrontendMessage::LeaveGame { game_id } => {
