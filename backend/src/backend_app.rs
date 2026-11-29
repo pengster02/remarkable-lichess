@@ -1409,6 +1409,22 @@ impl LichessBackend {
         )));
     }
 
+    async fn send_cached_board(&self, replier: &BackendReplier<Self>, game_id: &str) -> bool {
+        let current = self.session.lock().await;
+        let Some(session) = current.as_ref().filter(|session| session.game_id == game_id) else {
+            return false;
+        };
+        // Keep snapshot publication in session order with the stream task.
+        self.send(replier, &session.board_state());
+        if let Some(players) = &session.player_statuses {
+            self.send(replier, &BackendMessage::PlayerStatuses {
+                game_id: game_id.to_owned(),
+                players: players.clone(),
+            });
+        }
+        true
+    }
+
     async fn handle_resume_game(&mut self, replier: &BackendReplier<Self>, game_id: String) {
         let (Some(client), Some(player_id), Some(account)) =
             (self.client.clone(), self.my_id.clone(), self.account_stream.as_ref())
@@ -1418,20 +1434,7 @@ impl LichessBackend {
             home_games: account.home_games.clone(),
             credential_rejected: account.credential_rejected.clone(),
         };
-        {
-            let current = self.session.lock().await;
-            if let Some(session) = current.as_ref().filter(|session| session.game_id == game_id) {
-                // Keep snapshot publication in session order with the stream task.
-                self.send(replier, &session.board_state());
-                if let Some(players) = &session.player_statuses {
-                    self.send(replier, &BackendMessage::PlayerStatuses {
-                        game_id,
-                        players: players.clone(),
-                    });
-                }
-                return;
-            }
-        }
+        if self.send_cached_board(replier, &game_id).await { return; }
         if self.game_stream.as_ref().is_some_and(|stream| {
             stream.game_id == game_id && !stream.task.is_finished()
         }) {
@@ -4493,6 +4496,10 @@ impl AppLoadBackend for LichessBackend {
                 self.start_home_ratings(replier, Some(request_id), replay_cached).await;
             }
             FrontendMessage::ResumeGame { game_id } => self.handle_resume_game(replier, game_id).await,
+            FrontendMessage::RequestBoardSnapshot { game_id } => {
+                // A resume can reopen a finished stream; waiting for a new full frame can leave history missing.
+                self.send_cached_board(replier, &game_id).await;
+            }
             FrontendMessage::LeaveGame { game_id } => {
                 if self.game_stream.as_ref().is_some_and(|stream| stream.game_id == game_id) {
                     self.stop_game_stream().await;

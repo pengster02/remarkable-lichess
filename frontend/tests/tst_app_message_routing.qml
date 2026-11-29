@@ -8147,7 +8147,10 @@ TestCase {
             white_time_ms: 597000, black_time_ms: 598240, initial_clock_ms: 600000,
             last_move: ["d8", "h4"], legal_moves: [],
             move_history: ["f3", "e5", "g4", "Qh4#"],
-            position_history: [startFen, finalFen],
+            position_history: [startFen,
+                "rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR b KQkq - 0 1",
+                "rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2",
+                "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2", finalFen],
             outcome: {result: "black", reason: "Checkmate"}
         }
         endpoint.reply(finalBoard)
@@ -9372,6 +9375,102 @@ TestCase {
         compare(screen.item, board)
         endpoint.reply(Object.assign({}, archive, {request_id: retry.request_id, line_hash: "terminal"}))
         compare(screen.item.archiveLineHash, "terminal")
+    }
+
+    function test_boardMoveHistoryWaitsForACompleteLine_data() {
+        return [
+            {tag: "terminal gap", terminal: true},
+            {tag: "live gap with recovery"},
+            {tag: "legacy gap recovers once a predecessor is available", legacyGap: true},
+            {tag: "legacy adjacent update still appends", legacyAdjacent: true},
+            {tag: "another Board replaces the incomplete line", switchGame: true}
+        ]
+    }
+
+    function test_boardMoveHistoryWaitsForACompleteLine(data) {
+        var gameId = "linked01"
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var d5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var capture = "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2"
+        var knight = "rnbqkb1r/ppp1pppp/5n2/3P4/8/8/PPPP1PPP/RNBQKBNR w KQkq - 1 3"
+        app.openGame(gameId)
+        var board = screen.item
+        var initial = Object.assign(boardState(gameId), {
+            position_id: 10, fen: e4, position_history: [startFen, e4], move_history: ["e4"], capture_history: []
+        })
+        endpoint.reply(initial)
+        board.showHistoryPosition(0)
+        verify(board.viewingHistory)
+        var snapshots = function() {
+            return endpoint.sentMessages.filter(function(message) { return message.type === "RequestBoardSnapshot" })
+        }
+        if (data.legacyAdjacent) {
+            endpoint.reply(Object.assign({}, initial, {position_id: 11, fen: d5,
+                position_history: null, move_history: null, appended_move: "d5"}))
+            compare(board.moveHistory, ["e4", "d5"])
+            verify(!board.moveHistoryIncomplete)
+            compare(snapshots(), [])
+            return
+        }
+        var missed = Object.assign({}, initial, {
+            position_id: 12, previous_position_id: 11, fen: capture, turn: "black",
+            position_history: null, move_history: null, capture_history: null,
+            appended_move: "exd5", appended_capture: "bP", captured_by_white: ["bP"],
+            legal_moves: [{from: "g8", to: "f6"}]
+        })
+        if (data.legacyGap) {
+            delete missed.previous_position_id
+            delete missed.appended_move
+        }
+        if (data.terminal) {
+            missed.outcome = {result: "white", reason: "Resignation"}
+            missed.terminal_line_hash = "terminal"
+        }
+        endpoint.reply(missed)
+        compare(board.liveFen, capture)
+        compare(board.fen, capture)
+        compare(board.positionHistory, [capture])
+        compare(board.moveHistory, [])
+        compare(board.captureHistory, null)
+        compare(board.capturedByWhite, ["bP"])
+        compare(board.reviewInitialFen, startFen)
+        verify(board.moveHistoryIncomplete && !board.viewingHistory && !board.reviewHistoryComplete)
+        compare(board.gameOver, data.terminal === true)
+        compare(snapshots().length, data.terminal || data.legacyGap ? 0 : 1)
+
+        if (data.switchGame) {
+            app.openGame("other001")
+            endpoint.reply(Object.assign({}, initial, {game_id: "other001"}))
+            verify(!board.moveHistoryIncomplete && board.reviewHistoryComplete)
+            compare(board.moveHistory, ["e4"])
+            return
+        }
+        var positions = [startFen, e4, d5, capture]
+        var moves = ["e4", "d5", "exd5"]
+        if (data.terminal) {
+            compare(board.reviewTerminalLineHash, "terminal")
+            findChild(board, "viewFinalBoardButton").clicked()
+            verify(!board.showGameOverDialog)
+        } else {
+            verify(board.moveInputAvailable)
+            compare(board.legalMoves, [{from: "g8", to: "f6"}])
+            missed = Object.assign({}, missed, {position_id: 13, previous_position_id: 12, fen: knight,
+                turn: "white", appended_move: "Nf6", appended_capture: null})
+            endpoint.reply(missed)
+            endpoint.reply(missed)
+            compare(snapshots(), [{type: "RequestBoardSnapshot", game_id: gameId}])
+            compare(board.positionHistory, [knight])
+            positions.push(knight)
+            moves.push("Nf6")
+        }
+        var repaired = Object.assign({}, missed, {position_history: positions, move_history: moves,
+            appended_move: null, capture_history: [{ply: 3, piece: "bP"}]})
+        endpoint.reply(repaired)
+        verify(!board.moveHistoryIncomplete && board.reviewHistoryComplete)
+        compare(board.moveHistory, moves)
+        compare(board.positionHistory, positions)
+        compare(board.captureHistory, [{ply: 3, piece: "bP"}])
+        if (data.terminal) verify(!board.showGameOverDialog)
     }
 
     function test_rejectedReviewRestoresAuthoritativeBoardHistory_data() {

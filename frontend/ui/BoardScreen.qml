@@ -188,6 +188,8 @@ Rectangle {
     property var moveHistory: []
     property var positionHistory: []
     property var captureHistory: null
+    property bool moveHistoryIncomplete: false
+    property bool historySnapshotRequested: false
     property bool initialInCheck: false
     property int historyIndex: -1
     property bool viewingHistory: boardScreen.isViewingHistory()
@@ -432,7 +434,6 @@ Rectangle {
     // legality alone misses takebacks, and canceling all full snapshots loses
     // valid premoves when a reconnect delivers the opponent's next move.
     function extendsLiveHistory(msg) {
-        if (msg.appended_move !== undefined && msg.appended_move !== null) return true
         var positions = msg.position_history
         var moves = msg.move_history
         return positions && moves &&
@@ -1850,8 +1851,9 @@ Rectangle {
                 Component.onCompleted: Qt.callLater(focusDisplayedMove)
 
                 Text {
+                    objectName: "boardMoveHistoryEmpty"
                     width: parent.width
-                    text: "No moves yet"
+                    text: boardScreen.moveHistoryIncomplete ? "Earlier moves unavailable" : "No moves yet"
                     visible: boardScreen.moveHistory.length === 0
                     font.pixelSize: theme.fontBody
                     horizontalAlignment: Text.AlignHCenter
@@ -2182,6 +2184,8 @@ Rectangle {
             boardScreen.reviewInitialFen = ""
             boardScreen.reviewTerminalLineHash = ""
             boardScreen.reviewHistoryComplete = false
+            boardScreen.moveHistoryIncomplete = false
+            boardScreen.historySnapshotRequested = false
             boardScreen.clearGameInput()
             boardScreen.fen = ""
             boardScreen.liveFen = ""
@@ -2301,11 +2305,14 @@ Rectangle {
             var nextLastMove = msg.last_move || null
             var nextGameId = msg.game_id || ""
             var gameChanged = boardScreen.gameId !== nextGameId
+            var hasFullHistory = chessDisplay.hasFullBoardHistory(msg)
             // positionHistory also grows from deltas, whose first retained
             // position need not be the start.
             var initialFen = chessDisplay.boardInitialFen(msg)
             if (gameChanged || initialFen) boardScreen.reviewInitialFen = initialFen || ""
             var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
+            var repairsFinishedHistory = boardScreen.moveHistoryIncomplete && hasFullHistory && msg.outcome &&
+                msg.fen === boardScreen.liveFen && !!terminalLineHash && terminalLineHash === boardScreen.reviewTerminalLineHash
             if (gameChanged || terminalLineHash) boardScreen.reviewTerminalLineHash = terminalLineHash || ""
             if (nextGameId && msg.review_requires_initial_fen === true)
                 boardScreen.reviewInitialFenGameId = nextGameId
@@ -2315,7 +2322,8 @@ Rectangle {
             var startChanged = boardScreen.awaitingGameStart !== awaitingStart
             if (msg.outcome && msg.outcome.result === "aborted") boardScreen.rememberAbort(nextGameId)
             boardScreen.applyGameRating(nextGameId, msg.rated, msg.outcome ? msg.outcome.rating_diff : null)
-            if (!gameChanged && boardScreen.gameOver && (!boardScreen.finalPositionUnavailable || !msg.outcome)) return
+            if (!gameChanged && boardScreen.gameOver && !repairsFinishedHistory &&
+                    (!boardScreen.finalPositionUnavailable || !msg.outcome)) return
             boardScreen.finalPositionUnavailable = false
             boardScreen.streamFailure = null
             if (typeof msg.game_stream_connected === "boolean") {
@@ -2324,23 +2332,32 @@ Rectangle {
             }
             var positionChanged = boardScreen.liveFen !== msg.fen ||
                 gameChanged
+            var positionIdentityChanged = Number.isInteger(boardScreen.livePositionId) &&
+                Number.isInteger(msg.position_id) && boardScreen.livePositionId !== msg.position_id
+            var samePosition = !positionChanged && !positionIdentityChanged
             var fullPositions = msg.position_history
             var fullMoves = msg.move_history
-            var hasFullHistory = fullPositions !== undefined && fullPositions !== null
-            boardScreen.reviewHistoryComplete = chessDisplay.hasFullBoardHistory(msg) ||
-                (!gameChanged && boardScreen.reviewHistoryComplete &&
-                 chessDisplay.extendsBoardHistory(boardScreen.livePositionId, boardScreen.liveFen, msg))
+            var continues = !gameChanged && chessDisplay.extendsBoardHistory(boardScreen.livePositionId, boardScreen.liveFen, msg)
+            var hasHistoryArrays = fullPositions != null || fullMoves != null
+            var hasAppend = typeof msg.appended_move === "string" && !!msg.appended_move
+            var legacyAppend = !hasHistoryArrays && msg.previous_position_id == null
+            var wasIncomplete = !gameChanged && boardScreen.moveHistoryIncomplete
+            var append = !gameChanged && !wasIncomplete && hasAppend && (continues || legacyAppend)
+            // Keep the confirmed position. Joining a delta across a gap mislabels moves,
+            // and discarding the whole packet can hide a result or freeze legal play.
+            var incomplete = !hasFullHistory && (wasIncomplete || (!append && !samePosition))
+            var historyBroke = incomplete && !wasIncomplete
+            boardScreen.moveHistoryIncomplete = incomplete
+            if (hasFullHistory || gameChanged) boardScreen.historySnapshotRequested = false
+            boardScreen.reviewHistoryComplete = hasFullHistory ||
+                (!incomplete && boardScreen.reviewHistoryComplete && (continues || samePosition))
             // A transposition can keep the FEN and change the line. Applying
             // every full snapshot interrupts browsing, while FEN alone misses it.
-            var rewrittenHistory = !positionChanged && fullPositions && fullMoves &&
-                fullPositions.length === fullMoves.length + 1 &&
-                fullPositions[fullPositions.length - 1] === msg.fen &&
+            var rewrittenHistory = !positionChanged && hasFullHistory &&
                 (!boardScreen.sameHistory(fullMoves, boardScreen.moveHistory) ||
                  !boardScreen.sameHistory(fullPositions, boardScreen.positionHistory))
-            var boardChanged = positionChanged || rewrittenHistory
-            var promptScopeChanged = boardChanged ||
-                (typeof boardScreen.livePositionId === "number" && typeof msg.position_id === "number" &&
-                 boardScreen.livePositionId !== msg.position_id)
+            var boardChanged = positionChanged || rewrittenHistory || historyBroke
+            var promptScopeChanged = boardChanged || positionIdentityChanged
             if (gameChanged) {
                 boardScreen.resetPlayerStatuses()
                 if (boardScreen.gameRatingChange !== null &&
@@ -2366,7 +2383,8 @@ Rectangle {
                 if (promptScopeChanged) boardScreen.clearAnnotations()
                 boardScreen.resetGameActionControls()
                 if (boardScreen.pendingPremove !== null &&
-                        (startChanged || gameChanged || !boardChanged || !boardScreen.extendsLiveHistory(msg))) {
+                        (startChanged || gameChanged || !boardChanged ||
+                         !(append || (hasFullHistory && boardScreen.extendsLiveHistory(msg))))) {
                     boardScreen.cancelPremove()
                 }
             }
@@ -2376,6 +2394,9 @@ Rectangle {
                     fullPositions.length === 1 && msg.in_check === true
                 // A legacy snapshot still supplies live totals, but cannot date those captures.
                 boardScreen.captureHistory = msg.capture_history || null
+            } else if (incomplete) {
+                initialInCheck = msg.in_check === true
+                boardScreen.captureHistory = null
             }
             var previous = boardChanged || initialInCheck !== boardScreen.initialInCheck
                 ? boardScreen.captureBoardAppearance() : null
@@ -2395,18 +2416,19 @@ Rectangle {
                 if (hasFullHistory) {
                     boardScreen.positionHistory = fullPositions
                     boardScreen.moveHistory = fullMoves || []
-                } else {
+                } else if (append) {
                     boardScreen.positionHistory =
                         boardScreen.positionHistory.concat([msg.fen])
-                    if (msg.appended_move !== undefined && msg.appended_move !== null) {
-                        boardScreen.moveHistory =
-                            boardScreen.moveHistory.concat([msg.appended_move])
-                        if (boardScreen.captureHistory !== null && typeof msg.appended_capture === "string") {
-                            boardScreen.captureHistory = boardScreen.captureHistory.concat([
-                                {ply: boardScreen.moveHistory.length, piece: msg.appended_capture}
-                            ])
-                        }
+                    boardScreen.moveHistory =
+                        boardScreen.moveHistory.concat([msg.appended_move])
+                    if (boardScreen.captureHistory !== null && typeof msg.appended_capture === "string") {
+                        boardScreen.captureHistory = boardScreen.captureHistory.concat([
+                            {ply: boardScreen.moveHistory.length, piece: msg.appended_capture}
+                        ])
                     }
+                } else {
+                    boardScreen.positionHistory = [msg.fen]
+                    boardScreen.moveHistory = []
                 }
                 boardScreen.historyIndex = boardScreen.positionHistory.length - 1
                 boardScreen.turn = msg.turn
@@ -2462,8 +2484,15 @@ Rectangle {
                 boardScreen.boardNotice = null
             }
             if (msg.outcome) {
+                var wasShowingResult = boardScreen.showGameOverDialog
                 boardScreen.completeGame(msg.outcome.result, msg.outcome.reason)
+                if (repairsFinishedHistory) boardScreen.showGameOverDialog = wasShowingResult
                 return
+            }
+            if (incomplete && !boardScreen.historySnapshotRequested && nextGameId &&
+                    Number.isInteger(msg.previous_position_id) && boardScreen.backendSender) {
+                boardScreen.historySnapshotRequested = true
+                boardScreen.backendSender({type: "RequestBoardSnapshot", game_id: nextGameId})
             }
             boardScreen.gameOver = false
             boardScreen.showGameOverDialog = false
