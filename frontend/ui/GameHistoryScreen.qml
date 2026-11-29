@@ -622,7 +622,7 @@ Rectangle {
             // Sets the footer apart from the last game's rule.
             Item {
                 width: parent.width
-                height: theme.spacingMedium
+                height: theme.spacingSmall
                 visible: olderGamesButton.visible && historyRows.count > 0
             }
 

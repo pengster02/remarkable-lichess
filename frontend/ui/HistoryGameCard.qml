@@ -26,8 +26,12 @@ Item {
     readonly property real resultColumnWidth: 164
 
     width: parent ? parent.width : implicitWidth
-    // Never thinner than the shared list-row touch floor.
-    height: Math.max(rowContent.height + theme.spacingSmall, theme.listRowHeight)
+    // Short rows keep the height of a typical three-line row, so pages break
+    // at regular intervals; a wrapped result label can make the row taller.
+    readonly property real verticalPadding: theme.spacingXs * 2
+    readonly property real minimumRowHeight: theme.listRowHeight + verticalPadding
+    height: Math.max(rowContent.height + verticalPadding, resultColumn.height + verticalPadding,
+                     minimumRowHeight)
 
     Theme { id: theme; darkMode: gameCard.darkMode }
     ChessDisplay { id: chessDisplay }
@@ -145,7 +149,9 @@ Item {
         x: gameCard.resultColumnWidth + theme.spacingSmall
         width: gameCard.width - x - theme.spacingXs
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 2
+        // Line height already carries leading; extra spacing would cost the
+        // sixth row on a tablet page.
+        spacing: 0
 
         // Opponent on the left, date on the right: the two things a player
         // scans for, on one line that never wraps.
