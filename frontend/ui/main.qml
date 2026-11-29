@@ -353,6 +353,10 @@ Rectangle {
         if (!message) return false
 
         var priorGame = review.game
+        var restoredInitialFen = initialFen || (priorGame && priorGame.review_initial_fen) || ""
+        var retainedRetry = requiresInitialFen && review.initialFenInferred && review.archiveRetained &&
+            review.reviewRequestId > 0 && restoredInitialFen && terminalLineHash
+            ? {id: review.reviewRequestId, gameId: msg.game_id, archiveRetained: true} : null
         var boardState = msg
         if (msg.type === "BoardState" && (!msg.outcome || !initialFen)) {
             // A terminal delta can verify the line but cannot restore a new Board's history.
@@ -366,13 +370,14 @@ Rectangle {
             boardState = Object.assign({}, boardState, {outcome: {result: "aborted", reason: "Aborted"}})
         // Restore the finished Board from the packet already in hand. Refetching
         // can repeat a refusal, while keeping the disputed replay risks saving a wrong line.
-        review.closeReviewSession()
+        review.closeReviewSession(!!retainedRetry)
         root.clearReviewReplay()
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = msg.game_id
         screenLoader.item.handleMessage(boardState)
-        screenLoader.item.reviewInitialFen = initialFen || (priorGame && priorGame.review_initial_fen) || ""
+        screenLoader.item.reviewInitialFen = restoredInitialFen
         screenLoader.item.reviewTerminalLineHash = terminalLineHash || ""
+        root.reviewRetryCandidate = retainedRetry
         root.showReviewReplayError(msg.game_id, message)
         return true
     }
@@ -1047,6 +1052,7 @@ Rectangle {
                         pgnGameId: request.gameId,
                         boardOrigin: request.boardOrigin,
                         initialFenInferred: msg.initial_fen_inferred === true,
+                        archiveRetained: exactGame && msg.archive_retained === true,
                         archiveLineHash: msg.line_hash || "",
                         rememberVariationDraft: root.rememberVariationDraft,
                         reviewVariations: recovered.variations,
