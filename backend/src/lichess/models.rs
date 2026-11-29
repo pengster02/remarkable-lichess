@@ -360,10 +360,12 @@ pub struct ChallengeListResponse {
     pub incoming: Vec<IncomingChallenge>,
 }
 
-// Challenge/ChallengeCanceled/ChallengeDeclined confirmed against lichess-org/api's
-// ChallengeEvent.yaml / ChallengeCanceledEvent.yaml / ChallengeDeclinedEvent.yaml --
-// unit variants since we only need to know *that* the pending list changed, then
-// re-fetch it via GET /api/challenge rather than tracking the full ChallengeJson here.
+// A full challenge would reject partial events. A unit variant cannot remove the matching row.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ChallengeEventRef {
+    pub id: String,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(tag = "type")]
 pub enum EventStreamMessage {
@@ -374,9 +376,15 @@ pub enum EventStreamMessage {
     #[serde(rename = "challenge")]
     Challenge,
     #[serde(rename = "challengeCanceled")]
-    ChallengeCanceled,
+    ChallengeCanceled {
+        #[serde(default, deserialize_with = "deserialize_optional_named_object")]
+        challenge: Option<ChallengeEventRef>,
+    },
     #[serde(rename = "challengeDeclined")]
-    ChallengeDeclined,
+    ChallengeDeclined {
+        #[serde(default, deserialize_with = "deserialize_optional_named_object")]
+        challenge: Option<ChallengeEventRef>,
+    },
     #[serde(other)]
     Other,
 }
@@ -1213,11 +1221,28 @@ mod tests {
         let json = r#"{"type":"challenge","challenge":{"id":"H9fIRZUk","challenger":{"id":"bot1","name":"Bot1"}}}"#;
         assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::Challenge);
 
-        let json = r#"{"type":"challengeCanceled","challenge":{"id":"H9fIRZUk"}}"#;
-        assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::ChallengeCanceled);
+        let json = r#"{"type":"challengeCanceled","challenge":{"id":"H9fIRZUk","timeControl":[]}}"#;
+        assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::ChallengeCanceled {
+            challenge: Some(ChallengeEventRef { id: "H9fIRZUk".into() }),
+        });
 
-        let json = r#"{"type":"challengeDeclined","challenge":{"id":"H9fIRZUk"}}"#;
-        assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::ChallengeDeclined);
+        let json = r#"{"type":"challengeDeclined","challenge":{"id":"H9fIRZUk","declineReasonKey":"later"}}"#;
+        assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::ChallengeDeclined {
+            challenge: Some(ChallengeEventRef { id: "H9fIRZUk".into() }),
+        });
+    }
+
+    #[test]
+    fn challenge_resolution_preserves_the_event_without_a_named_identity() {
+        for details in ["", r#","challenge":null"#, r#","challenge":["H9fIRZUk"]"#,
+            r#","challenge":{"id":12}"#, r#","challenge":{"id":"one","id":"two"}"#] {
+            let canceled = format!(r#"{{"type":"challengeCanceled"{details}}}"#);
+            let declined = format!(r#"{{"type":"challengeDeclined"{details}}}"#);
+            assert_eq!(serde_json::from_str::<EventStreamMessage>(&canceled).unwrap(),
+                EventStreamMessage::ChallengeCanceled { challenge: None });
+            assert_eq!(serde_json::from_str::<EventStreamMessage>(&declined).unwrap(),
+                EventStreamMessage::ChallengeDeclined { challenge: None });
+        }
     }
 
     #[test]

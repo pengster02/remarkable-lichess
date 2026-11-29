@@ -340,27 +340,48 @@ struct ChallengeList {
     snapshot: Option<Vec<ChallengeInfo>>,
     support: HashMap<String, BoardSupport>,
     resolved: HashSet<String>,
+    read_resolutions: Option<HashSet<String>>,
     // Reuse the stream's active IDs for late list reads. Screen-only removal
     // misses replays, and polling for every start adds unrelated requests.
     announced_games: HashSet<String>,
 }
 
 impl ChallengeList {
-    fn resolve(&mut self, id: &str) {
-        if let Some(snapshot) = self.snapshot.as_mut() {
-            snapshot.retain(|challenge| challenge.id != id);
-        }
+    fn remove(&mut self, id: &str) -> bool {
         self.support.remove(id);
+        self.snapshot.as_mut().is_some_and(|snapshot| {
+            let previous = snapshot.len();
+            snapshot.retain(|challenge| challenge.id != id);
+            snapshot.len() != previous
+        })
+    }
+
+    fn resolve(&mut self, id: &str) {
+        self.remove(id);
         self.resolved.insert(id.to_owned());
+    }
+
+    fn observe_resolution(&mut self, id: &str) -> Option<Vec<ChallengeInfo>> {
+        let removed = self.remove(id);
+        if removed {
+            self.resolved.insert(id.to_owned());
+        } else if let Some(read_resolutions) = self.read_resolutions.as_mut() {
+            // Remember unseen IDs only while an older read can introduce them.
+            read_resolutions.insert(id.to_owned());
+        }
+        if removed { self.snapshot.clone() } else { None }
+    }
+
+    fn finish_read(&mut self, succeeded: bool) {
+        let read_resolutions = self.read_resolutions.take();
+        if succeeded {
+            self.resolved.extend(read_resolutions.into_iter().flatten());
+        }
     }
 
     fn observe_start(&mut self, id: &str) -> (bool, Option<Vec<ChallengeInfo>>) {
         let first = self.announced_games.insert(id.to_owned());
-        if self.snapshot.as_ref().is_some_and(|rows| rows.iter().any(|row| row.id == id)) {
-            self.resolve(id);
-            return (first, self.snapshot.clone());
-        }
-        (first, None)
+        (first, self.observe_resolution(id))
     }
 }
 
@@ -2180,7 +2201,10 @@ impl LichessBackend {
             let refresh = async {
                 let mut retry_queued = false;
                 while wait_for_challenge_refresh(&list_cooldown, &mut refreshes, retry_queued).await {
+                    list.lock().expect("challenge list lock poisoned").read_resolutions = Some(HashSet::new());
                     let result = client.get_challenges().await;
+                    let mut list = list.lock().expect("challenge list lock poisoned");
+                    list.finish_read(result.is_ok());
                     // Report before mapping to a list failure. A generic error
                     // keeps a revoked session active, and treating 403 as global loses Board access.
                     if result.as_ref().err().is_some_and(is_unauthorized) {
@@ -2189,7 +2213,6 @@ impl LichessBackend {
                     }
                     let wait = result.as_ref().err().and_then(|error| list_cooldown.start_wait(error));
                     retry_queued = wait.is_some();
-                    let mut list = list.lock().expect("challenge list lock poisoned");
                     let reply = match wait {
                         Some((delay, reason)) => challenge_list_wait(delay, reason),
                         None => challenge_list_reply(result, &mut list, &games),
@@ -2517,9 +2540,17 @@ async fn read_account_events(
                             home_game,
                         });
                     }
-                    Some(EventStreamMessage::Challenge)
-                    | Some(EventStreamMessage::ChallengeCanceled)
-                    | Some(EventStreamMessage::ChallengeDeclined) => {
+                    Some(EventStreamMessage::Challenge) => {
+                        let _ = refresh_challenges.try_send(());
+                    }
+                    Some(EventStreamMessage::ChallengeCanceled { challenge })
+                    | Some(EventStreamMessage::ChallengeDeclined { challenge }) => {
+                        if let Some(challenge) = challenge.filter(|challenge| !challenge.id.trim().is_empty()) {
+                            let mut list = challenges.lock().expect("challenge list lock poisoned");
+                            if let Some(challenges) = list.observe_resolution(&challenge.id) {
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges });
+                            }
+                        }
                         let _ = refresh_challenges.try_send(());
                     }
                     Some(EventStreamMessage::GameFinish { game }) => {
@@ -2765,6 +2796,28 @@ fn challenge_read_denial() -> BackendMessage {
 #[cfg(test)]
 mod challenge_list_tests {
     use super::{challenge_list_reply, AccountGames, BackendMessage, ChallengeList};
+
+    #[test]
+    fn unseen_resolutions_only_survive_during_a_read_that_can_replay_them() {
+        let mut list = ChallengeList::default();
+        assert_eq!(list.observe_resolution("outgoing"), None);
+        assert!(list.resolved.is_empty());
+        list.read_resolutions = Some(Default::default());
+        assert_eq!(list.observe_resolution("unknown1"), None);
+        list.finish_read(false);
+        assert!(list.resolved.is_empty());
+        list.read_resolutions = Some(Default::default());
+        assert_eq!(list.observe_resolution("invite01"), None);
+        list.finish_read(true);
+        let stale = serde_json::from_value(serde_json::json!([
+            {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"}},
+            {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
+        ])).map_err(anyhow::Error::from);
+        assert!(matches!(challenge_list_reply(stale, &mut list, &AccountGames::default()),
+            BackendMessage::PendingChallenges { challenges } if challenges.len() == 1 && challenges[0].id == "another1"));
+        assert_eq!(list.observe_resolution("another1"), Some(Vec::new()));
+        assert_eq!(list.observe_resolution("another1"), None);
+    }
 
     #[test]
     fn a_started_game_leaves_the_snapshot_and_stays_out_of_late_replies() {
