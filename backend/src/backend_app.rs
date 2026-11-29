@@ -289,7 +289,11 @@ impl HomeGameList {
     }
 
     fn has_finished(&self, id: &str) -> bool {
-        self.finished.iter().any(|finished| finished.id == id)
+        self.finished_game(id).is_some()
+    }
+
+    fn finished_game(&self, id: &str) -> Option<&FinishedHomeGame> {
+        self.finished.iter().find(|finished| finished.id == id)
     }
 
     fn finish(&mut self, id: &str, rated: Option<bool>, aborted: bool) -> FinishObservation {
@@ -3879,11 +3883,16 @@ fn spawn_game_stream(
                     continue;
                 }
                 if let Some(message) = board_stream_rejection(error) {
-                    *session_handle.lock().await = None;
-                    send_locked(&replier, &write_lock, &BackendMessage::GameStreamFailed {
-                        game_id,
-                        message: message.into(),
-                    });
+                    let cached = session_handle.lock().await.take();
+                    let games = account.home_games.list.lock().expect("home game list lock poisoned");
+                    let reply = if let Some(finished) = games.finished_game(&game_id) {
+                        GameSession::refused_after_finish(
+                            game_id, cached.as_ref(), finished.rated, finished.aborted, &account.player_id,
+                        )
+                    } else {
+                        BackendMessage::GameStreamFailed { game_id, message: message.into() }
+                    };
+                    send_locked(&replier, &write_lock, &reply);
                     return;
                 }
             }
