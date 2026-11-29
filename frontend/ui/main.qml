@@ -87,7 +87,12 @@ Rectangle {
     RequestCooldown { id: openingCooldown }
     RequestCooldown { id: matchCreationCooldown }
     RequestCooldown { id: challengeActionCooldown }
-    RequestCooldown { id: challengeListCooldown }
+    RequestCooldown {
+        id: challengeListCooldown
+        // Home can be rebuilt during a wait. Screen state loses the reason, and
+        // deriving it from the delay would mislabel maintenance as rate limiting.
+        property string message: ""
+    }
     RequestCooldown { id: moveSubmissionCooldown; objectName: "moveSubmissionCooldown" }
     RequestCooldown { id: gameActionCooldown; objectName: "gameActionCooldown" }
     // One timer covers both formats across navigation. Per-dialog timers miss
@@ -841,7 +846,9 @@ Rectangle {
                 if (msg.type === "GameHistoryFailed" && historyCooldown.extend(msg.retry_after_ms)) {
                     historyCooldown.message = msg.message || ""
                 }
-                if (msg.type === "ChallengesLoadFailed") challengeListCooldown.extend(msg.retry_after_ms)
+                if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
+                    challengeListCooldown.message = msg.message || ""
+                }
                 if (msg.type === "SeekFailed" || msg.type === "ChallengeCreateFailed" ||
                         msg.type === "MatchCreationFailed") {
                     matchCreationCooldown.extend(msg.retry_after_ms)
@@ -1264,6 +1271,7 @@ Rectangle {
                 item.pendingInvitation = Qt.binding(function() { return root.pendingInvitation })
                 item.challengeActionCoolingDown = Qt.binding(function() { return challengeActionCooldown.running })
                 item.challengeListCoolingDown = Qt.binding(function() { return challengeListCooldown.running })
+                item.challengeCooldownMessage = Qt.binding(function() { return challengeListCooldown.message })
             }
             if (item.hasOwnProperty("requestedGameId")) {
                 item.requestedGameId = Qt.binding(function() { return root.selectedGameId })

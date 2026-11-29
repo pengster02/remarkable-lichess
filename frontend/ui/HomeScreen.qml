@@ -85,6 +85,7 @@ Rectangle {
     property string challengesError: ""
     property bool challengesRetryable: true
     property bool challengeListCoolingDown: false
+    property string challengeCooldownMessage: ""
     readonly property bool challengeRefreshPaused: challengesRetryable && challengeListCoolingDown
     property string actionError: ""
     property var pendingInvitation: null
@@ -330,9 +331,10 @@ Rectangle {
                 visible: homeScreen.challengeRefreshPaused || homeScreen.challengesError.length > 0
 
                 Text {
+                    objectName: "challengeListWaitMessage"
                     width: parent.width
                     text: homeScreen.challengeRefreshPaused
-                        ? "Lichess is limiting challenge updates. The list will refresh shortly."
+                        ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
                         : homeScreen.challengesError
                     wrapMode: Text.WordWrap
                     font.pixelSize: theme.fontBody

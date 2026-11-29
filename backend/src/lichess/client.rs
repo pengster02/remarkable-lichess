@@ -304,7 +304,7 @@ impl LichessClient {
         Self::check_direct_response(context, response).await
     }
 
-    async fn send_archive_read(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    async fn send_retryable_read(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let response = self.send_logged(context, self.bearer(request)).await?;
         // Honor read waits at the headers. Waiting for the body can lose the
         // wait on cancellation, while skipping every 503 body loses diagnostics.
@@ -472,7 +472,7 @@ impl LichessClient {
             query.push(("until".to_string(), until_ms.to_string()));
         }
         let resp = self
-            .send_archive_read(
+            .send_retryable_read(
                 "get_game_history",
                 self.no_redirect_http
                     .get(format!("{}/api/games/user/{}", self.base_url, username))
@@ -578,7 +578,7 @@ impl LichessClient {
     /// Lichess offers extended export flags to authenticated requests.
     pub async fn export_game(&self, game_id: &str) -> Result<GameExport> {
         anyhow::ensure!(PgnGameId::is_valid(game_id), "This game does not have a valid Lichess ID.");
-        let resp = self.send_archive_read("export_game", self.no_redirect_http
+        let resp = self.send_retryable_read("export_game", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id))
             .query(&[("accuracy", "true")])
             .header(reqwest::header::ACCEPT, "application/json"))
@@ -596,7 +596,7 @@ impl LichessClient {
         // Raw PGN preserves Lichess annotations byte for byte. Rebuilding it
         // loses metadata, and pgnInJson adds bytes to every review load.
         const MEDIA_TYPE: &str = "application/x-chess-pgn";
-        let response = self.send_archive_read("export PGN", self.no_redirect_http
+        let response = self.send_retryable_read("export PGN", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id.as_str()))
             .header(reqwest::header::ACCEPT, MEDIA_TYPE)
             .query(&[("clocks", "true"), ("evals", "true"), ("opening", "true"), ("literate", "true")]))
@@ -716,7 +716,7 @@ impl LichessClient {
     /// (challenges targeted at you) matters here.
     pub async fn get_challenges(&self) -> Result<Vec<IncomingChallenge>> {
         let resp = self
-            .send_direct_authenticated("get_challenges", self.no_redirect_http.get(format!("{}/api/challenge", self.base_url)))
+            .send_retryable_read("get_challenges", self.no_redirect_http.get(format!("{}/api/challenge", self.base_url)))
             .await?;
         let parsed = resp.json::<ChallengeListResponse>().await?;
         Ok(parsed.incoming)
@@ -1012,7 +1012,7 @@ mod tests {
     #[tokio::test]
     async fn retryable_reads_do_not_wait_for_the_service_unavailable_body() {
         for route in ["/api/games/user/test", "/game/export/testgame", "/api/stream/event",
-            "/api/board/game/stream/testgame", "/api/users/status"] {
+            "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
             let (release, hold) = oneshot::channel();
@@ -1026,6 +1026,7 @@ mod tests {
                     "/api/games/user/test" => client.get_game_history_page("test", &GameHistoryFilters::default(), None).await.unwrap_err(),
                     "/game/export/testgame" => client.export_game("testgame").await.unwrap_err(),
                     "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
+                    "/api/challenge" => client.get_challenges().await.unwrap_err(),
                     _ => client.stream_lines(route).await.err().unwrap(),
                 }
             }).await.expect("read waited for the error body");
@@ -1047,6 +1048,7 @@ mod tests {
             ("/api/stream/event", "0"),
             ("/api/board/game/stream/testgame", "invalid"),
             ("/api/users/status", "0"),
+            ("/api/challenge", "invalid"),
             ("/api/account", "120"),
             ("/api/board/seek", "120"),
         ] {
@@ -1060,6 +1062,7 @@ mod tests {
                 "/api/games/user/test" => client.get_game_history_page("test", &GameHistoryFilters::default(), None).await.unwrap_err(),
                 "/api/stream/event" | "/api/board/game/stream/testgame" => client.stream_lines(route).await.err().unwrap(),
                 "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
+                "/api/challenge" => client.get_challenges().await.unwrap_err(),
                 "/api/board/seek" => client.create_seek(10, 0, false, "random").await.err().unwrap(),
                 _ => client.export_game("testgame").await.unwrap_err(),
             };
