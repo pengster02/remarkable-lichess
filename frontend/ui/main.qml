@@ -184,8 +184,8 @@ Rectangle {
         if (selectedGameId && review && review.gameId !== selectedGameId)
             root.cancelPendingReview()
     }
-    // An inferred Review can still need its Board's final frame. Leaving immediately
-    // loses that proof, while retaining every Board would keep unrelated reads alive.
+    // An explicit starting position still leaves the final move line unverified.
+    // Leaving immediately loses Board proof, while retaining every Board keeps unrelated reads alive.
     property string reviewBoardGameId: ""
     // Keep resolved IDs across navigation until a newer list omits them. Waiting
     // for the list keeps old rows visible, while removing a row only on its page
@@ -1061,7 +1061,7 @@ Rectangle {
                         ? sourceScreen.captureHistoryVisit(request.gameId, exactGame ? archiveFields : null) : null
                     var recovered = root.variationRecoveryFor(request.gameId,
                         msg.variation_storage === true ? root.reviewFens : null)
-                    if (exactGame && request.boardOrigin && msg.initial_fen_inferred === true && !request.expectedLineHash &&
+                    if (exactGame && request.boardOrigin && !request.expectedLineHash &&
                             root.selectedGameId === request.gameId && sourceScreen &&
                             sourceScreen.waitingReviewGameId === request.gameId)
                         root.reviewBoardGameId = request.gameId
