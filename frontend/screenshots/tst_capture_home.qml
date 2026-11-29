@@ -16,7 +16,7 @@ TestCase {
     property var screen
     property string outDir: "ui-screenshots"
 
-    function boot(dark) {
+    function boot(dark, username) {
         var component = Qt.createComponent("../ui/main.qml")
         compare(component.status, Component.Ready, component.errorString())
         app = createTemporaryObject(component, testCase)
@@ -24,7 +24,7 @@ TestCase {
         endpoint = findChild(app, "testAppLoadEndpoint")
         screen = findChild(app, "screenLoader")
         if (dark) app.darkMode = true
-        endpoint.reply({type: "TokenVerified", username: "beezy93"})
+        endpoint.reply({type: "TokenVerified", username: username || "beezy93"})
         return screen.item
     }
 
@@ -33,11 +33,11 @@ TestCase {
         grabImage(app).save(outDir + "/" + name + ".png")
     }
 
-    function both(name, setup) {
-        boot(false)
+    function both(name, setup, username) {
+        boot(false, username)
         setup(screen.item)
         shot("home-" + name)
-        boot(true)
+        boot(true, username)
         setup(screen.item)
         shot("home-" + name + "-dark")
     }
@@ -138,7 +138,7 @@ TestCase {
             }
             homeState(home, many)
             homeRatings(home)
-        })
+        }, "twenty_char_username")
     }
 
     function test_08_notices() {
@@ -150,6 +150,20 @@ TestCase {
             endpoint.reply({type: "ChallengesLoadFailed", message: "Couldn't load challenges."})
             endpoint.reply({type: "ErrorMsg", message: "Challenge expired"})
         })
+    }
+
+    // The larger Paper Pro canvas, to check the header, grid and rows scale.
+    function test_10_paper_pro() {
+        width = 1620
+        height = 2160
+        boot(false)
+        var home = screen.item
+        homeState(home, games())
+        homeRatings(home)
+        endpoint.reply({type: "PendingChallenges", challenges: challenges().slice(0, 1)})
+        shot("home-10-paper-pro")
+        width = 954
+        height = 1696
     }
 
     function test_09_accepting() {

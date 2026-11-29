@@ -421,23 +421,37 @@ Rectangle {
                 title: homeScreen.challengeRefreshPaused ? "Challenge updates paused" : "Challenges unavailable"
                 visible: homeScreen.challengeRefreshPaused || homeScreen.challengesError.length > 0
 
-                Text {
-                    objectName: "challengeListWaitMessage"
+                // Message and its one action share a line, so a notice costs one
+                // row of the page rather than three stacked blocks.
+                Item {
                     width: parent.width
-                    text: homeScreen.challengeRefreshPaused
-                        ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
-                        : homeScreen.challengesError
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontLabel
-                    color: theme.text
-                }
-                AppButton {
-                    objectName: "retryChallengesButton"
-                    width: parent.width
-                    compact: true
-                    text: "Retry challenges"
-                    visible: homeScreen.challengesRetryable && !homeScreen.challengeRefreshPaused
-                    onClicked: homeScreen.refreshChallenges()
+                    height: Math.max(challengeListMessage.height,
+                        retryChallengesButton.visible ? retryChallengesButton.height : 0)
+
+                    Text {
+                        id: challengeListMessage
+                        objectName: "challengeListWaitMessage"
+                        anchors.left: parent.left
+                        anchors.right: retryChallengesButton.visible ? retryChallengesButton.left : parent.right
+                        anchors.rightMargin: retryChallengesButton.visible ? theme.spacingSmall : 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: homeScreen.challengeRefreshPaused
+                            ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
+                            : homeScreen.challengesError
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: theme.fontLabel
+                        color: theme.text
+                    }
+                    AppButton {
+                        id: retryChallengesButton
+                        objectName: "retryChallengesButton"
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        compact: true
+                        text: "Retry"
+                        visible: homeScreen.challengesRetryable && !homeScreen.challengeRefreshPaused
+                        onClicked: homeScreen.refreshChallenges()
+                    }
                 }
             }
 
@@ -447,18 +461,31 @@ Rectangle {
                 title: "Action not completed"
                 visible: homeScreen.actionError.length > 0
 
-                Text {
+                Item {
                     width: parent.width
-                    text: homeScreen.actionError
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontLabel
-                    color: theme.text
-                }
-                AppButton {
-                    width: parent.width
-                    compact: true
-                    text: "Dismiss"
-                    onClicked: homeScreen.actionError = ""
+                    height: Math.max(actionErrorMessage.height, dismissActionError.height)
+
+                    Text {
+                        id: actionErrorMessage
+                        objectName: "homeActionErrorMessage"
+                        anchors.left: parent.left
+                        anchors.right: dismissActionError.left
+                        anchors.rightMargin: theme.spacingSmall
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: homeScreen.actionError
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: theme.fontLabel
+                        color: theme.text
+                    }
+                    AppButton {
+                        id: dismissActionError
+                        objectName: "homeDismissActionError"
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        compact: true
+                        text: "Dismiss"
+                        onClicked: homeScreen.actionError = ""
+                    }
                 }
             }
 
