@@ -10,9 +10,32 @@ TestCase {
     width: 960
     height: 1696
     property var sentMessages: []
+    property var applied: []
+
+    readonly property var toggleNames: [
+        "darkModeSetting",
+        "minimalHighlightsSetting",
+        "coordinatesSetting",
+        "capturedPiecesSetting",
+        "lastMoveSetting",
+        "autoQueenSetting",
+        "confirmMovesSetting",
+        "premovesSetting",
+        "liveClockSetting",
+        "confirmResignSetting"
+    ]
 
     Theme {
         id: theme
+    }
+
+    BoardStyle {
+        id: optionList
+    }
+
+    Component {
+        id: styleComponent
+        BoardStyle {}
     }
 
     SettingsScreen {
@@ -21,49 +44,228 @@ TestCase {
         height: 1696
         backendSender: function(message) { testCase.sentMessages.push(message) }
         navigateTo: function() {}
+        toggleDarkMode: function() { testCase.applied.push(["darkMode"]) }
+        setMinimalHighlights: function(value) { testCase.applied.push(["minimalHighlights", value]) }
+        setShowCoordinates: function(value) { testCase.applied.push(["showCoordinates", value]) }
+        setShowCapturedPieces: function(value) { testCase.applied.push(["showCapturedPieces", value]) }
+        setHighlightLastMove: function(value) { testCase.applied.push(["highlightLastMove", value]) }
+        setAutoQueenPromotion: function(value) { testCase.applied.push(["autoQueenPromotion", value]) }
+        setMoveConfirmation: function(value) { testCase.applied.push(["moveConfirmation", value]) }
+        setPremovesEnabled: function(value) { testCase.applied.push(["premovesEnabled", value]) }
+        setLiveClockEnabled: function(value) { testCase.applied.push(["liveClockEnabled", value]) }
+        setConfirmResign: function(value) { testCase.applied.push(["confirmResign", value]) }
+        setBoardTheme: function(value) { testCase.applied.push(["boardTheme", value]) }
+        setPieceSet: function(value) { testCase.applied.push(["pieceSet", value]) }
     }
 
     Component {
-        id: compactViewport
+        id: sizedViewport
         Item {
-            SettingsScreen {}
+            SettingsScreen {
+                anchors.fill: parent
+                username: "someone"
+            }
         }
     }
 
     function init() {
         sentMessages = []
+        applied = []
         settings.saveError = ""
+        settings.logOutPending = false
+        settings.logOutError = ""
+        settings.lastChangedControl = null
+        findChild(settings, "settingsLogOutAction").reset()
+        var pager = findChild(settings, "settingsFlickable")
+        tryVerify(function() { return pager.pageCount > 1 })
+        pager.moveTo(0)
     }
 
-    function test_settingsUseCompactControls() {
-        var names = [
-            "darkModeSetting",
-            "minimalHighlightsSetting",
-            "autoQueenSetting",
-            "confirmMovesSetting",
-            "premovesSetting",
-            "liveClockSetting"
-        ]
+    function contentY(screen, item) {
+        return item.mapToItem(findChild(screen, "settingsColumn"), 0, 0).y
+    }
+
+    function showControl(screen, item) {
+        screen.showControl(item)
+        verify(fullyVisible(screen, item), item.objectName + " is not on the shown page")
+    }
+
+    function fullyVisible(screen, item) {
+        var pager = findChild(screen, "settingsFlickable")
+        var viewport = findChild(pager, "pagedViewport")
+        var top = contentY(screen, item)
+        return top >= pager.contentY - 0.5 &&
+            top + item.height <= pager.contentY + viewport.height + 0.5
+    }
+
+    function controlsOf(screen) {
+        var names = toggleNames.concat(["appearanceBoardPreview", "settingsLogOutAction"])
+        for (var b = 0; b < optionList.boardOptions.length; ++b)
+            names.push("boardThemeOption-" + optionList.boardOptions[b].id)
+        for (var p = 0; p < optionList.pieceOptions.length; ++p)
+            names.push("pieceSetOption-" + optionList.pieceOptions[p].id)
+        var controls = []
         for (var i = 0; i < names.length; ++i) {
-            var row = findChild(settings, names[i])
-            verify(row !== null)
-            compare(row.height, theme.touchTarget)
+            var control = findChild(screen, names[i])
+            verify(control !== null, names[i] + " is missing")
+            controls.push(control)
+        }
+        return controls
+    }
+
+    function squaresIn(item, found) {
+        found = found || []
+        for (var i = 0; i < item.children.length; ++i) {
+            var child = item.children[i]
+            if (child.lightSquareColor !== undefined && child.pieceCode !== undefined) found.push(child)
+            else squaresIn(child, found)
+        }
+        return found
+    }
+
+    // Every page shows whole controls and whole sections: nothing is cut at the
+    // page edge, and every control is reachable on some page.
+    function verifyPagesKeepControlsWhole(screen) {
+        var pager = findChild(screen, "settingsFlickable")
+        var viewport = findChild(pager, "pagedViewport")
+        var controls = controlsOf(screen)
+        var cards = ["appearanceSection", "displaySection", "gameplaySection", "accountSection"]
+        var seen = {}
+        pager.moveTo(0)
+        for (var page = 1; page <= pager.pageCount; ++page) {
+            compare(pager.currentPage, page)
+            var top = pager.contentY
+            var bottom = top + viewport.height
+            verify(viewport.height <= pager.pageHeight + 0.5)
+            for (var i = 0; i < controls.length; ++i) {
+                var y = contentY(screen, controls[i])
+                var overlap = Math.min(bottom, y + controls[i].height) - Math.max(top, y)
+                if (overlap <= 0.5) continue
+                verify(y >= top - 0.5 && y + controls[i].height <= bottom + 0.5,
+                       controls[i].objectName + " is cut on page " + page)
+                seen[controls[i].objectName] = true
+            }
+            for (var c = 0; c < cards.length; ++c) {
+                var card = findChild(screen, cards[c])
+                if (card.height > pager.pageHeight) continue
+                var cardOverlap = Math.min(bottom, card.y + card.height) - Math.max(top, card.y)
+                if (cardOverlap <= 0.5) continue
+                verify(card.y >= top - 0.5 && card.y + card.height <= bottom + 0.5,
+                       cards[c] + " is cut on page " + page)
+            }
+            if (page < pager.pageCount) {
+                pager.pageDown()
+                verify(pager.contentY - top <= pager.pageHeight + 0.5, "page " + page + " skips content")
+            }
+        }
+        for (var j = 0; j < controls.length; ++j)
+            verify(seen[controls[j].objectName], controls[j].objectName + " never appears whole")
+        pager.moveTo(0)
+    }
+
+    function test_settingsRowsToggleFromAnywhere() {
+        for (var i = 0; i < toggleNames.length; ++i) {
+            var row = findChild(settings, toggleNames[i])
+            verify(row !== null, toggleNames[i])
+            verify(row.height >= theme.touchTarget)
             var button = findChild(row, "settingsToggleButton")
             verify(button !== null)
-            compare(button.height, theme.touchTarget)
-            compare(button.width, theme.touchTarget * 2)
+            compare(button.height, theme.settingsSwitchHeight)
+            compare(button.width, theme.settingsSwitchWidth)
             compare(button.radius, button.height / 2)
+            verify(button.x + button.width <= row.width + 0.5)
+            var label = findChild(row, "settingsToggleLabel")
+            var description = findChild(row, "settingsToggleDescription")
+            verify(!label.truncated, toggleNames[i] + " label is truncated")
+            verify(description.text.length > 0, toggleNames[i] + " has no explanation")
+            verify(!description.truncated, toggleNames[i] + " explanation is truncated")
+            verify(description.font.pixelSize >= theme.fontSmall)
+            compare(findChild(row, "settingsToggleState").text, row.value ? "On" : "Off")
+
+            // The label side of the row is as tappable as the switch.
+            showControl(settings, row)
+            applied = []
+            mouseClick(row, theme.spacingXs, row.height / 2)
+            compare(applied.length, 1, toggleNames[i] + " did not toggle from its label")
+            mouseClick(button, button.width / 2, button.height / 2)
+            compare(applied.length, 2, toggleNames[i] + " did not toggle from its switch")
         }
+        compare(applied[0][0], "confirmResign")
+        compare(applied[0][1], !settings.confirmResign)
     }
 
-    function test_segmentedAppearanceControlsAreRounded() {
+    function test_toggleRowsWriteTheInvertedValue_data() {
+        return [
+            {tag: "minimal highlights", row: "minimalHighlightsSetting", key: "minimalHighlights", property: "minimalHighlights"},
+            {tag: "coordinates", row: "coordinatesSetting", key: "showCoordinates", property: "showCoordinates"},
+            {tag: "captured pieces", row: "capturedPiecesSetting", key: "showCapturedPieces", property: "showCapturedPieces"},
+            {tag: "last move", row: "lastMoveSetting", key: "highlightLastMove", property: "highlightLastMove"},
+            {tag: "auto-queen", row: "autoQueenSetting", key: "autoQueenPromotion", property: "autoQueenPromotion"},
+            {tag: "confirm moves", row: "confirmMovesSetting", key: "moveConfirmation", property: "moveConfirmation"},
+            {tag: "premoves", row: "premovesSetting", key: "premovesEnabled", property: "premovesEnabled"},
+            {tag: "live clock", row: "liveClockSetting", key: "liveClockEnabled", property: "liveClockEnabled"},
+            {tag: "resign guard", row: "confirmResignSetting", key: "confirmResign", property: "confirmResign"}
+        ]
+    }
+
+    function test_toggleRowsWriteTheInvertedValue(data) {
+        var row = findChild(settings, data.row)
+        compare(row.value, settings[data.property])
+        row.toggled()
+        compare(applied.length, 1)
+        compare(applied[0][0], data.key)
+        compare(applied[0][1], !settings[data.property])
+        compare(settings.lastChangedControl, row)
+    }
+
+    function test_appearancePickersUseRealSamples() {
         var boardControl = findChild(settings, "boardThemeControl")
         var pieceControl = findChild(settings, "pieceSetControl")
-        verify(boardControl !== null)
-        verify(pieceControl !== null)
-        compare(boardControl.radius, theme.compactControlRadius)
-        compare(pieceControl.radius, theme.compactControlRadius)
-        verify(boardControl.radius > 0)
+        verify(boardControl !== null && pieceControl !== null)
+
+        for (var b = 0; b < optionList.boardOptions.length; ++b) {
+            var option = optionList.boardOptions[b]
+            var tile = findChild(settings, "boardThemeOption-" + option.id)
+            verify(tile !== null, option.id)
+            compare(tile.radius, theme.compactControlRadius)
+            verify(tile.height >= theme.touchTarget && tile.width >= theme.touchTarget)
+            verify(!findChild(tile, "settingsChoiceLabel").truncated, option.id + " label is truncated")
+            compare(tile.selected, option.id === settings.boardTheme)
+            compare(tile.border.width, tile.selected ? theme.settingsSelectedBorder : 1)
+            var style = createTemporaryObject(styleComponent, testCase, {boardTheme: option.id})
+            var squares = squaresIn(findChild(tile, "settingsChoiceSample"))
+            compare(squares.length, 4)
+            for (var s = 0; s < squares.length; ++s) {
+                compare(squares[s].lightSquareColor, style.lightSquare)
+                compare(squares[s].darkSquareColor, style.darkSquare)
+            }
+            applied = []
+            showControl(settings, tile)
+            mouseClick(tile, tile.width / 2, tile.height / 2)
+            compare(applied, [["boardTheme", option.id]])
+            compare(settings.lastChangedControl, tile)
+        }
+
+        for (var p = 0; p < optionList.pieceOptions.length; ++p) {
+            var pieces = optionList.pieceOptions[p]
+            var pieceTile = findChild(settings, "pieceSetOption-" + pieces.id)
+            verify(pieceTile !== null, pieces.id)
+            compare(pieceTile.radius, theme.compactControlRadius)
+            verify(pieceTile.height >= theme.touchTarget)
+            verify(!findChild(pieceTile, "settingsChoiceLabel").truncated, pieces.id + " label is truncated")
+            compare(pieceTile.selected, pieces.id === settings.pieceSet)
+            compare(pieceTile.border.width, pieceTile.selected ? theme.settingsSelectedBorder : 1)
+            var samples = squaresIn(findChild(pieceTile, "settingsChoiceSample"))
+            verify(samples.length >= 3)
+            for (var k = 0; k < samples.length; ++k) {
+                compare(samples[k].pieceSet, pieces.id)
+                verify(samples[k].pieceCode.length > 0)
+            }
+            applied = []
+            showControl(settings, pieceTile)
+            mouseClick(pieceTile, pieceTile.width / 2, pieceTile.height / 2)
+            compare(applied, [["pieceSet", pieces.id]])
+        }
     }
 
     function test_saveFailureCanBeDismissed() {
@@ -77,7 +279,13 @@ TestCase {
         settings.saveError = "failed to save settings: Storage unavailable"
         verify(card.visible)
         compare(findChild(card, "settingsSaveErrorMessage").text, "Storage unavailable")
-        compare(pager.contentY, position)
+        verify(findChild(card, "settingsSaveErrorDetail").visible)
+        // The notice shortens the page, and pages never advance more than one
+        // page height. The section at the top stays first on the page; at most
+        // the spacing above it moves into view.
+        verify(pager.contentY <= position + 0.5)
+        verify(position - pager.contentY <= theme.spacingSmall + 0.5)
+        verify(fullyVisible(settings, findChild(settings, "displaySection")))
         verify(card.y >= pager.y + pager.height)
         verify(card.y + card.height <= back.y)
         findChild(settings, "dismissSettingsSaveErrorButton").clicked()
@@ -87,31 +295,115 @@ TestCase {
         compare(sentMessages.length, 0)
     }
 
-    function test_previewAndNavigationStayCompact() {
-        var preview = findChild(settings, "appearanceBoardPreview")
-        var backButton = findChild(settings, "settingsBackButton")
-        verify(preview !== null)
-        verify(backButton !== null)
-        verify(preview.width <= 400)
-        compare(backButton.height, theme.touchTarget)
+    function test_saveFailureShowsTheRestoredSetting() {
+        // The notice shortens the pages. The row that failed to save returns to
+        // its saved value, so it must stay on screen to show that.
+        var row = findChild(settings, "confirmResignSetting")
+        showControl(settings, row)
+        row.toggled()
+        settings.saveError = "failed to save settings: Storage unavailable"
+        tryVerify(function() { return fullyVisible(settings, row) })
+        var pager = findChild(settings, "settingsFlickable")
+        var card = findChild(settings, "settingsSaveErrorCard")
+        verify(card.y >= pager.y + pager.height)
+        verifyPagesKeepControlsWhole(settings)
     }
 
-    function test_nextPageBeginsAtDisplaySection() {
+    function test_previewUsesTheBoardRendererAndDisplaySettings() {
+        var preview = findChild(settings, "appearanceBoardPreview")
+        var appearance = findChild(settings, "appearanceSection")
+        var backButton = findChild(settings, "settingsBackButton")
+        verify(preview !== null)
+        // Large enough to judge a palette; the old preview was capped at 400 px.
+        verify(preview.width >= 480, "preview is only " + preview.width + " px")
+        verify(preview.width <= appearance.width)
+        compare(preview.height, preview.width)
+        compare(backButton.height, theme.touchTarget)
+
+        var squares = squaresIn(findChild(preview, "previewSquares"))
+        compare(squares.length, 64)
+        var pieces = squares.filter(function(square) { return square.pieceCode.length > 0 })
+        compare(pieces.length, 32)
+        var style = createTemporaryObject(styleComponent, testCase, {boardTheme: settings.boardTheme})
+        compare(squares[0].lightSquareColor, style.lightSquare)
+        compare(squares[0].pieceSet, settings.pieceSet)
+
+        var ranks = findChild(preview, "previewRankLabels")
+        var files = findChild(preview, "previewFileLabels")
+        function marked() {
+            return squares.filter(function(square) { return square.isLastMove }).length
+        }
+        settings.showCoordinates = true
+        settings.highlightLastMove = true
+        verify(ranks.visible && files.visible)
+        compare(marked(), 2)
+        // Selection marks use BoardSquare's Fast waveform, which would redraw
+        // the static preview in low fidelity.
+        verify(squares.every(function(square) { return !square.fastRefresh }))
+
+        settings.showCoordinates = false
+        settings.highlightLastMove = false
+        verify(!ranks.visible && !files.visible)
+        compare(marked(), 0)
+        compare(preview.width, preview.height)
+
+        settings.boardTheme = "green"
+        settings.pieceSet = "merida"
+        var green = createTemporaryObject(styleComponent, testCase, {boardTheme: "green"})
+        compare(squares[0].lightSquareColor, green.lightSquare)
+        compare(squares[1].darkSquareColor, green.darkSquare)
+        compare(squares[0].pieceSet, "merida")
+        verify(findChild(settings, "boardThemeOption-green").selected)
+        verify(!findChild(settings, "boardThemeOption-brown").selected)
+        verify(findChild(settings, "pieceSetOption-merida").selected)
+
+        settings.boardTheme = "brown"
+        settings.pieceSet = "cburnett"
+        settings.showCoordinates = true
+        settings.highlightLastMove = true
+    }
+
+    function test_pagesBreakOnlyBetweenSections() {
         var pager = findChild(settings, "settingsFlickable")
         var display = findChild(settings, "displaySection")
         var gameplay = findChild(settings, "gameplaySection")
-        verify(pager !== null)
-        verify(display !== null)
-        verify(gameplay !== null)
+        var account = findChild(settings, "accountSection")
         pager.moveTo(0)
         pager.pageDown()
         fuzzyCompare(pager.contentY, display.y, 1)
+        // Board display and Gameplay share the second page here.
+        verify(gameplay.y + gameplay.height <= pager.contentY + pager.pageHeight)
         pager.pageDown()
-        fuzzyCompare(pager.contentY, gameplay.y, 1)
+        fuzzyCompare(pager.contentY, account.y, 1)
+        verify(!findChild(pager, "pageDownButton").enabled)
+        verifyPagesKeepControlsWhole(settings)
+    }
+
+    function test_pagesKeepControlsWholeOnOtherCanvases_data() {
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1600},
+            {tag: "Paper Pro", width: 1620, height: 2064},
+            {tag: "compact", width: 620, height: 980}
+        ]
+    }
+
+    function test_pagesKeepControlsWholeOnOtherCanvases(data) {
+        var holder = createTemporaryObject(sizedViewport, testCase, {width: data.width, height: data.height})
+        var screen = holder.children[0]
+        var pager = findChild(screen, "settingsFlickable")
+        tryVerify(function() { return pager.pagingNeeded && pager.pageCount > 1 })
+        verifyPagesKeepControlsWhole(screen)
+        var grid = findChild(screen, "appearancePreviewGrid")
+        compare(grid.wide, data.width >= 954)
+        if (grid.wide) {
+            // Page one holds the whole appearance section beside its preview.
+            var appearance = findChild(screen, "appearanceSection")
+            verify(appearance.y + appearance.height <= pager.pageHeight)
+        }
     }
 
     function test_compactSettingsKeepEverySectionReachable() {
-        var compact = createTemporaryObject(compactViewport, testCase, {width: 620, height: 980})
+        var compact = createTemporaryObject(sizedViewport, testCase, {width: 620, height: 980})
         verify(compact)
         var pager = findChild(compact, "settingsFlickable")
         var display = findChild(compact, "displaySection")
@@ -149,5 +441,65 @@ TestCase {
         verify(message.lineCount > 1 && message.lineCount <= 3)
         verify(dismiss.height >= theme.touchTarget && !dismiss.contentItem.truncated)
         verify(pager.pageHeight >= theme.touchTarget)
+    }
+
+    function test_logOutNeedsASecondTapAndCanBeCancelled() {
+        var action = findChild(settings, "settingsLogOutAction")
+        var primary = findChild(action, "confirmActionPrimary")
+        var cancel = findChild(action, "confirmActionCancel")
+        var account = findChild(settings, "accountSection")
+        compare(primary.text, "Log out")
+        verify(!cancel.visible)
+        verify(primary.height >= theme.touchTarget)
+
+        showControl(settings, primary)
+        mouseClick(primary, primary.width / 2, primary.height / 2)
+        verify(settings.logOutArmed)
+        compare(primary.text, "Tap again to log out")
+        verify(primary.critical)
+        verify(cancel.visible)
+        compare(sentMessages.length, 0)
+        // Arming grows the card; it must not move off the shown page.
+        tryVerify(function() { return fullyVisible(settings, account) })
+
+        cancel.clicked()
+        verify(!settings.logOutArmed)
+        compare(primary.text, "Log out")
+        compare(sentMessages.length, 0)
+
+        primary.clicked()
+        primary.clicked()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].type, "LogOut")
+        verify(settings.logOutPending)
+        verify(!primary.enabled)
+        compare(primary.text, "Logging out…")
+        mouseClick(primary, primary.width / 2, primary.height / 2)
+        compare(sentMessages.length, 1)
+        verify(!settings.logOutArmed)
+
+        settings.handleMessage({type: "LogoutFailed", message: "Could not remove the saved sign-in: denied"})
+        verify(!settings.logOutPending)
+        verify(primary.enabled)
+        compare(primary.text, "Log out")
+        var error = findChild(settings, "settingsLogOutError")
+        verify(error.visible)
+        compare(error.text, "Could not remove the saved sign-in: denied")
+        tryVerify(function() { return fullyVisible(settings, account) })
+
+        primary.clicked()
+        primary.clicked()
+        compare(sentMessages.length, 2)
+        compare(settings.logOutError, "")
+    }
+
+    function test_accountNamesTheSignedInUser() {
+        var row = findChild(settings, "settingsSignedInAs")
+        settings.username = ""
+        verify(!row.visible)
+        settings.username = "beezy93"
+        verify(row.visible)
+        compare(row.children[1].text, "beezy93")
+        settings.username = ""
     }
 }

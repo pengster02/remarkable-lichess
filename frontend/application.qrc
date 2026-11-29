@@ -21,6 +21,7 @@
         <file>ui/PromotionDialog.qml</file>
         <file>ui/SectionCard.qml</file>
         <file>ui/SettingsToggle.qml</file>
+        <file>ui/SettingsChoiceTile.qml</file>
         <file>ui/QrCode.qml</file>
         <file>ui/OpenChallengeShare.qml</file>
         <file>ui/StartupScreen.qml</file>
