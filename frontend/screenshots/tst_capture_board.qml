@@ -327,4 +327,29 @@ TestCase {
         review.selectedSquare = "b3"
         liveShot("board-review-explore-" + data.tag)
     }
+
+    // Preview of the proposed wiring: the outside gutter labels hidden and the
+    // edge squares labelled in place. (Wired for real, the board would also
+    // take the reclaimed gutter width; see the board-agent report.)
+    function test_live_inSquareCoordinates_data() {
+        return [{tag: "light", dark: false}, {tag: "dark", dark: true}]
+    }
+
+    function test_live_inSquareCoordinates(data) {
+        boot(data.dark)
+        app.openGame("live1")
+        endpoint.reply(liveState())
+        var board = screen.item
+        app.setShowCoordinates(false)
+        for (var file = 0; file < 8; file++) {
+            for (var rank = 0; rank < 8; rank++) {
+                var name = board.fr.files[file] + board.fr.ranks[rank]
+                var square = findChild(board, "boardSquare-" + name)
+                square.rankLabel = file === 0 ? board.fr.ranks[rank] : ""
+                square.fileLabel = rank === 7 ? board.fr.files[file] : ""
+            }
+        }
+        board.selectedSquare = "f3"
+        liveShot("board-live-insquare-coordinates-" + data.tag)
+    }
 }
