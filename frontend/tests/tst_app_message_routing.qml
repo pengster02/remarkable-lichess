@@ -5987,7 +5987,7 @@ TestCase {
         var notice = "Lichess is limiting game updates"
         endpoint.reply({type: "GameStreamReconnecting", game_id: "older", retry_after_ms: 60000})
         compare(board.topStatusText(), "Loading game...")
-        endpoint.reply({type: "GameStreamReconnecting", game_id: "selected", retry_after_ms: 59999})
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "selected", retry_after_ms: 5000000000})
         compare(board.topStatusText(), notice)
 
         var snapshot = boardState("selected")
