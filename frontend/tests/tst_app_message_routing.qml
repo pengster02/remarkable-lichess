@@ -1534,9 +1534,12 @@ TestCase {
         endpoint.reply({type: "HomeRatings", request_id: request,
                         ratings: cached, message: maintenance, retry_after_ms: 150})
         compare(home.ratings, cached)
-        compare(findChild(home, "homeRating_ultraBullet").text, "UltraBullet  <b>1688?</b>")
-        compare(findChild(home, "homeRating_rapid").text, "Rapid  <b>1510</b>")
-        compare(findChild(home, "homeRating_correspondence").text, "Correspondence  <b>1960</b>")
+        compare(findChild(home, "homeRatingLabel_ultraBullet").text, "UltraBullet")
+        compare(findChild(home, "homeRating_ultraBullet").text, "1688?")
+        compare(findChild(home, "homeRatingLabel_rapid").text, "Rapid")
+        compare(findChild(home, "homeRating_rapid").text, "1510")
+        compare(findChild(home, "homeRatingLabel_correspondence").text, "Correspondence")
+        compare(findChild(home, "homeRating_correspondence").text, "1960")
         verify(app.online && resume.enabled && refresh.enabled)
         var status = findChild(home, "homeRatingsStatus")
         verify(status.visible)
@@ -1554,7 +1557,7 @@ TestCase {
         endpoint.reply({type: "HomeRatings", request_id: retry.request_id,
                         ratings: [{speed: "ultraBullet", rating: 1550}]})
         compare(home.ratings[0].rating, 1550)
-        compare(findChild(home, "homeRating_ultraBullet").text, "UltraBullet  <b>1550</b>")
+        compare(findChild(home, "homeRating_ultraBullet").text, "1550")
         verify(!status.visible && app.online)
         compare(findChild(home, "homeResumeButton"), resume)
     }
@@ -1624,7 +1627,8 @@ TestCase {
         endpoint.reply({type: "HomeState", request_id: first,
                         ongoing_games: [{game_id: "corresp1", opponent_name: "Opponent", is_my_turn: false}]})
         var summary = findChild(home, "homeGameSummary")
-        compare(summary.text, "Opponent — waiting")
+        compare(findChild(home, "homeGameOpponent").text, "Opponent")
+        compare(summary.text, "Their move")
         verify(refresh.enabled && waitForRendering(refresh))
 
         mouseClick(refresh, refresh.width / 2, refresh.height / 2)
@@ -1632,12 +1636,12 @@ TestCase {
         var second = latestHomeRequest()
         mouseClick(refresh, refresh.width / 2, refresh.height / 2)
         compare(latestHomeRequest(), second)
-        compare(summary.text, "Opponent — waiting")
+        compare(summary.text, "Their move")
         endpoint.reply({type: "GameStarted", game_id: "other", from_realtime_lobby: false})
         endpoint.reply({type: "HomeState", request_id: second, ongoing_games: [
             {game_id: "corresp1", opponent_name: "Opponent", is_my_turn: true, correspondence_seconds_left: 90061}
         ]})
-        compare(findChild(home, "homeGameSummary").text, "Opponent — your move ·\u00a01d\u00a01h\u00a0left")
+        compare(findChild(home, "homeGameSummary").text, "Your move ·\u00a01d\u00a01h\u00a0left")
         tryVerify(function() { return latestHomeRequest() > second })
         compare(endpoint.sentMessages.length, sent + 3)
         compare(endpoint.sentMessages[sent + 2],
@@ -1934,7 +1938,7 @@ TestCase {
         verify(home.ongoingGames[0].is_my_turn)
         compare(home.correspondenceTimeLeftMs(waiting.game_id), 100000)
         compare(home.correspondenceTimeLeftMs(other.game_id), 279000)
-        verify(findChild(home, "homeGameSummary").text.indexOf("your move") !== -1)
+        verify(findChild(home, "homeGameSummary").text.indexOf("Your move") !== -1)
 
         var resume = findChild(home, "homeResumeButton")
         endpoint.reply({type: "HomeGameUpdated", game: Object.assign({}, nowPlaying, {correspondence_seconds_left: 80})})
@@ -5516,7 +5520,8 @@ TestCase {
         var resume = findChild(home, "homeResumeButton")
         var summary = findChild(resume.parent, "homeGameSummary")
         verify(summary && summary.visible)
-        var prefix = "Opponent — your move ·\u00a0"
+        compare(findChild(resume.parent, "homeGameOpponent").text, "Opponent")
+        var prefix = "Your move ·\u00a0"
         compare(summary.text, prefix + "1d\u00a01h\u00a0left")
 
         home.refreshGames(true)
@@ -5536,7 +5541,7 @@ TestCase {
         delete game.correspondence_seconds_left
         endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [game]})
         compare(findChild(home, "homeResumeButton"), resume)
-        compare(summary.text, "Opponent — your move")
+        compare(summary.text, "Your move")
     }
 
     function test_homeOffersResumeForPlayableGames_data() {
@@ -5568,8 +5573,9 @@ TestCase {
         var reason = findChild(unsupportedRow, "homeUnsupportedGame")
         var pager = findChild(home, "homePager")
         verify(pager && waitForRendering(pager))
+        compare(findChild(unsupportedRow, "homeGameOpponent").text, "VariantPlayer")
         compare(findChild(unsupportedRow, "homeGameSummary").text,
-                "VariantPlayer — your move · Atomic ·\u00a01d\u00a01h\u00a0left")
+                "Your move · Atomic ·\u00a01d\u00a01h\u00a0left")
         verify(!unsupportedResume.visible && reason.visible)
         var sent = endpoint.sentMessages.length
         mouseClick(reason, reason.width / 2, reason.height / 2)
@@ -5580,7 +5586,8 @@ TestCase {
             return row.modelData && row.modelData.game_id
         })
         compare(rows.length, 2)
-        compare(findChild(rows[1], "homeGameSummary").text, "ClassicPlayer — waiting" + data.suffix)
+        compare(findChild(rows[1], "homeGameOpponent").text, "ClassicPlayer")
+        compare(findChild(rows[1], "homeGameSummary").text, "Their move" + data.suffix)
         var resume = findChild(rows[1], "homeResumeButton")
         verify(resume.visible && resume.enabled)
         mouseClick(resume, resume.width / 2, resume.height / 2)
@@ -5609,7 +5616,8 @@ TestCase {
         verify(reason && pager && waitForRendering(pager))
         verify(reason.visible && !reason.truncated)
         compare(reason.text, games[0].board_unavailable_reason)
-        compare(findChild(reason.parent, "homeGameSummary").text, "PoolPlayer — your move")
+        compare(findChild(reason.parent, "homeGameOpponent").text, "PoolPlayer")
+        compare(findChild(reason.parent, "homeGameSummary").text, "Your move")
         verify(!findChild(reason.parent, "homeResumeButton").visible)
         var sent = endpoint.sentMessages.length
         mouseClick(reason, reason.width / 2, reason.height / 2)
@@ -5779,7 +5787,8 @@ TestCase {
             return row.modelData && row.modelData.game_id
         })
         compare(rows.length, 50)
-        compare(findChild(rows[49], "homeGameSummary").text, "Opponent 50 — your move ·\u00a00m\u00a0left")
+        compare(findChild(rows[49], "homeGameOpponent").text, "Opponent 50")
+        compare(findChild(rows[49], "homeGameSummary").text, "Your move ·\u00a00m\u00a0left")
         var pager = findChild(home, "homePager")
         verify(pager && waitForRendering(pager))
         var refresh = findChild(home, "homeGamesRefreshButton")
@@ -5788,17 +5797,19 @@ TestCase {
         verify(refreshBottom >= refresh.height && refreshBottom < pager.pageHeight)
         var refreshAll = findChild(home, "homeRefreshButton")
         verify(!refresh.contentItem.truncated && !refreshAll.contentItem.truncated)
-        compare(refreshAll.mapToItem(pager, 0, refreshAll.height).y, refreshBottom)
+        verify(refreshAll.visible && refreshAll.mapToItem(rows[49], 0, 0).y >= rows[49].height)
         var resume
         for (var i = 0; i < rows.length; ++i) {
             resume = findChild(rows[i], "homeResumeButton")
             compare(rows[i].modelData.game_id, "game" + (i + 1))
             var y = resume.mapToItem(pager, 0, resume.height / 2).y
-            while (y >= pager.pageHeight && pager.currentPage < pager.pageCount) {
+            // The viewport stops at the next page's first row, so a row can sit
+            // inside pageHeight yet be clipped until the next page.
+            while (y >= pager.visiblePageHeight && pager.currentPage < pager.pageCount) {
                 pager.pageDown()
                 y = resume.mapToItem(pager, 0, resume.height / 2).y
             }
-            verify(y >= 0 && y < pager.pageHeight, "Resume center is outside page for game " + (i + 1))
+            verify(y >= 0 && y < pager.visiblePageHeight, "Resume center is outside page for game " + (i + 1))
         }
         verify(pager.currentPage > 1)
         mouseClick(resume, resume.width / 2, resume.height / 2)
@@ -6894,8 +6905,10 @@ TestCase {
             return row.modelData && row.modelData.id
         })
         compare(rows.length, 2)
-        compare(rows[0].children[0].text, "VariantPlayer challenges you (10+5 · Rated · Atomic)")
-        compare(rows[1].children[0].text, "ClassicPlayer challenges you (10+5 · Casual · Standard)")
+        compare(findChild(rows[0], "homeChallengeName").text, "VariantPlayer")
+        compare(findChild(rows[0], "homeChallengeDetails").text, "10+5 · Rated · Atomic")
+        compare(findChild(rows[1], "homeChallengeName").text, "ClassicPlayer")
+        compare(findChild(rows[1], "homeChallengeDetails").text, "10+5 · Casual · Standard")
         verify(findChild(rows[0], "homeUnsupportedChallenge").visible)
         verify(!findChild(rows[1], "homeUnsupportedChallenge").visible)
         var accept = findChild(rows[0], "homeAcceptChallenge")
@@ -6935,7 +6948,8 @@ TestCase {
         verify(decline && waitForRendering(home))
         var row = decline.parent.parent
         var explanation = findChild(row, "homeUnsupportedChallenge")
-        compare(row.children[0].text, "FastPlayer challenges you (1+0 · Rated · Standard)")
+        compare(findChild(row, "homeChallengeName").text, "FastPlayer")
+        compare(findChild(row, "homeChallengeDetails").text, "1+0 · Rated · Standard")
         verify(explanation.visible && !explanation.truncated)
         compare(explanation.text, reason)
         var blocked = findChild(row, "homeAcceptChallenge")

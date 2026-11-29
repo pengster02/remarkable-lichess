@@ -29,6 +29,10 @@
         <file>ui/LoginNotice.qml</file>
         <file>ui/LoginText.js</file>
         <file>ui/HomeScreen.qml</file>
+        <file>ui/HomeSectionHeader.qml</file>
+        <file>ui/HomeGameRow.qml</file>
+        <file>ui/HomeChallengeRow.qml</file>
+        <file>ui/HomeNotice.qml</file>
         <file>ui/SeekScreen.qml</file>
         <file>ui/SettingsScreen.qml</file>
         <file>ui/GameHistoryScreen.qml</file>
