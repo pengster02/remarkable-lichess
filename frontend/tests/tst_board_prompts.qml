@@ -327,6 +327,13 @@ TestCase {
     function test_premoveNeedsTheNextPlyOnTheSameLine_data() {
         return [
             {tag: "incremental advance", append: true, full: false, send: true},
+            {tag: "linked advance with omitted history", append: true, omitted: true, predecessor: 100, send: true},
+            {tag: "linked advance still requires confirmation", append: true, omitted: true,
+                predecessor: 100, confirm: true, send: true},
+            {tag: "linked advance with an illegal premove", append: true, omitted: true, predecessor: 100, illegal: true},
+            {tag: "linked terminal position", append: true, omitted: true, predecessor: 100, terminal: true},
+            {tag: "unlinked advance with omitted history", append: true, omitted: true, predecessor: 101},
+            {tag: "legacy advance with omitted history", append: true, omitted: true},
             {tag: "full reconnect advances one ply", append: false, full: true, send: true},
             {tag: "full takeback still permits same move", append: false, full: true, send: false}
         ]
@@ -337,8 +344,15 @@ TestCase {
         var moves = ["e4", "e5", "Nf3"]
         var before = state(line, moves, "black")
         before.position_id = 100
+        if (row.omitted) {
+            delete before.position_history
+            delete before.move_history
+            before.omitted_history_initial_fen = start
+        }
         endpoint.reply(before)
+        compare(board.moveHistoryIncomplete, row.omitted === true)
         board.premovesEnabled = true
+        board.moveConfirmation = row.confirm === true
         board.onSquareTapped("d2")
         board.onSquareTapped("d4")
         verify(board.pendingPremove !== null)
@@ -348,20 +362,31 @@ TestCase {
         compare(sentMoves().length, 0)
 
         if (row.full) endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
-        var after = row.send
+        var after = (row.append || row.send)
             ? state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
             : state(line.slice(0, -1), moves.slice(0, -1), "white")
-        after.position_id = 104
-        after.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        after.position_id = row.omitted && row.predecessor === undefined ? 101 : 104
+        after.legal_moves = row.illegal || row.terminal ? [] : [{from: "d2", to: "d4", promotion: null}]
         if (row.append) {
             delete after.position_history
             delete after.move_history
             after.appended_move = "Nc6"
+            if (row.predecessor !== undefined) after.previous_position_id = row.predecessor
         } else {
             after.game_stream_connected = true
         }
+        if (row.terminal) after.outcome = {result: "white", reason: "Resignation"}
         endpoint.reply(after)
         compare(board.pendingPremove, null)
+        compare(board.moveHistoryIncomplete, row.omitted === true)
+        if (row.omitted) compare(board.moveHistory, [])
+        if (row.terminal) verify(board.gameOver && !board.moveInputAvailable)
+        if (row.illegal) verify(board.boardNotice.text.indexOf("no longer legal") >= 0)
+        if (row.confirm) {
+            compare(sentMoves().length, 0)
+            verify(board.pendingMoveConfirmation !== null)
+            board.confirmPendingMove()
+        }
         compare(sentMoves().length, row.send ? 1 : 0)
         if (row.send) {
             compare(sentMoves()[0].to, "d4")

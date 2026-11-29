@@ -2348,6 +2348,9 @@ Rectangle {
             var legacyAppend = !hasHistoryArrays && msg.previous_position_id == null
             var wasIncomplete = !gameChanged && boardScreen.moveHistoryIncomplete
             var append = !gameChanged && !wasIncomplete && hasAppend && (continues || legacyAppend)
+            // The predecessor proves the next ply even with missing history.
+            // Legality admits rewrites, and requiring the whole line drops valid premoves.
+            var linkedAdvance = hasAppend && continues && msg.previous_position_id != null
             // Keep the confirmed position. Joining a delta across a gap mislabels moves,
             // and discarding the whole packet can hide a result or freeze legal play.
             var incomplete = !hasFullHistory && (wasIncomplete || (!append && !samePosition))
@@ -2390,7 +2393,7 @@ Rectangle {
                 boardScreen.resetGameActionControls()
                 if (boardScreen.pendingPremove !== null &&
                         (startChanged || gameChanged || !boardChanged ||
-                         !(append || (hasFullHistory && boardScreen.extendsLiveHistory(msg))))) {
+                         !(append || linkedAdvance || (hasFullHistory && boardScreen.extendsLiveHistory(msg))))) {
                     boardScreen.cancelPremove()
                 }
             }
