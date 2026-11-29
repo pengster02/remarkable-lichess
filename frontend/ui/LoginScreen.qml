@@ -10,6 +10,7 @@ Rectangle {
     property bool darkMode: false
     property bool qrSignInAvailable: true
     property bool signInCoolingDown: false
+    property string signInCooldownMessage: ""
 
     property string phase: qrSignInAvailable ? "starting" : "idle"
     property int signInRequestId: 0
@@ -19,7 +20,7 @@ Rectangle {
     property string errorMessage: ""
     property string savedSignInError: ""
     property bool manualEntry: !qrSignInAvailable
-    readonly property string waitMessage: "Lichess is limiting sign-in requests."
+    readonly property string waitMessage: loginScreen.signInCooldownMessage || "Lichess is limiting sign-in requests."
 
     // What the screen is showing, named once here instead of repeating the
     // phase comparisons inline on each `visible:` binding. Also the only

@@ -1530,8 +1530,9 @@ TestCase {
         var refresh = findChild(home, "homeRefreshButton")
         verify(resume && resume.enabled && refresh.enabled)
         var before = endpoint.sentMessages.length
+        var maintenance = "Lichess ratings are temporarily unavailable. Retrying automatically."
         endpoint.reply({type: "HomeRatings", request_id: request,
-                        ratings: cached, message: "Trying ratings again shortly.", retry_after_ms: 150})
+                        ratings: cached, message: maintenance, retry_after_ms: 150})
         compare(home.ratings, cached)
         compare(findChild(home, "homeRating_ultraBullet").text, "UltraBullet  <b>1688?</b>")
         compare(findChild(home, "homeRating_rapid").text, "Rapid  <b>1510</b>")
@@ -1539,6 +1540,7 @@ TestCase {
         verify(app.online && resume.enabled && refresh.enabled)
         var status = findChild(home, "homeRatingsStatus")
         verify(status.visible)
+        verify(status.text.indexOf(maintenance) !== -1)
         verify(status.text.indexOf("Showing the last loaded ratings.") !== -1)
         compare(endpoint.sentMessages.length, before)
         tryCompare(endpoint.sentMessages, "length", before + 1)
@@ -7157,13 +7159,20 @@ TestCase {
         compare(reopenedScreen.item.pieceSet, "merida")
     }
 
-    function test_profileWaitSurvivesChangingSignInMethodsWithoutAutomaticRetry() {
+    function test_profileWaitSurvivesChangingSignInMethodsWithoutAutomaticRetry_data() {
+        return [
+            {tag: "rate limit", message: "Lichess limited sign-in requests."},
+            {tag: "maintenance", message: "Lichess sign-in is temporarily unavailable."}
+        ]
+    }
+
+    function test_profileWaitSurvivesChangingSignInMethodsWithoutAutomaticRetry(data) {
         var checking = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
         verify(checking)
         var auth = findChild(checking, "testAppLoadEndpoint")
         var loader = findChild(checking, "screenLoader")
         var timer = findChild(checking, "signInCooldown")
-        var message = "Lichess limited sign-in requests."
+        var message = data.message
         auth.reply({type: "AuthenticationCheckFailed", message: message, retry_after_ms: 5000000000})
         compare(loader.item.checkError, message)
         compare(timer.interval, 2147483647)
@@ -7177,12 +7186,14 @@ TestCase {
         findChild(loader.item, "differentSignInButton").clicked()
         var login = loader.item
         verify(login.signInCoolingDown)
+        compare(login.statusText(), message)
         compare(auth.sentMessages.length, 0)
         login.showManualEntry()
         var token = findChild(login, "tokenField")
         var save = findChild(login, "saveTokenButton")
         token.text = "synthetic-test-token"
         verify(!save.enabled)
+        compare(findChild(login, "tokenErrorText").text, message)
         login.saveToken()
         compare(auth.sentMessages.length, 0)
 
