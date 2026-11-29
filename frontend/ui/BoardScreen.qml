@@ -49,7 +49,7 @@ Rectangle {
     onLoadedStreamNoticeChanged: showStreamFailureDetails = false
     onStreamFailureNeedsDetailsChanged: if (!streamFailureNeedsDetails) showStreamFailureDetails = false
     property bool streamReconnecting: false
-    property bool streamRateLimited: false
+    property string streamWaitReason: ""
     property bool moveSubmissionCoolingDown: false
     onMoveSubmissionCoolingDownChanged: {
         if (boardScreen.moveSubmissionCoolingDown) {
@@ -273,7 +273,7 @@ Rectangle {
     property bool showGameOverDialog: false
     readonly property bool canNavigateHome: boardScreen.gameOver || boardScreen.awaitingBoard ||
         boardScreen.awaitingGameStart || boardScreen.awaitingFinalPosition ||
-        boardScreen.streamRateLimited || boardScreen.moveSubmissionCoolingDown ||
+        boardScreen.streamWaitReason.length > 0 || boardScreen.moveSubmissionCoolingDown ||
         boardScreen.gameActionCoolingDown || boardScreen.streamError.length > 0
     property string gameResult: ""
     property string gameReason: ""
@@ -610,7 +610,9 @@ Rectangle {
         if (boardScreen.streamError.length > 0)
             return boardScreen.awaitingFinalPosition ? "Game ended · " + boardScreen.streamError : boardScreen.streamError
         if (boardScreen.awaitingFinalPosition) return "Game ended · waiting for the final position"
-        if (boardScreen.streamReconnecting && boardScreen.streamRateLimited)
+        if (boardScreen.streamReconnecting && boardScreen.streamWaitReason === "unavailable")
+            return "Lichess game updates temporarily unavailable"
+        if (boardScreen.streamReconnecting && boardScreen.streamWaitReason === "rate_limited")
             return "Lichess is limiting game updates"
         if (boardScreen.awaitingGameStart) return "Waiting for game to start"
         if (boardScreen.streamReconnecting) {
@@ -2095,7 +2097,7 @@ Rectangle {
         boardScreen.awaitingGameStart = false
         boardScreen.finalPositionGameId = ""
         boardScreen.streamReconnecting = false
-        boardScreen.streamRateLimited = false
+        boardScreen.streamWaitReason = ""
         boardScreen.gameReason = reason
         boardScreen.gameOutcomeText = reason && reason.length > 0 && reason !== outcome
             ? outcome + " · " + reason
@@ -2231,7 +2233,7 @@ Rectangle {
             boardScreen.streamFailure = null
             if (typeof msg.game_stream_connected === "boolean") {
                 boardScreen.streamReconnecting = !msg.game_stream_connected
-                if (msg.game_stream_connected) boardScreen.streamRateLimited = false
+                if (msg.game_stream_connected) boardScreen.streamWaitReason = ""
             }
             var positionChanged = boardScreen.liveFen !== msg.fen ||
                 gameChanged
@@ -2471,7 +2473,7 @@ Rectangle {
             // waiting for every POST before moving a piece, both making slow links
             // directly visible in gameplay.
             boardScreen.streamReconnecting = true
-            boardScreen.streamRateLimited = msg.retry_after_ms > 0
+            boardScreen.streamWaitReason = msg.retry_after_ms > 0 ? (msg.wait_reason || "rate_limited") : ""
             boardScreen.opponentDeparture = null
         } else if (msg.type === "GameStreamFailed") {
             if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId) ||
@@ -2484,7 +2486,7 @@ Rectangle {
             boardScreen.boardNotice = null
             boardScreen.showGameActions = false
             boardScreen.streamReconnecting = false
-            boardScreen.streamRateLimited = false
+            boardScreen.streamWaitReason = ""
             boardScreen.streamFailure = {gameId: msg.game_id, message: msg.message || "Could not load this game."}
             boardScreen.finishAfterStreamRefusal()
         } else if (msg.type === "OpponentGone") {
