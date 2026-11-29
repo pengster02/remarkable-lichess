@@ -354,11 +354,13 @@ Rectangle {
 
         var priorGame = review.game
         var restoredInitialFen = initialFen || (priorGame && priorGame.review_initial_fen) || ""
+        var frozenSnapshot = msg.type === "BoardState" && !msg.outcome &&
+            msg.awaiting_final_position === true && !!initialFen
         var retainedRetry = requiresInitialFen && review.initialFenInferred && review.archiveRetained &&
-            review.reviewRequestId > 0 && restoredInitialFen && terminalLineHash
+            review.reviewRequestId > 0 && restoredInitialFen && (terminalLineHash || frozenSnapshot)
             ? {id: review.reviewRequestId, gameId: msg.game_id, archiveRetained: true} : null
         var boardState = msg
-        if (msg.type === "BoardState" && (!msg.outcome || !initialFen)) {
+        if (msg.type === "BoardState" && !frozenSnapshot && (!msg.outcome || !initialFen)) {
             // A terminal delta can verify the line but cannot restore a new Board's history.
             boardState = Object.assign({}, msg, {type: "FinalPositionUnavailable",
                 your_color: msg.your_color_unverified === true ? null : msg.your_color,
@@ -368,13 +370,14 @@ Rectangle {
             boardState = Object.assign({}, boardState, {rated: false})
         if (review.game && review.game.result === "aborted")
             boardState = Object.assign({}, boardState, {outcome: {result: "aborted", reason: "Aborted"}})
-        // Restore the finished Board from the packet already in hand. Refetching
-        // can repeat a refusal, while keeping the disputed replay risks saving a wrong line.
+        // Restore from the packet in hand. Refetching can repeat a refusal, while
+        // showing the disputed replay risks saving a wrong line.
         review.closeReviewSession(!!retainedRetry)
         root.clearReviewReplay()
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = msg.game_id
         screenLoader.item.handleMessage(boardState)
+        if (frozenSnapshot) screenLoader.item.recordObservedFinish(msg.game_id, boardState.rated, false)
         screenLoader.item.reviewInitialFen = restoredInitialFen
         screenLoader.item.reviewTerminalLineHash = terminalLineHash || ""
         root.reviewRetryCandidate = retainedRetry
