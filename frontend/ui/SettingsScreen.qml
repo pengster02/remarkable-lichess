@@ -450,8 +450,9 @@ Rectangle {
                             // The same three pieces in every set, on the chosen board.
                             readonly property var samplePieces: ["wN", "bN", "wK"]
                             readonly property real squareSize: vertical
-                                ? Math.min(72, (width - padding * 2) / samplePieces.length)
-                                : 64
+                                ? Math.min(Math.round(theme.touchTarget * 1.25),
+                                           Math.floor((width - padding * 2) / samplePieces.length))
+                                : theme.touchTarget - padding * 2
                             objectName: "pieceSetOption-" + modelData.id
                             width: pieceSetControl.columns === 1
                                 ? pieceSetControl.width

@@ -147,4 +147,14 @@ TestCase {
         testCase.width = 954
         testCase.height = 1696
     }
+
+    function test_08_paper_pro() {
+        // The larger Paper Pro canvas uses the same side-by-side picker.
+        testCase.width = 1620
+        testCase.height = 2160
+        openSettings(false)
+        shootEveryPage("settings-paperpro")
+        testCase.width = 954
+        testCase.height = 1696
+    }
 }

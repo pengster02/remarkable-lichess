@@ -55,7 +55,7 @@ Item {
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
             wrapMode: Text.WordWrap
-            maximumLineCount: 2
+            maximumLineCount: 3
             elide: Text.ElideRight
         }
     }
