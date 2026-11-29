@@ -7390,6 +7390,41 @@ TestCase {
         verify(!status.visible)
     }
 
+    function test_ordinaryChallengeReadKeepsLoadingAcrossSnapshotAndNavigation() {
+        app.navigateTo("HomeScreen.qml")
+        var cached = [{id: "invite01", challenger: "Clock Owl"}]
+        endpoint.reply({type: "PendingChallenges", challenges: cached})
+        endpoint.reply({type: "ChallengesLoadFailed", message: "Couldn't load challenges."})
+        var home = screen.item
+        var status = findChild(home, "challengeListStatusCard")
+        var retry = findChild(status, "retryChallengesButton")
+        verify(retry.visible)
+        retry.clicked()
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        compare(status.title, "Refreshing challenges")
+        compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded invitations.")
+        verify(findChild(home, "homeDeclineChallenge").enabled)
+        var sent = endpoint.sentMessages.length
+        home.refreshChallenges()
+        compare(endpoint.sentMessages.length, sent)
+
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        home = screen.item
+        status = findChild(home, "challengeListStatusCard")
+        compare(status.title, "Refreshing challenges")
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(status.visible && !findChild(status, "retryChallengesButton").visible)
+        endpoint.reply({type: "ChallengesLoading", loading: false})
+        verify(!status.visible)
+
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "TokenVerified", username: "other-account"})
+        verify(!app.challengesLoading)
+        verify(!findChild(screen.item, "challengeListStatusCard").visible)
+    }
+
     function test_invitationCooldownRestoresBeforeHomeLoads_data() {
         return test_invitationCooldownPausesBothActionsAndSurvivesHomeRemount_data()
     }

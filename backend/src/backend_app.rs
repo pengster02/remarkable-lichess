@@ -340,6 +340,8 @@ struct ChallengeList {
     snapshot: Option<Vec<ChallengeInfo>>,
     support: HashMap<String, BoardSupport>,
     resolved: HashSet<String>,
+    // Reuse the active read for ordinary loading. A second flag can drift, and
+    // snapshot messages can also come from a cancellation during the read.
     read_resolutions: Option<HashSet<String>>,
     // Timers can expire before the reply. Screen state also loses pending work on navigation.
     retry_pending: bool,
@@ -349,6 +351,14 @@ struct ChallengeList {
 }
 
 impl ChallengeList {
+    fn loading_message(&self) -> Option<BackendMessage> {
+        if self.retry_pending {
+            Some(BackendMessage::ChallengeRetryPending { pending: true })
+        } else {
+            self.read_resolutions.as_ref().map(|_| BackendMessage::ChallengesLoading { loading: true })
+        }
+    }
+
     fn remove(&mut self, id: &str) -> bool {
         self.support.remove(id);
         self.snapshot.as_mut().is_some_and(|snapshot| {
@@ -1255,8 +1265,8 @@ impl LichessBackend {
             if games.is_some() || ratings.is_some() {
                 self.send(replier, &BackendMessage::HomeReadCooldowns { username: username.clone(), games, ratings });
             }
-            if challenges.retry_pending {
-                self.send(replier, &BackendMessage::ChallengeRetryPending { pending: true });
+            if let Some(message) = challenges.loading_message() {
+                self.send(replier, &message);
             }
             self.send(replier, &BackendMessage::TokenVerified { username, request_id: None });
         } else {
@@ -2207,7 +2217,18 @@ impl LichessBackend {
             let refresh = async {
                 let mut retry_queued = false;
                 while wait_for_challenge_refresh(&list_cooldown, &mut refreshes, retry_queued).await {
-                    list.lock().expect("challenge list lock poisoned").read_resolutions = Some(HashSet::new());
+                    let ordinary = {
+                        let mut list = list.lock().expect("challenge list lock poisoned");
+                        // This read covers wakes before it starts. Draining after the
+                        // HTTP call or ignoring stream wakes could lose a newer event.
+                        let _ = refreshes.try_recv();
+                        list.read_resolutions = Some(HashSet::new());
+                        let ordinary = !list.retry_pending;
+                        if ordinary {
+                            send_locked(&replier, &write_lock, &BackendMessage::ChallengesLoading { loading: true });
+                        }
+                        ordinary
+                    };
                     let result = client.get_challenges().await;
                     let mut list = list.lock().expect("challenge list lock poisoned");
                     list.finish_read(result.is_ok());
@@ -2217,27 +2238,36 @@ impl LichessBackend {
                         report_account_rejection(&replier, &rejected);
                         break;
                     }
-                    if let Some((remaining, reason)) = result.as_ref().err().and_then(|error| list_cooldown.start_wait(error)) {
+                    let stop = if let Some((remaining, reason)) = result.as_ref().err().and_then(|error| list_cooldown.start_wait(error)) {
                         send_challenge_list_failure(&replier, &write_lock, &list, &challenge_list_wait(remaining, reason));
                         set_challenge_retry_pending(&replier, &write_lock, &mut list, true);
                         retry_queued = true;
-                        continue;
+                        false
+                    } else {
+                        retry_queued = false;
+                        let reply = challenge_list_reply(result, &mut list, &games);
+                        let stop = match &reply {
+                            BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. } => {
+                                denied.store(true, Ordering::Relaxed);
+                                send_locked(&replier, &write_lock, &reply);
+                                true
+                            }
+                            BackendMessage::ChallengesLoadFailed { .. } => {
+                                send_challenge_list_failure(&replier, &write_lock, &list, &reply);
+                                false
+                            }
+                            _ => {
+                                send_locked(&replier, &write_lock, &reply);
+                                false
+                            }
+                        };
+                        set_challenge_retry_pending(&replier, &write_lock, &mut list, false);
+                        stop
+                    };
+                    if ordinary {
+                        send_locked(&replier, &write_lock, &BackendMessage::ChallengesLoading { loading: false });
                     }
-                    retry_queued = false;
-                    let reply = challenge_list_reply(result, &mut list, &games);
-                    match &reply {
-                        BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. } => {
-                            denied.store(true, Ordering::Relaxed);
-                            send_locked(&replier, &write_lock, &reply);
-                            set_challenge_retry_pending(&replier, &write_lock, &mut list, false);
-                            break;
-                        }
-                        BackendMessage::ChallengesLoadFailed { .. } => {
-                            send_challenge_list_failure(&replier, &write_lock, &list, &reply);
-                        }
-                        _ => send_locked(&replier, &write_lock, &reply),
-                    }
-                    set_challenge_retry_pending(&replier, &write_lock, &mut list, false);
+                    if stop { break; }
                 }
             };
             tokio::join!(
@@ -2258,16 +2288,16 @@ impl LichessBackend {
 
     fn queue_challenge_refresh(&self, replier: &BackendReplier<Self>) {
         if let Some(account) = &self.account_stream {
+            let mut list = account.challenge_list.lock().expect("challenge list lock poisoned");
             if account.challenge_read_denied.load(Ordering::Relaxed) {
                 self.send(replier, &challenge_read_denial());
             } else {
-                let mut list = account.challenge_list.lock().expect("challenge list lock poisoned");
                 if let Some((remaining, reason)) = self.challenge_list_cooldown.remaining_with_reason() {
                     send_challenge_list_failure(replier, &self.write_lock, &list, &challenge_list_wait(remaining, reason));
                     set_challenge_retry_pending(replier, &self.write_lock, &mut list, true);
-                } else if list.retry_pending {
+                } else if let Some(message) = list.loading_message() {
                     send_cached_challenges(replier, &self.write_lock, &list);
-                    self.send(replier, &BackendMessage::ChallengeRetryPending { pending: true });
+                    self.send(replier, &message);
                     return;
                 }
                 let _ = account.challenge_refresh.try_send(());
