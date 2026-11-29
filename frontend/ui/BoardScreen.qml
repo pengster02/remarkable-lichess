@@ -19,6 +19,7 @@ Rectangle {
     property var openPgnExport
     property bool openingReview: false
     property bool gameExportCoolingDown: false
+    property bool retainedReviewAvailable: false
     // Keep review errors by Retry. A board notice replaces the result, and a separate dialog hides the summary.
     property string reviewOpenError: ""
     property bool darkMode: false
@@ -276,6 +277,9 @@ Rectangle {
     property bool finishedPgnFallback: false
     readonly property bool finishedGameSelected: boardScreen.gameOver && boardScreen.gameId.length > 0 &&
         (!boardScreen.requestedGameId || boardScreen.requestedGameId === boardScreen.gameId)
+    readonly property bool reviewBlockedByCooldown: boardScreen.gameExportCoolingDown &&
+        !(boardScreen.retainedReviewAvailable && boardScreen.finishedGameSelected &&
+          boardScreen.reviewInitialFen.length > 0 && boardScreen.reviewTerminalLineHash.length > 0)
     property bool awaitingGameStart: false
     property string finalPositionGameId: ""
     readonly property bool awaitingFinalPosition: boardScreen.finalPositionGameId.length > 0 &&
@@ -1509,9 +1513,9 @@ Rectangle {
             width: parent.width
             text: !boardScreen.finishedReviewSupported ? "Export PGN"
                 : boardScreen.openingReview ? "Opening game…"
-                : boardScreen.gameExportCoolingDown ? "Retry available shortly"
+                : boardScreen.reviewBlockedByCooldown ? "Retry available shortly"
                 : boardScreen.reviewOpenError ? "Retry review" : finishedAction.reviewText
-            enabled: !boardScreen.finishedReviewSupported || (!boardScreen.openingReview && !boardScreen.gameExportCoolingDown)
+            enabled: !boardScreen.finishedReviewSupported || (!boardScreen.openingReview && !boardScreen.reviewBlockedByCooldown)
             onClicked: boardScreen.openFinishedGame()
         }
         // A replay error can clear on retry. Switching to PGN-only would lose that retry,
@@ -2199,7 +2203,7 @@ Rectangle {
             if (boardScreen.openPgnExport) boardScreen.openPgnExport(gameId, false)
             return
         }
-        if (boardScreen.openingReview || boardScreen.gameExportCoolingDown) return
+        if (boardScreen.openingReview || boardScreen.reviewBlockedByCooldown) return
         boardScreen.reviewOpenError = ""
         boardScreen.openGameReview(gameId, boardScreen.finishedReviewGame(),
                                    !boardScreen.finishedGameSelected || boardScreen.finalPositionUnavailable || !boardScreen.gameResult,

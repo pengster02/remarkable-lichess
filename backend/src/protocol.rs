@@ -252,6 +252,10 @@ pub enum FrontendMessage {
         expected_line_hash: Option<String>,
         #[serde(default)]
         retry_from_request_id: Option<u32>,
+        // Keeps a local check off the network if the UI's cooldown and the
+        // backend's deadline differ. Guessing from the retry ID would also block fresh fallback.
+        #[serde(default)]
+        local_archive_only: bool,
     },
     CancelGameReview { request_id: u32 },
     RequestReviewVariations { review_id: u32 },
@@ -1180,6 +1184,8 @@ pub enum BackendMessage {
         // custom setup evidence unable to invalidate the replay.
         #[serde(skip_serializing_if = "Option::is_none")]
         initial_fen_inferred: Option<bool>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        archive_retained: bool,
         clock_ms: Vec<Option<u64>>,
         analysis: Vec<MoveAnalysis>,
         // Participant IDs can establish a side without establishing an outcome.
@@ -1228,6 +1234,10 @@ pub enum BackendMessage {
         // the existing scoped retry and PGN fallback behavior.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         missing_initial_fen: bool,
+        // Missing setup alone does not prove an archive is available locally.
+        // A separate event could race the reply that opens the retry action.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        archive_retained: bool,
     },
     ReviewVariations { review_id: u32, variations: ReviewVariations },
     ReviewVariationsLoadFailed { review_id: u32, message: String },
@@ -1704,19 +1714,21 @@ mod tests {
                 expected_initial_fen: None,
                 expected_line_hash: None,
                 retry_from_request_id: None,
+                local_archive_only: false,
             }
         );
         assert_eq!(
             serde_json::from_value::<FrontendMessage>(serde_json::json!({
                 "type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 7, "requires_initial_fen": true,
                 "expected_initial_fen": "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17",
-                "expected_line_hash": "board-digest", "retry_from_request_id": 6,
+                "expected_line_hash": "board-digest", "retry_from_request_id": 6, "local_archive_only": true,
             })).unwrap(),
             FrontendMessage::RequestGameMoves {
                 game_id: "abcd1234".into(), request_id: Some(7), requires_initial_fen: true,
                 expected_initial_fen: Some("4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17".into()),
                 expected_line_hash: Some("board-digest".into()),
                 retry_from_request_id: Some(6),
+                local_archive_only: true,
             }
         );
         assert_eq!(
@@ -1733,6 +1745,7 @@ mod tests {
             initial_in_check: false,
             line_hash: "archive-digest".into(),
             initial_fen_inferred: None,
+            archive_retained: false,
             clock_ms: vec![],
             analysis: vec![],
             your_color: Some("black"),
@@ -1783,6 +1796,7 @@ mod tests {
             review_supported: None,
             pgn_fallback: None,
             missing_initial_fen: false,
+            archive_retained: false,
         }).unwrap();
         assert_eq!(failure, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 7, "message": "unavailable",
@@ -1794,6 +1808,7 @@ mod tests {
             review_supported: None,
             pgn_fallback: None,
             missing_initial_fen: false,
+            archive_retained: false,
         }).unwrap();
         assert_eq!(limited, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 8, "message": "limited", "retry_after_ms": 60000,
@@ -1805,6 +1820,7 @@ mod tests {
             review_supported: Some(false),
             pgn_fallback: None,
             missing_initial_fen: false,
+            archive_retained: false,
         }).unwrap();
         assert_eq!(unavailable, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 9, "message": "too large", "review_supported": false,
@@ -1816,10 +1832,11 @@ mod tests {
             review_supported: None,
             pgn_fallback: Some(true),
             missing_initial_fen: true,
+            archive_retained: true,
         }).unwrap();
         assert_eq!(fallback, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 10, "message": "Missing starting position.",
-            "pgn_fallback": true, "missing_initial_fen": true,
+            "pgn_fallback": true, "missing_initial_fen": true, "archive_retained": true,
         }));
     }
 
@@ -1853,6 +1870,7 @@ mod tests {
             initial_in_check: true,
             line_hash: "archive-digest".into(),
             initial_fen_inferred: Some(true),
+            archive_retained: true,
             variation_storage: None,
             clock_ms: vec![Some(4_294_967_300), None, Some(29_900)],
             analysis: vec![MoveAnalysis {
@@ -1881,6 +1899,7 @@ mod tests {
         assert!(!json.contains("archive_rated"));
         assert!(json.contains(r#""initial_in_check":true"#));
         assert!(json.contains(r#""initial_fen_inferred":true"#));
+        assert!(json.contains(r#""archive_retained":true"#));
         assert!(json.contains(r#""clock_ms":[4294967300,null,29900]"#));
         assert!(json.contains(r#""mate_in":3"#));
         assert!(json.contains(r#""judgment":"Blunder""#));

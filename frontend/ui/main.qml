@@ -282,7 +282,7 @@ Rectangle {
         // Recheck an existing draft by exact ID. Trusting History can hide a
         // valid replay, and removing its guard would recheck every PGN-only row.
         var recoveringDraft = !!draft && draft.gameId === gameId
-        if (gameExportCooldown.running || (!recoveringDraft && game && game.review_supported === false)) return
+        if (!recoveringDraft && game && game.review_supported === false) return
         if (root.pendingReview && root.pendingReview.gameId === gameId) return
         var requiresInitialFen = [game, recoveringDraft ? draft.game : null].some(function(summary) {
             return summary && summary.game_id === gameId &&
@@ -295,6 +295,7 @@ Rectangle {
         var candidate = root.reviewRetryCandidate
         var retryFromRequestId = root.hasToken && boardOrigin && expectedInitialFen && expectedLineHash &&
             candidate && candidate.gameId === gameId ? candidate.id : undefined
+        if (gameExportCooldown.running && !(retryFromRequestId !== undefined && candidate.archiveRetained)) return
         root.requestGameReview({gameId: gameId, game: game || null,
                                 boardOrigin: boardOrigin, requiresInitialFen: requiresInitialFen || retryFromRequestId !== undefined,
                                 expectedInitialFen: expectedInitialFen, expectedLineHash: expectedLineHash,
@@ -310,7 +311,10 @@ Rectangle {
         if (request.requiresInitialFen) message.requires_initial_fen = true
         if (request.expectedInitialFen) message.expected_initial_fen = request.expectedInitialFen
         if (request.expectedLineHash) message.expected_line_hash = request.expectedLineHash
-        if (retryFromRequestId !== undefined) message.retry_from_request_id = retryFromRequestId
+        if (retryFromRequestId !== undefined) {
+            message.retry_from_request_id = retryFromRequestId
+            if (gameExportCooldown.running) message.local_archive_only = true
+        }
         root.sendToBackend(message)
     }
 
@@ -990,7 +994,8 @@ Rectangle {
                     root.selectedGameId === request.gameId && !request.sentTerminalProof
                 // Retry on newly complete proof. Retrying the original request
                 // can loop, and waiting for another tap discards new evidence.
-                if (setupRetry && !gameExportCooldown.running && request.expectedInitialFen && request.expectedLineHash) {
+                if (setupRetry && (!gameExportCooldown.running || msg.archive_retained === true) &&
+                        request.expectedInitialFen && request.expectedLineHash) {
                     root.requestGameReview(Object.assign({}, request, {requiresInitialFen: true}), request.id)
                     return
                 }
@@ -1004,7 +1009,9 @@ Rectangle {
                     msg.archive_in_progress === true && (!request.expectedLineHash || request.expectedLineHash !== msg.line_hash)
                 if (msg.type === "GameMovesFailed") {
                     // A failed export has no variation roots. Rejecting a built replay still cancels them.
-                    if (setupRetry) root.reviewRetryCandidate = {id: request.id, gameId: request.gameId}
+                    if (setupRetry) root.reviewRetryCandidate = {
+                        id: request.id, gameId: request.gameId, archiveRetained: msg.archive_retained === true
+                    }
                     screenLoader.item.handleMessage(Object.assign({game_id: request.gameId,
                         draft_recovery: request.recoveringDraft}, msg))
                 } else if (archiveStillUpdating || replayError) {
@@ -1402,6 +1409,13 @@ Rectangle {
             }
             if (item.hasOwnProperty("gameExportCoolingDown")) {
                 item.gameExportCoolingDown = Qt.binding(function() { return gameExportCooldown.running })
+            }
+            if (item.hasOwnProperty("retainedReviewAvailable")) {
+                item.retainedReviewAvailable = Qt.binding(function() {
+                    var candidate = root.reviewRetryCandidate
+                    return root.hasToken && !!candidate && candidate.archiveRetained &&
+                        candidate.gameId === root.selectedGameId
+                })
             }
             if (item.hasOwnProperty("matchCreationCoolingDown")) {
                 item.matchCreationCoolingDown = Qt.binding(function() { return matchCreationCooldown.running })
