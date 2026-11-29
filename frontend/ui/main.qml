@@ -101,7 +101,10 @@ Rectangle {
         // retry delay alone cannot distinguish maintenance from rate limiting.
         property string message: ""
     }
-    RequestCooldown { id: matchCreationCooldown }
+    RequestCooldown {
+        id: matchCreationCooldown
+        property bool unavailable: false
+    }
     RequestCooldown { id: challengeActionCooldown }
     RequestCooldown { id: challengeDetailsCooldown; objectName: "challengeDetailsCooldown" }
     RequestCooldown {
@@ -850,7 +853,9 @@ Rectangle {
                     accountScreen.handleMessage(msg)
                 }
             } else if (msg.type === "MatchCreationCooldown") {
-                matchCreationCooldown.extend(msg.retry_after_ms)
+                if (matchCreationCooldown.extend(msg.retry_after_ms)) {
+                    matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
+                }
             } else if (msg.type === "MoveSubmissionCooldown") {
                 moveSubmissionCooldown.extend(msg.retry_after_ms)
             } else if (msg.type === "GameActionCooldown") {
@@ -872,9 +877,9 @@ Rectangle {
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""
                 }
-                if (msg.type === "SeekFailed" || msg.type === "ChallengeCreateFailed" ||
-                        msg.type === "MatchCreationFailed") {
-                    matchCreationCooldown.extend(msg.retry_after_ms)
+                if ((msg.type === "SeekFailed" || msg.type === "ChallengeCreateFailed" ||
+                        msg.type === "MatchCreationFailed") && matchCreationCooldown.extend(msg.retry_after_ms)) {
+                    matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
                 }
                 if (root.hasToken && msg.type === "PendingChallenges" && root.resolvedChallengeIds.length > 0) {
                     var pending = msg.challenges || []
@@ -1298,6 +1303,7 @@ Rectangle {
             }
             if (item.hasOwnProperty("matchCreationCoolingDown")) {
                 item.matchCreationCoolingDown = Qt.binding(function() { return matchCreationCooldown.running })
+                item.matchCreationUnavailable = Qt.binding(function() { return matchCreationCooldown.unavailable })
             }
             if (item.hasOwnProperty("openGame")) {
                 item.openGame = root.openGame

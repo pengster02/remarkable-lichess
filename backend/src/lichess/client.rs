@@ -28,13 +28,6 @@ const HISTORY_PAGE_SIZE: usize = 20;
 const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
 const HTTP_ERROR_REASON_LIMIT: usize = 240;
 
-// Writes still read the error body. Applying the read policy globally loses
-// write diagnostics, and separate stream senders would duplicate setup timeouts.
-enum StreamRequestKind {
-    Read,
-    Write,
-}
-
 #[derive(Debug)]
 struct HttpResponseError {
     status: reqwest::StatusCode,
@@ -304,9 +297,9 @@ impl LichessClient {
         Self::check_direct_response(context, response).await
     }
 
-    async fn send_retryable_read(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    async fn send_with_service_wait(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let response = self.send_logged(context, self.bearer(request)).await?;
-        // Honor read waits at the headers. Waiting for the body can lose the
+        // Honor waits at the headers. Waiting for the body can lose the
         // wait on cancellation, while skipping every 503 body loses diagnostics.
         if let Some(error) = service_wait_error(context, &response) {
             return Err(error);
@@ -329,7 +322,6 @@ impl LichessClient {
         &self,
         context: &str,
         builder: reqwest::RequestBuilder,
-        request_kind: StreamRequestKind,
     ) -> Result<reqwest::Response> {
         // Bound stream setup only. A connect timeout leaves headers unbounded,
         // while a request-wide timeout also cuts off a healthy streaming body.
@@ -349,10 +341,8 @@ impl LichessClient {
             return Err(http_response_error(context, status, None));
         }
 
-        if matches!(request_kind, StreamRequestKind::Read) {
-            if let Some(error) = service_wait_error(context, &response) {
-                return Err(error);
-            }
+        if let Some(error) = service_wait_error(context, &response) {
+            return Err(error);
         }
         let error = tokio::time::timeout_at(deadline, error_from_response(context, response))
             .await
@@ -380,7 +370,7 @@ impl LichessClient {
 
     pub async fn get_account(&self) -> Result<Account> {
         let resp = self
-            .send_retryable_read("get_account", self.no_redirect_http.get(format!("{}/api/account", self.base_url)))
+            .send_with_service_wait("get_account", self.no_redirect_http.get(format!("{}/api/account", self.base_url)))
             .await?;
         Ok(resp.json::<Account>().await?)
     }
@@ -412,7 +402,7 @@ impl LichessClient {
         // One maximal read keeps Lichess's urgent order. The default truncates
         // at nine, and additional reads repeat the list without a cursor.
         let resp = self
-            .send_retryable_read("get_playing", self.no_redirect_http
+            .send_with_service_wait("get_playing", self.no_redirect_http
                 .get(format!("{}/api/account/playing", self.base_url))
                 .query(&[("nb", 50)]))
             .await?;
@@ -475,7 +465,7 @@ impl LichessClient {
             query.push(("until".to_string(), until_ms.to_string()));
         }
         let resp = self
-            .send_retryable_read(
+            .send_with_service_wait(
                 "get_game_history",
                 self.no_redirect_http
                     .get(format!("{}/api/games/user/{}", self.base_url, username))
@@ -581,7 +571,7 @@ impl LichessClient {
     /// Lichess offers extended export flags to authenticated requests.
     pub async fn export_game(&self, game_id: &str) -> Result<GameExport> {
         anyhow::ensure!(PgnGameId::is_valid(game_id), "This game does not have a valid Lichess ID.");
-        let resp = self.send_retryable_read("export_game", self.no_redirect_http
+        let resp = self.send_with_service_wait("export_game", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id))
             .query(&[("accuracy", "true")])
             .header(reqwest::header::ACCEPT, "application/json"))
@@ -599,7 +589,7 @@ impl LichessClient {
         // Raw PGN preserves Lichess annotations byte for byte. Rebuilding it
         // loses metadata, and pgnInJson adds bytes to every review load.
         const MEDIA_TYPE: &str = "application/x-chess-pgn";
-        let response = self.send_retryable_read("export PGN", self.no_redirect_http
+        let response = self.send_with_service_wait("export PGN", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id.as_str()))
             .header(reqwest::header::ACCEPT, MEDIA_TYPE)
             .query(&[("clocks", "true"), ("evals", "true"), ("opening", "true"), ("literate", "true")]))
@@ -725,7 +715,7 @@ impl LichessClient {
     /// (challenges targeted at you) matters here.
     pub async fn get_challenges(&self) -> Result<Vec<IncomingChallenge>> {
         let resp = self
-            .send_retryable_read("get_challenges", self.no_redirect_http.get(format!("{}/api/challenge", self.base_url)))
+            .send_with_service_wait("get_challenges", self.no_redirect_http.get(format!("{}/api/challenge", self.base_url)))
             .await?;
         let parsed = resp.json::<ChallengeListResponse>().await?;
         Ok(parsed.incoming)
@@ -735,7 +725,7 @@ impl LichessClient {
         let mut url = reqwest::Url::parse(&self.base_url)?;
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "challenge", id, "show"]);
-        let resp = self.send_retryable_read("get_challenge_terms", self.no_redirect_http.get(url)).await?;
+        let resp = self.send_with_service_wait("get_challenge_terms", self.no_redirect_http.get(url)).await?;
         let detail = resp.json::<ChallengeDetails>().await?;
         anyhow::ensure!(detail.id == id, "Lichess returned details for another challenge");
         Ok(detail.terms)
@@ -777,7 +767,7 @@ impl LichessClient {
         }
         let resp = self
             .send_direct_authenticated_stream("create_seek", self.no_redirect_http.post(format!("{}/api/board/seek", self.base_url))
-                .form(&form), StreamRequestKind::Write)
+                .form(&form))
             .await?;
         Ok(response_to_lines(resp))
     }
@@ -819,7 +809,7 @@ impl LichessClient {
                     ("clock.increment", increment.to_string()),
                     ("keepAliveStream", "true".to_string()),
                     ("color", color.to_string()),
-                ]), StreamRequestKind::Write)
+                ]))
             .await?;
         let mut lines = response_to_lines(resp);
         let first_line = tokio::time::timeout(self.request_timeout, async {
@@ -843,7 +833,7 @@ impl LichessClient {
     /// restriction only applies to `isBoardCompatible` seeks, not challenge/ai).
     pub async fn challenge_ai(&self, level: u8, minutes: u32, increment: u32, color: &str) -> Result<String> {
         let resp = self
-            .send_direct_authenticated("challenge_ai", self.no_redirect_http.post(format!("{}/api/challenge/ai", self.base_url))
+            .send_with_service_wait("challenge_ai", self.no_redirect_http.post(format!("{}/api/challenge/ai", self.base_url))
                 .form(&[
                     ("level", level.to_string()),
                     ("clock.limit", (minutes * 60).to_string()),
@@ -866,7 +856,7 @@ impl LichessClient {
         rated: bool,
     ) -> Result<ChallengeOpenJson> {
         let resp = self
-            .send_direct_authenticated("create_open_challenge", self.no_redirect_http.post(format!("{}/api/challenge/open", self.base_url))
+            .send_with_service_wait("create_open_challenge", self.no_redirect_http.post(format!("{}/api/challenge/open", self.base_url))
                 .form(&[
                     ("rated", rated.to_string()),
                     ("clock.limit", (minutes * 60).to_string()),
@@ -885,7 +875,6 @@ impl LichessClient {
             .send_direct_authenticated_stream(
                 &format!("stream {url_path}"),
                 self.no_redirect_http.get(format!("{}{}", self.base_url, url_path)),
-                StreamRequestKind::Read,
             )
             .await?;
         Ok(response_to_lines(resp))
@@ -1019,10 +1008,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retryable_reads_do_not_wait_for_the_service_unavailable_body() {
+    async fn maintenance_hints_do_not_wait_for_the_service_unavailable_body() {
         for route in ["/api/games/user/test", "/game/export/testgame", "/api/stream/event",
             "/api/board/game/stream/testgame", "/api/users/status", "/api/challenge", "/api/account/playing",
-            "/api/account", "/api/cloud-eval", "/masters", "/lichess"] {
+            "/api/account", "/api/cloud-eval", "/masters", "/lichess",
+            "/api/board/seek", "/api/challenge/opponent", "/api/challenge/ai", "/api/challenge/open"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
             let (release, hold) = oneshot::channel();
@@ -1042,9 +1032,13 @@ mod tests {
                     "/api/cloud-eval" => client.get_cloud_evaluation("test").await.unwrap_err(),
                     "/masters" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Masters, "test", &[]).await.unwrap_err(),
                     "/lichess" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Lichess, "test", &[]).await.unwrap_err(),
+                    "/api/board/seek" => client.create_seek(10, 0, false, "random").await.err().unwrap(),
+                    "/api/challenge/opponent" => client.create_challenge("opponent", 10, 0, false, "random").await.err().unwrap(),
+                    "/api/challenge/ai" => client.challenge_ai(3, 10, 0, "random").await.unwrap_err(),
+                    "/api/challenge/open" => client.create_open_challenge(10, 0, false).await.unwrap_err(),
                     _ => client.stream_lines(route).await.err().unwrap(),
                 }
-            }).await.expect("read waited for the error body");
+            }).await.expect("request waited for the error body");
             assert_eq!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE), Some(Duration::from_secs(120)));
             release.send(()).unwrap();
             writer.await.unwrap();
@@ -1052,7 +1046,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_unavailable_keeps_diagnostics_when_no_read_wait_applies() {
+    async fn service_unavailable_keeps_diagnostics_when_no_wait_applies() {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for (route, hint) in [
@@ -1066,7 +1060,7 @@ mod tests {
             ("/api/challenge", "invalid"),
             ("/api/account/playing", "invalid"),
             ("/api/account", "0"),
-            ("/api/board/seek", "120"),
+            ("/api/board/seek", "invalid"),
         ] {
             let verb = if route == "/api/board/seek" { "POST" } else { "GET" };
             let mock = Mock::given(method(verb)).and(path(route))

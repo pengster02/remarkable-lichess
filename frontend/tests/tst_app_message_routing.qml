@@ -6557,12 +6557,15 @@ TestCase {
     }
 
     function test_gameCreationCooldownBlocksAllActionsUntilExpiry_data() {
-        return [
+        var actions = [
             {tag: "seek", button: "findOpponentButton", request: "CreateSeek", failure: "SeekFailed"},
             {tag: "direct", button: "challengePlayerButton", request: "CreateChallenge", failure: "ChallengeCreateFailed"},
             {tag: "computer", button: "computerGameButton", request: "ChallengeAi", failure: "MatchCreationFailed"},
             {tag: "link", button: "openChallengeButton", request: "CreateOpenChallenge", failure: "MatchCreationFailed"}
         ]
+        return actions.concat(actions.map(function(action) {
+            return Object.assign({}, action, {tag: action.tag + "-maintenance", wait_reason: "unavailable"})
+        }))
     }
 
     function test_gameCreationCooldownBlocksAllActionsUntilExpiry(data) {
@@ -6584,10 +6587,14 @@ TestCase {
         compare(request.type, data.request)
         var before = Date.now()
         var delay = 5000000000
-        endpoint.reply({type: data.failure, request_id: request.request_id, message: "Wait", retry_after_ms: delay})
+        endpoint.reply({type: data.failure, request_id: request.request_id, message: "Wait",
+                        retry_after_ms: delay, wait_reason: data.wait_reason})
         verify(seek.showingSetup)
         verifyActionsDisabled(seek)
-        compare(findChild(seek, "seekErrorText").text, "Lichess is limiting game creation. Try again shortly.")
+        var notice = data.wait_reason
+            ? "Lichess game creation is temporarily unavailable. Try again shortly."
+            : "Lichess is limiting game creation. Try again shortly."
+        compare(findChild(seek, "seekErrorText").text, notice)
         var deadline = app.matchCreationRetryAt
         verify(deadline >= before + delay && deadline <= Date.now() + delay)
 
@@ -6595,7 +6602,10 @@ TestCase {
         app.navigateTo("SeekScreen.qml")
         seek = screen.item
         findChild(seek, "usernameField").text = "opponent"
+        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 59800,
+                        wait_reason: data.wait_reason ? undefined : "unavailable"})
         compare(app.matchCreationRetryAt, deadline)
+        compare(findChild(seek, "seekErrorText").text, notice)
         verifyActionsDisabled(seek)
         var action = findChild(seek, data.button)
         action.clicked()
@@ -6610,12 +6620,21 @@ TestCase {
         verify(creationRequests()[1].request_id > request.request_id)
     }
 
-    function test_matchCreationCooldownIsRestoredBeforeOpeningSetup() {
-        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 59800})
+    function test_matchCreationCooldownIsRestoredBeforeOpeningSetup_data() {
+        return [
+            {tag: "rate limit", notice: "Lichess is limiting game creation. Try again shortly."},
+            {tag: "maintenance", wait_reason: "unavailable",
+             notice: "Lichess game creation is temporarily unavailable. Try again shortly."}
+        ]
+    }
+
+    function test_matchCreationCooldownIsRestoredBeforeOpeningSetup(data) {
+        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 59800, wait_reason: data.wait_reason})
         app.navigateTo("SeekScreen.qml")
         verify(screen.item.matchCreationCoolingDown)
         verify(!findChild(screen.item, "computerGameButton").enabled)
         verify(findChild(screen.item, "seekErrorText").visible)
+        compare(findChild(screen.item, "seekErrorText").text, data.notice)
     }
 
     function test_setupErrorKeepsRetryVisible_data() {
