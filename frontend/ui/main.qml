@@ -120,7 +120,15 @@ Rectangle {
         // deriving it from the delay would mislabel maintenance as rate limiting.
         property string message: ""
     }
-    RequestCooldown { id: moveSubmissionCooldown; objectName: "moveSubmissionCooldown" }
+    RequestCooldown {
+        id: moveSubmissionCooldown
+        objectName: "moveSubmissionCooldown"
+        property bool unavailable: false
+
+        function record(msg) {
+            if (extend(msg.retry_after_ms)) unavailable = msg.wait_reason === "unavailable"
+        }
+    }
     RequestCooldown {
         id: gameActionCooldown
         objectName: "gameActionCooldown"
@@ -872,7 +880,7 @@ Rectangle {
                     matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
                 }
             } else if (msg.type === "MoveSubmissionCooldown") {
-                moveSubmissionCooldown.extend(msg.retry_after_ms)
+                moveSubmissionCooldown.record(msg)
             } else if (msg.type === "GameActionCooldown") {
                 gameActionCooldown.record(msg)
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
@@ -1041,7 +1049,7 @@ Rectangle {
                        msg.type === "GameOver" || msg.type === "MoveRejected" ||
                        msg.type === "GameStreamReconnecting" || msg.type === "GameStreamFailed" ||
                        msg.type === "OpponentGone" || msg.type === "MovePreview") {
-                if (msg.type === "MoveRejected") moveSubmissionCooldown.extend(msg.retry_after_ms)
+                if (msg.type === "MoveRejected") moveSubmissionCooldown.record(msg)
                 var gameOver = root.hasToken && msg.type === "GameOver"
                 if (gameOver) {
                     root.applyFinishToReview(msg)
@@ -1337,6 +1345,7 @@ Rectangle {
             }
             if (item.hasOwnProperty("moveSubmissionCoolingDown")) {
                 item.moveSubmissionCoolingDown = Qt.binding(function() { return moveSubmissionCooldown.running })
+                item.moveSubmissionUnavailable = Qt.binding(function() { return moveSubmissionCooldown.unavailable })
             }
             if (item.hasOwnProperty("gameActionCoolingDown")) {
                 item.gameActionCoolingDown = Qt.binding(function() { return gameActionCooldown.running })

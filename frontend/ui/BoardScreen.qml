@@ -51,6 +51,7 @@ Rectangle {
     property bool streamReconnecting: false
     property string streamWaitReason: ""
     property bool moveSubmissionCoolingDown: false
+    property bool moveSubmissionUnavailable: false
     onMoveSubmissionCoolingDownChanged: {
         if (boardScreen.moveSubmissionCoolingDown) {
             boardScreen.clearMovePrompts()
@@ -632,7 +633,11 @@ Rectangle {
             return "Viewing move " + boardScreen.historyIndex + " of " +
                 boardScreen.moveHistory.length
         }
-        if (boardScreen.moveSubmissionCoolingDown) return "Lichess is limiting moves"
+        if (boardScreen.moveSubmissionCoolingDown) {
+            return boardScreen.moveSubmissionUnavailable
+                ? "Lichess move submission is temporarily unavailable"
+                : "Lichess is limiting moves"
+        }
         if (moveRequestGate.pending !== null) {
             return "Submitting " + moveRequestGate.pending.from + "–" +
                 moveRequestGate.pending.to +
