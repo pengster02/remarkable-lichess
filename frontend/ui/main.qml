@@ -89,7 +89,7 @@ Rectangle {
     RequestCooldown { id: challengeActionCooldown }
     RequestCooldown { id: challengeListCooldown }
     RequestCooldown { id: moveSubmissionCooldown; objectName: "moveSubmissionCooldown" }
-    RequestCooldown { id: gameActionCooldown }
+    RequestCooldown { id: gameActionCooldown; objectName: "gameActionCooldown" }
     // One timer covers both formats across navigation. Per-dialog timers miss
     // other entry points, while disabling all lookups would block the archive list.
     RequestCooldown { id: gameExportCooldown; objectName: "gameExportCooldown" }

@@ -97,12 +97,6 @@ impl RateLimitCooldown {
         self.0.lock().expect("rate-limit lock poisoned")
             .filter(|deadline| *deadline > Instant::now())
     }
-
-    fn remaining_ms(&self) -> Option<u32> {
-        self.pending_deadline().map(|deadline| {
-            deadline.saturating_duration_since(Instant::now()).as_millis().max(1) as u32
-        })
-    }
 }
 
 // Keep the optional lookup's wait across Boards. A per-Board wait lets a switch
@@ -722,14 +716,16 @@ struct MoveSubmission {
 // it early loses the status, and treating every denial as sign-out loses valid sessions.
 enum GameActionFailure {
     Rejected(anyhow::Error),
-    RateLimited(u32),
+    // Keep the full wait until IPC encoding. u32 milliseconds truncate long
+    // hints, and wall clock timestamps can shift while the backend is waiting.
+    RateLimited(Duration),
 }
 
 impl GameActionFailure {
     fn reply(self, game_id: Option<&str>, request: GameActionRequest) -> BackendMessage {
         let (message, retry_after_ms) = match self {
             Self::Rejected(error) => (error.to_string(), None),
-            Self::RateLimited(ms) => (GAME_ACTION_RATE_LIMIT_MESSAGE.into(), Some(ms)),
+            Self::RateLimited(wait) => (GAME_ACTION_RATE_LIMIT_MESSAGE.into(), Some(retry_wait_ms(wait))),
         };
         match game_id {
             Some(id) => BackendMessage::GameActionFailed {
@@ -850,7 +846,7 @@ pub struct LichessBackend {
     game_action: Option<tokio::task::JoinHandle<()>>,
     // Switching actions or games can repeat a wait scoped to one operation.
     // Sharing the wait with moves would interfere with play during the pause.
-    game_action_cooldown: RateLimitCooldown,
+    game_action_cooldown: HeaderRateLimitCooldown,
     game_stream: Option<GameStream>,
     // appload-client's own send_message does two unsynchronized raw libc::send()
     // calls (header, then payload) with no locking at all -- confirmed by reading
@@ -902,7 +898,7 @@ impl LichessBackend {
             move_submission: None,
             move_submission_cooldown: HeaderRateLimitCooldown::default(),
             game_action: None,
-            game_action_cooldown: RateLimitCooldown::default(),
+            game_action_cooldown: HeaderRateLimitCooldown::default(),
             game_stream: None,
             write_lock: Arc::new(std::sync::Mutex::new(())),
         }
@@ -1951,8 +1947,8 @@ impl LichessBackend {
                     return;
                 }
             }
-            if let Some(retry_after_ms) = self.game_action_cooldown.remaining_ms() {
-                self.send(replier, &GameActionFailure::RateLimited(retry_after_ms)
+            if let Some(remaining) = self.game_action_cooldown.remaining() {
+                self.send(replier, &GameActionFailure::RateLimited(remaining)
                     .reply(scoped.then_some(game.game_id.as_str()), request));
                 return;
             }
@@ -1981,16 +1977,17 @@ impl LichessBackend {
                             .map_err(rejected)?;
                         game.validate_offer(request.action, offer).map_err(rejected)?;
                     }
-                    if let Some(retry_after_ms) = cooldown.remaining_ms() {
-                        return Err(GameActionFailure::RateLimited(retry_after_ms));
+                    if let Some(remaining) = cooldown.remaining() {
+                        return Err(GameActionFailure::RateLimited(remaining));
                     }
                     post(client, game_id.clone()).await.map_err(|error| {
                         if is_rate_limited(&error) {
                             // Record and publish before the Board can settle this action.
-                            cooldown.start();
-                            let retry_after_ms = LICHESS_RATE_LIMIT_DELAY.as_millis() as u32;
-                            send_locked(&replier, &write_lock, &BackendMessage::GameActionCooldown { retry_after_ms });
-                            GameActionFailure::RateLimited(retry_after_ms)
+                            let wait = cooldown.start(&error);
+                            send_locked(&replier, &write_lock, &BackendMessage::GameActionCooldown {
+                                retry_after_ms: retry_wait_ms(wait),
+                            });
+                            GameActionFailure::RateLimited(wait)
                         } else {
                             GameActionFailure::Rejected(error)
                         }
@@ -3873,8 +3870,8 @@ impl AppLoadBackend for LichessBackend {
             if let Some(remaining) = self.move_submission_cooldown.remaining() {
                 self.send(replier, &BackendMessage::MoveSubmissionCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
-            if let Some(retry_after_ms) = self.game_action_cooldown.remaining_ms() {
-                self.send(replier, &BackendMessage::GameActionCooldown { retry_after_ms });
+            if let Some(remaining) = self.game_action_cooldown.remaining() {
+                self.send(replier, &BackendMessage::GameActionCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
             if self.account_stream.as_ref().is_some_and(|account| account.credential_rejected.load(Ordering::Relaxed)) {
                 self.reject_authenticated_account(replier).await;

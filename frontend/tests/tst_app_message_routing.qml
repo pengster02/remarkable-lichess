@@ -4795,10 +4795,16 @@ TestCase {
         var board = screen.item
         board.requestGameAction({type: "AddTime", seconds: 15}, "AddTime")
         var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
-        endpoint.reply({type: "GameActionCooldown", retry_after_ms: 1150})
+        var cooldown = findChild(app, "gameActionCooldown")
+        var waitMs = 5000000000
+        var before = Date.now()
+        endpoint.reply({type: "GameActionCooldown", retry_after_ms: waitMs})
         compare(board.pendingGameAction, "AddTime")
         endpoint.reply({type: "GameActionFailed", game_id: "active", action: "AddTime",
-                        request_id: request.request_id, message: "Lichess is limiting game actions.", retry_after_ms: 1150})
+                        request_id: request.request_id, message: "Lichess is limiting game actions.", retry_after_ms: waitMs})
+        verify(cooldown.retryAt >= before + waitMs)
+        verify(cooldown.retryAt <= Date.now() + waitMs)
+        compare(cooldown.interval, 2147483647)
         compare(board.pendingGameAction, "")
         compare(board.gameActionsLabel(), "Actions paused")
         verify(findChild(board, "boardBackButton").visible)
@@ -4822,6 +4828,7 @@ TestCase {
         board = screen.item
         verify(board.gameActionCoolingDown)
         sent = endpoint.sentMessages.length
+        cooldown.retryAt = Date.now() + 50
         tryCompare(board, "gameActionCoolingDown", false)
         compare(endpoint.sentMessages.length, sent)
         compare(board.gameActionsLabel(), "Actions")
