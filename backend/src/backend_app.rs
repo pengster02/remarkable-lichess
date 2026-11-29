@@ -1274,7 +1274,9 @@ impl LichessBackend {
         }
     }
 
-    async fn start_home_refresh(&mut self, replier: &BackendReplier<Self>, request_id: Option<u32>, games_only: bool) {
+    async fn start_home_refresh(
+        &mut self, replier: &BackendReplier<Self>, request_id: Option<u32>, games_only: bool, replay_cached: bool,
+    ) {
         let (Some(client), Some(account)) = (self.client.clone(), self.account_stream.as_ref()) else {
             // A queued Home refresh must not replace the sign-in message after the account is cleared.
             return;
@@ -1284,6 +1286,14 @@ impl LichessBackend {
         // A game event replaces just the game-list read. Joining it with ratings
         // can abandon an unrelated read, and fetching ratings again wastes a request.
         stop_task(&mut self.home_games).await;
+        if let (true, Some(request_id)) = (replay_cached, request_id) {
+            if self.home_games_cooldown.remaining().is_none() && !credential_rejected.load(Ordering::Relaxed) {
+                let list = game_list.list.lock().expect("home game list lock poisoned");
+                if let Some(cached_games) = list.replay(Instant::now()) {
+                    self.send(replier, &BackendMessage::HomeGamesCached { request_id, cached_games });
+                }
+            }
+        }
         self.home_games = Some(tokio::spawn(refresh_home_games(
             client.clone(), replier.clone(), self.write_lock.clone(), self.home_games_cooldown.clone(),
             game_list, credential_rejected.clone(), request_id,
@@ -4262,8 +4272,8 @@ impl AppLoadBackend for LichessBackend {
                 }
             }
             FrontendMessage::SaveToken { token, request_id } => self.start_token_sign_in(replier, token, request_id).await,
-            FrontendMessage::RequestHome { request_id, games_only } => {
-                self.start_home_refresh(replier, request_id, games_only).await;
+            FrontendMessage::RequestHome { request_id, games_only, replay_cached } => {
+                self.start_home_refresh(replier, request_id, games_only, replay_cached).await;
             }
             FrontendMessage::RequestHomeRatings { request_id } => {
                 self.start_home_ratings(replier, Some(request_id)).await;

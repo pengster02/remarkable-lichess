@@ -1925,6 +1925,43 @@ TestCase {
         compare(home.ratings[0].rating, 1500)
     }
 
+    function test_remountedHomeShowsOnlyTheMatchingGameCacheWhileLoading() {
+        app.navigateTo("HomeScreen.qml")
+        var previous = latestHomeRequest()
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        app.setLiveClockEnabled(false)
+        var home = screen.item
+        var current = latestHomeRequest()
+        verify(current > previous)
+        var request = endpoint.sentMessages.filter(function(msg) { return msg.request_id === current })[0]
+        compare(request, {type: "RequestHome", request_id: current, replay_cached: true})
+        var game = {game_id: "cached01", opponent_name: "Opponent", is_my_turn: true,
+                    correspondence_seconds_left: 80}
+        var packet = {type: "HomeGamesCached", request_id: previous, cached_games: {games: [game], age_ms: 21250}}
+        endpoint.reply(packet)
+        compare(home.ongoingGames.length, 0)
+
+        packet.request_id = current
+        endpoint.reply(packet)
+        verify(home.gamesLoadPending && !home.loadedOnce && !app.connectivityKnown)
+        compare(home.ongoingGames, [game])
+        compare(home.correspondenceTimeLeftMs(game.game_id), 59000)
+        verify(findChild(home, "homeResumeButton").enabled)
+        verify(findChild(home, "cachedHomeGamesStatus").visible)
+
+        var preview = {game_id: "other001", is_my_turn: true}
+        endpoint.reply({type: "HomeGameUpdated", game: preview})
+        endpoint.reply({type: "GameFinished", game_id: game.game_id})
+        compare(home.ongoingGames, [preview])
+        endpoint.reply({type: "HomeState", request_id: current, ongoing_games: [game, preview]})
+        verify(home.loadedOnce && !home.gamesLoadPending && app.online)
+        verify(!findChild(home, "cachedHomeGamesStatus").visible)
+        endpoint.reply(packet)
+        compare(home.ongoingGames, [preview])
+        app.setLiveClockEnabled(true)
+    }
+
     function test_remountedHomeRestoresCachedGamesDuringAnOutage() {
         app.navigateTo("HomeScreen.qml")
         var previous = latestHomeRequest()
