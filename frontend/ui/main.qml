@@ -578,6 +578,7 @@ Rectangle {
 
     function requireAuthentication() {
         pgnExport.reset()
+        homeReadState.reset()
         root.hasToken = false
         root.authenticationState = "required"
         root.username = ""
@@ -798,6 +799,8 @@ Rectangle {
         // the backend process independently of this frontend.
     }
 
+    HomeReadState { id: homeReadState }
+
     AppLoad {
         id: endpoint
         applicationID: "remarkable-lichess"
@@ -805,11 +808,14 @@ Rectangle {
             var msg = JSON.parse(contents)
             if (msg.type === "SignInOptions") {
                 root.qrSignInAvailable = msg.qr_available !== false
+            } else if (msg.type === "HomeReadCooldowns") {
+                if (!root.hasToken) homeReadState.stageStartup(msg)
             } else if (msg.type === "TokenVerified") {
                 var login = screenLoader.item
                 if (typeof msg.request_id === "number" &&
                         (!login || !login.acceptsCommittedSignIn || !login.acceptsCommittedSignIn(msg))) return
                 if (root.username !== (msg.username || "")) {
+                    if (root.hasToken) homeReadState.reset()
                     root.resolvedChallengeIds = []
                     root.pendingInvitation = null
                     root.reviewVariationDrafts = {}
@@ -826,6 +832,7 @@ Rectangle {
                 root.hasToken = true
                 root.authenticationState = "authenticated"
                 root.username = msg.username || ""
+                homeReadState.restoreStartup(root.username)
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
                 screenLoader.source = "HomeScreen.qml"
@@ -882,6 +889,7 @@ Rectangle {
             } else if (msg.type === "GameFinished" || msg.type === "AccountEventsResumed" ||
                        msg.type === "HomeGameUpdated") {
                 var accountScreen = screenLoader.item
+                if (root.hasToken && msg.type !== "AccountEventsResumed") homeReadState.applyGameEvent(msg)
                 if (root.hasToken && msg.type === "GameFinished") root.applyFinishToReview(msg)
                 if (root.hasToken && accountScreen && (accountScreen.acceptsHomeReply ||
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
@@ -912,6 +920,7 @@ Rectangle {
                        msg.type === "ChallengesLoadFailed" ||
                        msg.type === "GameHistory" || msg.type === "GameHistoryFailed") {
                 if (msg.type === "GameStarted" && !root.hasToken) return
+                if (msg.type === "GameStarted") homeReadState.applyGameEvent(msg)
                 if (msg.type === "GameHistoryFailed") {
                     historyCooldown.record(msg)
                 }
@@ -1209,6 +1218,10 @@ Rectangle {
             }
             if (item.hasOwnProperty("signInCooldownMessage")) {
                 item.signInCooldownMessage = Qt.binding(function() { return signInCooldown.message })
+            }
+            if (item.hasOwnProperty("readState")) {
+                item.readState = homeReadState
+                item.restoreReadWaits()
             }
             if (item.hasOwnProperty("backendSender")) {
                 item.backendSender = root.sendToBackend

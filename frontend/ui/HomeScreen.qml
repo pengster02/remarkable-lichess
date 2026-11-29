@@ -69,6 +69,7 @@ Rectangle {
     property string ratingsNotice: ""
     property bool gamesLoadPending: false
     property bool gamesRefreshQueued: false
+    property HomeReadState readState: localReadState
     readonly property bool canRefreshGames: !!homeScreen.backendSender && !!homeScreen.nextRequestId &&
         !homeScreen.gamesLoadPending && !homeScreen.gamesRefreshQueued && !gameRetryDelay.running
     // Hide finished IDs until a later read confirms removal. Waiting for GET
@@ -101,6 +102,8 @@ Rectangle {
     onVisibleChanged: if (homeScreen.visible) homeScreen.correspondenceNowMs = Date.now()
     onLiveClockEnabledChanged: if (homeScreen.liveClockEnabled) homeScreen.correspondenceNowMs = Date.now()
 
+    HomeReadState { id: localReadState }
+
     // Coalesce events while a list is loading. Restarting every read can starve
     // the list, and a queue of every event repeats reads for the same snapshot.
     Timer {
@@ -116,11 +119,7 @@ Rectangle {
     RequestCooldown {
         id: ratingsRetryDelay
         objectName: "homeRatingsCooldown"
-        onExpired: {
-            if (!homeScreen.nextRequestId || !homeScreen.backendSender) return
-            homeScreen.ratingsRequestId = homeScreen.nextRequestId()
-            homeScreen.backendSender({type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId})
-        }
+        onExpired: homeScreen.refreshRatings()
     }
     Timer {
         interval: Math.max(1, homeScreen.nextCorrespondenceRefreshMs)
@@ -146,16 +145,48 @@ Rectangle {
         return expected > 0 && msg.request_id === expected
     }
 
+    function restoreReadWaits() {
+        var now = Date.now()
+        var games = readState.gamesWait
+        if (games) {
+            loadedOnce = true
+            loadError = games.message
+            ongoingGames = games.games
+            correspondenceClocks = games.clocks
+            correspondenceNowMs = now
+            finishedGameIds = games.finished
+            if (games.retryAt > now) {
+                gameRetryDelay.retryAt = games.retryAt
+                gamesRefreshQueued = true
+            }
+        }
+        var savedRatings = readState.ratingsWait
+        if (savedRatings) {
+            ratings = savedRatings.ratings
+            ratingsNotice = savedRatings.message
+            if (savedRatings.retryAt > now) ratingsRetryDelay.retryAt = savedRatings.retryAt
+        }
+    }
+
     function refresh() {
+        if (!homeScreen.backendSender || !homeScreen.nextRequestId) return
         if (homeScreen.challengesRetryable) homeScreen.challengesError = ""
         homeScreen.actionError = ""
-        if (homeScreen.refreshGames() && homeScreen.challengesRetryable)
+        if (gameRetryDelay.running) homeScreen.refreshRatings()
+        else homeScreen.refreshGames(ratingsRetryDelay.running)
+        if (homeScreen.challengesRetryable)
             homeScreen.backendSender({type: "RequestChallenges"})
+    }
+
+    function refreshRatings() {
+        if (!homeScreen.nextRequestId || !homeScreen.backendSender || ratingsRetryDelay.running) return
+        homeScreen.ratingsRequestId = homeScreen.nextRequestId()
+        homeScreen.backendSender({type: "RequestHomeRatings", request_id: homeScreen.ratingsRequestId})
     }
 
     function refreshGames(gamesOnly) {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return false
-        if (gamesOnly && gameRetryDelay.running) return false
+        if (gameRetryDelay.running) return false
         gameRefreshDelay.stop()
         homeScreen.gamesRefreshQueued = false
         homeScreen.gamesLoadPending = true
@@ -164,10 +195,9 @@ Rectangle {
         if (gamesOnly) {
             request.games_only = true
         } else {
-            ratingsRetryDelay.retryAt = 0
-            homeScreen.loadedOnce = false
+            if (!homeScreen.readState.gamesWait) homeScreen.loadedOnce = false
             homeScreen.connectivityKnown = false
-            if (!homeScreen.showingLastLoadedGames) homeScreen.loadError = ""
+            if (!homeScreen.showingLastLoadedGames && !homeScreen.readState.gamesWait) homeScreen.loadError = ""
             homeScreen.ratingsRequestId = homeScreen.homeRequestId
         }
         homeScreen.backendSender(request)
@@ -619,14 +649,6 @@ Rectangle {
         }
     }
 
-    function recordGameClock(clocks, game, ageMs, receivedAtMs) {
-        if (game.is_my_turn && typeof game.correspondence_seconds_left === "number") {
-            var age = typeof game.correspondence_age_ms === "number" ? game.correspondence_age_ms : ageMs
-            clocks[game.game_id] = {remainingMs: game.correspondence_seconds_left * 1000 - age,
-                                   receivedAtMs: receivedAtMs}
-        }
-    }
-
     function updateGames(games, ageMs) {
         var next = games.filter(function(game) {
             return homeScreen.finishedGameIds.indexOf(game.game_id) === -1
@@ -634,7 +656,7 @@ Rectangle {
         var clocks = {}
         var receivedAtMs = Date.now()
         for (var i = 0; i < next.length; ++i) {
-            homeScreen.recordGameClock(clocks, next[i], ageMs, receivedAtMs)
+            homeScreen.readState.recordGameClock(clocks, next[i], ageMs, receivedAtMs)
         }
         homeScreen.correspondenceNowMs = receivedAtMs
         homeScreen.correspondenceClocks = clocks
@@ -655,17 +677,11 @@ Rectangle {
 
     function showGamePreview(game) {
         if (homeScreen.loadError.length === 0 || homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
-        var clocks = Object.assign({}, homeScreen.correspondenceClocks)
-        delete clocks[game.game_id]
         homeScreen.correspondenceNowMs = Date.now()
-        homeScreen.recordGameClock(clocks, game, 0, homeScreen.correspondenceNowMs)
-        homeScreen.correspondenceClocks = clocks
-
-        var next = homeScreen.ongoingGames.slice()
-        var index = next.findIndex(function(listed) { return listed.game_id === game.game_id })
-        if (index === -1) next.push(game)
-        else next[index] = game
-        homeScreen.updateGameRows(next)
+        var preview = homeScreen.readState.mergePreview(homeScreen.ongoingGames, homeScreen.correspondenceClocks,
+                                                       game, homeScreen.correspondenceNowMs)
+        homeScreen.correspondenceClocks = preview.clocks
+        homeScreen.updateGameRows(preview.games)
     }
 
     function handleMessage(msg) {
@@ -675,6 +691,7 @@ Rectangle {
             homeScreen.loadedOnce = true
             homeScreen.loadError = ""
             gameRetryDelay.retryAt = 0
+            homeScreen.readState.gamesWait = null
             var games = msg.ongoing_games || []
             homeScreen.updateGames(games, 0)
             if (homeScreen.gamesRefreshQueued) {
@@ -691,6 +708,9 @@ Rectangle {
             homeScreen.ratingsNotice = msg.message || ""
             if (msg.retry_after_ms > 0) ratingsRetryDelay.extend(msg.retry_after_ms)
             else ratingsRetryDelay.retryAt = 0
+            homeScreen.readState.ratingsWait = ratingsRetryDelay.running
+                ? {retryAt: ratingsRetryDelay.retryAt, message: homeScreen.ratingsNotice, ratings: homeScreen.ratings}
+                : null
         } else if (msg.type === "GameStarted") {
             var alreadyListed = homeScreen.ongoingGames.some(function(game) { return game.game_id === msg.game_id })
             if (msg.home_game) homeScreen.showGamePreview(msg.home_game)
@@ -742,6 +762,10 @@ Rectangle {
             } else if (homeScreen.gamesRefreshQueued) {
                 homeScreen.queueGamesRefresh()
             }
+            homeScreen.readState.gamesWait = gameRetryDelay.running
+                ? {retryAt: gameRetryDelay.retryAt, message: homeScreen.loadError, games: homeScreen.ongoingGames,
+                   clocks: homeScreen.correspondenceClocks, finished: homeScreen.finishedGameIds}
+                : null
         } else if (msg.type === "ChallengesLoadFailed") {
             homeScreen.challengesRetryable = msg.retryable !== false
             if (!homeScreen.challengesRetryable) homeScreen.pendingChallenges = []

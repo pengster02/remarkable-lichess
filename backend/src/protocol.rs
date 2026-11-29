@@ -344,6 +344,21 @@ pub struct CachedHomeGames {
     pub age_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HomeGamesWait {
+    pub retry_after_ms: u64,
+    pub message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_games: Option<CachedHomeGames>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HomeRatingsWait {
+    pub retry_after_ms: u64,
+    pub message: &'static str,
+    pub ratings: Vec<RatingSummary>,
+}
+
 // Boxed inside BoardState so rich identity stays one typed value without making
 // the whole message enum large. Alternatives were ten flat optional fields
 // (simpler JSON, larger enum) or an untyped map (smaller API, weaker guarantees).
@@ -693,6 +708,13 @@ pub enum BackendMessage {
         message: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
+    },
+    HomeReadCooldowns {
+        username: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        games: Option<HomeGamesWait>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ratings: Option<HomeRatingsWait>,
     },
     ConnectivityState {
         online: bool,
