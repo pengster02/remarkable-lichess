@@ -193,6 +193,11 @@ Rectangle {
     property bool initialInCheck: false
     property int historyIndex: -1
     property bool viewingHistory: boardScreen.isViewingHistory()
+    readonly property string currentPositionLabel: {
+        if (boardScreen.finalPositionUnavailable || boardScreen.awaitingFinalPosition || boardScreen.streamError.length > 0)
+            return "Last position"
+        return boardScreen.gameOver ? "Final board" : "Return to live"
+    }
     property var capturedByWhite: []
     property var capturedByBlack: []
     // Fixed for the game's lifetime (see game::session::GameSession) -- an AI
@@ -1423,10 +1428,16 @@ Rectangle {
         anchors.topMargin: theme.spacingXs
         spacing: theme.spacingXs
         visible: !boardScreen.awaitingBoard
+        // Reserve more width for longer labels. Equal thirds squeeze connection
+        // details, and another row takes space from the board and notices.
+        readonly property real sideActionWidth: boardScreen.viewingHistory
+            ? width - 2 * spacing - theme.touchTarget : width - spacing
+        readonly property real gameActionWidth: sideActionWidth / 2 +
+            (boardScreen.viewingHistory ? theme.spacingSmall : 0)
 
         BoardToolButton {
             objectName: "boardGameActionsButton"
-            width: (parent.width - parent.spacing) / 2
+            width: boardToolbar.gameActionWidth
             text: boardScreen.streamFailureNeedsDetails ? "Connection details" : boardScreen.gameActionsLabel()
             enabled: boardScreen.streamError.length === 0 || boardScreen.streamFailureNeedsDetails
             highlighted: boardScreen.pendingGameAction.length > 0 ||
@@ -1443,10 +1454,18 @@ Rectangle {
             }
         }
         BoardToolButton {
-            width: (parent.width - parent.spacing) / 2
+            objectName: "boardMovesButton"
+            width: boardScreen.viewingHistory ? theme.touchTarget : boardToolbar.gameActionWidth
             text: "Moves"
-            highlighted: boardScreen.viewingHistory
             onClicked: boardScreen.showMoves = true
+        }
+        BoardToolButton {
+            objectName: "boardReturnToLiveButton"
+            width: boardToolbar.sideActionWidth - boardToolbar.gameActionWidth
+            text: boardScreen.currentPositionLabel
+            visible: boardScreen.viewingHistory
+            highlighted: true
+            onClicked: boardScreen.returnToLive()
         }
     }
 
@@ -1906,7 +1925,7 @@ Rectangle {
                     AppButton {
                         objectName: "historyReturnToLiveButton"
                         width: parent.buttonWidth
-                        text: "Return to live"
+                        text: boardScreen.currentPositionLabel
                         highlighted: true
                         visible: boardScreen.viewingHistory
                         onClicked: {
