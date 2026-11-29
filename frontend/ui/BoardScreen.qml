@@ -447,15 +447,26 @@ Rectangle {
     // A queued premove belongs to the next ply on this line. Checking turn and
     // legality alone misses takebacks, and canceling all full snapshots loses
     // valid premoves when a reconnect delivers the opponent's next move.
-    function extendsLiveHistory(msg) {
+    function extendsLiveHistory(msg, addedPlies) {
         var positions = msg.position_history
         var moves = msg.move_history
         return positions && moves &&
-            positions.length === boardScreen.positionHistory.length + 1 &&
-            moves.length === boardScreen.moveHistory.length + 1 &&
+            positions.length === boardScreen.positionHistory.length + addedPlies &&
+            moves.length === boardScreen.moveHistory.length + addedPlies &&
             positions[positions.length - 1] === msg.fen &&
-            boardScreen.sameHistory(positions.slice(0, -1), boardScreen.positionHistory) &&
-            boardScreen.sameHistory(moves.slice(0, -1), boardScreen.moveHistory)
+            boardScreen.sameHistory(positions.slice(0, -addedPlies), boardScreen.positionHistory) &&
+            boardScreen.sameHistory(moves.slice(0, -addedPlies), boardScreen.moveHistory)
+    }
+
+    function confirmsPreviewAndReply(msg, queued) {
+        // The full line must confirm the exact preview and its next reply.
+        // Legal moves alone can match a rewrite, and accepting any longer line can fire late.
+        return queued.previewFen && queued.previewRequestId === msg.resolved_move_request_id &&
+            moveRequestGate.matches(msg.game_id, msg.resolved_move_request_id) &&
+            msg.turn === boardScreen.yourColor && msg.your_color === boardScreen.yourColor &&
+            msg.your_color_unverified !== true && Number.isInteger(msg.position_id) &&
+            boardScreen.extendsLiveHistory(msg, 2) &&
+            msg.position_history[boardScreen.positionHistory.length] === queued.previewFen
     }
 
     function showHistoryPosition(index) {
@@ -978,10 +989,13 @@ Rectangle {
 
     function queuePremove(from, to, promotion) {
         if (!boardScreen.moveInputAvailable) return
+        var pending = moveRequestGate.pending
         boardScreen.pendingPremove = {
             from: from,
             to: to,
-            promotion: promotion
+            promotion: promotion,
+            previewFen: boardScreen.previewFen,
+            previewRequestId: pending ? pending.id : null
         }
         boardScreen.selectedSquare = ""
     }
@@ -2474,7 +2488,7 @@ Rectangle {
             boardScreen.opponentDeparture = msg.opponent_departure || null
             if (promptScopeChanged || startChanged) {
                 var continuesLine = !startChanged && !gameChanged && boardChanged &&
-                    (append || linkedAdvance || (hasFullHistory && boardScreen.extendsLiveHistory(msg)))
+                    (append || linkedAdvance || (hasFullHistory && boardScreen.extendsLiveHistory(msg, 1)))
                 // A piece picked during the opponent's turn stays picked through
                 // their move, as on lichess, so the next tap plays it. beginMove
                 // still checks the new legal moves.
@@ -2487,8 +2501,18 @@ Rectangle {
                 boardScreen.clearMovePrompts()
                 if (promptScopeChanged && !keepViewedPosition) boardScreen.clearAnnotations()
                 boardScreen.resetGameActionControls()
-                if (boardScreen.pendingPremove !== null && !continuesLine) {
-                    boardScreen.cancelPremove()
+                var premove = boardScreen.pendingPremove
+                if (premove !== null) {
+                    var continuesPremove = continuesLine
+                    if (premove.previewFen && moveRequestGate.matches(nextGameId, premove.previewRequestId)) {
+                        if (continuesLine && msg.fen === premove.previewFen) {
+                            premove.previewFen = ""
+                        } else {
+                            continuesPremove = !startChanged && !gameChanged && !wasIncomplete && hasFullHistory &&
+                                boardScreen.confirmsPreviewAndReply(msg, premove)
+                        }
+                    }
+                    if (!continuesPremove) boardScreen.cancelPremove()
                 }
                 boardScreen.selectedSquare = keptSelection
             }
@@ -2616,9 +2640,9 @@ Rectangle {
                 boardScreen.pendingActionRequest = msg.pending_game_action
             }
             if (moveRequestGate.resolve(boardScreen.gameId, msg.resolved_move_request_id)) {
-                // A preview still shown means the move did not land, so a premove
-                // queued behind it was planned on a position that never came.
-                if (boardScreen.previewFen.length > 0) boardScreen.cancelPremove()
+                var queued = boardScreen.pendingPremove
+                if (!boardChanged && (boardScreen.previewFen.length > 0 || (queued && queued.previewFen &&
+                        queued.previewRequestId === msg.resolved_move_request_id))) boardScreen.cancelPremove()
                 boardScreen.rollbackMovePreview()
             }
             boardScreen.executePendingPremove()
