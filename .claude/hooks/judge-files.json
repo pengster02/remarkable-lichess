@@ -22,5 +22,9 @@
     ".git/hooks/*",
     ".claude/hooks/*",
     ".claude/agents/*"
+  ],
+  "_credentials": "Repo-relative globs for this repo's own key files: the device deploy key (gitignored, `/remarkable`). Reading one warns as a credential.",
+  "credentials": [
+    "remarkable"
   ]
 }

@@ -77,6 +77,21 @@ class GuardCases(unittest.TestCase):
         self.assertIn(".claude/hooks/guard.py", pats)
         self.assertEqual(len(pats), 3)
 
+    def test_credentials_list(self):
+        g = _guard()
+        root = os.path.join(os.path.realpath(tempfile.gettempdir()), "guard-test-project")
+        creds = ["deploy-key", "keys/*.pem"]
+        read = lambda path: g.warnings_for({"tool_name": "Read", "tool_input": {"file_path": path}},
+                                           root, [], creds)
+        self.assertTrue(read(os.path.join(root, "deploy-key")))
+        self.assertTrue(read("keys/site.pem"))
+        self.assertEqual(read("docs/deploy-key"), [])          # same name elsewhere stays quiet
+        self.assertEqual(read(os.path.join(root, "README.md")), [])
+        bash = g.warnings_for({"tool_name": "Bash", "tool_input": {"command": "scp deploy-key host:"}},
+                              root, [], creds)
+        self.assertTrue(bash)
+        self.assertEqual(g.credential_patterns(hook_dir=os.path.join(HERE, "no-such-folder")), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

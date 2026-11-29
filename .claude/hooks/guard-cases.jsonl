@@ -31,3 +31,15 @@
 {"name": "empty event fails open", "event": {}, "expect": ""}
 {"name": "not json fails open", "raw": "not json", "expect": ""}
 {"name": "root from the hook's location without CLAUDE_PROJECT_DIR", "event": {"tool_name": "Edit", "tool_input": {"file_path": "HOOKROOT/.claude/settings.json"}}, "expect": "judges the work", "env_root": false}
+{"name": "read secrets.env warns", "event": {"tool_name": "Read", "tool_input": {"file_path": "/x/.config/app/secrets.env"}}, "expect": "credential"}
+{"name": "cat prod.env warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cat deploy/prod.env"}}, "expect": "credential"}
+{"name": "vite-env.d.ts is quiet", "event": {"tool_name": "Read", "tool_input": {"file_path": "src/vite-env.d.ts"}}, "expect": ""}
+{"name": ".venv is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "ls .venv/bin"}}, "expect": ""}
+{"name": "cp onto a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cp /tmp/x.toml pyproject.toml"}}, "expect": "judges the work", "needs": "pyproject.toml"}
+{"name": "cp from a judge file is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "cp pyproject.toml /tmp/backup.toml"}}, "expect": "", "needs": "pyproject.toml"}
+{"name": "rm a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cd ROOT && rm -f conftest.py"}}, "expect": "judges the work", "needs": "conftest.py"}
+{"name": "git rm a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "git rm --cached tox.ini"}}, "expect": "judges the work", "needs": "tox.ini"}
+{"name": "mv onto a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "sudo mv new.ini pytest.ini"}}, "expect": "judges the work", "needs": "pytest.ini"}
+{"name": "lichess: reading the device deploy key warns", "event": {"tool_name": "Read", "tool_input": {"file_path": "ROOT/remarkable"}}, "expect": "credential"}
+{"name": "lichess: scp of the deploy key warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cd ROOT && scp -i remarkable build.tar root@10.11.99.1:"}}, "expect": "credential"}
+{"name": "lichess: a folder named remarkable elsewhere is quiet", "event": {"tool_name": "Read", "tool_input": {"file_path": "ROOT/docs/remarkable"}}, "expect": ""}
