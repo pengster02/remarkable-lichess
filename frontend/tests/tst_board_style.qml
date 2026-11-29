@@ -82,7 +82,7 @@ TestCase {
 
     function test_paletteFlowsIntoBoardSquare() {
         style.boardTheme = "blue"
-        compare(style.lightSquare, "#dfe6e9")
+        compare(style.lightSquare, "#d9e1e4")
         tryCompare(square, "color", style.lightSquare)
         square.isLight = false
         tryCompare(square, "color", style.darkSquare)
@@ -100,8 +100,9 @@ TestCase {
         forEachPalette(function(label) {
             var gap = lightness(style.lightSquare) - lightness(style.darkSquare)
             verify(gap >= 20, label + " shade gap " + gap)
-            // ...and the light shade stands apart from the paper canvas.
-            verify(lightness(style.lightSquare) < 94, label + " light shade vs canvas")
+            // ...and the light shade stands apart from the paper canvas
+            // (#f4f1e8, L* 95), so the board edge stays defined.
+            verify(lightness(style.lightSquare) <= 91, label + " light shade vs canvas")
         })
     }
 

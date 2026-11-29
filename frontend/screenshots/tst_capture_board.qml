@@ -287,4 +287,41 @@ TestCase {
         board.pendingPremove = {from: "f3", to: "e5", promotion: null}
         liveShot("board-live-check-premove-" + data.tag)
     }
+
+    function openReview() {
+        app.navigateTo("GameHistoryScreen.qml")
+        var request = null
+        for (var i = endpoint.sentMessages.length - 1; i >= 0; --i) {
+            if (endpoint.sentMessages[i].type === "RequestGameHistory") {
+                request = endpoint.sentMessages[i]
+                break
+            }
+        }
+        var game = {game_id: "h1", opponent_name: "MagnusFan", opponent_rating: 2241, your_color: "white",
+                    result: "win", termination: "Checkmate", rating_diff: 7, rated: true, speed: "blitz",
+                    opening_name: "Ruy Lopez: Closed", created_at_ms: 1785000000000, review_supported: true}
+        endpoint.reply({type: "GameHistory", request_id: request.request_id, games: [game]})
+        screen.item.selectGameForReview(game)
+        var movesRequest = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "GameMoves", game_id: "h1", request_id: movesRequest.request_id,
+                        moves: Sample.sans, fens: Sample.fens,
+                        clock_ms: Sample.sans.map(function(_, i) { return 300000 - i * 4100 })})
+        return screen.item
+    }
+
+    function test_review_data() {
+        return [{tag: "light", dark: false}, {tag: "dark", dark: true}]
+    }
+
+    function test_review(data) {
+        boot(data.dark)
+        endpoint.reply({type: "SettingsState", minimal_highlights: false})
+        var review = openReview()
+        review.goLast()
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: fenA, fen: fenA, legal_moves: Sample.finalLegal})
+        review.selectedSquare = "b3"
+        liveShot("board-review-explore-" + data.tag)
+    }
 }

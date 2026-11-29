@@ -8,8 +8,9 @@ import QtQuick 2.5
 // with a warm cast:
 // - Dark squares are mid-tones (CIE L* ~58-64 in paper mode), not deep browns,
 //   so black pieces keep ~6:1 contrast against them while white pieces still
-//   separate by their black outlines. Light squares sit near L* 88-92, keeping
-//   about 30 L* between the shades and a visible edge against the paper canvas.
+//   separate by their black outlines. Light squares sit near L* 88-90, keeping
+//   about 26-30 L* between the shades and a visible edge against the paper
+//   canvas (L* 95).
 // - Dark mode dims both shades (light L* ~72, dark L* ~50) and keeps black
 //   pieces at better than 4.5:1 against the dark shade.
 // - Saturation stays modest (C* under ~30) because the panel cannot show more
@@ -51,11 +52,11 @@ QtObject {
 
     readonly property color lightSquare: {
         if (boardStyle.boardTheme === "blue")
-            return boardStyle.darkMode ? "#adbac0" : "#dfe6e9"
+            return boardStyle.darkMode ? "#adbac0" : "#d9e1e4"
         if (boardStyle.boardTheme === "green")
-            return boardStyle.darkMode ? "#b5bda1" : "#e4e9d4"
+            return boardStyle.darkMode ? "#b5bda1" : "#dfe4cd"
         if (boardStyle.boardTheme === "mono")
-            return boardStyle.darkMode ? "#bbb9b3" : "#eeede8"
+            return boardStyle.darkMode ? "#bbb9b3" : "#e3e2dd"
         return boardStyle.darkMode ? "#c2b192" : "#ecdbbd"
     }
 
