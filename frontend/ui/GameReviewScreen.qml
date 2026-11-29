@@ -51,6 +51,7 @@ Rectangle {
     property var pendingBoardOutcome: null
     property bool boardOrigin: false
     property bool initialFenInferred: false
+    property bool archiveRetained: false
     property string archiveLineHash: ""
     property int reviewRequestId: 0
     // Index into `fens` currently displayed -- 0 is the start, fens.length-1 is
@@ -159,13 +160,15 @@ Rectangle {
 
     Component.onDestruction: gameReviewScreen.closeReviewSession()
 
-    function closeReviewSession() {
+    function closeReviewSession(retainArchive) {
         if (reviewRequestId <= 0 || !backendSender) return
         // This view owns the ID. A Back-only handler misses other exits,
         // and consulting the loader can pick up the replacement review.
         var closingId = reviewRequestId
         reviewRequestId = 0
-        backendSender({type: "CancelGameReview", request_id: closingId})
+        var message = {type: "CancelGameReview", request_id: closingId}
+        if (retainArchive === true) message.retain_archive = true
+        backendSender(message)
     }
 
     function currentFen() {

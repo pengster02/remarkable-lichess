@@ -8971,6 +8971,14 @@ TestCase {
         return [
             {tag: "terminal snapshot before replay", loaded: false, type: "BoardState", inferred: true},
             {tag: "terminal snapshot after replay", loaded: true, type: "BoardState", inferred: true},
+            {tag: "retained inferred replay with terminal proof", loaded: true, type: "BoardState",
+                inferred: true, retained: true, digest: true, retains: true},
+            {tag: "retained inferred replay without a terminal line", loaded: true, type: "BoardState",
+                inferred: true, retained: true},
+            {tag: "retained inferred replay without a terminal result", loaded: true, type: "BoardState",
+                inferred: true, retained: true, digest: true, noOutcome: true},
+            {tag: "legacy inferred replay with terminal proof", loaded: true, type: "BoardState",
+                inferred: true, digest: true},
             {tag: "unavailable position before replay", loaded: false, type: "FinalPositionUnavailable", inferred: true},
             {tag: "unavailable position after replay", loaded: true, type: "FinalPositionUnavailable", inferred: true},
             {tag: "snapshot without a result after replay", loaded: true, type: "BoardState", inferred: true, noOutcome: true},
@@ -8978,7 +8986,8 @@ TestCase {
             {tag: "explicit start before late custom proof", loaded: true, type: "BoardState", inferred: false},
             {tag: "explicit start with unavailable Board position", loaded: true, type: "FinalPositionUnavailable", inferred: false},
             {tag: "explicit conflict before archive", loaded: false, type: "BoardState", conflict: true},
-            {tag: "explicit conflict after archive", loaded: true, type: "BoardState", conflict: true}
+            {tag: "explicit conflict after archive", loaded: true, type: "BoardState",
+                conflict: true, retained: true, digest: true}
         ]
     }
 
@@ -8993,6 +9002,7 @@ TestCase {
         var replay = {type: "GameMoves", game_id: "finished", request_id: request.request_id, moves: [],
                       fens: [data.inferred || data.conflict ? startFen : customStart], variation_storage: true}
         if (data.inferred) replay.initial_fen_inferred = true
+        if (data.retained) replay.archive_retained = true
         if (data.loaded) endpoint.reply(replay)
 
         var view = screen.item
@@ -9003,6 +9013,7 @@ TestCase {
         snapshot.review_requires_initial_fen = true
         snapshot.rated = false
         if (!data.noOutcome) snapshot.outcome = {result: "black", reason: "Resignation"}
+        if (data.digest) snapshot.terminal_line_hash = "terminal"
         endpoint.reply(Object.assign({}, snapshot, {game_id: "other001"}))
         compare(screen.item, view)
         endpoint.reply(snapshot)
@@ -9015,7 +9026,9 @@ TestCase {
             return
         }
 
-        compare(cancellations, [{type: "CancelGameReview", request_id: request.request_id}])
+        var cancel = {type: "CancelGameReview", request_id: request.request_id}
+        if (data.retains) cancel.retain_archive = true
+        compare(cancellations, [cancel])
         verify(String(screen.source).endsWith("BoardScreen.qml"))
         var board = screen.item
         verify(board.gameOver && !board.openingReview)
@@ -9027,14 +9040,22 @@ TestCase {
             verify(!endpoint.sentMessages.some(function(message) { return message.type === "RequestReviewVariations" }))
         var attaches = endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" })
         compare(attaches, [{type: "ResumeGame", game_id: "finished"}])
-        findChild(board, "reviewFinishedGameButton").clicked()
+        compare(board.retainedReviewAvailable, data.retains === true)
+        if (data.retains) endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+        var retryButton = findChild(board, "reviewFinishedGameButton")
+        verify(retryButton.enabled)
+        retryButton.clicked()
         var retry = gameMoveRequests().slice(-1)[0]
         verify(retry.request_id > request.request_id)
         compare(retry.requires_initial_fen, true)
         compare(retry.expected_initial_fen, data.type === "BoardState" ? customStart : undefined)
+        compare(retry.expected_line_hash, data.digest && !data.noOutcome ? "terminal" : undefined)
+        compare(retry.retry_from_request_id, data.retains ? request.request_id : undefined)
+        compare(retry.local_archive_only, data.retains ? true : undefined)
         endpoint.reply(replay)
         compare(screen.item, board)
         endpoint.reply(Object.assign({}, replay, {request_id: retry.request_id, initial_fen_inferred: false,
+                                                  line_hash: retry.expected_line_hash,
                                                   fens: [customStart]}))
         compare(screen.item.fens[0], customStart)
     }

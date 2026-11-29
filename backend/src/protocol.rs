@@ -257,7 +257,11 @@ pub enum FrontendMessage {
         #[serde(default)]
         local_archive_only: bool,
     },
-    CancelGameReview { request_id: u32 },
+    CancelGameReview {
+        request_id: u32,
+        #[serde(default)]
+        retain_archive: bool,
+    },
     RequestReviewVariations { review_id: u32 },
     SaveReviewVariations { review_id: u32, request_id: u32, variations: ReviewVariations },
     RequestCloudEvaluation { fen: String, request_id: Option<u32>, review_id: Option<u32> },
@@ -1735,7 +1739,13 @@ mod tests {
             serde_json::from_str::<FrontendMessage>(
                 r#"{"type":"CancelGameReview","request_id":7}"#
             ).unwrap(),
-            FrontendMessage::CancelGameReview { request_id: 7 }
+            FrontendMessage::CancelGameReview { request_id: 7, retain_archive: false }
+        );
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(
+                r#"{"type":"CancelGameReview","request_id":7,"retain_archive":true}"#
+            ).unwrap(),
+            FrontendMessage::CancelGameReview { request_id: 7, retain_archive: true }
         );
         let json = serde_json::to_string(&BackendMessage::GameMoves {
             game_id: "abcd1234".into(),

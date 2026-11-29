@@ -450,6 +450,14 @@ struct ReviewScope {
     loaded_variations: bool,
 }
 
+// Keeping a closed ReviewScope would still authorize analysis or variation writes.
+// Fetching again may be blocked by the export cooldown.
+struct RetainedReviewArchive {
+    review_id: u32,
+    game_id: String,
+    export: GameExport,
+}
+
 // Keep the rating lookup and rejection tied to the sign-in that requested
 // the review. Reading live state can switch accounts, and an ID alone can't distinguish re-logins.
 struct GameReviewRequest {
@@ -986,6 +994,7 @@ pub struct LichessBackend {
     game_export_retry_after: Arc<Mutex<Option<RetryWait>>>,
     review_export: Option<GameRequest>,
     review_scope: Option<ReviewScope>,
+    retained_review_archive: Option<RetainedReviewArchive>,
     opening_explorer: Option<tokio::task::JoinHandle<()>>,
     // Switching databases must retain the Explorer wait. Per-database waits
     // would allow more requests, while sharing with cloud would block evaluations.
@@ -1052,6 +1061,7 @@ impl LichessBackend {
             game_export_retry_after: Arc::new(Mutex::new(None)),
             review_export: None,
             review_scope: None,
+            retained_review_archive: None,
             opening_explorer: None,
             opening_cooldown: HeaderRetryCooldown::default(),
             cloud_evaluations: None,
@@ -1582,12 +1592,22 @@ impl LichessBackend {
         let credential_rejected = account.credential_rejected.clone();
         stop_game_request(&mut self.review_export).await;
         stop_task(&mut self.opening_explorer).await;
-        let retained_archive = self.review_scope.as_mut().filter(|scope| {
-            request_id.is_some() && request_id != retry_from_request_id &&
-                retry_from_request_id == Some(scope.review_id) && scope.game_id == game_id &&
-                proof.requires_initial_fen && proof.terminal_initial_fen().is_some() &&
-                !credential_rejected.load(Ordering::Relaxed)
-        }).and_then(|scope| Arc::get_mut(&mut scope.retained_archive)?.take());
+        let active = self.review_scope.take();
+        let closed = self.retained_review_archive.take();
+        let matches_retry = |review_id, archived_game: &str| {
+            retry_from_request_id == Some(review_id) && archived_game == game_id
+        };
+        let retained_archive = if request_id.is_some() && request_id != retry_from_request_id &&
+            proof.requires_initial_fen && proof.terminal_initial_fen().is_some() &&
+            !credential_rejected.load(Ordering::Relaxed)
+        {
+            active.filter(|scope| matches_retry(scope.review_id, &scope.game_id))
+                .and_then(|scope| Arc::into_inner(scope.retained_archive)?.into_inner())
+                .or_else(|| closed.filter(|archive| matches_retry(archive.review_id, &archive.game_id))
+                    .map(|archive| archive.export))
+        } else {
+            None
+        };
         // Scope writes to the backend's reviewed game. A front-end game ID can
         // outlive an account change, while a token-derived key breaks on re-login.
         self.review_scope = request_id.map(|review_id| ReviewScope {
@@ -1819,6 +1839,26 @@ impl LichessBackend {
         self.review_scope.as_ref().is_some_and(|scope| {
             scope.review_id == review_id && scope.archive_fens.get().is_some()
         })
+    }
+
+    async fn cancel_game_review(&mut self, review_id: u32, retain_archive: bool) {
+        cancel_game_request(&mut self.review_export, review_id).await;
+        if self.review_scope.as_ref().is_some_and(|scope| scope.review_id == review_id) {
+            self.retained_review_archive = self.review_scope.take().filter(|scope| {
+                retain_archive && scope.archive_fens.get().is_some()
+            }).and_then(|scope| Some(RetainedReviewArchive {
+                review_id, game_id: scope.game_id,
+                export: Arc::into_inner(scope.retained_archive)?.into_inner()?,
+            }));
+            stop_task(&mut self.opening_explorer).await;
+        } else if !retain_archive && self.retained_review_archive.as_ref()
+            .is_some_and(|archive| archive.review_id == review_id)
+        {
+            self.retained_review_archive = None;
+        }
+        if self.cloud_evaluations.as_ref().is_some_and(|queue| queue.review_id == Some(review_id)) {
+            self.stop_cloud_evaluations().await;
+        }
     }
 
     async fn start_opening_explorer(
@@ -2110,6 +2150,7 @@ impl LichessBackend {
     async fn stop_account_activity(&mut self) {
         stop_task(&mut self.sign_in_connectivity).await;
         self.review_scope = None;
+        self.retained_review_archive = None;
         stop_task(&mut self.opening_explorer).await;
         stop_game_request(&mut self.pgn_export).await;
         stop_task(&mut self.home_games).await;
@@ -4343,6 +4384,7 @@ impl AppLoadBackend for LichessBackend {
             // The new frontend starts its request sequence over.
             stop_task(&mut self.sign_in_connectivity).await;
             self.review_scope = None;
+            self.retained_review_archive = None;
             stop_task(&mut self.opening_explorer).await;
             stop_game_request(&mut self.pgn_export).await;
             self.stop_sign_in(None).await;
@@ -4611,15 +4653,8 @@ impl AppLoadBackend for LichessBackend {
                     }, retry_from_request_id, local_archive_only,
                 ).await
             }
-            FrontendMessage::CancelGameReview { request_id } => {
-                cancel_game_request(&mut self.review_export, request_id).await;
-                if self.review_scope.as_ref().is_some_and(|scope| scope.review_id == request_id) {
-                    self.review_scope = None;
-                    stop_task(&mut self.opening_explorer).await;
-                }
-                if self.cloud_evaluations.as_ref().is_some_and(|queue| queue.review_id == Some(request_id)) {
-                    self.stop_cloud_evaluations().await;
-                }
+            FrontendMessage::CancelGameReview { request_id, retain_archive } => {
+                self.cancel_game_review(request_id, retain_archive).await;
             }
             FrontendMessage::RequestReviewVariations { review_id } => {
                 self.handle_load_variations(replier, review_id);
