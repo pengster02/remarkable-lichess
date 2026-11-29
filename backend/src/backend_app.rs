@@ -83,28 +83,12 @@ impl StreamReconnectDelay {
     }
 }
 
-#[derive(Clone, Default)]
-struct RateLimitCooldown(Arc<std::sync::Mutex<Option<Instant>>>);
-
-impl RateLimitCooldown {
-    fn start(&self) -> Instant {
-        let deadline = Instant::now() + LICHESS_RATE_LIMIT_DELAY;
-        *self.0.lock().expect("rate-limit lock poisoned") = Some(deadline);
-        deadline
-    }
-
-    fn pending_deadline(&self) -> Option<Instant> {
-        self.0.lock().expect("rate-limit lock poisoned")
-            .filter(|deadline| *deadline > Instant::now())
-    }
-}
-
 // Keep the optional lookup's wait across Boards. A per-Board wait lets a switch
 // repeat the 429, and sharing the stream's wait could delay live updates.
 #[derive(Clone, Default)]
 struct BoardReadCooldowns {
-    stream: RateLimitCooldown,
-    player_statuses: RateLimitCooldown,
+    stream: HeaderRateLimitCooldown,
+    player_statuses: HeaderRateLimitCooldown,
 }
 
 // Home and sign-in share the same profile route. Independent waits let one
@@ -801,7 +785,7 @@ pub struct LichessBackend {
     account_stream: Option<AccountStream>,
     // A task-local deadline is lost on replacement. A shared limit across stream
     // families could block a Board connection when only account events were limited.
-    account_stream_cooldown: RateLimitCooldown,
+    account_stream_cooldown: HeaderRateLimitCooldown,
     board_read_cooldowns: BoardReadCooldowns,
     pending_challenge_action: Option<GameRequest>,
     // Per-invitation deadlines let the next response bypass the wait. Sharing
@@ -874,7 +858,7 @@ impl LichessBackend {
             pending_match: None,
             match_creation_cooldown: HeaderRateLimitCooldown::default(),
             account_stream: None,
-            account_stream_cooldown: RateLimitCooldown::default(),
+            account_stream_cooldown: HeaderRateLimitCooldown::default(),
             board_read_cooldowns: BoardReadCooldowns::default(),
             pending_challenge_action: None,
             challenge_action_cooldown: HeaderRateLimitCooldown::default(),
@@ -2348,7 +2332,7 @@ struct AccountEventScope<'a> {
     games: &'a AccountGames,
     board_session: &'a Mutex<Option<GameSession>>,
     credential_rejected: &'a Arc<AtomicBool>,
-    cooldown: &'a RateLimitCooldown,
+    cooldown: &'a HeaderRateLimitCooldown,
 }
 
 async fn read_account_events(
@@ -2365,10 +2349,7 @@ async fn read_account_events(
     let mut announced_games = HashSet::new();
     let mut reconnecting = false;
     loop {
-        if let Some(deadline) = cooldown.pending_deadline() {
-            reconnecting = true;
-            tokio::time::sleep_until(deadline.into()).await;
-        }
+        reconnecting |= cooldown.wait_until_ready().await;
         let mut received_for = Duration::ZERO;
         let attachment_requested_at = Instant::now();
         let response = client.stream_lines("/api/stream/event").await;
@@ -2378,7 +2359,7 @@ async fn read_account_events(
                 return;
             }
             if is_rate_limited(error) {
-                cooldown.start();
+                cooldown.start(error);
                 continue;
             }
         }
@@ -2754,6 +2735,17 @@ impl HeaderRateLimitCooldown {
         self.0.lock().expect("rate limit retry lock poisoned")
             .as_ref().and_then(RetryWait::remaining_duration)
     }
+
+    async fn wait_until_ready(&self) -> bool {
+        let mut waited = false;
+        while let Some(remaining) = self.remaining() {
+            // Adding the full hint to an Instant can overflow. A short
+            // polling interval would repeatedly wake the tablet.
+            tokio::time::sleep(remaining.min(Duration::from_secs(24 * 60 * 60))).await;
+            waited = true;
+        }
+        waited
+    }
 }
 
 async fn wait_for_challenge_refresh(
@@ -2762,14 +2754,7 @@ async fn wait_for_challenge_refresh(
     if !retry_queued && refreshes.recv().await.is_none() {
         return false;
     }
-    let mut coalesce = retry_queued;
-    while let Some(remaining) = cooldown.remaining() {
-        // Adding the full hint to an Instant can overflow. A short
-        // polling interval would repeatedly wake the tablet.
-        tokio::time::sleep(remaining.min(Duration::from_secs(24 * 60 * 60))).await;
-        coalesce = true;
-    }
-    if coalesce {
+    if cooldown.wait_until_ready().await || retry_queued {
         // The fresh snapshot also covers the event queued during the wait.
         let _ = refreshes.try_recv();
     }
@@ -3430,7 +3415,7 @@ async fn refresh_player_statuses(
     replier: BackendReplier<LichessBackend>,
     session_handle: Arc<Mutex<Option<GameSession>>>,
     write_lock: Arc<std::sync::Mutex<()>>,
-    cooldown: RateLimitCooldown,
+    cooldown: HeaderRateLimitCooldown,
 ) {
     let rows = loop {
         let user_ids = {
@@ -3444,13 +3429,12 @@ async fn refresh_player_statuses(
         if user_ids.is_empty() {
             return;
         }
-        if let Some(deadline) = cooldown.pending_deadline() {
-            tokio::time::sleep_until(deadline.into()).await;
+        if cooldown.wait_until_ready().await {
             continue;
         }
         match client.get_user_statuses(&user_ids).await {
             Ok(rows) => break rows,
-            Err(error) if is_rate_limited(&error) => { cooldown.start(); }
+            Err(error) if is_rate_limited(&error) => { cooldown.start(&error); }
             Err(error) => {
                 log::debug!("optional player status lookup failed: {error}");
                 return;
@@ -3495,11 +3479,10 @@ fn spawn_game_stream(
         // Waiting inline stalls moves. A detached lookup can retry after the Board closes.
         let mut player_status_requests = tokio::task::JoinSet::new();
         while !stream_finished {
-            if let Some(deadline) = cooldowns.stream.pending_deadline() {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+            if let Some(remaining) = cooldowns.stream.remaining() {
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id,
-                    Some(remaining.as_millis().max(1) as u32)).await;
-                tokio::time::sleep_until(deadline.into()).await;
+                    Some(remaining)).await;
+                cooldowns.stream.wait_until_ready().await;
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id, None).await;
             }
             let mut received_for = Duration::ZERO;
@@ -3508,8 +3491,8 @@ fn spawn_game_stream(
                 report_account_rejection(&replier, &account.credential_rejected);
                 return;
             }
-            if response.as_ref().err().is_some_and(is_rate_limited) {
-                cooldowns.stream.start();
+            if let Some(error) = response.as_ref().err().filter(|error| is_rate_limited(error)) {
+                cooldowns.stream.start(error);
                 continue;
             }
             if let Some(message) = response.as_ref().err().and_then(board_stream_rejection) {
@@ -3711,14 +3694,14 @@ async fn announce_game_reconnect(
     write_lock: &Arc<std::sync::Mutex<()>>,
     session_handle: &Mutex<Option<GameSession>>,
     game_id: &str,
-    retry_after_ms: Option<u32>,
+    wait: Option<Duration>,
 ) {
     let mut guard = session_handle.lock().await;
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) {
         session.mark_stream_disconnected();
     }
     send_locked(replier, write_lock, &BackendMessage::GameStreamReconnecting {
-        game_id: game_id.to_owned(), retry_after_ms,
+        game_id: game_id.to_owned(), retry_after_ms: wait.map(retry_wait_ms),
     });
 }
 

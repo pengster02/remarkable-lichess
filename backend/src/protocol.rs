@@ -982,7 +982,7 @@ pub enum BackendMessage {
     GameStreamReconnecting {
         game_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        retry_after_ms: Option<u32>,
+        retry_after_ms: Option<u64>,
     },
     GameStreamFailed { game_id: String, message: String },
     ErrorMsg { message: String },
@@ -1747,9 +1747,9 @@ mod tests {
         }).unwrap();
         assert_eq!(json, r#"{"type":"GameStreamReconnecting","game_id":"g1"}"#);
         let json = serde_json::to_value(BackendMessage::GameStreamReconnecting {
-            game_id: "g1".into(), retry_after_ms: Some(60000),
+            game_id: "g1".into(), retry_after_ms: Some(5_000_000_000),
         }).unwrap();
-        assert_eq!(json["retry_after_ms"], 60000);
+        assert_eq!(json["retry_after_ms"], 5_000_000_000u64);
     }
 
     #[test]
