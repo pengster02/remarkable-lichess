@@ -250,4 +250,40 @@ TestCase {
         review.showVariations = true
         shot("16-dark-variations")
     }
+
+    // A long game from a custom position with Black to move: "…" placeholder,
+    // three-digit move numbers and long SAN with glyphs.
+    function test_17_long_custom() {
+        boot(false)
+        app.navigateTo("GameHistoryScreen.qml")
+        var game = {game_id: "c1", opponent_name: "Endgame_Studies", your_color: "black", result: "draw",
+                    termination: "Stalemate", rated: false, speed: "correspondence", variant: "fromPosition",
+                    review_supported: true}
+        screen.item.selectGameForReview(game)
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var start = "4k3/8/8/8/8/8/8/4K3 b - - 0 98"
+        var moves = []
+        var fens = [start]
+        var analysis = []
+        var pattern = ["Kd7", "Kd2", "Kc6", "Kc3", "Kxb5+", "exd8=Q+", "Nbxd7+", "Rxa8#"]
+        for (var i = 0; i < 18; i++) {
+            moves.push(pattern[i % pattern.length])
+            fens.push(start)
+            analysis.push(i === 6 ? {judgment: "Blunder"} : i === 5 ? {judgment: "Inaccuracy"} : {})
+        }
+        endpoint.reply({type: "GameMoves", game_id: "c1", request_id: request.request_id,
+                        moves: moves, fens: fens, clock_ms: [], analysis: analysis})
+        screen.item.currentIndex = 7
+        shot("17-long-custom")
+    }
+
+    function test_18_paper_pro() {
+        testCase.width = 1620
+        testCase.height = 2160
+        boot(false)
+        openReview({index: 18})
+        shot("18-paper-pro")
+        testCase.width = 954
+        testCase.height = 1696
+    }
 }

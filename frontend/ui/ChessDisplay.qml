@@ -265,6 +265,14 @@ QtObject {
         }
     }
 
+    // "+7", "−12" (U+2212: a hyphen is easy to lose on e-ink) or "±0".
+    function ratingChangeLabel(diff) {
+        if (typeof diff !== "number" || !Number.isFinite(diff)) return ""
+        if (diff > 0) return "+" + diff
+        if (diff < 0) return "\u2212" + Math.abs(diff)
+        return "\u00b10"
+    }
+
     // "14. Bg5" for White, "14… b4" for Black, numbered from the replay's own
     // starting FEN so custom positions keep their real move numbers.
     function moveLabel(moves, fenIndex, initialFen, analysis) {

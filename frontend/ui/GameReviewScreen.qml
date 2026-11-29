@@ -628,12 +628,36 @@ Rectangle {
             " · " + gameReviewScreen.formatCloudNodes(evaluation.knodes)
     }
 
-    function cloudShortcutLabel() {
-        if (gameReviewScreen.cloudEvaluationPhase === "pending") return "Loading…"
-        if (gameReviewScreen.cloudEvaluationPhase === "unavailable") return "Not cached"
-        if (gameReviewScreen.cloudEvaluationCoolingDown) return "Cloud paused"
-        if (gameReviewScreen.cloudEvaluationPhase === "failed") return "Retry cloud"
-        return "Cloud eval"
+    function cloudSlotTitle() {
+        var evaluation = gameReviewScreen.currentCloudEvaluation()
+        return evaluation ? "Cloud " + gameReviewScreen.evalLabel(evaluation) : "Cloud eval"
+    }
+
+    function cloudSlotDetail() {
+        var evaluation = gameReviewScreen.currentCloudEvaluation()
+        if (evaluation) {
+            var first = chessDisplay.moveLabel(evaluation.best_line || [], 1, gameReviewScreen.cloudFen)
+            return first ? "best " + first : "depth " + evaluation.depth
+        }
+        if (gameReviewScreen.cloudEvaluationPhase === "pending") return "loading…"
+        if (gameReviewScreen.cloudEvaluationPhase === "unavailable") return "not cached"
+        if (gameReviewScreen.cloudEvaluationCoolingDown) return "paused"
+        if (gameReviewScreen.cloudEvaluationPhase === "failed") return "try again"
+        return ""
+    }
+
+    // Panel copy for cloud problems only: the slot already shows loading,
+    // "not cached" and the result itself.
+    function cloudNoticeText() {
+        var phase = gameReviewScreen.cloudEvaluationPhase
+        if (phase === "ready" || phase === "pending" || phase === "unavailable") return ""
+        return gameReviewScreen.cloudEvaluationLabel()
+    }
+
+    function accuracyLabel() {
+        var accuracy = chessDisplay.playerAnalysisValue(gameReviewScreen.game && gameReviewScreen.game.your_analysis,
+                                                        "accuracy")
+        return accuracy === null ? "" : "Accuracy " + accuracy + "%"
     }
 
     function requestCloudEvaluation() {
@@ -752,12 +776,10 @@ Rectangle {
                 id: backButton
                 objectName: "reviewBackButton"
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(theme.touchTarget * 2,
-                                backContent.implicitWidth + theme.spacingSmall * 2)
+                width: theme.touchTarget * 2
                 text: "History"
                 contentItem: Item {
                     Row {
-                        id: backContent
                         anchors.centerIn: parent
                         spacing: theme.spacingXs
                         ReviewNavIcon {
@@ -809,12 +831,11 @@ Rectangle {
                         visible: gameReviewScreen.game !== null && gameReviewScreen.game.result !== "aborted" &&
                             gameReviewScreen.game.rated !== false &&
                             gameReviewScreen.game.rating_diff !== null && gameReviewScreen.game.rating_diff !== undefined
-                        text: gameReviewScreen.game && gameReviewScreen.game.rating_diff > 0
-                            ? ("+" + gameReviewScreen.game.rating_diff)
-                            : ("" + (gameReviewScreen.game ? gameReviewScreen.game.rating_diff : ""))
+                        text: gameReviewScreen.game ? chessDisplay.ratingChangeLabel(gameReviewScreen.game.rating_diff) : ""
                         font.pixelSize: theme.fontLabel
                         font.bold: true
-                        color: gameReviewScreen.game && gameReviewScreen.game.rating_diff > 0 ? theme.winText : theme.lossText
+                        color: !gameReviewScreen.game || !gameReviewScreen.game.rating_diff ? theme.textMuted
+                            : gameReviewScreen.game.rating_diff > 0 ? theme.winText : theme.lossText
                     }
                     Row {
                         id: reviewOpponent
@@ -889,9 +910,10 @@ Rectangle {
                 columns: 8
                 rows: 8
                 // A multiple of eight puts every square on whole pixels.
+                // Same rule as the live board: content width or the room left,
+                // so a finished game opens its review at the size it was played.
                 width: Math.max(0, Math.floor(Math.min(
                     boardArea.width,
-                    gameReviewScreen.height * 0.5,
                     boardSection.availableHeight
                 ) / 8) * 8)
                 height: width
@@ -1137,9 +1159,11 @@ Rectangle {
             id: positionPanel
             objectName: "reviewPositionPanel"
             width: parent.width
-            readonly property real labelLine: Math.ceil(theme.fontLabel * 1.3)
-            readonly property real smallLine: Math.ceil(theme.fontSmall * 1.25)
-            readonly property real minimumHeight: Math.max(theme.touchTarget, labelLine + smallLine * 2)
+            readonly property real labelLine: Math.ceil(theme.fontLabel * 1.2)
+            readonly property real smallLine: Math.ceil(theme.fontSmall * 1.2)
+            // Two rows beside the cloud slot: what this position is, then what
+            // the analysis says about it. The cloud result lives in its slot.
+            readonly property real minimumHeight: Math.max(theme.touchTarget, labelLine + smallLine)
             readonly property bool atStart: !gameReviewScreen.exploreMode && gameReviewScreen.currentIndex === 0
             height: Math.max(minimumHeight, panelCopy.height)
 
@@ -1193,9 +1217,11 @@ Rectangle {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !gameReviewScreen.exploreMode
-                        text: gameReviewScreen.evalLabel(gameReviewScreen.displayedArchiveAnalysis)
+                        text: positionPanel.atStart
+                            ? gameReviewScreen.accuracyLabel()
+                            : gameReviewScreen.evalLabel(gameReviewScreen.displayedArchiveAnalysis)
                         font.pixelSize: theme.fontLabel
-                        font.bold: true
+                        font.bold: !positionPanel.atStart
                         color: theme.text
                     }
                 }
@@ -1204,7 +1230,9 @@ Rectangle {
                 // from, so the board never looks like an unexplained game move.
                 Text {
                     objectName: "reviewExploreOrigin"
-                    visible: gameReviewScreen.exploreMode
+                    // At the archived position the judgment of the move there
+                    // says more, and keeps the panel to two rows.
+                    visible: gameReviewScreen.exploreMode && !gameReviewScreen.displayedArchiveAnalysis
                     text: gameReviewScreen.exploreOriginLabel()
                     textFormat: Text.PlainText
                     font.pixelSize: theme.fontSmall
@@ -1248,28 +1276,14 @@ Rectangle {
                 Text {
                     objectName: "reviewCloudNotice"
                     visible: text.length > 0
-                    text: gameReviewScreen.cloudEvaluationLabel()
+                    text: gameReviewScreen.cloudNoticeText()
                     textFormat: Text.PlainText
                     font.pixelSize: theme.fontSmall
-                    font.bold: gameReviewScreen.currentCloudEvaluation() !== null
                     width: parent.width
                     wrapMode: Text.Wrap
                     color: gameReviewScreen.cloudEvaluationPhase === "failed"
                         ? theme.errorText
                         : theme.text
-                }
-
-                Text {
-                    objectName: "reviewAccuracySummary"
-                    visible: positionPanel.atStart && text.length > 0 &&
-                             gameReviewScreen.cloudEvaluationLabel().length === 0
-                    text: chessDisplay.playerAnalysisLabel(gameReviewScreen.game && gameReviewScreen.game.your_analysis, false)
-                    textFormat: Text.PlainText
-                    font.pixelSize: theme.fontSmall
-                    maximumLineCount: 1
-                    elide: Text.ElideRight
-                    width: parent.width
-                    color: theme.textMuted
                 }
 
                 Text {
@@ -1294,28 +1308,74 @@ Rectangle {
             }
 
             // One slot for the cloud: ask for this position's evaluation, then
-            // open its best line once Lichess returns one.
+            // show its score and first move and open the full best line.
             Item {
                 id: cloudActions
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.topMargin: Math.max(0, (positionPanel.minimumHeight - height) / 2)
-                width: theme.touchTarget * 2
+                width: theme.touchTarget * 2.5
                 height: theme.touchTarget
 
                 BoardToolButton {
+                    id: cloudShortcut
                     objectName: "cloudEvaluationShortcut"
                     anchors.fill: parent
                     visible: gameReviewScreen.cloudBestMoves.length === 0
-                    text: gameReviewScreen.cloudShortcutLabel()
+                    text: gameReviewScreen.cloudSlotTitle()
                     enabled: gameReviewScreen.canRequestCloudEvaluation
+                    contentItem: Item {
+                        Column {
+                            anchors.centerIn: parent
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: cloudShortcut.text
+                                font.pixelSize: theme.fontSmall
+                                font.bold: gameReviewScreen.currentCloudEvaluation() !== null
+                                color: gameReviewScreen.toolInk(cloudShortcut)
+                            }
+                            Text {
+                                objectName: "cloudSlotDetail"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                visible: text.length > 0
+                                text: gameReviewScreen.cloudSlotDetail()
+                                font.pixelSize: theme.fontSmall
+                                color: gameReviewScreen.toolInk(cloudShortcut)
+                            }
+                        }
+                    }
                     onClicked: gameReviewScreen.requestCloudEvaluation()
                 }
                 BoardToolButton {
+                    id: cloudBestLine
                     objectName: "cloudBestLineButton"
                     anchors.fill: parent
                     visible: gameReviewScreen.cloudBestMoves.length > 0
-                    text: "Best line"
+                    text: gameReviewScreen.cloudSlotTitle()
+                    contentItem: Item {
+                        Column {
+                            anchors.centerIn: parent
+                            width: parent.width
+                            Text {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: cloudBestLine.text
+                                font.pixelSize: theme.fontSmall
+                                font.bold: true
+                                elide: Text.ElideRight
+                                color: gameReviewScreen.toolInk(cloudBestLine)
+                            }
+                            Text {
+                                objectName: "cloudBestLineDetail"
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: gameReviewScreen.cloudSlotDetail()
+                                font.pixelSize: theme.fontSmall
+                                elide: Text.ElideRight
+                                color: gameReviewScreen.toolInk(cloudBestLine)
+                            }
+                        }
+                    }
                     onClicked: gameReviewScreen.showCloudLine = true
                 }
             }
@@ -1456,13 +1516,12 @@ Rectangle {
         // more) numbered move pairs, read left to right, so a page holds a
         // dozen moves instead of two. Every cell stays one touch target tall.
         anchors.top: boardArea.bottom
-        anchors.topMargin: theme.spacingXs
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.leftMargin: theme.pageSideMargin
         anchors.rightMargin: theme.pageSideMargin
-        anchors.bottomMargin: theme.spacingSmall
+        anchors.bottomMargin: theme.spacingXs
         contentHeight: moveRowsColumn.height
         // The board is sized so this many sheet lines and the page bar fit.
         readonly property int reservedLines: 3

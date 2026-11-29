@@ -88,9 +88,10 @@ TestCase {
             compare(sheet[i].height, 96)
             verify(findChild(sheet[i], "whiteMoveCell").width >= 96)
         }
-        // At least three lines of the sheet fit beside a full-size board.
+        // Three lines of the sheet fit beside a board as large as the live
+        // one (content width, whole-pixel squares).
         verify(pager.pageHeight >= 3 * 96)
-        verify(findChild(review, "boardSquare-a8").width * 8 >= 760)
+        compare(findChild(review, "boardSquare-a8").width, 107)
     }
 
     function test_stepsTurnWholeSheetPagesAndJumpToTheEnds() {
@@ -135,7 +136,7 @@ TestCase {
         compare(status.text, "Starting position")
         compare(findChild(review, "reviewOpeningName").text, "King's Knight Opening")
         verify(findChild(review, "reviewOpeningName").visible)
-        verify(findChild(review, "reviewAccuracySummary").visible)
+        compare(findChild(review, "reviewArchiveEval").text, "Accuracy 90%")
 
         for (var index = 1; index <= 3; index++) {
             review.currentIndex = index
@@ -158,7 +159,7 @@ TestCase {
 
     function test_headerSummarizesWithoutWrapping() {
         var review = openReview({game_id: "header", opponent_name: "a_very_long_username_indeed",
-                                 opponent_rating: 1988, your_color: "white", result: "draw",
+                                 opponent_rating: 1988, your_color: "white", result: "draw", rating_diff: -12,
                                  termination: "Stalemate", rated: true, speed: "classical",
                                  opening_name: "Italian Game: Giuoco Pianissimo, Italian Four Knights Variation",
                                  created_at_ms: 1795500619000}, {moves: [], fens: [startFen]})
@@ -167,6 +168,7 @@ TestCase {
             new Date(1795500619000).toLocaleDateString(Qt.locale(), "d MMM yyyy"))
         compare(details.lineCount, 1)
         verify(findChild(review, "reviewOpponentRating").visible)
+        compare(findChild(review, "reviewRatingChange").text, "\u221212")
         var back = findChild(review, "reviewBackButton")
         verify(back.height >= 96 && back.width >= 96)
         // The complete label, opening included, stays available in the menu.
@@ -179,18 +181,24 @@ TestCase {
                                 {moves: ["e4"], fens: [startFen, e4]})
         var shortcut = findChild(review, "cloudEvaluationShortcut")
         var bestLine = findChild(review, "cloudBestLineButton")
+        var notice = findChild(review, "reviewCloudNotice")
         verify(shortcut.visible && shortcut.enabled && !bestLine.visible)
         compare(shortcut.text, "Cloud eval")
+        compare(review.cloudSlotDetail(), "")
         click(shortcut)
         var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         compare(request.type, "RequestCloudEvaluation")
         compare(request.fen, startFen)
-        compare(shortcut.text, "Loading…")
+        compare(review.cloudSlotDetail(), "loading…")
         verify(!shortcut.enabled)
+        // The slot reports progress; the panel row stays free for the judgment.
+        verify(!notice.visible)
         endpoint.reply({type: "CloudEvaluation", request_id: request.request_id, requested_fen: startFen,
                         evaluation: {depth: 31, knodes: 9000, eval_cp: 18, best_line: ["e4", "e5", "Nf3"]}})
         verify(!shortcut.visible && bestLine.visible)
-        compare(findChild(review, "reviewCloudNotice").text, "Cloud +0.18 · depth 31 · best 1. e4")
+        compare(bestLine.text, "Cloud +0.18")
+        compare(findChild(bestLine, "cloudBestLineDetail").text, "best 1. e4")
+        verify(!notice.visible)
         click(bestLine)
         var dialog = findChild(review, "cloudBestLineDialog")
         verify(dialog && dialog.visible)
@@ -201,8 +209,15 @@ TestCase {
         click(shortcut)
         request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         endpoint.reply({type: "CloudEvaluationUnavailable", request_id: request.request_id, requested_fen: e4})
-        compare(shortcut.text, "Not cached")
+        compare(shortcut.text, "Cloud eval")
+        compare(review.cloudSlotDetail(), "not cached")
         verify(!shortcut.enabled)
+        // Each position keeps its own cloud state.
+        review.goPrev()
+        verify(bestLine.visible && !shortcut.visible)
+        review.goNext()
+        verify(shortcut.visible && !shortcut.enabled)
+        compare(review.cloudSlotDetail(), "not cached")
     }
 
     function test_exploreChevronsWalkTheCandidateLine() {

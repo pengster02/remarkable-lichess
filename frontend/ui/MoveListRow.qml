@@ -21,14 +21,17 @@ Item {
         (blackMove && blackMove.clockLabel && blackMove.clockLabel.length > 0)
     // Full-width rows keep the touch-target number column; half-width sheet
     // columns narrow it so both moves keep room for their glyphs.
-    readonly property int numberColumnWidth: Math.min(theme.touchTarget, Math.round(width * 0.17))
-    readonly property int columnSpacing: width < theme.touchTarget * 6 ? theme.spacingXs / 2 : theme.spacingXs
+    readonly property int numberColumnWidth: Math.min(theme.touchTarget, Math.round(width * 0.165))
+    // Narrow rows rely on the cells' own margins for separation.
+    readonly property int columnSpacing: width < theme.touchTarget * 6 ? 0 : theme.spacingXs
 
     height: theme.touchTarget
 
     Row {
         id: columns
         anchors.fill: parent
+        // Keeps the displayed move's outline off a card frame or column rule.
+        anchors.rightMargin: moveRow.columnSpacing > 0 ? theme.spacingXs : theme.spacingXs / 2
         spacing: moveRow.columnSpacing
 
         Text {

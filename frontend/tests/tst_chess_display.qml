@@ -58,6 +58,14 @@ TestCase {
         compare(display.moveRows([], [], [], initialFen).length, 0)
     }
 
+    function test_ratingChangesUseATrueMinusSign() {
+        compare(display.ratingChangeLabel(7), "+7")
+        compare(display.ratingChangeLabel(-12), "\u221212")
+        compare(display.ratingChangeLabel(0), "\u00b10")
+        compare(display.ratingChangeLabel(null), "")
+        compare(display.ratingChangeLabel(undefined), "")
+    }
+
     function test_moveEntriesSplitTheJudgmentGlyph() {
         var rows = display.moveRows(["e4", "e5"], [], [{judgment: "Inaccuracy"}, {judgment: null}])
         compare(rows[0].white.san, "e4?!")

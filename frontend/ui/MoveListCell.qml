@@ -27,6 +27,8 @@ Rectangle {
     // a paper time column; narrow cells stack it under the move.
     readonly property bool inlineClock: width >= theme.touchTarget * 3
     readonly property int sanPixelSize: width < theme.touchTarget * 2.5 ? theme.fontLabel : theme.fontBody
+    // Narrow score-sheet cells keep their room for long moves like exd8=Q+?!.
+    readonly property int sideMargin: inlineClock ? theme.spacingXs : theme.currentMoveBorder * 2
     readonly property string baseSan: !hasMove ? ""
         : (moveData.baseSan !== undefined ? moveData.baseSan : moveData.san)
     readonly property string glyph: hasMove && moveData.baseSan !== undefined ? (moveData.glyph || "") : ""
@@ -56,9 +58,9 @@ Rectangle {
         id: sanText
         objectName: "moveSanText"
         anchors.left: parent.left
-        anchors.leftMargin: theme.spacingXs
+        anchors.leftMargin: moveCell.sideMargin
         anchors.right: moveCell.inlineClock && clockText.visible ? clockText.left : parent.right
-        anchors.rightMargin: theme.spacingXs
+        anchors.rightMargin: moveCell.sideMargin
         y: moveCell.inlineClock || !clockText.visible
             ? (parent.height - height) / 2
             : (parent.height - height - clockText.height) / 2
@@ -83,9 +85,9 @@ Rectangle {
         objectName: "moveClockText"
         visible: moveCell.hasClock
         anchors.right: moveCell.inlineClock ? parent.right : undefined
-        anchors.rightMargin: theme.spacingXs
+        anchors.rightMargin: moveCell.sideMargin
         anchors.left: moveCell.inlineClock ? undefined : parent.left
-        anchors.leftMargin: theme.spacingXs
+        anchors.leftMargin: moveCell.sideMargin
         y: moveCell.inlineClock
             ? sanText.y + sanText.baselineOffset - baselineOffset
             : sanText.y + sanText.height
