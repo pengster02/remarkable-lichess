@@ -73,6 +73,15 @@ pub struct OfferRequest {
     pub expected_position_id: Option<PositionId>,
 }
 
+// A delay alone would label maintenance as rate limiting. A separate
+// message would duplicate the game-scoped reconnect lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadWaitReason {
+    RateLimited,
+    Unavailable,
+}
+
 // One envelope carries the board identity without duplicating a field across
 // commands. Inferring it from the active session can target a different game.
 #[cfg(any(feature = "transport", test))]
@@ -983,6 +992,8 @@ pub enum BackendMessage {
         game_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_reason: Option<ReadWaitReason>,
     },
     GameStreamFailed { game_id: String, message: String },
     ErrorMsg { message: String },
@@ -1743,13 +1754,14 @@ mod tests {
     #[test]
     fn reconnect_signal_is_scoped_to_the_game_stream() {
         let json = serde_json::to_string(&BackendMessage::GameStreamReconnecting {
-            game_id: "g1".into(), retry_after_ms: None,
+            game_id: "g1".into(), retry_after_ms: None, wait_reason: None,
         }).unwrap();
         assert_eq!(json, r#"{"type":"GameStreamReconnecting","game_id":"g1"}"#);
         let json = serde_json::to_value(BackendMessage::GameStreamReconnecting {
-            game_id: "g1".into(), retry_after_ms: Some(5_000_000_000),
+            game_id: "g1".into(), retry_after_ms: Some(5_000_000_000), wait_reason: Some(ReadWaitReason::Unavailable),
         }).unwrap();
         assert_eq!(json["retry_after_ms"], 5_000_000_000u64);
+        assert_eq!(json["wait_reason"], "unavailable");
     }
 
     #[test]

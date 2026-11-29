@@ -28,6 +28,13 @@ const HISTORY_PAGE_SIZE: usize = 20;
 const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
 const HTTP_ERROR_REASON_LIMIT: usize = 240;
 
+// Writes still read the error body. Applying the read policy globally loses
+// write diagnostics, and separate stream senders would duplicate setup timeouts.
+enum StreamRequestKind {
+    Read,
+    Write,
+}
+
 #[derive(Debug)]
 struct HttpResponseError {
     status: reqwest::StatusCode,
@@ -173,6 +180,17 @@ fn response_retry_after(headers: &reqwest::header::HeaderMap, received_at: Syste
     deadline.duration_since(server_date.unwrap_or(received_at)).ok()
 }
 
+fn service_wait_error(context: &str, response: &reqwest::Response) -> Option<anyhow::Error> {
+    let status = response.status();
+    if status != reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return None;
+    }
+    let delay = response_retry_after(response.headers(), SystemTime::now()).filter(|delay| !delay.is_zero())?;
+    Some(report_http_error(HttpResponseError {
+        status, context: context.into(), reason: None, retry_after: Some(delay),
+    }))
+}
+
 fn http_error_reason(body: &[u8], truncated: bool) -> Option<String> {
     let text = String::from_utf8_lossy(body);
     let text = text.trim_start_matches('\u{feff}').trim();
@@ -288,15 +306,10 @@ impl LichessClient {
 
     async fn send_archive_read(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let response = self.send_logged(context, self.bearer(request)).await?;
-        let status = response.status();
-        // Honor archive waits at the headers. Waiting for the body can lose the
+        // Honor read waits at the headers. Waiting for the body can lose the
         // wait on cancellation, while skipping every 503 body loses diagnostics.
-        if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            if let Some(delay) = response_retry_after(response.headers(), SystemTime::now()).filter(|d| !d.is_zero()) {
-                return Err(report_http_error(HttpResponseError {
-                    status, context: context.into(), reason: None, retry_after: Some(delay),
-                }));
-            }
+        if let Some(error) = service_wait_error(context, &response) {
+            return Err(error);
         }
         Self::check_direct_response(context, response).await
     }
@@ -316,6 +329,7 @@ impl LichessClient {
         &self,
         context: &str,
         builder: reqwest::RequestBuilder,
+        request_kind: StreamRequestKind,
     ) -> Result<reqwest::Response> {
         // Bound stream setup only. A connect timeout leaves headers unbounded,
         // while a request-wide timeout also cuts off a healthy streaming body.
@@ -335,6 +349,11 @@ impl LichessClient {
             return Err(http_response_error(context, status, None));
         }
 
+        if matches!(request_kind, StreamRequestKind::Read) {
+            if let Some(error) = service_wait_error(context, &response) {
+                return Err(error);
+            }
+        }
         let error = tokio::time::timeout_at(deadline, error_from_response(context, response))
             .await
             .unwrap_or_else(|_| http_response_error(context, status, None));
@@ -411,6 +430,9 @@ impl LichessClient {
             )
             .await?;
         if !resp.status().is_success() {
+            if let Some(error) = service_wait_error("get_user_statuses", &resp) {
+                return Err(error);
+            }
             return Err(error_from_response("get_user_statuses", resp).await);
         }
         Ok(resp.json::<Vec<UserStatus>>().await?)
@@ -746,7 +768,7 @@ impl LichessClient {
         }
         let resp = self
             .send_direct_authenticated_stream("create_seek", self.no_redirect_http.post(format!("{}/api/board/seek", self.base_url))
-                .form(&form))
+                .form(&form), StreamRequestKind::Write)
             .await?;
         Ok(response_to_lines(resp))
     }
@@ -788,7 +810,7 @@ impl LichessClient {
                     ("clock.increment", increment.to_string()),
                     ("keepAliveStream", "true".to_string()),
                     ("color", color.to_string()),
-                ]))
+                ]), StreamRequestKind::Write)
             .await?;
         let mut lines = response_to_lines(resp);
         let first_line = tokio::time::timeout(self.request_timeout, async {
@@ -854,6 +876,7 @@ impl LichessClient {
             .send_direct_authenticated_stream(
                 &format!("stream {url_path}"),
                 self.no_redirect_http.get(format!("{}{}", self.base_url, url_path)),
+                StreamRequestKind::Read,
             )
             .await?;
         Ok(response_to_lines(resp))
@@ -987,8 +1010,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_retry_after_does_not_wait_for_the_service_unavailable_body() {
-        for history in [true, false] {
+    async fn retryable_reads_do_not_wait_for_the_service_unavailable_body() {
+        for route in ["/api/games/user/test", "/game/export/testgame", "/api/stream/event",
+            "/api/board/game/stream/testgame", "/api/users/status"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client = LichessClient::with_base_url("test-token".into(), format!("http://{}", server.local_addr().unwrap()));
             let (release, hold) = oneshot::channel();
@@ -998,12 +1022,13 @@ mod tests {
                 hold.await.unwrap();
             });
             let error = tokio::time::timeout(Duration::from_secs(3), async {
-                if history {
-                    client.get_game_history_page("test", &GameHistoryFilters::default(), None).await.unwrap_err()
-                } else {
-                    client.export_game("testgame").await.unwrap_err()
+                match route {
+                    "/api/games/user/test" => client.get_game_history_page("test", &GameHistoryFilters::default(), None).await.unwrap_err(),
+                    "/game/export/testgame" => client.export_game("testgame").await.unwrap_err(),
+                    "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
+                    _ => client.stream_lines(route).await.err().unwrap(),
                 }
-            }).await.expect("archive read waited for the error body");
+            }).await.expect("read waited for the error body");
             assert_eq!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE), Some(Duration::from_secs(120)));
             release.send(()).unwrap();
             writer.await.unwrap();
@@ -1011,7 +1036,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_unavailable_keeps_diagnostics_when_no_archive_wait_applies() {
+    async fn service_unavailable_keeps_diagnostics_when_no_read_wait_applies() {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for (route, hint) in [
@@ -1019,15 +1044,23 @@ mod tests {
             ("/game/export/testgame", "invalid"),
             ("/api/games/user/test", "0"),
             ("/api/games/user/test", "invalid"),
+            ("/api/stream/event", "0"),
+            ("/api/board/game/stream/testgame", "invalid"),
+            ("/api/users/status", "0"),
             ("/api/account", "120"),
+            ("/api/board/seek", "120"),
         ] {
-            let mock = Mock::given(method("GET")).and(path(route))
+            let verb = if route == "/api/board/seek" { "POST" } else { "GET" };
+            let mock = Mock::given(method(verb)).and(path(route))
                 .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", hint)
                     .set_body_json(serde_json::json!({"error": "Temporarily offline"})))
                 .expect(1).mount_as_scoped(&server).await;
             let error = match route {
                 "/api/account" => client.get_account().await.unwrap_err(),
                 "/api/games/user/test" => client.get_game_history_page("test", &GameHistoryFilters::default(), None).await.unwrap_err(),
+                "/api/stream/event" | "/api/board/game/stream/testgame" => client.stream_lines(route).await.err().unwrap(),
+                "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
+                "/api/board/seek" => client.create_seek(10, 0, false, "random").await.err().unwrap(),
                 _ => client.export_game("testgame").await.unwrap_err(),
             };
             assert!(error.to_string().contains("Temporarily offline"));

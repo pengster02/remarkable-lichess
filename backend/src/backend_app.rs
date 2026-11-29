@@ -19,7 +19,7 @@ use crate::pgn_export::PgnGameId;
 use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, HistoryCursor, HistoryGameSummary, MoveAnalysis, OngoingGameSummary,
-    OpeningExplorerRequest, RatingSummary, ReviewGameDetails,
+    OpeningExplorerRequest, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
     MSG_TYPE_BACKEND_TO_FRONTEND,
 };
@@ -87,8 +87,8 @@ impl StreamReconnectDelay {
 // repeat the 429, and sharing the stream's wait could delay live updates.
 #[derive(Clone, Default)]
 struct BoardReadCooldowns {
-    stream: HeaderRateLimitCooldown,
-    player_statuses: HeaderRateLimitCooldown,
+    stream: HeaderRetryCooldown,
+    player_statuses: HeaderRetryCooldown,
 }
 
 // Home and sign-in share the same profile route. Independent waits let one
@@ -781,19 +781,19 @@ pub struct LichessBackend {
     // deadline would also block requests needed for games already in progress.
     // Per-method waits let a different creation route submit early. A global
     // gate would also pause live play and invitation responses.
-    match_creation_cooldown: HeaderRateLimitCooldown,
+    match_creation_cooldown: HeaderRetryCooldown,
     account_stream: Option<AccountStream>,
     // A task-local deadline is lost on replacement. A shared limit across stream
     // families could block a Board connection when only account events were limited.
-    account_stream_cooldown: HeaderRateLimitCooldown,
+    account_stream_cooldown: HeaderRetryCooldown,
     board_read_cooldowns: BoardReadCooldowns,
     pending_challenge_action: Option<GameRequest>,
     // Per-invitation deadlines let the next response bypass the wait. Sharing
     // this deadline with list reads would also prevent Home from refreshing.
     // Per-action waits allow a switch to submit early. A single wait for
     // responses and reads would also pause the incoming list.
-    challenge_action_cooldown: HeaderRateLimitCooldown,
-    challenge_list_cooldown: HeaderRateLimitCooldown,
+    challenge_action_cooldown: HeaderRetryCooldown,
+    challenge_list_cooldown: HeaderRetryCooldown,
     home_games: Option<tokio::task::JoinHandle<()>>,
     home_ratings: Option<tokio::task::JoinHandle<()>>,
     home_games_cooldown: Arc<Mutex<Option<RetryWait>>>,
@@ -826,11 +826,11 @@ pub struct LichessBackend {
     // with streams or other actions would block updates or leaving the game.
     // A per-board wait would allow a switch to submit early. Sharing this
     // with game actions would also disable unrelated actions.
-    move_submission_cooldown: HeaderRateLimitCooldown,
+    move_submission_cooldown: HeaderRetryCooldown,
     game_action: Option<tokio::task::JoinHandle<()>>,
     // Switching actions or games can repeat a wait scoped to one operation.
     // Sharing the wait with moves would interfere with play during the pause.
-    game_action_cooldown: HeaderRateLimitCooldown,
+    game_action_cooldown: HeaderRetryCooldown,
     game_stream: Option<GameStream>,
     // appload-client's own send_message does two unsynchronized raw libc::send()
     // calls (header, then payload) with no locking at all -- confirmed by reading
@@ -856,13 +856,13 @@ impl LichessBackend {
             username: None,
             session: Arc::new(Mutex::new(None)),
             pending_match: None,
-            match_creation_cooldown: HeaderRateLimitCooldown::default(),
+            match_creation_cooldown: HeaderRetryCooldown::default(),
             account_stream: None,
-            account_stream_cooldown: HeaderRateLimitCooldown::default(),
+            account_stream_cooldown: HeaderRetryCooldown::default(),
             board_read_cooldowns: BoardReadCooldowns::default(),
             pending_challenge_action: None,
-            challenge_action_cooldown: HeaderRateLimitCooldown::default(),
-            challenge_list_cooldown: HeaderRateLimitCooldown::default(),
+            challenge_action_cooldown: HeaderRetryCooldown::default(),
+            challenge_list_cooldown: HeaderRetryCooldown::default(),
             home_games: None,
             home_ratings: None,
             home_games_cooldown: Arc::new(Mutex::new(None)),
@@ -880,9 +880,9 @@ impl LichessBackend {
             sign_in_retry_after: Arc::new(std::sync::Mutex::new(None)),
             pending_sign_in: None,
             move_submission: None,
-            move_submission_cooldown: HeaderRateLimitCooldown::default(),
+            move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
-            game_action_cooldown: HeaderRateLimitCooldown::default(),
+            game_action_cooldown: HeaderRetryCooldown::default(),
             game_stream: None,
             write_lock: Arc::new(std::sync::Mutex::new(())),
         }
@@ -1967,7 +1967,7 @@ impl LichessBackend {
                     post(client, game_id.clone()).await.map_err(|error| {
                         if is_rate_limited(&error) {
                             // Record and publish before the Board can settle this action.
-                            let wait = cooldown.start(&error);
+                            let wait = cooldown.start_rate_limit(&error);
                             send_locked(&replier, &write_lock, &BackendMessage::GameActionCooldown {
                                 retry_after_ms: retry_wait_ms(wait),
                             });
@@ -2100,7 +2100,7 @@ impl LichessBackend {
                     let reply = match result {
                         Err(error) if is_rate_limited(&error) => {
                             retry_queued = true;
-                            challenge_list_rate_limited(list_cooldown.start(&error))
+                            challenge_list_rate_limited(list_cooldown.start_rate_limit(&error))
                         }
                         result => {
                             retry_queued = false;
@@ -2193,7 +2193,7 @@ impl LichessBackend {
             }
             let failure = result.err().map(|error| {
                 if is_rate_limited(&error) {
-                    request.rate_limited(cooldown.start(&error))
+                    request.rate_limited(cooldown.start_rate_limit(&error))
                 } else {
                     request.failure(format!("{error:#}"))
                 }
@@ -2332,7 +2332,7 @@ struct AccountEventScope<'a> {
     games: &'a AccountGames,
     board_session: &'a Mutex<Option<GameSession>>,
     credential_rejected: &'a Arc<AtomicBool>,
-    cooldown: &'a HeaderRateLimitCooldown,
+    cooldown: &'a HeaderRetryCooldown,
 }
 
 async fn read_account_events(
@@ -2358,8 +2358,7 @@ async fn read_account_events(
                 report_account_rejection(replier, credential_rejected);
                 return;
             }
-            if is_rate_limited(error) {
-                cooldown.start(error);
+            if cooldown.start_read_wait(error) {
                 continue;
             }
         }
@@ -2660,12 +2659,6 @@ enum GameExportFailure {
     Request(anyhow::Error),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadWaitReason {
-    RateLimited,
-    Unavailable,
-}
-
 impl ReadWaitReason {
     fn export_message(self) -> &'static str {
         match self {
@@ -2707,7 +2700,7 @@ impl RetryWait {
         if is_rate_limited(error) {
             return Some(Self::rate_limited(error));
         }
-        let duration = http_retry_after(error, reqwest::StatusCode::SERVICE_UNAVAILABLE)?;
+        let duration = http_retry_after(error, reqwest::StatusCode::SERVICE_UNAVAILABLE).filter(|delay| !delay.is_zero())?;
         Some(Self { started: tokio::time::Instant::now(), duration, reason: ReadWaitReason::Unavailable })
     }
 
@@ -2722,18 +2715,32 @@ impl RetryWait {
 }
 
 #[derive(Clone, Default)]
-struct HeaderRateLimitCooldown(Arc<std::sync::Mutex<Option<RetryWait>>>);
+struct HeaderRetryCooldown(Arc<std::sync::Mutex<Option<RetryWait>>>);
 
-impl HeaderRateLimitCooldown {
-    fn start(&self, error: &anyhow::Error) -> Duration {
+impl HeaderRetryCooldown {
+    fn start_rate_limit(&self, error: &anyhow::Error) -> Duration {
         let wait = RetryWait::rate_limited(error);
-        *self.0.lock().expect("rate limit retry lock poisoned") = Some(wait);
+        self.set(wait);
         wait.duration
     }
 
+    fn start_read_wait(&self, error: &anyhow::Error) -> bool {
+        let Some(wait) = RetryWait::after_error(error) else { return false };
+        self.set(wait);
+        true
+    }
+
+    fn set(&self, wait: RetryWait) {
+        *self.0.lock().expect("retry wait lock poisoned") = Some(wait);
+    }
+
     fn remaining(&self) -> Option<Duration> {
-        self.0.lock().expect("rate limit retry lock poisoned")
-            .as_ref().and_then(RetryWait::remaining_duration)
+        self.remaining_with_reason().map(|(delay, _)| delay)
+    }
+
+    fn remaining_with_reason(&self) -> Option<(Duration, ReadWaitReason)> {
+        self.0.lock().expect("retry wait lock poisoned")
+            .as_ref().and_then(RetryWait::remaining)
     }
 
     async fn wait_until_ready(&self) -> bool {
@@ -2749,7 +2756,7 @@ impl HeaderRateLimitCooldown {
 }
 
 async fn wait_for_challenge_refresh(
-    cooldown: &HeaderRateLimitCooldown, refreshes: &mut mpsc::Receiver<()>, retry_queued: bool,
+    cooldown: &HeaderRetryCooldown, refreshes: &mut mpsc::Receiver<()>, retry_queued: bool,
 ) -> bool {
     if !retry_queued && refreshes.recv().await.is_none() {
         return false;
@@ -3232,7 +3239,7 @@ async fn submit_move(
     session: Arc<Mutex<Option<GameSession>>>,
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
-    cooldown: HeaderRateLimitCooldown,
+    cooldown: HeaderRetryCooldown,
     credential_rejected: Arc<AtomicBool>,
 ) {
     let MoveSubmission { game_id, expected_moves, uci, request, mut canceled } = submission;
@@ -3255,7 +3262,7 @@ async fn submit_move(
         let rejection = response.err().map(|error| {
             if is_rate_limited(&error) {
                 // The Board can settle the move or close before this reply takes the session lock.
-                let remaining = cooldown.start(&error);
+                let remaining = cooldown.start_rate_limit(&error);
                 send_locked(&replier, &write_lock, &BackendMessage::MoveSubmissionCooldown {
                     retry_after_ms: retry_wait_ms(remaining),
                 });
@@ -3338,7 +3345,7 @@ async fn run_match_request(
     write_lock: Arc<std::sync::Mutex<()>>,
     request: MatchRequest,
     creation_done: Option<oneshot::Sender<()>>,
-    cooldown: HeaderRateLimitCooldown,
+    cooldown: HeaderRetryCooldown,
     credential_rejected: Arc<AtomicBool>,
 ) {
     let MatchRequest { minutes, increment, request_id, .. } = request;
@@ -3392,7 +3399,7 @@ async fn run_match_request(
             return;
         }
         Err(error) if is_rate_limited(&error) => {
-            request.rate_limited(cooldown.start(&error))
+            request.rate_limited(cooldown.start_rate_limit(&error))
         }
         Err(error) => request.failure(error.to_string()),
     };
@@ -3415,7 +3422,7 @@ async fn refresh_player_statuses(
     replier: BackendReplier<LichessBackend>,
     session_handle: Arc<Mutex<Option<GameSession>>>,
     write_lock: Arc<std::sync::Mutex<()>>,
-    cooldown: HeaderRateLimitCooldown,
+    cooldown: HeaderRetryCooldown,
 ) {
     let rows = loop {
         let user_ids = {
@@ -3434,10 +3441,11 @@ async fn refresh_player_statuses(
         }
         match client.get_user_statuses(&user_ids).await {
             Ok(rows) => break rows,
-            Err(error) if is_rate_limited(&error) => { cooldown.start(&error); }
             Err(error) => {
-                log::debug!("optional player status lookup failed: {error}");
-                return;
+                if !cooldown.start_read_wait(&error) {
+                    log::debug!("optional player status lookup failed: {error}");
+                    return;
+                }
             }
         }
     };
@@ -3479,29 +3487,30 @@ fn spawn_game_stream(
         // Waiting inline stalls moves. A detached lookup can retry after the Board closes.
         let mut player_status_requests = tokio::task::JoinSet::new();
         while !stream_finished {
-            if let Some(remaining) = cooldowns.stream.remaining() {
+            if let Some(wait) = cooldowns.stream.remaining_with_reason() {
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id,
-                    Some(remaining)).await;
+                    Some(wait)).await;
                 cooldowns.stream.wait_until_ready().await;
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id, None).await;
             }
             let mut received_for = Duration::ZERO;
             let response = client.stream_lines(&format!("/api/board/game/stream/{}", game_id)).await;
-            if response.as_ref().err().is_some_and(is_unauthorized) {
-                report_account_rejection(&replier, &account.credential_rejected);
-                return;
-            }
-            if let Some(error) = response.as_ref().err().filter(|error| is_rate_limited(error)) {
-                cooldowns.stream.start(error);
-                continue;
-            }
-            if let Some(message) = response.as_ref().err().and_then(board_stream_rejection) {
-                *session_handle.lock().await = None;
-                send_locked(&replier, &write_lock, &BackendMessage::GameStreamFailed {
-                    game_id,
-                    message: message.into(),
-                });
-                return;
+            if let Err(error) = &response {
+                if is_unauthorized(error) {
+                    report_account_rejection(&replier, &account.credential_rejected);
+                    return;
+                }
+                if cooldowns.stream.start_read_wait(error) {
+                    continue;
+                }
+                if let Some(message) = board_stream_rejection(error) {
+                    *session_handle.lock().await = None;
+                    send_locked(&replier, &write_lock, &BackendMessage::GameStreamFailed {
+                        game_id,
+                        message: message.into(),
+                    });
+                    return;
+                }
             }
             if let Ok(mut lines) = response {
                 let connected_at = Instant::now();
@@ -3694,14 +3703,16 @@ async fn announce_game_reconnect(
     write_lock: &Arc<std::sync::Mutex<()>>,
     session_handle: &Mutex<Option<GameSession>>,
     game_id: &str,
-    wait: Option<Duration>,
+    wait: Option<(Duration, ReadWaitReason)>,
 ) {
     let mut guard = session_handle.lock().await;
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) {
         session.mark_stream_disconnected();
     }
     send_locked(replier, write_lock, &BackendMessage::GameStreamReconnecting {
-        game_id: game_id.to_owned(), retry_after_ms: wait.map(retry_wait_ms),
+        game_id: game_id.to_owned(),
+        retry_after_ms: wait.map(|(delay, _)| retry_wait_ms(delay)),
+        wait_reason: wait.map(|(_, reason)| reason),
     });
 }
 
@@ -4240,8 +4251,8 @@ mod retry_wait_tests {
             drop(mock);
 
             tokio::time::pause();
-            let cooldown = HeaderRateLimitCooldown::default();
-            assert_eq!(cooldown.start(&error), Duration::from_secs(expected));
+            let cooldown = HeaderRetryCooldown::default();
+            assert_eq!(cooldown.start_rate_limit(&error), Duration::from_secs(expected));
             let (send, mut receive) = mpsc::channel(1);
             {
                 let scheduled = wait_for_challenge_refresh(&cooldown, &mut receive, true);
