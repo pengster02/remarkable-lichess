@@ -62,7 +62,7 @@ pub struct GameSession {
     // A session snapshot avoids refetching on resume and keeps status out of
     // frequent BoardState updates. None means the lookup has yet to succeed.
     pub player_statuses: Option<Box<[PlayerStatusSummary]>>,
-    pub game_description: String,
+    game_details: String,
     pub rated: bool,
     pub is_tournament: bool,
     pub berserked: bool,
@@ -149,8 +149,7 @@ fn elapsed_whole_millis(since: Instant, now: Instant) -> u64 {
     u64::try_from(elapsed / 1000 * 1000).unwrap_or(u64::MAX)
 }
 
-fn game_description(full: &GameFull) -> String {
-    let rating = if full.rated { "Rated" } else { "Casual" };
+fn game_details(full: &GameFull) -> String {
     let speed = match full.speed.as_deref() {
         Some("ultraBullet") => "UltraBullet",
         Some("bullet") => "Bullet",
@@ -160,7 +159,7 @@ fn game_description(full: &GameFull) -> String {
         Some("correspondence") => "Correspondence",
         _ => "Game",
     };
-    let mut parts = vec![format!("{rating} {speed}")];
+    let mut parts = vec![speed.to_owned()];
     if full.variant.key != "standard" {
         parts.push(full.variant.name.clone());
     }
@@ -292,13 +291,15 @@ fn to_board_state(
         captured_by_black: session.captured_by_black.clone().into_boxed_slice(),
         your_player: Box::new(session.your_player.clone()),
         opponent_player: Box::new(session.opponent_player.clone()),
-        game_description: session.game_description.clone().into_boxed_str(),
+        // Use the same mode for the label and result. Caching the whole
+        // description leaves a stale prefix; rewriting it depends on copy.
+        game_description: format!("{} {}", if session.rated { "Rated" } else { "Casual" }, session.game_details).into_boxed_str(),
         first_move_time_ms: first_move_time_ms.map(Box::new),
         correspondence_time_ms,
         main_clock_paused,
         initial_clock_ms: session.initial_clock_ms.map(Box::new),
         outcome: state.is_terminal().then(|| {
-            Box::new(outcome(&state.status, state.winner).with_rating_diff(session.your_rating_diff))
+            Box::new(outcome(&state.status, state.winner).with_rating_diff(session.result_rating_diff()))
         }),
     }
 }
@@ -366,7 +367,7 @@ impl GameSession {
             opponent_player: player_identity(opp),
             your_rating_diff: local_player.rating_diff.filter(|_| full.rated && known_color.is_some()),
             player_statuses: None,
-            game_description: game_description(full),
+            game_details: game_details(full),
             rated: full.rated,
             is_tournament: full.tournament_id.is_some(),
             berserked: false,
@@ -383,6 +384,10 @@ impl GameSession {
 
     pub fn board_state(&self) -> BackendMessage {
         self.board_state_at(Instant::now())
+    }
+
+    fn result_rating_diff(&self) -> Option<i32> {
+        self.your_rating_diff.filter(|_| self.rated)
     }
 
     pub fn full_outcome_without_position(full: &GameFull, my_id: &str) -> BackendMessage {
@@ -406,7 +411,7 @@ impl GameSession {
         BackendMessage::FinalPositionUnavailable {
             game_id: self.game_id.clone(),
             rated: self.rated,
-            outcome: Box::new(result.with_rating_diff(your_color.and(self.your_rating_diff))),
+            outcome: Box::new(result.with_rating_diff(your_color.and(self.result_rating_diff()))),
             review_supported: true,
             review_requires_initial_fen: self.review_requires_initial_fen.then_some(true),
             your_color,
@@ -921,6 +926,31 @@ mod tests {
             assert_eq!(outcome.result, "white");
             assert_eq!(outcome.rating_diff, None);
         }
+    }
+
+    #[test]
+    fn terminal_delta_uses_reconciled_casual_mode_for_the_result_and_description() {
+        let mut full = sample_full("e2e4");
+        full.rated = true;
+        full.white.rating_diff = Some(8);
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+
+        let mut terminal = full.state;
+        terminal.moves.push_str(" e7e5");
+        terminal.status = "resign".into();
+        terminal.winner = GameWinner::Color(Color::White);
+        session.rated = false;
+        let reply = session.apply_state_update(terminal).unwrap();
+        let BackendMessage::BoardState { rated: false, game_description, outcome: Some(result), .. } = reply else {
+            panic!("expected a Casual finished board");
+        };
+        assert_eq!(game_description.as_ref(), "Casual Rapid • 10 min + 0 sec/move");
+        assert_eq!(session.move_history, ["e4", "e5"]);
+        assert_eq!(result.result, "white");
+        assert_eq!(result.rating_diff, None);
+        assert!(matches!(session.outcome_without_position(*result, "my-id"),
+            BackendMessage::FinalPositionUnavailable { rated: false, outcome, .. }
+                if outcome.result == "white" && outcome.rating_diff.is_none()));
     }
 
     #[test]
