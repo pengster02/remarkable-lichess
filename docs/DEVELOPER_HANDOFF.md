@@ -250,6 +250,17 @@ Minimum emulator smoke test:
   A new position or rewritten line cancels unsent move and promotion prompts.
   A queued premove can execute after the opponent adds one ply to the same line,
   including through a full reconnect snapshot. Takebacks cancel the queue.
+  A firing premove is sent without the move-confirmation prompt, as on Lichess:
+  queuing it was the deliberate act, and a prompt after the opponent moves
+  costs clock time. A premove can be queued once the preview of your own move
+  shows; a rejected move cancels it.
+- `Premove.js` follows chessground's premove geometry, ignoring other pieces.
+  An own piece is a premove target only when the opponent attacks it now (a
+  recapture), so tapping it still selects it. Castling premoves need the FEN
+  right and no own piece between king and rook. Putting the king on its own
+  rook castles, in live moves and premoves. Tapping an empty square, an
+  opponent piece, or the premove's origin cancels the premove. A piece selected
+  during the opponent's turn stays selected through their move.
 - One-shot Lichess requests have a 20-second total deadline so move and action
   gates cannot remain pending forever after a dropped response. Held-open event,
   game, seek, and challenge streams use the separate unbounded stream path.

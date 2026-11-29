@@ -58,6 +58,18 @@ TestCase {
         compare(display.moveRows([], [], [], initialFen).length, 0)
     }
 
+    function test_plyLabelMatchesTheScoreSheet() {
+        var custom = "4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"
+        compare(display.plyLabel(1, custom, "e5"), "17… e5")
+        compare(display.plyLabel(2, custom, "a4"), "18. a4")
+        compare(display.plyLabel(3, custom, "Kd7"), "18… Kd7")
+        var standard = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        compare(display.plyLabel(1, standard, "e4"), "1. e4")
+        compare(display.plyLabel(3, standard, "Nf3"), "2. Nf3")
+        compare(display.plyLabel(4, standard, "Nc6"), "2… Nc6")
+        compare(display.plyLabel(2, "", "e5"), "1… e5")
+    }
+
     function test_resultFallbackNeverLeaksCamelCase() {
         compare(display.resultLabel("win"), "Win")
         compare(display.resultLabel("noStart"), "First move deadline missed")

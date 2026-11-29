@@ -1,4 +1,5 @@
 import QtQuick 2.5
+import "Premove.js" as Premove
 
 Rectangle {
     id: boardScreen
@@ -227,7 +228,8 @@ Rectangle {
     // Cancel step (see requestMove/pendingMoveConfirmation) instead of
     // sending MakeMove the instant a legal destination is tapped. Confirmed
     // against the official lichess-org/mobile app's own moveToConfirm
-    // setting -- same off-by-default posture as auto-queen above.
+    // setting -- same off-by-default posture as auto-queen above. Premoves
+    // skip it, as on lichess (see executePendingPremove).
     property bool moveConfirmation: false
     // {from, to, promotion} while a move is pending the user's explicit
     // Confirm/Cancel (only when moveConfirmation is on), else null. Applied
@@ -239,8 +241,8 @@ Rectangle {
     // moveConfirmation above -- when on, tap-to-select highlights only the
     // selected square itself, skipping the legal-destination fill (up to
     // ~28 squares otherwise) to halve the damaged redraw area per selection.
-    // Off by default: full highlighting is the more helpful default, this
-    // just trades some of that away for speed once someone wants it.
+    // On by default for fewer e-ink redraws; turning it off shows every
+    // legal or premove target.
     property bool minimalHighlights: true
     property bool premovesEnabled: false
     property bool showCoordinates: true
@@ -315,10 +317,11 @@ Rectangle {
     // Single choke point for "a move is fully resolved (including any
     // promotion piece) and ready to send" -- either sends it immediately, or
     // (when moveConfirmation is on) parks it in pendingMoveConfirmation for
-    // confirmPendingMove/cancelPendingMove to resolve. Every MakeMove send
-    // in this file goes through here rather than calling backendSender
-    // directly, so the confirmation gate can't accidentally be bypassed by
-    // one call site while another respects it.
+    // confirmPendingMove/cancelPendingMove to resolve. Every move played on
+    // the board goes through here rather than calling submitMove directly,
+    // so the confirmation gate can't accidentally be bypassed by one call
+    // site while another respects it. A firing premove is the deliberate
+    // exception (see executePendingPremove).
     function requestMove(from, to, promotion) {
         if (!boardScreen.moveInputAvailable || moveRequestGate.pending !== null) return
         if (boardScreen.moveConfirmation) {
@@ -485,7 +488,7 @@ Rectangle {
     // happen (Qt Quick already skips repainting a square whose computed color
     // didn't actually change either way) -- it only cuts redundant CPU work,
     // which matters for how quickly a frame is ready to hand to the display.
-    property var selectedDestinations: boardScreen.destinationsFrom(boardScreen.selectedSquare)
+    property var selectedDestinations: boardScreen.targetsFrom(boardScreen.selectedSquare)
     property var selectedDestinationLookup: boardScreen.squareLookup(boardScreen.selectedDestinations)
     property string checkedSquare: boardScreen.checkedKingSquare()
     // Which color renders at the bottom of the board -- your side unless
@@ -630,8 +633,10 @@ Rectangle {
         if (boardScreen.gameOver) return "Game over"
         if (boardScreen.viewingHistory) {
             if (boardScreen.historyIndex === 0) return "Viewing starting position"
-            return "Viewing move " + boardScreen.historyIndex + " of " +
-                boardScreen.moveHistory.length
+            // Numbered like the Moves sheet. A ply count contradicts it after
+            // Black's moves and for custom starts.
+            return "Viewing " + chessDisplay.plyLabel(boardScreen.historyIndex,
+                boardScreen.positionHistory[0], boardScreen.moveHistory[boardScreen.historyIndex - 1] || "")
         }
         if (boardScreen.moveSubmissionCoolingDown) {
             return boardScreen.moveSubmissionUnavailable
@@ -880,6 +885,26 @@ Rectangle {
         return out
     }
 
+    function castlingRights() {
+        return boardScreen.fen.split(" ")[2] || "-"
+    }
+
+    // Hints for the selected piece: premove targets on the opponent's turn,
+    // otherwise legal moves plus the rook square of each legal castle.
+    function targetsFrom(square) {
+        if (square === "") return []
+        if (boardScreen.turn !== boardScreen.yourColor) {
+            return boardScreen.premovesEnabled && boardScreen.isOwnPiece(boardScreen.pieceAt(square))
+                ? Premove.premoveTargets(boardScreen.pieceMap, boardScreen.castlingRights(), square) : []
+        }
+        var out = boardScreen.destinationsFrom(square)
+        for (var rook of ["a" + square.charAt(1), "h" + square.charAt(1)]) {
+            var kingTo = Premove.castlingDestination(boardScreen.pieceMap, square, rook)
+            if (kingTo !== rook && out.indexOf(kingTo) !== -1) out.push(rook)
+        }
+        return out
+    }
+
     // Distinct promotion letters legal for this exact from/to pair (queen, rook,
     // bishop, knight when this is a promoting pawn move; empty otherwise).
     // Previously the tap handler always auto-picked "q" here, silently making
@@ -895,6 +920,7 @@ Rectangle {
 
     function beginMove(from, to) {
         if (!boardScreen.moveInputAvailable) return false
+        to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
         if (boardScreen.destinationsFrom(from).indexOf(to) === -1) return false
         var promoOptions = boardScreen.promotionOptionsFor(from, to)
         if (promoOptions.length > 0 && boardScreen.autoQueenPromotion && promoOptions.indexOf("q") !== -1) {
@@ -924,10 +950,13 @@ Rectangle {
     }
 
     function beginPremove(from, to) {
+        // A move no piece could make by the next turn would only fail later as
+        // "no longer legal"; refusing it lets the tap reselect instead.
         if (!boardScreen.moveInputAvailable || !boardScreen.isOwnPiece(boardScreen.pieceAt(from)) ||
-                boardScreen.isOwnPiece(boardScreen.pieceAt(to)) || from === to) {
+                !Premove.canPremove(boardScreen.pieceMap, boardScreen.castlingRights(), from, to)) {
             return false
         }
+        to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
         if (boardScreen.isPromotionPremove(from, to)) {
             if (boardScreen.autoQueenPromotion) {
                 boardScreen.queuePremove(from, to, "q")
@@ -952,8 +981,14 @@ Rectangle {
         boardScreen.selectedSquare = ""
     }
 
+    function selectionSurvives(nextFen) {
+        var piece = boardScreen.pieceAt(boardScreen.selectedSquare)
+        return boardScreen.isOwnPiece(piece) &&
+            boardScreen.buildPieceMap(nextFen)[boardScreen.selectedSquare] === piece
+    }
+
     function executePendingPremove() {
-        if (boardScreen.pendingPremove === null ||
+        if (boardScreen.pendingPremove === null || moveRequestGate.pending !== null ||
                 boardScreen.turn !== boardScreen.yourColor) return
         var queued = boardScreen.pendingPremove
         boardScreen.pendingPremove = null
@@ -962,7 +997,10 @@ Rectangle {
             var move = boardScreen.legalMoves[i]
             if (move.from === queued.from && move.to === queued.to &&
                     (move.promotion || null) === queued.promotion) {
-                boardScreen.requestMove(queued.from, queued.to, queued.promotion)
+                // No confirmation prompt, as on lichess (ui/round ctrl.ts): the
+                // premove was the deliberate act, and confirming it after the
+                // opponent moves costs clock time.
+                boardScreen.submitMove(queued.from, queued.to, queued.promotion)
                 return
             }
         }
@@ -973,8 +1011,10 @@ Rectangle {
     }
 
     function onSquareTapped(squareName) {
+        // A shown move preview passes the turn, so premoves can be queued while
+        // the move is still being sent, as chessground allows after a move.
         if (!boardScreen.moveInputAvailable || boardScreen.viewingHistory ||
-                moveRequestGate.pending !== null) return
+                (moveRequestGate.pending !== null && boardScreen.turn === boardScreen.yourColor)) return
         // Not a correctness fix (legalMoves is always keyed to whoever's turn it
         // actually is, per the current FEN, so a tap during the opponent's turn
         // could never produce an illegal MakeMove) -- it closes a UX gap: every
@@ -984,7 +1024,13 @@ Rectangle {
         if (boardScreen.turn !== boardScreen.yourColor) {
             if (!boardScreen.premovesEnabled) return
             if (boardScreen.selectedSquare === "") {
-                if (boardScreen.isOwnPiece(boardScreen.pieceAt(squareName))) {
+                // Tapping off your pieces or the queued origin cancels, as on
+                // lichess; the Actions dialog round trip costs e-ink refreshes.
+                if (boardScreen.pendingPremove !== null &&
+                        (squareName === boardScreen.pendingPremove.from ||
+                         !boardScreen.isOwnPiece(boardScreen.pieceAt(squareName)))) {
+                    boardScreen.cancelPremove()
+                } else if (boardScreen.isOwnPiece(boardScreen.pieceAt(squareName))) {
                     boardScreen.selectedSquare = squareName
                 }
                 return
@@ -1032,8 +1078,13 @@ Rectangle {
             return
         }
         if (!boardScreen.moveInputAvailable || boardScreen.pendingMoveConfirmation !== null ||
-                moveRequestGate.pending !== null ||
-                !boardScreen.isOwnPiece(boardScreen.pieceAt(from))) {
+                (moveRequestGate.pending !== null && boardScreen.turn === boardScreen.yourColor)) {
+            return
+        }
+        if (!boardScreen.isOwnPiece(boardScreen.pieceAt(from))) {
+            // A press off your pieces drops a queued premove, as in chessground.
+            if (boardScreen.turn !== boardScreen.yourColor && boardScreen.premovesEnabled &&
+                    boardScreen.pendingPremove !== null) boardScreen.cancelPremove()
             return
         }
         boardScreen.selectedSquare = from
@@ -2277,16 +2328,24 @@ Rectangle {
             boardScreen.awaitingGameStart = awaitingStart
             boardScreen.opponentDeparture = msg.opponent_departure || null
             if (promptScopeChanged || startChanged) {
+                var continuesLine = !startChanged && !gameChanged && boardChanged &&
+                    boardScreen.extendsLiveHistory(msg)
+                // A piece picked during the opponent's turn stays picked through
+                // their move, as on lichess, so the next tap plays it. beginMove
+                // still checks the new legal moves.
+                var keptSelection = continuesLine && boardScreen.turn !== boardScreen.yourColor &&
+                    boardScreen.pendingPromotion === null && boardScreen.pendingMoveConfirmation === null &&
+                    boardScreen.selectionSurvives(msg.fen) ? boardScreen.selectedSquare : ""
                 // Invalidate unsent prompts on the authoritative change. FEN
                 // alone misses rewrites, and rechecking legality could still
                 // submit a move selected on the old line.
                 boardScreen.clearMovePrompts()
                 if (promptScopeChanged) boardScreen.clearAnnotations()
                 boardScreen.resetGameActionControls()
-                if (boardScreen.pendingPremove !== null &&
-                        (startChanged || gameChanged || !boardChanged || !boardScreen.extendsLiveHistory(msg))) {
+                if (boardScreen.pendingPremove !== null && !continuesLine) {
                     boardScreen.cancelPremove()
                 }
+                boardScreen.selectedSquare = keptSelection
             }
             var initialInCheck = !gameChanged && boardScreen.initialInCheck
             if (hasFullHistory) {
@@ -2392,6 +2451,9 @@ Rectangle {
                 boardScreen.pendingActionRequest = msg.pending_game_action
             }
             if (moveRequestGate.resolve(boardScreen.gameId, msg.resolved_move_request_id)) {
+                // A preview still shown means the move did not land, so a premove
+                // queued behind it was planned on a position that never came.
+                if (boardScreen.previewFen.length > 0) boardScreen.cancelPremove()
                 boardScreen.rollbackMovePreview()
             }
             boardScreen.executePendingPremove()
@@ -2469,7 +2531,8 @@ Rectangle {
             boardScreen.rollbackMovePreview()
             boardScreen.boardNotice = msg.retry_after_ms > 0 ? null
                 : {text: "Move rejected: " + msg.reason, positionBound: true}
-            boardScreen.selectedSquare = ""
+            // A premove queued behind this move was planned on its preview.
+            boardScreen.cancelPremove()
             moveRequestGate.clear()
         } else if (msg.type === "GameStreamReconnecting") {
             if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId) ||
