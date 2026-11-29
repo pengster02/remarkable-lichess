@@ -272,4 +272,103 @@ TestCase {
         compare(login.authorizeUrl, "")
         verify(!login.showingQr)
     }
+
+    function test_newCodeButtonRequestsAFreshChallenge() {
+        login.handleMessage(challenge(21))
+        var previous = login.signInRequestId
+        var button = findChild(login, "newCodeButton")
+        verify(button !== null)
+        verify(button.enabled)
+        button.clicked()
+        compare(sent.length, 1)
+        compare(sent[0].type, "StartLogin")
+        verify(login.signInRequestId > previous)
+        compare(login.phase, "starting")
+        verify(!login.showingQr)
+    }
+
+    function test_newCodeWaitsOutASignInCooldown() {
+        login.handleMessage(challenge(21))
+        login.signInCoolingDown = true
+        var button = findChild(login, "newCodeButton")
+        verify(!button.enabled)
+        login.signInCoolingDown = false
+        verify(button.enabled)
+    }
+
+    // The ~300-character link no longer competes with the code on the page;
+    // it is one tap away and closes itself once that code is spent.
+    function test_linkOpensOnRequestAndClosesWithTheCode() {
+        login.handleMessage(challenge(21))
+        verify(login.showingUrl)
+        verify(!login.showingLink)
+        var url = findChild(login, "authorizeUrlText")
+        compare(url.text, login.authorizeUrl)
+
+        findChild(login, "showSignInLinkButton").clicked()
+        verify(login.showingLink)
+        var dialog = findChild(login, "signInLinkDialog")
+        dialog.dismissed()
+        verify(!login.showingLink)
+
+        findChild(login, "showSignInLinkButton").clicked()
+        verify(login.showingLink)
+        login.handleMessage({type: "LoginVerifying", request_id: login.signInRequestId})
+        verify(!login.showingLink)
+        compare(login.linkRequested, false)
+        // A later code starts with the link closed again.
+        login.startLogin()
+        login.handleMessage(challenge(21))
+        verify(login.showingUrl && !login.showingLink)
+    }
+
+    function test_codeLifetimeComesFromTheChallenge() {
+        compare(login.codeLifetimeText(), "The code appears below in a moment.")
+        login.handleMessage(challenge(21))
+        compare(login.codeLifetimeSecs, 300)
+        compare(login.codeLifetimeText(), "The code works for 5 minutes.")
+        login.startLogin()
+        compare(login.codeLifetimeSecs, 0)
+    }
+
+    function test_failureReadsAsASentenceThatKeepsWordsWhole() {
+        login.handleMessage({type: "LoginFailed", reason: "this reMarkable isn't on a Wi-Fi network yet",
+                             request_id: login.signInRequestId})
+        // statusText() keeps the backend's reason as sent; only what is drawn
+        // gains a capital and an unbreakable hyphen ("Wi-" / "Fi" otherwise).
+        compare(login.statusText(), "this reMarkable isn't on a Wi-Fi network yet")
+        compare(findChild(login, "qrStatusText").text, "This reMarkable isn't on a Wi-⁠Fi network yet")
+        verify(findChild(login, "qrStatusHeading").text.length > 0)
+        var retry = findChild(login, "retryLoginButton")
+        verify(retry.highlighted)
+        verify(retry.enabled)
+    }
+
+    function test_savedSignInNoticeKeepsTheReasonVerbatim() {
+        var reason = "Lichess rejected the current sign-in. Sign in again."
+        login.handleMessage({type: "TokenInvalid", reason: reason})
+        var notice = findChild(login, "savedSignInErrorText")
+        compare(notice.text, reason)
+        compare(findChild(notice, "loginNoticeLabel").text, "Lichess rejected the current sign-⁠in. Sign in again.")
+    }
+
+    function test_qrCanvasIsSampledWithoutSmoothing() {
+        login.handleMessage(challenge(21))
+        var canvas = findChild(login, "qrCanvas")
+        verify(canvas !== null)
+        // A linearly filtered texture blurs every module edge whenever the
+        // code lands on a half pixel.
+        verify(!canvas.smooth)
+        var plate = findChild(login, "qrPlate")
+        compare(plate.x, Math.floor(plate.x))
+        compare(plate.y, Math.floor(plate.y))
+    }
+
+    function test_tokenModeListsTheExactScopes() {
+        login.showManualEntry()
+        var scopes = findChild(login, "tokenScopes")
+        verify(scopes !== null)
+        var wanted = ["board:play", "challenge:read", "challenge:write", "preference:read"]
+        for (var i = 0; i < wanted.length; ++i) verify(scopes.detail.indexOf(wanted[i]) !== -1)
+    }
 }
