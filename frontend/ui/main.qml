@@ -294,7 +294,7 @@ Rectangle {
                                 awaitingBoardOutcome: awaitingBoardOutcome === true, recoveringDraft: recoveringDraft})
     }
 
-    function requestGameReview(request) {
+    function requestGameReview(request, retryFromRequestId) {
         var id = root.nextRequestId()
         var completeProof = !!(request.expectedInitialFen && request.expectedLineHash)
         root.pendingReview = Object.assign({}, request, {id: id, sentTerminalProof: completeProof})
@@ -302,6 +302,7 @@ Rectangle {
         if (request.requiresInitialFen) message.requires_initial_fen = true
         if (request.expectedInitialFen) message.expected_initial_fen = request.expectedInitialFen
         if (request.expectedLineHash) message.expected_line_hash = request.expectedLineHash
+        if (retryFromRequestId !== undefined) message.retry_from_request_id = retryFromRequestId
         root.sendToBackend(message)
     }
 
@@ -981,7 +982,7 @@ Rectangle {
                 if (missingSetup && request.boardOrigin &&
                         root.hasToken && root.selectedGameId === request.gameId && !gameExportCooldown.running &&
                         !request.sentTerminalProof && request.expectedInitialFen && request.expectedLineHash) {
-                    root.requestGameReview(Object.assign({}, request, {requiresInitialFen: true}))
+                    root.requestGameReview(Object.assign({}, request, {requiresInitialFen: true}), request.id)
                     return
                 }
                 root.pendingReview = null

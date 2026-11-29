@@ -8439,6 +8439,7 @@ TestCase {
         var first = gameMoveRequests()[0]
         compare(first.expected_initial_fen, data.loaded ? customStart : undefined)
         compare(first.expected_line_hash, undefined)
+        compare(first.retry_from_request_id, undefined)
         endpoint.reply(Object.assign({}, snapshot, {outcome: {result: "white", reason: "Resignation"},
                                                     terminal_line_hash: "terminal"}))
         var reply = data.inferred
@@ -8455,6 +8456,7 @@ TestCase {
         compare(gameMoveRequests().length, 2)
         var second = gameMoveRequests()[1]
         verify(second.request_id > first.request_id)
+        compare(second.retry_from_request_id, first.request_id)
         compare(second.game_id, "finished")
         compare(second.requires_initial_fen, true)
         compare(second.expected_initial_fen, customStart)

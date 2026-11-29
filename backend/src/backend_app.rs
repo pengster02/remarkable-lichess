@@ -1,6 +1,6 @@
 use crate::credentials;
 use crate::game::outcome::outcome;
-use crate::game::replay::OpeningExplorerPosition;
+use crate::game::replay::{replay_export, review_line_hash, ExportReplay, OpeningExplorerPosition};
 use crate::game::session::GameSession;
 use crate::game::rules::{analysis_position, apply_analysis_move, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
@@ -11,7 +11,7 @@ use crate::lichess::client::{
 use crate::lichess::oauth;
 use crate::lichess::models::{
     ChallengeResolution, ChallengeResult, ChallengeTerms, EventGame, EventStreamMessage, GameStreamMessage,
-    Account, ArchivedScore, ExportText, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
+    Account, ArchivedScore, ExportText, GameExport, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
@@ -444,6 +444,9 @@ struct ReviewScope {
     // A boolean cannot verify a branch root. A second export can drift from
     // the replay already on screen, so publish that replay's positions once.
     archive_fens: Arc<OnceLock<Vec<String>>>,
+    // A process-wide cache could cross sign-ins. Re-reading can exhaust the
+    // export quota before Review can verify the exact response it already has.
+    retained_archive: Arc<OnceLock<GameExport>>,
     loaded_variations: bool,
 }
 
@@ -452,12 +455,73 @@ struct ReviewScope {
 struct GameReviewRequest {
     game_id: String,
     request_id: Option<u32>,
-    requires_initial_fen: bool,
-    expected_initial_fen: Option<String>,
-    expected_line_hash: Option<String>,
+    proof: ReviewReplayProof,
     player_id: String,
     credential_rejected: Arc<AtomicBool>,
     archive_fens: Option<Arc<OnceLock<Vec<String>>>>,
+    retain_for_retry: Option<Arc<OnceLock<GameExport>>>,
+    retained_archive: Option<GameExport>,
+}
+
+struct ReviewReplayProof {
+    requires_initial_fen: bool,
+    expected_initial_fen: Option<String>,
+    expected_line_hash: Option<String>,
+}
+
+struct VerifiedArchiveReplay {
+    replay: ExportReplay,
+    line_hash: String,
+    initial_fen_inferred: bool,
+    variant: Option<String>,
+}
+
+enum ReviewReplayError {
+    InvalidVariant,
+    MissingInitialFen,
+    InvalidInitialFen,
+    MissingMoves,
+    IllegalLine(anyhow::Error),
+    DifferentStart,
+    DifferentLine,
+}
+
+impl ReviewReplayProof {
+    fn terminal_initial_fen(&self) -> Option<&str> {
+        self.expected_initial_fen.as_deref().filter(|fen| {
+            !fen.is_empty() && self.expected_line_hash.as_ref().is_some_and(|hash| !hash.is_empty())
+        })
+    }
+
+    fn verify(&self, export: &GameExport) -> Result<VerifiedArchiveReplay, ReviewReplayError> {
+        let variant = match &export.variant {
+            ExportText::Missing => None,
+            ExportText::Value(key) => Some(key.as_str()),
+            ExportText::Invalid => return Err(ReviewReplayError::InvalidVariant),
+        };
+        let initial_fen = match &export.initial_fen {
+            ExportText::Missing if self.requires_initial_fen || variant == Some("fromPosition") => {
+                // The starting position alone can replay a shorter legal line. The
+                // terminal digest verifies it without asking the export to repeat it.
+                Some(self.terminal_initial_fen().ok_or(ReviewReplayError::MissingInitialFen)?)
+            }
+            ExportText::Missing => None,
+            ExportText::Value(fen) => Some(fen.as_str()),
+            ExportText::Invalid => return Err(ReviewReplayError::InvalidInitialFen),
+        };
+        let moves = export.moves.as_deref().ok_or(ReviewReplayError::MissingMoves)?;
+        let moves: Vec<&str> = moves.split_whitespace().collect();
+        let replay = replay_export(variant, initial_fen, &moves).map_err(ReviewReplayError::IllegalLine)?;
+        if self.expected_initial_fen.as_ref().is_some_and(|expected| replay.fens.first() != Some(expected)) {
+            return Err(ReviewReplayError::DifferentStart);
+        }
+        let line_hash = review_line_hash(&replay.fens[0], &replay.moves);
+        if self.expected_line_hash.as_ref().is_some_and(|expected| expected != &line_hash) {
+            return Err(ReviewReplayError::DifferentLine);
+        }
+        Ok(VerifiedArchiveReplay { replay, line_hash, initial_fen_inferred: initial_fen.is_none(),
+                                   variant: variant.map(str::to_owned) })
+    }
 }
 
 impl GameRequest {
@@ -1495,9 +1559,8 @@ impl LichessBackend {
         replier: &BackendReplier<Self>,
         game_id: String,
         request_id: Option<u32>,
-        requires_initial_fen: bool,
-        expected_initial_fen: Option<String>,
-        expected_line_hash: Option<String>,
+        proof: ReviewReplayProof,
+        retry_from_request_id: Option<u32>,
     ) {
         let (Some(client), Some(player_id), Some(account)) =
             (self.client.clone(), self.my_id.clone(), self.account_stream.as_ref())
@@ -1516,13 +1579,24 @@ impl LichessBackend {
         let credential_rejected = account.credential_rejected.clone();
         stop_game_request(&mut self.review_export).await;
         stop_task(&mut self.opening_explorer).await;
+        let retained_archive = self.review_scope.as_mut().filter(|scope| {
+            request_id.is_some() && request_id != retry_from_request_id &&
+                retry_from_request_id == Some(scope.review_id) && scope.game_id == game_id &&
+                proof.requires_initial_fen && proof.terminal_initial_fen().is_some() &&
+                !credential_rejected.load(Ordering::Relaxed)
+        }).and_then(|scope| Arc::get_mut(&mut scope.retained_archive)?.take());
         // Scope writes to the backend's reviewed game. A front-end game ID can
         // outlive an account change, while a token-derived key breaks on re-login.
         self.review_scope = request_id.map(|review_id| ReviewScope {
-            review_id, game_id: game_id.clone(), archive_fens: Arc::new(OnceLock::new()), loaded_variations: false,
+            review_id, game_id: game_id.clone(), archive_fens: Arc::new(OnceLock::new()),
+            retained_archive: Arc::new(OnceLock::new()), loaded_variations: false,
         });
+        let retain_for_retry = self.review_scope.as_ref().filter(|_| {
+            proof.terminal_initial_fen().is_none() &&
+                self.game_stream.as_ref().is_some_and(|stream| stream.game_id == game_id)
+        }).map(|scope| scope.retained_archive.clone());
         let request = GameReviewRequest {
-            game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash, player_id, credential_rejected,
+            game_id, request_id, proof, player_id, credential_rejected, retain_for_retry, retained_archive,
             archive_fens: self.review_scope.as_ref().map(|scope| scope.archive_fens.clone()),
         };
         let task = tokio::spawn(Self::fetch_game_review(
@@ -1539,8 +1613,8 @@ impl LichessBackend {
         retry_after: Arc<Mutex<Option<RetryWait>>>,
     ) {
         let GameReviewRequest {
-            game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
-            player_id, credential_rejected, archive_fens,
+            game_id, request_id, proof, player_id, credential_rejected, archive_fens,
+            retain_for_retry, retained_archive,
         } = request;
         // Raw errors can overflow History, and truncating them can hide the recovery action.
         let send_failure = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback, missing_initial_fen| {
@@ -1554,115 +1628,101 @@ impl LichessBackend {
             send_locked(&replier, &write_lock, &reply);
         };
         let fail = |message, delay, supported, fallback| send_failure(message, delay, supported, fallback, false);
-        let export = match request_game_export(&retry_after, client.export_game(&game_id)).await {
-            Ok(export) => export,
-            Err(GameExportFailure::CoolingDown { remaining, reason }) => {
-                fail(reason.export_message(), Some(remaining), None, None);
-                return;
-            }
-            Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
-                report_account_rejection(&replier, &credential_rejected);
-                return;
-            }
-            Err(GameExportFailure::Request(error)) => {
-                log::warn!("could not open game for review: {error:#}");
-                fail("Could not open this game. Try again.", None, None, None);
-                return;
-            }
-        };
-        let variant = match &export.variant {
-            ExportText::Missing => None,
-            ExportText::Value(key) => Some(key.as_str()),
-            ExportText::Invalid => {
-                fail("Could not verify this game's variant. Try again or export its PGN.", None, None, Some(true));
-                return;
-            }
-        };
-        let initial_fen = match &export.initial_fen {
-            ExportText::Missing if requires_initial_fen || variant == Some("fromPosition") => {
-                // The FEN alone can replay an older line. Requiring the archive to
-                // repeat it discards proof when the terminal digest also agrees.
-                let Some(fen) = expected_initial_fen.as_deref().filter(|fen| {
-                    !fen.is_empty() && expected_line_hash.as_ref().is_some_and(|hash| !hash.is_empty())
-                }) else {
-                    send_failure("Lichess did not provide this game's starting position. Try again or export its PGN.",
-                        None, None, Some(true), true);
+        let verified_retained = retained_archive.and_then(|export| {
+            proof.verify(&export).ok().map(|verified| (export, verified))
+        });
+        let (export, verified) = if let Some(retained) = verified_retained {
+            retained
+        } else {
+            let export = match request_game_export(&retry_after, client.export_game(&game_id)).await {
+                Ok(export) => export,
+                Err(GameExportFailure::CoolingDown { remaining, reason }) => {
+                    fail(reason.export_message(), Some(remaining), None, None);
                     return;
-                };
-                Some(fen)
-            }
-            ExportText::Missing => None,
-            ExportText::Value(fen) => Some(fen.as_str()),
-            ExportText::Invalid => {
-                fail("Could not read this game's starting position. Try again or export its PGN.", None, None, Some(true));
-                return;
-            }
+                }
+                Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
+                    report_account_rejection(&replier, &credential_rejected);
+                    return;
+                }
+                Err(GameExportFailure::Request(error)) => {
+                    log::warn!("could not open game for review: {error:#}");
+                    fail("Could not open this game. Try again.", None, None, None);
+                    return;
+                }
+            };
+            let verified = match proof.verify(&export) {
+                Ok(verified) => verified,
+                Err(error) => {
+                    let (message, pgn_fallback) = match error {
+                        ReviewReplayError::InvalidVariant =>
+                            ("Could not verify this game's variant. Try again or export its PGN.", Some(true)),
+                        ReviewReplayError::MissingInitialFen => {
+                            if let Some(cache) = retain_for_retry.filter(|_| export.moves.is_some()) {
+                                let _ = cache.set(export);
+                            }
+                            send_failure("Lichess did not provide this game's starting position. Try again or export its PGN.",
+                                None, None, Some(true), true);
+                            return;
+                        }
+                        ReviewReplayError::InvalidInitialFen =>
+                            ("Could not read this game's starting position. Try again or export its PGN.", Some(true)),
+                        ReviewReplayError::MissingMoves =>
+                            ("Could not read this game's moves. Try again or export its PGN.", Some(true)),
+                        ReviewReplayError::IllegalLine(error) => {
+                            log::warn!("could not replay game for review: {error:#}");
+                            ("Could not replay this game. Try again or export its PGN.", Some(true))
+                        }
+                        ReviewReplayError::DifferentStart =>
+                            ("The export's starting position differs from the Board. Try again or export its PGN.", Some(true)),
+                        ReviewReplayError::DifferentLine if export.is_in_progress() =>
+                            ("Lichess is still updating this game's replay. Try again shortly.", None),
+                        ReviewReplayError::DifferentLine =>
+                            ("The export's moves differ from the finished Board. Try again or export its PGN.", Some(true)),
+                    };
+                    fail(message, None, None, pgn_fallback);
+                    return;
+                }
+            };
+            (export, verified)
         };
-        let Some(moves) = export.moves.as_deref() else {
-            fail("Could not read this game's moves. Try again or export its PGN.", None, None, Some(true));
-            return;
-        };
+        let VerifiedArchiveReplay { replay, line_hash, initial_fen_inferred, variant } = verified;
         let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
         let archive_in_progress = export.is_in_progress();
         let archive_opponent = export.review_opponent(&player_id);
         let archive_analysis = export.review_analysis(&player_id);
         let rating_diff = export.rating_diff(&player_id);
         let archive_outcome = export.review_outcome(&player_id);
-        let exported_moves: Vec<&str> = moves.split_whitespace().collect();
-        let replay = match crate::game::replay::replay_export(
-            variant, initial_fen, &exported_moves,
-        ) {
-            Ok(replay) => replay,
-            Err(error) => {
-                log::warn!("could not replay game for review: {error:#}");
-                fail("Could not replay this game. Try again or export its PGN.", None, None, Some(true));
-                return;
-            }
-        };
-        if expected_initial_fen.as_ref().is_some_and(|expected| replay.fens.first() != Some(expected)) {
-            fail("The export's starting position differs from the Board. Try again or export its PGN.", None, None, Some(true));
-            return;
-        }
-        let line_hash = crate::game::replay::review_line_hash(&replay.fens[0], &replay.moves);
-        if expected_line_hash.is_some_and(|expected| expected != line_hash) {
-            if archive_in_progress {
-                fail("Lichess is still updating this game's replay. Try again shortly.", None, None, None);
-            } else {
-                fail("The export's moves differ from the finished Board. Try again or export its PGN.", None, None, Some(true));
-            }
-            return;
-        }
         let details = ReviewGameDetails {
-            variant: variant.map(str::to_owned),
-            speed: export.speed,
-            opening_name: export.opening.map(|opening| opening.name),
+            variant,
+            speed: export.speed.clone(),
+            opening_name: export.opening.as_ref().map(|opening| opening.name.clone()),
             created_at_ms: export.created_at,
         };
         let archive_details = (details.variant.is_some() || details.speed.is_some() ||
             details.opening_name.is_some() || details.created_at_ms.is_some()).then_some(details);
         // Widen before scaling. A 32-bit product wraps, and saturating would
         // display the wrong duration. The full result is exact in QML.
-        let mut clock_ms: Vec<Option<u64>> = export.clocks.into_iter().take(replay.moves.len())
+        let mut clock_ms: Vec<Option<u64>> = export.clocks.iter().copied().take(replay.moves.len())
             .map(|clock| clock.map(|cs| u64::from(cs) * 10)).collect();
         while clock_ms.last() == Some(&None) {
             clock_ms.pop();
         }
-        let analysis: Vec<MoveAnalysis> = export.analysis.into_iter().take(replay.moves.len())
+        let analysis: Vec<MoveAnalysis> = export.analysis.iter().take(replay.moves.len())
             .map(|entry| {
                 let (eval_cp, mate_in) = match entry.score {
                     Some(ArchivedScore::Centipawns(cp)) => (Some(cp), None),
                     Some(ArchivedScore::Mate(mate)) => (None, Some(mate)),
                     None => (None, None),
                 };
-                let (judgment, judgment_comment) = entry.judgment
-                    .map_or((None, None), |judgment| (Some(judgment.name), judgment.comment));
+                let (judgment, judgment_comment) = entry.judgment.as_ref()
+                    .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
                 MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment }
             })
             .collect();
         let mut reply = BackendMessage::GameMoves {
-            game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
+            game_id: export.id.clone(), request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
             line_hash,
-            initial_fen_inferred: initial_fen.is_none().then_some(true),
+            initial_fen_inferred: initial_fen_inferred.then_some(true),
             clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_details, archive_rated: export.rated,
             rating_diff, archive_outcome, archive_in_progress,
             variation_storage: request_id.map(|_| true),
@@ -1671,6 +1731,9 @@ impl LichessBackend {
             fail("This game is too large for Review. Export its PGN instead.", None, Some(false), None);
             return;
         };
+        if let Some(cache) = retain_for_retry.filter(|_| initial_fen_inferred) {
+            let _ = cache.set(export);
+        }
         if let (Some(archive_fens), BackendMessage::GameMoves { fens, .. }) = (archive_fens, reply) {
             archive_fens.get_or_init(|| fens);
         }
@@ -4521,10 +4584,12 @@ impl AppLoadBackend for LichessBackend {
                 }).await;
             }
             FrontendMessage::RequestGameMoves {
-                game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
+                game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash, retry_from_request_id,
             } => {
                 self.start_game_review_export(
-                    replier, game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
+                    replier, game_id, request_id, ReviewReplayProof {
+                        requires_initial_fen, expected_initial_fen, expected_line_hash,
+                    }, retry_from_request_id,
                 ).await
             }
             FrontendMessage::CancelGameReview { request_id } => {

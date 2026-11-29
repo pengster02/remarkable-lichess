@@ -250,6 +250,8 @@ pub enum FrontendMessage {
         // the request, and final-FEN equality misses transpositions.
         #[serde(default)]
         expected_line_hash: Option<String>,
+        #[serde(default)]
+        retry_from_request_id: Option<u32>,
     },
     CancelGameReview { request_id: u32 },
     RequestReviewVariations { review_id: u32 },
@@ -1701,18 +1703,20 @@ mod tests {
                 game_id: "abcd1234".into(), request_id: None, requires_initial_fen: false,
                 expected_initial_fen: None,
                 expected_line_hash: None,
+                retry_from_request_id: None,
             }
         );
         assert_eq!(
             serde_json::from_value::<FrontendMessage>(serde_json::json!({
                 "type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 7, "requires_initial_fen": true,
                 "expected_initial_fen": "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17",
-                "expected_line_hash": "board-digest",
+                "expected_line_hash": "board-digest", "retry_from_request_id": 6,
             })).unwrap(),
             FrontendMessage::RequestGameMoves {
                 game_id: "abcd1234".into(), request_id: Some(7), requires_initial_fen: true,
                 expected_initial_fen: Some("4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17".into()),
                 expected_line_hash: Some("board-digest".into()),
+                retry_from_request_id: Some(6),
             }
         );
         assert_eq!(
