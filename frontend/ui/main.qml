@@ -185,6 +185,7 @@ Rectangle {
     // lets an in-flight list restore it.
     property var resolvedChallengeIds: []
     property bool challengeRetryPending: false
+    property bool challengesLoading: false
     // A remounted Home still needs the pending response. Page-local state permits
     // another POST, while always opening on acceptance can replace a later screen.
     property var pendingInvitation: null
@@ -586,6 +587,7 @@ Rectangle {
         root.selectedGameId = ""
         root.resolvedChallengeIds = []
         root.challengeRetryPending = false
+        root.challengesLoading = false
         root.pendingInvitation = null
         root.pendingReview = null
         root.reviewVariationDrafts = {}
@@ -815,6 +817,8 @@ Rectangle {
             } else if (msg.type === "ChallengeRetryPending") {
                 root.challengeRetryPending = msg.pending === true
                 if (!root.challengeRetryPending) challengeListCooldown.retryAt = 0
+            } else if (msg.type === "ChallengesLoading") {
+                root.challengesLoading = msg.loading === true
             } else if (msg.type === "TokenVerified") {
                 var login = screenLoader.item
                 if (typeof msg.request_id === "number" &&
@@ -823,6 +827,7 @@ Rectangle {
                     if (root.hasToken) {
                         homeReadState.reset()
                         root.challengeRetryPending = false
+                        root.challengesLoading = false
                     }
                     root.resolvedChallengeIds = []
                     root.pendingInvitation = null
@@ -1376,6 +1381,7 @@ Rectangle {
                 item.challengeDetailsCoolingDown = Qt.binding(function() { return challengeDetailsCooldown.running })
                 item.challengeListCoolingDown = Qt.binding(function() { return challengeListCooldown.running })
                 item.challengeRetryPending = Qt.binding(function() { return root.challengeRetryPending })
+                item.challengesLoading = Qt.binding(function() { return root.challengesLoading })
                 item.challengeCooldownMessage = Qt.binding(function() { return challengeListCooldown.message })
             }
             if (item.hasOwnProperty("requestedGameId")) {

@@ -741,6 +741,7 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
     },
     ChallengeRetryPending { pending: bool },
+    ChallengesLoading { loading: bool },
     SeekCreated {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
