@@ -604,6 +604,18 @@ Rectangle {
                 editing: minutesField.activeFocus || incrementField.activeFocus
                 onDismissRequested: seekScreen.dismissKeyboard()
             }
+
+            // Lichess's own pools start at Bullet; say why this grid does not.
+            Text {
+                objectName: "seekSpeedNote"
+                width: parent.width
+                visible: seekScreen.mode === "seek"
+                text: "Matchmaking from the tablet is Rapid or slower."
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                font.pixelSize: theme.fontSmall
+                color: theme.textMuted
+            }
         }
 
         // Rated applies to player games and color to games where you pick a
