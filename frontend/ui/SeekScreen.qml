@@ -5,6 +5,7 @@ Rectangle {
     anchors.fill: parent
     color: theme.background
     Theme { id: theme; darkMode: seekScreen.darkMode }
+    ChessDisplay { id: chessDisplay }
     property var backendSender
     property var navigateTo
     property var openGame: function() {}
@@ -17,8 +18,17 @@ Rectangle {
     // "white"/"black"/"random" -- same enum Lichess's own ChallengeColor.yaml
     // uses for seeks, direct challenges, and computer games.
     property string selectedColor: "random"
+    // Which way to start a game is on screen: "seek", "challenge", "open" or
+    // "computer" (the same names pendingAction uses). Each mode fits one page,
+    // so a tab replaces paging past forms that do not apply.
+    property string mode: "seek"
+    // Custom stays open while its values are edited, even when they match a
+    // preset; otherwise reaching 10+0 with the steppers would close the editor.
+    property bool customClock: false
+    property int computerLevel: 3
     // The returned link remains usable after leaving this screen.
     property var openChallengeUrls: null
+    property string openChallengeSummary: ""
     property var nextRequestId
     property string pendingAction: ""
     property string waitingChallengeGameId: ""
@@ -31,12 +41,16 @@ Rectangle {
     // Retain the submitted preferences: reading the form can use later edits,
     // and waiting for the seek acknowledgement can lose an early game event.
     property var seekPreferences: null
+    // What the pending request asked for, captured at submission for the
+    // status panel. The form can change underneath, and it is hidden anyway.
+    property string matchSummary: ""
     property bool seekEnded: false
     readonly property bool connectingMatch: pendingAction === "seek" || pendingAction === "challenge"
     readonly property bool trackingDirectChallenge: pendingAction === "challenge" || waitingChallengeGameId.length > 0
     readonly property bool creatingMatch: pendingAction === "open" || pendingAction === "computer"
     readonly property bool canCancelMatch: matchRequestId > 0 && (connectingMatch || waiting)
     readonly property bool showingSetup: !waiting && !connectingMatch && !seekEnded
+    readonly property bool showingShare: mode === "open" && openChallengeUrls !== null
     property bool matchCreationCoolingDown: false
     property bool matchCreationUnavailable: false
     readonly property bool canSubmit: !waiting && pendingAction.length === 0 && !matchCreationCoolingDown
@@ -60,9 +74,35 @@ Rectangle {
         minimumEstimateSeconds: 180,
         speedError: "Choose Blitz or slower for tablet play, such as 3+0 or 1+3."
     })
+    // Lichess's lobby pools (lila PoolList: 1+0 ... 30+20) that the Board API
+    // accepts. Matchmaking starts at Rapid; other games start at Blitz. Bullet
+    // pools are left out because neither path can play them on the tablet.
+    readonly property var seekPresets: [
+        {minutes: 10, increment: 0}, {minutes: 10, increment: 5}, {minutes: 15, increment: 10},
+        {minutes: 30, increment: 0}, {minutes: 30, increment: 20}
+    ]
+    readonly property var playerPresets: [
+        {minutes: 3, increment: 0}, {minutes: 3, increment: 2}, {minutes: 5, increment: 0},
+        {minutes: 5, increment: 3}, {minutes: 10, increment: 0}, {minutes: 10, increment: 5},
+        {minutes: 15, increment: 10}, {minutes: 30, increment: 0}, {minutes: 30, increment: 20}
+    ]
+    // Whole-number subsets of Lichess's custom-game slider values.
+    readonly property var minuteSteps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+        18, 19, 20, 25, 30, 35, 40, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]
+    readonly property var incrementSteps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+        18, 19, 20, 25, 30, 35, 40, 45, 60, 90, 120, 150, 180]
+    readonly property var modeOptions: [
+        {id: "seek", label: "Quick pairing"},
+        {id: "challenge", label: "Challenge a friend"},
+        {id: "open", label: "Link or QR code"},
+        {id: "computer", label: "Play the computer"}
+    ]
+    readonly property Item minutesField: minutesStepper.field
+    readonly property Item incrementField: incrementStepper.field
+    readonly property var clockMinutes: wholeNumber(minutesStepper.text)
+    readonly property var clockIncrement: wholeNumber(incrementStepper.text)
     readonly property bool keyboardActive: minutesField.activeFocus ||
-        incrementField.activeFocus || usernameField.activeFocus ||
-        aiLevelField.activeFocus
+        incrementField.activeFocus || usernameField.activeFocus
 
     Component.onDestruction: {
         if (seekScreen.matchRequestId > 0 && seekScreen.backendSender)
@@ -84,19 +124,8 @@ Rectangle {
         }
     }
 
-    // A plain “10 + 0” is compact but opaque on a setup form. Alternatives were
-    // unit suffixes inside editable fields, or preset-only time controls.
-    readonly property string timeControlSummary: {
-        var minutes = wholeNumber(minutesField.text)
-        var increment = wholeNumber(incrementField.text)
-        if (isNaN(minutes) || isNaN(increment)) return "Enter a time control"
-        return minutes + (minutes === 1 ? " minute" : " minutes") +
-            " + " + increment + (increment === 1 ? " second" : " seconds") +
-            " per move"
-    }
-
     function wholeNumber(text) {
-        var trimmed = text.trim()
+        var trimmed = String(text).trim()
         return /^\d+$/.test(trimmed) ? Number(trimmed) : NaN
     }
 
@@ -104,9 +133,34 @@ Rectangle {
         return minutes * 60 + increment * 40
     }
 
+    // Lichess's speed bands for an estimated game length, as the API names them.
+    function speedKey(minutes, increment) {
+        if (isNaN(minutes) || isNaN(increment) || (minutes === 0 && increment === 0)) return ""
+        var estimate = estimatedClockSeconds(minutes, increment)
+        if (estimate < 30) return "ultraBullet"
+        if (estimate < 180) return "bullet"
+        if (estimate < 480) return "blitz"
+        if (estimate < 1500) return "rapid"
+        return "classical"
+    }
+
+    function speedName(minutes, increment) {
+        var key = speedKey(minutes, increment)
+        return key ? chessDisplay.speedLabel(key) : ""
+    }
+
+    function clockDescription(minutes, increment) {
+        var speed = speedName(minutes, increment)
+        return minutes + "+" + increment + (speed ? " " + speed : "")
+    }
+
+    function colorDescription(color) {
+        return color === "white" ? "White" : color === "black" ? "Black" : "Random color"
+    }
+
     function timeControlError(limits) {
-        var minutes = wholeNumber(minutesField.text)
-        var increment = wholeNumber(incrementField.text)
+        var minutes = clockMinutes
+        var increment = clockIncrement
         if (isNaN(minutes)) return "Minutes must be a whole number."
         if (minutes < 0 || minutes > 180) return "Minutes must be between 0 and 180."
         if (isNaN(increment)) return "Increment must be a whole number."
@@ -128,15 +182,37 @@ Rectangle {
         minutesField.focus = false
         incrementField.focus = false
         usernameField.focus = false
-        aiLevelField.focus = false
         seekScreen.forceActiveFocus()
         Qt.inputMethod.hide()
     }
 
+    function selectMode(next) {
+        if (mode === next) return
+        dismissKeyboard()
+        setupRetryItem = null
+        // A rejection belongs to the action that caused it.
+        formError = ""
+        mode = next
+    }
+
+    function choosePreset(minutes, increment) {
+        dismissKeyboard()
+        customClock = false
+        minutesStepper.text = String(minutes)
+        incrementStepper.text = String(increment)
+    }
+
+    function chooseCustomClock() {
+        customClock = true
+    }
+
     function submitSeek() {
-        if (!canSubmit || !validateTimeControl(seekClockLimits, findOpponentButton)) return
-        var minutes = wholeNumber(minutesField.text)
-        var increment = wholeNumber(incrementField.text)
+        if (!canSubmit) return
+        // A submitted action shows its own form, so a rejection lands next to its retry.
+        mode = "seek"
+        if (!validateTimeControl(seekClockLimits, findOpponentButton)) return
+        var minutes = clockMinutes
+        var increment = clockIncrement
         seekPreferences = {
             rated: rated,
             color: selectedColor,
@@ -148,6 +224,8 @@ Rectangle {
         matchRequestId = nextRequestId()
         seekMatchBeforeAckId = ""
         seekEnded = false
+        matchSummary = clockDescription(minutes, increment) + " · " +
+            (seekPreferences.rated ? "Rated" : "Casual") + " · " + colorDescription(seekPreferences.color)
         waitingLabel = "Connecting to matchmaking…"
         formError = ""
         pendingAction = "seek"
@@ -231,7 +309,9 @@ Rectangle {
     }
 
     function submitChallenge() {
-        if (!showingSetup || !canSubmit || !validateTimeControl(challengeClockLimits, challengePlayerButton)) return
+        if (!showingSetup || !canSubmit) return
+        mode = "challenge"
+        if (!validateTimeControl(challengeClockLimits, challengePlayerButton)) return
         var username = usernameField.text.trim()
         if (username.length === 0) {
             showSetupError("Enter the Lichess username you want to challenge.", challengePlayerButton)
@@ -244,6 +324,8 @@ Rectangle {
         }
         dismissKeyboard()
         matchRequestId = nextRequestId()
+        matchSummary = username + " · " + clockDescription(clockMinutes, clockIncrement) + " · " +
+            (rated ? "Rated" : "Casual") + " · " + colorDescription(selectedColor)
         waitingLabel = "Sending challenge…"
         formError = ""
         pendingAction = "challenge"
@@ -251,32 +333,36 @@ Rectangle {
             type: "CreateChallenge",
             request_id: matchRequestId,
             username: username,
-            minutes: wholeNumber(minutesField.text),
-            increment: wholeNumber(incrementField.text),
+            minutes: clockMinutes,
+            increment: clockIncrement,
             rated: rated,
             color: selectedColor
         })
     }
 
     function submitOpenChallenge() {
-        if (!showingSetup || !canSubmit || openChallengeUrls !== null ||
-                !validateTimeControl(challengeClockLimits, openChallengeButton)) return
+        if (!showingSetup || !canSubmit || openChallengeUrls !== null) return
+        mode = "open"
+        if (!validateTimeControl(challengeClockLimits, openChallengeButton)) return
         dismissKeyboard()
         matchRequestId = nextRequestId()
+        matchSummary = clockDescription(clockMinutes, clockIncrement) + " · " + (rated ? "Rated" : "Casual")
         pendingAction = "open"
         backendSender({
             type: "CreateOpenChallenge",
             request_id: matchRequestId,
-            minutes: wholeNumber(minutesField.text),
-            increment: wholeNumber(incrementField.text),
+            minutes: clockMinutes,
+            increment: clockIncrement,
             rated: rated
         })
     }
 
     function submitComputerGame() {
-        if (!showingSetup || !canSubmit || !validateTimeControl(challengeClockLimits, computerGameButton)) return
-        var level = wholeNumber(aiLevelField.text)
-        if (isNaN(level) || level < 1 || level > 8) {
+        if (!showingSetup || !canSubmit) return
+        mode = "computer"
+        if (!validateTimeControl(challengeClockLimits, computerGameButton)) return
+        var level = computerLevel
+        if (!(level >= 1 && level <= 8) || level !== Math.floor(level)) {
             showSetupError("Computer level must be a whole number from 1 to 8.", computerGameButton)
             return
         }
@@ -287,10 +373,26 @@ Rectangle {
             type: "ChallengeAi",
             request_id: matchRequestId,
             level: level,
-            minutes: wholeNumber(minutesField.text),
-            increment: wholeNumber(incrementField.text),
+            minutes: clockMinutes,
+            increment: clockIncrement,
             color: selectedColor
         })
+    }
+
+    // Small uppercase group headings. Card chrome around every group nested
+    // tiles inside boxes and cost a page; spacing and these labels group instead.
+    component GroupLabel: Text {
+        id: groupLabel
+        property bool darkMode: false
+        readonly property Theme style: Theme { darkMode: groupLabel.darkMode }
+        width: parent ? parent.width : implicitWidth
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font.pixelSize: style.fontSmall
+        font.bold: true
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: 1.5
+        color: style.textMuted
     }
 
     AppButton {
@@ -311,18 +413,22 @@ Rectangle {
     }
 
     // Keep one error outside the pager. Inline feedback can be clipped, while a dialog blocks correction.
+    // It sits directly under the page's last action, the one it refers to;
+    // Back stays put because it never pages.
     Text {
         id: setupError
         objectName: "seekErrorText"
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: backButton.top
-        anchors.margins: theme.pageSideMargin
-        anchors.bottomMargin: theme.spacingSmall
+        anchors.top: seekPager.bottom
+        anchors.leftMargin: theme.pageSideMargin
+        anchors.rightMargin: theme.pageSideMargin
+        anchors.topMargin: theme.spacingSmall
         visible: seekScreen.setupNotice.length > 0
         text: seekScreen.setupNotice
         textFormat: Text.PlainText
         font.pixelSize: theme.fontLabel
+        font.bold: true
         wrapMode: Text.Wrap
         maximumLineCount: 3
         elide: Text.ElideRight
@@ -332,97 +438,161 @@ Rectangle {
     EinkPagedFlickable {
         id: seekPager
         objectName: "seekFlickable"
-        // Top-anchored (was `anchors.centerIn: parent`) for the same
-        // cross-page-alignment reason as SettingsScreen, and for a more
-        // concrete reason specific to this screen: centered content this
-        // tall (title + time/increment row + rated checkbox + color row +
-        // three action rows + AI row, each using this session's bumped-up
-        // fontLarge/spacingLarge) very plausibly doesn't fit centered within
-        // this device's actual screen height without a scroll -- a plain
-        // centered Column has no scrolling at all, so anything that didn't
-        // fit was simply unreachable off both the top and bottom edges.
+        // Top-anchored so every mode starts at the same place. Each mode is
+        // sized to fit one page on the Paper Pro Move, and the pager hugs
+        // that content so feedback lands next to the action. Paging remains
+        // for the keyboard's Done button and smaller canvases.
+        readonly property real availableHeight: backButton.y - y - theme.spacingSmall -
+            (setupError.visible ? setupError.height + theme.spacingSmall : 0)
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: setupError.visible ? setupError.top : backButton.top
-        anchors.margins: theme.pageSideMargin
+        anchors.leftMargin: theme.pageSideMargin
+        anchors.rightMargin: theme.pageSideMargin
         anchors.topMargin: theme.pageTopMargin
-        anchors.bottomMargin: theme.spacingSmall
+        height: Math.max(0, Math.min(availableHeight, seekColumn.height))
         contentHeight: seekColumn.height
         onPageNavigationRequested: {
             seekScreen.setupRetryItem = null
             seekScreen.dismissKeyboard()
         }
-        pageStops: {
-            if (!seekScreen.showingSetup) return [0]
-            var stops = [0, playerChallengeSection.y]
-            // A result anchor is needed only if the preceding page would
-            // clip the card. Always adding one repeats a page on larger screens.
-            if (openChallengeShare.visible && openChallengeShare.y + openChallengeShare.height >
-                    playerChallengeSection.y + seekPager.pageHeight + seekPager.positionTolerance) {
-                stops.push(openChallengeShare.y)
-            }
-            return stops
-        }
+        // Break only between groups, so a page never ends inside the
+        // time-control tiles or halfway through an action.
+        pageStops: seekScreen.showingSetup ? seekPager.rowPageStops(seekColumn.children) : [0]
 
     Column {
         id: seekColumn
         width: parent.width
-        spacing: theme.spacingMedium
+        spacing: theme.spacingSmall
 
         AppPageHeader {
             width: parent.width
             darkMode: seekScreen.darkMode
             eyebrow: "Play"
             title: "New game"
-            detail: seekScreen.showingSetup ? "Set up your next game" : ""
         }
 
-        SectionCard {
+        SeekModePicker {
+            id: modePicker
+            objectName: "seekModePicker"
             width: parent.width
             darkMode: seekScreen.darkMode
-            compact: true
-            title: "Time control"
             visible: seekScreen.showingSetup
+            options: seekScreen.modeOptions
+            value: seekScreen.mode
+            onSelected: (value) => seekScreen.selectMode(value)
+        }
 
-            Text {
-                objectName: "timeControlSummary"
-                width: parent.width
-                text: seekScreen.timeControlSummary
-                font.pixelSize: theme.fontLarge
-                font.bold: true
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                color: theme.text
-            }
+        Column {
+            id: playerChallengeSection
+            objectName: "playerChallengeSection"
+            width: parent.width
+            spacing: theme.spacingXs
+            visible: seekScreen.showingSetup && seekScreen.mode === "challenge"
+
+            GroupLabel { darkMode: seekScreen.darkMode; text: "Opponent" }
 
             Row {
                 width: parent.width
-                spacing: theme.spacingSmall
-                Text { text: "Starting minutes"; font.pixelSize: theme.fontBody; width: parent.width - minutesField.width - parent.spacing; anchors.verticalCenter: parent.verticalCenter; color: theme.text }
+                spacing: theme.spacingXs
+
                 AppTextField {
-                    id: minutesField
-                    objectName: "minutesField"
-                    text: "10"
+                    id: usernameField
+                    objectName: "usernameField"
+                    width: parent.width - (usernameDone.visible ? usernameDone.width + parent.spacing : 0)
                     font.pixelSize: theme.fontLarge
-                    width: theme.textFieldWidthNarrow
-                    inputMethodHints: Qt.ImhDigitsOnly
+                    placeholderText: "Lichess username"
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhPreferLowercase
                     onTextChanged: seekScreen.formError = ""
                 }
+
+                KeyboardDismissButton {
+                    id: usernameDone
+                    objectName: "usernameKeyboardDoneButton"
+                    editing: usernameField.activeFocus
+                    onDismissRequested: seekScreen.dismissKeyboard()
+                }
+            }
+        }
+
+        Column {
+            id: computerLevelSection
+            objectName: "computerSection"
+            width: parent.width
+            spacing: theme.spacingXs
+            visible: seekScreen.showingSetup && seekScreen.mode === "computer"
+
+            GroupLabel { darkMode: seekScreen.darkMode; text: "Strength" }
+
+            // Lichess's own level picker: eight one-tap choices instead of a
+            // typed number and a keyboard.
+            SegmentedControl {
+                objectName: "computerLevelControl"
+                width: parent.width
+                darkMode: seekScreen.darkMode
+                options: [1, 2, 3, 4, 5, 6, 7, 8].map(function(level) {
+                    return {id: String(level), label: String(level)}
+                })
+                value: String(seekScreen.computerLevel)
+                onSelected: (value) => seekScreen.computerLevel = Number(value)
+            }
+        }
+
+        Column {
+            id: timeControlSection
+            objectName: "timeControlSection"
+            width: parent.width
+            spacing: theme.spacingXs
+            visible: seekScreen.showingSetup && !seekScreen.showingShare
+
+            GroupLabel { darkMode: seekScreen.darkMode; text: "Time control" }
+
+            TimeControlGrid {
+                id: timeGrid
+                objectName: "timeControlGrid"
+                width: parent.width
+                darkMode: seekScreen.darkMode
+                presets: seekScreen.mode === "seek" ? seekScreen.seekPresets : seekScreen.playerPresets
+                columns: seekScreen.mode === "seek" ? 3 : 5
+                minutes: seekScreen.clockMinutes
+                increment: seekScreen.clockIncrement
+                customSelected: seekScreen.customClock
+                speedLabel: seekScreen.speedName
+                onPresetChosen: (minutes, increment) => seekScreen.choosePreset(minutes, increment)
+                onCustomChosen: seekScreen.chooseCustomClock()
             }
 
             Row {
+                objectName: "customClockEditor"
                 width: parent.width
                 spacing: theme.spacingSmall
-                Text { text: "Seconds added per move"; font.pixelSize: theme.fontBody; width: parent.width - incrementField.width - parent.spacing; anchors.verticalCenter: parent.verticalCenter; color: theme.text }
-                AppTextField {
-                    id: incrementField
-                    objectName: "incrementField"
-                    text: "0"
-                    font.pixelSize: theme.fontLarge
-                    width: theme.textFieldWidthNarrow
-                    inputMethodHints: Qt.ImhDigitsOnly
+                visible: timeGrid.customActive
+
+                ClockStepper {
+                    id: minutesStepper
+                    width: (parent.width - parent.spacing) / 2
+                    darkMode: seekScreen.darkMode
+                    label: "Minutes per side"
+                    fieldName: "minutesField"
+                    steps: seekScreen.minuteSteps
+                    maximum: 180
+                    text: "10"
                     onTextChanged: seekScreen.formError = ""
+                    onUserEdited: seekScreen.customClock = true
+                }
+
+                ClockStepper {
+                    id: incrementStepper
+                    width: (parent.width - parent.spacing) / 2
+                    darkMode: seekScreen.darkMode
+                    label: "Seconds per move"
+                    fieldName: "incrementField"
+                    steps: seekScreen.incrementSteps
+                    maximum: seekScreen.mode === "seek" ? seekScreen.seekClockLimits.maximumIncrement
+                        : seekScreen.challengeClockLimits.maximumIncrement
+                    text: "0"
+                    onTextChanged: seekScreen.formError = ""
+                    onUserEdited: seekScreen.customClock = true
                 }
             }
 
@@ -434,22 +604,22 @@ Rectangle {
             }
         }
 
-        SectionCard {
+        // Rated applies to player games and color to games where you pick a
+        // side, so each control appears only where Lichess uses it.
+        Row {
+            id: preferencesRow
+            objectName: "gamePreferences"
+            readonly property bool showRated: seekScreen.mode !== "computer"
+            readonly property bool showColor: seekScreen.mode !== "open"
             width: parent.width
-            darkMode: seekScreen.darkMode
-            compact: true
-            title: "Game preferences"
-            visible: seekScreen.showingSetup
+            spacing: theme.spacingSmall
+            visible: seekScreen.showingSetup && !seekScreen.showingShare
 
-            Text {
-                objectName: "playerGameTypeLabel"
-                text: "Games with other players"
-                font.pixelSize: theme.fontLabel
-                color: theme.textMuted
-            }
             SegmentedControl {
+                id: gameTypeControl
                 objectName: "gameTypeControl"
-                width: parent.width
+                visible: preferencesRow.showRated
+                width: preferencesRow.showColor ? (parent.width - parent.spacing) * 2 / 5 : parent.width
                 darkMode: seekScreen.darkMode
                 options: [
                     {id: "casual", label: "Casual"},
@@ -459,10 +629,10 @@ Rectangle {
                 onSelected: (value) => seekScreen.rated = value === "rated"
             }
 
-            Text { text: "Your color"; font.pixelSize: theme.fontLabel; color: theme.textMuted }
             SegmentedControl {
                 objectName: "colorControl"
-                width: parent.width
+                visible: preferencesRow.showColor
+                width: preferencesRow.showRated ? (parent.width - parent.spacing) * 3 / 5 : parent.width
                 darkMode: seekScreen.darkMode
                 options: [
                     {id: "white", label: "White"},
@@ -474,14 +644,71 @@ Rectangle {
             }
         }
 
-        Text {
-            objectName: "seekEndedNotice"
+        // Waiting, connecting, and ended searches replace the form with what
+        // was asked for. A bare status line left the rest of the page empty
+        // and gave no sign of which clock or opponent was pending.
+        SectionCard {
+            id: statusPanel
+            objectName: "matchStatusPanel"
             width: parent.width
-            visible: seekScreen.seekEnded
-            text: "Search ended. Check Home for a match."
-            wrapMode: Text.WordWrap
-            font.pixelSize: theme.fontLabel
-            color: theme.textMuted
+            darkMode: seekScreen.darkMode
+            visible: !seekScreen.showingSetup
+            title: seekScreen.trackingDirectChallenge ? "Challenge" : "Quick pairing"
+
+            Text {
+                objectName: "matchStatusText"
+                width: parent.width
+                text: seekScreen.seekEnded ? "Search ended" : seekScreen.waitingLabel
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                font.pixelSize: theme.fontTitle
+                font.bold: true
+                color: theme.text
+            }
+
+            Text {
+                objectName: "matchSummary"
+                width: parent.width
+                visible: text.length > 0
+                text: seekScreen.matchSummary
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                font.pixelSize: theme.fontBody
+                color: theme.text
+            }
+
+            Text {
+                objectName: "seekWaitingHint"
+                width: parent.width
+                visible: seekScreen.canCancelMatch && !seekScreen.trackingDirectChallenge
+                text: "The game opens here as soon as Lichess finds an opponent."
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                font.pixelSize: theme.fontLabel
+                color: theme.textMuted
+            }
+
+            Text {
+                objectName: "stopWaitingHint"
+                width: parent.width
+                visible: seekScreen.canCancelMatch && seekScreen.trackingDirectChallenge
+                text: "If you stop waiting, your opponent may still accept. Check Home for the game."
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                font.pixelSize: theme.fontLabel
+                color: theme.textMuted
+            }
+
+            Text {
+                objectName: "seekEndedNotice"
+                width: parent.width
+                visible: seekScreen.seekEnded
+                text: "Lichess closed the search. If it found a match, the game is on Home."
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                font.pixelSize: theme.fontLabel
+                color: theme.textMuted
+            }
         }
 
         AppButton {
@@ -490,7 +717,7 @@ Rectangle {
             objectName: "findOpponentButton"
             text: seekScreen.seekEnded ? "Search again" : "Find an opponent"
             highlighted: true
-            visible: seekScreen.showingSetup || seekScreen.seekEnded
+            visible: (seekScreen.showingSetup && seekScreen.mode === "seek") || seekScreen.seekEnded
             enabled: seekScreen.canSubmit
             onClicked: seekScreen.submitSeek()
         }
@@ -504,38 +731,17 @@ Rectangle {
             onClicked: seekScreen.seekEnded = false
         }
 
-        SectionCard {
-            id: playerChallengeSection
-            objectName: "playerChallengeSection"
+        AppButton {
+            id: challengePlayerButton
+            objectName: "challengePlayerButton"
             width: parent.width
-            darkMode: seekScreen.darkMode
-            compact: true
-            title: "Challenge a player"
-            visible: seekScreen.showingSetup
-            AppTextField {
-                id: usernameField
-                objectName: "usernameField"
-                font.pixelSize: theme.fontLarge
-                placeholderText: "opponent username"
-                width: parent.width
-                onTextChanged: seekScreen.formError = ""
-            }
-            KeyboardDismissButton {
-                objectName: "usernameKeyboardDoneButton"
-                width: parent.width
-                editing: usernameField.activeFocus
-                onDismissRequested: seekScreen.dismissKeyboard()
-            }
-            AppButton {
-                id: challengePlayerButton
-                objectName: "challengePlayerButton"
-                width: parent.width
-                text: seekScreen.pendingAction === "challenge"
-                    ? "Sending challenge…"
-                    : "Challenge"
-                enabled: seekScreen.canSubmit
-                onClicked: seekScreen.submitChallenge()
-            }
+            text: seekScreen.pendingAction === "challenge"
+                ? "Sending challenge…"
+                : "Send challenge"
+            highlighted: true
+            visible: seekScreen.showingSetup && seekScreen.mode === "challenge"
+            enabled: seekScreen.canSubmit
+            onClicked: seekScreen.submitChallenge()
         }
 
         AppButton {
@@ -544,8 +750,9 @@ Rectangle {
             width: parent.width
             text: seekScreen.pendingAction === "open"
                 ? "Creating link…"
-                : "Create a shareable challenge"
-            visible: seekScreen.showingSetup && seekScreen.openChallengeUrls === null
+                : "Create link and QR code"
+            highlighted: true
+            visible: seekScreen.showingSetup && seekScreen.mode === "open" && seekScreen.openChallengeUrls === null
             enabled: seekScreen.canSubmit
             onClicked: seekScreen.submitOpenChallenge()
         }
@@ -554,56 +761,23 @@ Rectangle {
             id: openChallengeShare
             objectName: "openChallengeShare"
             width: parent.width
-            visible: seekScreen.showingSetup && seekScreen.openChallengeUrls !== null
+            visible: seekScreen.showingSetup && seekScreen.showingShare
             links: seekScreen.openChallengeUrls
+            summary: seekScreen.openChallengeSummary
             darkMode: seekScreen.darkMode
         }
 
-        SectionCard {
-            id: computerSection
-            objectName: "computerSection"
+        AppButton {
+            id: computerGameButton
+            objectName: "computerGameButton"
             width: parent.width
-            darkMode: seekScreen.darkMode
-            compact: true
-            title: "Play the computer"
-            visible: seekScreen.showingSetup
-            Row {
-                width: parent.width
-                spacing: theme.spacingSmall
-                Text { text: "Computer level (1-8)"; font.pixelSize: theme.fontBody; width: parent.width - aiLevelField.width - parent.spacing; anchors.verticalCenter: parent.verticalCenter; color: theme.text }
-                AppTextField {
-                    id: aiLevelField
-                    objectName: "aiLevelField"
-                    text: "3"
-                    font.pixelSize: theme.fontLarge
-                    width: theme.textFieldWidthNarrow
-                    inputMethodHints: Qt.ImhDigitsOnly
-                    onTextChanged: seekScreen.formError = ""
-                }
-            }
-            KeyboardDismissButton {
-                objectName: "computerKeyboardDoneButton"
-                width: parent.width
-                editing: aiLevelField.activeFocus
-                onDismissRequested: seekScreen.dismissKeyboard()
-            }
-            AppButton {
-                id: computerGameButton
-                objectName: "computerGameButton"
-                width: parent.width
-                text: seekScreen.pendingAction === "computer"
-                    ? "Starting game…"
-                    : "Start casual computer game"
-                enabled: seekScreen.canSubmit
-                onClicked: seekScreen.submitComputerGame()
-            }
-        }
-
-        Text {
-            text: seekScreen.waitingLabel
-            visible: seekScreen.connectingMatch || seekScreen.waiting
-            font.pixelSize: theme.fontLarge
-            color: theme.text
+            text: seekScreen.pendingAction === "computer"
+                ? "Starting game…"
+                : "Start casual computer game"
+            highlighted: true
+            visible: seekScreen.showingSetup && seekScreen.mode === "computer"
+            enabled: seekScreen.canSubmit
+            onClicked: seekScreen.submitComputerGame()
         }
 
         AppButton {
@@ -614,16 +788,6 @@ Rectangle {
             text: seekScreen.trackingDirectChallenge ? "Stop waiting" : "Cancel"
             visible: seekScreen.canCancelMatch
             onClicked: seekScreen.cancelWaiting()
-        }
-
-        Text {
-            objectName: "stopWaitingHint"
-            width: parent.width
-            visible: seekScreen.canCancelMatch && seekScreen.trackingDirectChallenge
-            text: "If you stop waiting, your opponent may still accept. Check Home for the game."
-            font.pixelSize: theme.fontBody
-            wrapMode: Text.WordWrap
-            color: theme.textMuted
         }
         }
     }
@@ -685,7 +849,11 @@ Rectangle {
             seekScreen.pendingAction = ""
             seekScreen.clearWaiting()
             seekScreen.formError = ""
+            seekScreen.openChallengeSummary = seekScreen.matchSummary
             seekScreen.openChallengeUrls = msg
+            // The link belongs to its own tab; bring it back if the user
+            // looked at another mode while it was being created.
+            seekScreen.mode = "open"
             Qt.callLater(seekScreen.revealOpenChallenge)
         } else if (msg.type === "MatchCreationFailed") {
             if (!seekScreen.creatingMatch || msg.request_id !== seekScreen.matchRequestId) return

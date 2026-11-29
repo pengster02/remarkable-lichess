@@ -6372,6 +6372,7 @@ TestCase {
         var pager = findChild(seek, "seekFlickable")
         var section = findChild(seek, "playerChallengeSection")
         findChild(seek, "usernameField").text = "opponent"
+        seek.selectMode("challenge")
         tryVerify(function() { return section.y > 0 })
         pager.moveTo(section.y)
         screen.item.submitChallenge()
@@ -6520,7 +6521,7 @@ TestCase {
     }
 
     function test_openChallengeQrFollowsTheSelectedLink_data() {
-        return [{tag: "Paper Pro Move", width: 954, height: 1696, nextPage: true},
+        return [{tag: "Paper Pro Move", width: 954, height: 1696, nextPage: false},
                 {tag: "Paper Pro in dark mode", width: 1620, height: 2160, darkMode: true, nextPage: false}]
     }
 
@@ -6532,6 +6533,7 @@ TestCase {
         var seek = screen.item
         var pager = findChild(seek, "seekFlickable")
         var create = findChild(seek, "openChallengeButton")
+        seek.selectMode("open")
         verify(waitForRendering(seek))
         pager.showPageContaining(create.y, create.height)
         mouseClick(create, create.width / 2, create.height / 2)
@@ -6589,9 +6591,7 @@ TestCase {
         var pager = findChild(seek, "seekFlickable")
         verify(waitForRendering(seek))
         var rating = findChild(seek, "gameTypeControl")
-        var label = findChild(seek, "playerGameTypeLabel")
-        verify(label.visible)
-        compare(label.text, "Games with other players")
+        verify(rating.visible)
         mouseClick(rating, rating.width * 3 / 4, rating.height / 2)
         compare(rating.value, "rated")
         var color = findChild(seek, "colorControl")
@@ -6600,10 +6600,16 @@ TestCase {
 
         findChild(seek, "minutesField").text = "7"
         findChild(seek, "incrementField").text = "3"
-        findChild(seek, "aiLevelField").text = "6"
+        var computerTab = findChild(seek, "seekMode_computer")
+        mouseClick(computerTab, computerTab.width / 2, computerTab.height / 2)
+        verify(waitForRendering(seek))
+        // Rated is a player-game choice; the computer form leaves it out.
+        verify(!rating.visible)
+        var levels = findChild(seek, "computerLevelControl")
+        mouseClick(levels, levels.width * 5.5 / 8, levels.height / 2)
         var section = findChild(seek, "computerSection")
         pager.showPageContaining(section.y, section.height)
-        var start = findChild(section, "computerGameButton")
+        var start = findChild(seek, "computerGameButton")
         verify(waitForRendering(start))
         compare(start.text, "Start casual computer game")
         verify(start.width >= start.naturalWidth)
@@ -6712,9 +6718,9 @@ TestCase {
              button: "computerGameButton", request: "ChallengeAi", failure: "MatchCreationFailed"},
             {tag: "computer level validation after a share link", width: 954, height: 1696, share: true,
              button: "computerGameButton", request: null},
-            {tag: "open challenge rejection", width: 1620, height: 2160,
+            {tag: "open challenge rejection", width: 1620, height: 2160, mode: "open",
              button: "openChallengeButton", request: "CreateOpenChallenge", failure: "MatchCreationFailed"},
-            {tag: "matchmaking rejection", width: 954, height: 1696,
+            {tag: "matchmaking rejection", width: 954, height: 1696, mode: "seek",
              button: "findOpponentButton", request: "CreateSeek", failure: "SeekFailed"}
         ]
     }
@@ -6726,6 +6732,7 @@ TestCase {
         var seek = screen.item
         var pager = findChild(seek, "seekFlickable")
         var action = findChild(seek, data.button)
+        seek.selectMode(data.share ? "open" : data.mode)
         verify(waitForRendering(seek))
         if (data.share) {
             var create = findChild(seek, "openChallengeButton")
@@ -6737,13 +6744,12 @@ TestCase {
             endpoint.reply({type: "OpenChallengeCreated", game_id: "open0001", request_id: share.request_id,
                             url: url, url_white: url + "?color=white", url_black: url + "?color=black",
                             qr_codes: {join: {size: 2, rows: ["10", "01"]}}})
-            verify(waitForRendering(action))
-            var next = findChild(pager, "pageDownButton")
-            mouseClick(next, next.width / 2, next.height / 2)
+            var computerTab = findChild(seek, "seekMode_computer")
+            verify(waitForRendering(computerTab))
+            mouseClick(computerTab, computerTab.width / 2, computerTab.height / 2)
             verify(waitForRendering(action))
         }
-        var computerLevel = findChild(seek, "aiLevelField")
-        if (!data.request) computerLevel.text = "0"
+        if (!data.request) seek.computerLevel = 0
 
         function actionInView() {
             var y = action.mapToItem(pager, 0, 0).y
@@ -6771,7 +6777,7 @@ TestCase {
         compare(error.text, reason)
         verify(action.enabled)
         tryVerify(actionInView)
-        if (!data.request) computerLevel.text = "4"
+        if (!data.request) seek.computerLevel = 4
         mouseClick(action, action.width / 2, action.height / 2)
         compare(endpoint.sentMessages[sent].type, data.request || "ChallengeAi")
     }
@@ -6786,7 +6792,7 @@ TestCase {
         var seek = screen.item
         var pager = findChild(seek, "seekFlickable")
         verify(waitForRendering(seek))
-        pager.pageDown()
+        seek.selectMode("computer")
         var action = findChild(seek, "computerGameButton")
         verify(waitForRendering(action))
         mouseClick(action, action.width / 2, action.height / 2)
@@ -7243,7 +7249,8 @@ TestCase {
             app.navigateTo("SeekScreen.qml")
             var seek = screen.item
             verify(waitForRendering(seek))
-            findChild(seek, "seekFlickable").pageDown()
+            seek.selectMode("challenge")
+            verify(waitForRendering(seek))
         }
         var field = findChild(screen.item, data.password ? "tokenField" : "usernameField")
         var done = findChild(screen.item, data.password ? "tokenKeyboardDoneButton" : "usernameKeyboardDoneButton")
@@ -7251,7 +7258,7 @@ TestCase {
         verify(hint)
         verify(waitForRendering(field))
         verify(hint.visible)
-        compare(hint.text, data.password ? "lip_..." : "opponent username")
+        compare(hint.text, data.password ? "lip_..." : "Lichess username")
         compare(hint.color, field.placeholderTextColor)
         compare(hint.mapToItem(field, 0, 0), Qt.point(field.leftPadding, field.topPadding))
         compare(hint.width, field.width - field.leftPadding - field.rightPadding)
