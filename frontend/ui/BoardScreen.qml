@@ -33,9 +33,14 @@ Rectangle {
     }
 
     property string gameId: ""
-    onGameIdChanged: reviewOpenError = ""
     property string requestedGameId: ""
     onRequestedGameIdChanged: streamFailure = null
+    readonly property string reviewSelectionId: boardScreen.requestedGameId || boardScreen.gameId
+    onReviewSelectionIdChanged: {
+        boardScreen.reviewOpenError = ""
+        boardScreen.finishedReviewSupported = true
+        boardScreen.finishedPgnFallback = false
+    }
     // A bare message can follow a new selection. Clearing on snapshots alone misses pre-snapshot failures.
     property var streamFailure: null
     readonly property string streamError: boardScreen.streamFailure &&
@@ -268,6 +273,14 @@ Rectangle {
     property string finalPositionGameId: ""
     readonly property bool awaitingFinalPosition: boardScreen.finalPositionGameId.length > 0 &&
         boardScreen.finalPositionGameId === (boardScreen.requestedGameId || boardScreen.gameId)
+    // A snapshot can freeze gameplay with stale mode. Checking only the stream
+    // flag hides Review on reattachment, and requiring an outcome strands it.
+    property string observedFinishGameId: ""
+    readonly property string waitingReviewGameId: boardScreen.awaitingFinalPosition &&
+        boardScreen.observedFinishGameId === boardScreen.finalPositionGameId &&
+        !boardScreen.finishedGameSelected ? boardScreen.finalPositionGameId : ""
+    readonly property string reviewableGameId: boardScreen.finishedGameSelected
+        ? boardScreen.gameId : boardScreen.waitingReviewGameId
     readonly property bool gameplayAvailable: !boardScreen.gameOver &&
         !boardScreen.awaitingGameStart && !boardScreen.awaitingFinalPosition
     readonly property bool moveInputAvailable: boardScreen.gameplayAvailable &&
@@ -1154,7 +1167,7 @@ Rectangle {
                     rows: 8
                     readonly property real widthWithoutNotice: Math.min(
                         boardColumn.width - rankLabels.width - theme.spacingXs, boardScreen.height * 0.5)
-                    readonly property real heightAboveBack: backButton.y - boardColumn.y -
+                    readonly property real heightAboveBack: (waitingReviewAction.visible ? waitingReviewAction.y : backButton.y) - boardColumn.y -
                         topPlayerBar.height - bottomPlayerBar.height - 2 * boardColumn.spacing -
                         (gameDescriptionText.visible ? gameDescriptionText.height + boardColumn.spacing : 0) -
                         (fileLabels.visible ? fileLabels.height + boardColumn.spacing : 0) -
@@ -1163,6 +1176,7 @@ Rectangle {
                         streamFailureNotice.implicitHeight - streamFailureNotice.anchors.topMargin
                     width: Math.max(0, Math.min(
                         widthWithoutNotice,
+                        waitingReviewAction.visible ? heightAboveBack :
                         !boardScreen.loadedStreamNotice ? Infinity :
                             (boardScreen.streamFailureNeedsDetails ? heightAboveBack : heightWithNotice)
                     ))
@@ -1463,12 +1477,13 @@ Rectangle {
 
     component FinishedGameAction: Column {
         id: finishedAction
+        property string gameId: boardScreen.reviewableGameId
         property string reviewText
         property string reviewButtonName
         property string exportButtonName
         property alias highlighted: actionButton.highlighted
         width: parent.width
-        visible: boardScreen.finishedGameSelected && (boardScreen.finishedReviewSupported || !!boardScreen.openPgnExport)
+        visible: gameId.length > 0 && (boardScreen.finishedReviewSupported || !!boardScreen.openPgnExport)
         spacing: theme.spacingXs
 
         Text {
@@ -1503,7 +1518,7 @@ Rectangle {
                 objectName: finishedAction.exportButtonName
                 width: parent.width
                 text: "Export PGN"
-                onClicked: boardScreen.openPgnExport(boardScreen.gameId, false)
+                onClicked: boardScreen.openPgnExport(finishedAction.gameId, false)
             }
         }
     }
@@ -1869,6 +1884,19 @@ Rectangle {
         }
     }
 
+    FinishedGameAction {
+        id: waitingReviewAction
+        property bool denseActions: true
+        gameId: boardScreen.waitingReviewGameId
+        reviewButtonName: "reviewWaitingGameButton"
+        exportButtonName: "exportWaitingGameButton"
+        reviewText: "Review game"
+        width: Math.min(parent.width - 2 * theme.pageSideMargin, theme.textFieldWidthWide)
+        anchors.horizontalCenter: backButton.horizontalCenter
+        anchors.bottom: backButton.top
+        anchors.bottomMargin: theme.spacingXs
+    }
+
     AppButton {
         id: backButton
         objectName: "boardBackButton"
@@ -2126,7 +2154,6 @@ Rectangle {
             boardScreen.positionHistory = []
             boardScreen.historyIndex = -1
             boardScreen.gameId = msg.game_id
-            boardScreen.finishedPgnFallback = false
         }
         var color = chessDisplay.verifiedSide(msg.your_color) || ""
         var opponent = color ? msg.opponent || {} : {}
@@ -2139,8 +2166,7 @@ Rectangle {
         boardScreen.applyGameRating(msg.game_id, msg.rated, outcome.rating_diff)
         boardScreen.streamFailure = null
         boardScreen.finalPositionUnavailable = true
-        if (gameChanged || !boardScreen.gameOver || msg.review_supported === false)
-            boardScreen.finishedReviewSupported = msg.review_supported !== false
+        if (msg.review_supported === false) boardScreen.finishedReviewSupported = false
         boardScreen.completeGame(outcome.result || "", outcome.reason || "", color)
     }
 
@@ -2156,35 +2182,40 @@ Rectangle {
     }
 
     function openFinishedGame(draft) {
-        if (!boardScreen.finishedGameSelected) return
+        var gameId = boardScreen.reviewableGameId
+        if (!gameId) return
         // Keep Board proof on a draft retry. Switching to History loses it,
         // and rechecking the normal PGN action changes what that action opens.
-        var recoveringDraft = draft && draft.gameId === boardScreen.gameId
+        var recoveringDraft = draft && draft.gameId === gameId
         if (!boardScreen.finishedReviewSupported && !recoveringDraft) {
-            if (boardScreen.openPgnExport) boardScreen.openPgnExport(boardScreen.gameId, false)
+            if (boardScreen.openPgnExport) boardScreen.openPgnExport(gameId, false)
             return
         }
         if (boardScreen.openingReview || boardScreen.gameExportCoolingDown) return
         boardScreen.reviewOpenError = ""
-        boardScreen.openGameReview(boardScreen.gameId, boardScreen.finishedReviewGame(),
-                                   boardScreen.finalPositionUnavailable || !boardScreen.gameResult,
+        boardScreen.openGameReview(gameId, boardScreen.finishedReviewGame(),
+                                   !boardScreen.finishedGameSelected || boardScreen.finalPositionUnavailable || !boardScreen.gameResult,
                                    recoveringDraft ? draft : null)
     }
 
     function finishedReviewGame() {
-        var side = chessDisplay.verifiedSide(boardScreen.resultPerspective)
+        var gameId = boardScreen.reviewableGameId
+        var finished = boardScreen.finishedGameSelected
+        var aborted = boardScreen.abortedGameId === gameId
+        var mode = boardScreen.gameRatingMode
+        var side = finished ? chessDisplay.verifiedSide(boardScreen.resultPerspective) : null
         return {
-            game_id: boardScreen.gameId,
-            review_requires_initial_fen: boardScreen.reviewInitialFenGameId === boardScreen.gameId,
-            review_initial_fen: boardScreen.reviewInitialFen,
-            review_terminal_line_hash: boardScreen.reviewTerminalLineHash,
+            game_id: gameId,
+            review_requires_initial_fen: boardScreen.reviewInitialFenGameId === gameId,
+            review_initial_fen: boardScreen.gameId === gameId ? boardScreen.reviewInitialFen : "",
+            review_terminal_line_hash: finished ? boardScreen.reviewTerminalLineHash : "",
             opponent_name: side ? boardScreen.opponentName : null,
             opponent_rating: side ? boardScreen.opponentRating : null,
-            result: boardScreen.gameResult,
-            termination: boardScreen.gameReason,
+            result: aborted ? "aborted" : finished ? boardScreen.gameResult : "",
+            termination: aborted ? "Aborted" : finished ? boardScreen.gameReason : "",
             your_color: side,
-            rated: boardScreen.resultRated,
-            rating_diff: boardScreen.resultRatingDiff
+            rated: mode && mode.gameId === gameId ? mode.rated : null,
+            rating_diff: finished ? boardScreen.resultRatingDiff : null
         }
     }
 
@@ -2215,6 +2246,12 @@ Rectangle {
         }
     }
 
+    function recordObservedFinish(gameId, rated, aborted) {
+        if (aborted === true) boardScreen.rememberAbort(gameId)
+        boardScreen.applyGameRating(gameId, rated)
+        boardScreen.observedFinishGameId = gameId
+    }
+
     function handleMessage(msg) {
         if (msg.type === "BoardState") {
             var nextLastMove = msg.last_move || null
@@ -2236,8 +2273,6 @@ Rectangle {
             boardScreen.applyGameRating(nextGameId, msg.rated, msg.outcome ? msg.outcome.rating_diff : null)
             if (!gameChanged && boardScreen.gameOver && (!boardScreen.finalPositionUnavailable || !msg.outcome)) return
             boardScreen.finalPositionUnavailable = false
-            if (gameChanged) boardScreen.finishedPgnFallback = false
-            if (gameChanged || !boardScreen.gameOver) boardScreen.finishedReviewSupported = true
             boardScreen.streamFailure = null
             if (typeof msg.game_stream_connected === "boolean") {
                 boardScreen.streamReconnecting = !msg.game_stream_connected
@@ -2403,8 +2438,7 @@ Rectangle {
             }
         } else if (msg.type === "GameFinished") {
             if (msg.game_id === (boardScreen.requestedGameId || boardScreen.gameId)) {
-                if (msg.aborted === true) boardScreen.rememberAbort(msg.game_id)
-                boardScreen.applyGameRating(msg.game_id, msg.rated)
+                boardScreen.recordObservedFinish(msg.game_id, msg.rated, msg.aborted)
                 if (msg.metadata_only !== true) boardScreen.waitForFinalPosition(msg.game_id)
                 boardScreen.finishAfterStreamRefusal()
             }
@@ -2483,6 +2517,10 @@ Rectangle {
             boardScreen.streamReconnecting = true
             boardScreen.streamWaitReason = msg.retry_after_ms > 0 ? (msg.wait_reason || "rate_limited") : ""
             boardScreen.opponentDeparture = null
+            if (msg.finish) {
+                boardScreen.recordObservedFinish(msg.game_id, msg.finish.rated, msg.finish.aborted)
+                boardScreen.waitForFinalPosition(msg.game_id)
+            }
         } else if (msg.type === "GameStreamFailed") {
             if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId) ||
                     (boardScreen.gameOver && boardScreen.gameId === msg.game_id)) return

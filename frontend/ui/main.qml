@@ -261,7 +261,7 @@ Rectangle {
         if (!draft) return
         variationRecoveryDialog.visible = false
         var view = screenLoader.item
-        if (view && view.gameId === draft.gameId && view.finishedGameSelected && view.openFinishedGame) {
+        if (view && view.reviewableGameId === draft.gameId && view.openFinishedGame) {
             view.openFinishedGame(draft)
             return
         }
@@ -1094,6 +1094,8 @@ Rectangle {
                     root.applyFinishToReview(msg)
                     root.updateOpenReviewFromBoard(msg)
                 }
+                if (msg.type === "GameStreamReconnecting" && root.hasToken && msg.finish)
+                    root.applyFinishToReview({game_id: msg.game_id, rated: msg.finish.rated, aborted: msg.finish.aborted})
                 // Deliberately never navigates on its own (confirmed via the PC
                 // emulator: a bare reconnect message with no real game yet threw the
                 // user onto a genuinely empty, un-escapable Board screen). Only

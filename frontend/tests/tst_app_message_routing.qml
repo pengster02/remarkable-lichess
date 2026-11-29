@@ -8349,6 +8349,131 @@ TestCase {
         compare(screen.item.game.rated, false)
     }
 
+    function test_waitingBoardReviewUsesTheSelectedFinish() {
+        app.openGame("finished")
+        var board = screen.item
+        var review = findChild(board, "reviewWaitingGameButton")
+        var reconnect = {type: "GameStreamReconnecting", game_id: "finished"}
+        endpoint.reply(reconnect)
+        endpoint.reply(Object.assign({}, reconnect, {game_id: "other", finish: {aborted: true}}))
+        endpoint.reply({type: "GameFinished", game_id: "finished", rated: true, metadata_only: true})
+        verify(!review.visible)
+        endpoint.reply(Object.assign({}, reconnect, {finish: {aborted: true, rated: false}}))
+        verify(board.awaitingFinalPosition && !board.gameOver)
+        compare(board.liveFen, "")
+        compare(board.resultPerspective, "")
+        compare(gameMoveRequests().length, 0)
+        verify(review.visible && waitForRendering(review))
+        mouseClick(review, review.width / 2, review.height / 2)
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, "finished")
+        compare(request.expected_initial_fen, undefined)
+        compare(request.expected_line_hash, undefined)
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                        moves: [], fens: [startFen], archive_rated: false, rating_diff: 6,
+                        your_color: "black", archive_outcome: {result: "draw", termination: "Draw"}})
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, "aborted")
+        compare(screen.item.game.rated, false)
+        compare(screen.item.game.rating_diff, null)
+        compare(screen.item.game.your_color, "black")
+        app.openGame("other")
+        endpoint.reply(boardState("other"))
+        endpoint.reply(reconnect)
+        verify(!findChild(screen.item, "reviewWaitingGameButton").visible)
+        verify(screen.item.moveInputAvailable)
+    }
+
+    function test_waitingBoardReviewKeepsProofAndChecksTheFinalLine_data() {
+        return [
+            {tag: "final board before click", phase: "before"},
+            {tag: "final board during request", phase: "pending"},
+            {tag: "final board after archive", phase: "open"}
+        ]
+    }
+
+    function test_waitingBoardReviewKeepsProofAndChecksTheFinalLine(data) {
+        app.openGame("finished")
+        var board = screen.item
+        var snapshot = boardState("finished")
+        snapshot.review_requires_initial_fen = true
+        snapshot.game_stream_connected = true
+        var waitingReview = findChild(board, "reviewWaitingGameButton")
+        snapshot.rated = true
+        endpoint.reply(Object.assign({}, snapshot, {awaiting_final_position: true}))
+        verify(board.awaitingFinalPosition && !waitingReview.visible)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false, rated: false}})
+        verify(waitingReview.visible && !board.gameOver)
+        endpoint.reply(snapshot)
+        verify(waitingReview.visible && !board.streamReconnecting)
+        var terminal = Object.assign({}, snapshot, {outcome: {result: "black", reason: "Resignation"},
+                                                    terminal_line_hash: "terminal"})
+        if (data.phase === "before") {
+            endpoint.reply(terminal)
+            verify(!waitingReview.visible)
+        }
+        var review = data.phase === "before" ? findChild(board, "reviewFinishedGameButton") : waitingReview
+        review.clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(app.pendingReview.game.rated, false)
+        compare(request.game_id, "finished")
+        compare(request.requires_initial_fen, true)
+        compare(request.expected_initial_fen, startFen)
+        compare(request.expected_line_hash, data.phase === "before" ? "terminal" : undefined)
+        var replay = {type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                      moves: [], fens: [startFen], line_hash: "different",
+                      archive_rated: false, your_color: "white", archive_outcome: {result: "win"}}
+        if (data.phase === "pending") endpoint.reply(terminal)
+        endpoint.reply(replay)
+        if (data.phase === "open") {
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "win")
+            endpoint.reply(terminal)
+        }
+        board = screen.item
+        verify(board.gameOver)
+        compare(board.reviewOpenError, "The export's moves differ from the finished Board. Try again or export its PGN.")
+        verify(findChild(board, "exportFinishedGameButton").visible)
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        compare(retry.expected_line_hash, "terminal")
+        endpoint.reply(Object.assign({}, replay, {request_id: retry.request_id, line_hash: "terminal"}))
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, "win")
+    }
+
+    function test_waitingBoardReviewSharesExportCooldownAndKeepsPgnFallback() {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        var review = findChild(board, "reviewWaitingGameButton")
+        review.clicked()
+        var first = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMovesFailed", request_id: first.request_id, retry_after_ms: 60000,
+                        message: "Lichess limited game export requests."})
+        verify(!review.enabled)
+        compare(review.text, "Retry available shortly")
+        endpoint.reply(boardState("finished"))
+        verify(!review.enabled && review.visible)
+        compare(board.reviewOpenError, "Lichess limited game export requests.")
+        app.gameExportRetryAt = Date.now() + 50
+        tryVerify(function() { return review.enabled })
+        review.clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        verify(retry.request_id > first.request_id)
+        endpoint.reply({type: "GameMovesFailed", request_id: retry.request_id, review_supported: false,
+                        message: "This game is too large for Review. Export its PGN instead."})
+        verify(findChild(board, "exportWaitingGameButton").visible)
+        var terminal = boardState("finished")
+        terminal.outcome = {result: "black", reason: "Resignation"}
+        endpoint.reply(terminal)
+        verify(board.gameOver)
+        var exportButton = findChild(board, "exportFinishedGameButton")
+        verify(exportButton.visible)
+        exportButton.clicked()
+        compare(findChild(app, "pgnExportDialog").gameId, "finished")
+    }
+
     function test_finishedStreamRefusalKeepsExportCooldownAndLateResult_data() {
         return [
             {tag: "final snapshot", type: "BoardState"},

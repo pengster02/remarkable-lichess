@@ -82,6 +82,13 @@ pub enum ReadWaitReason {
     Unavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameStreamFinish {
+    pub aborted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rated: Option<bool>,
+}
+
 // One envelope carries the board identity without duplicating a field across
 // commands. Inferring it from the active session can target a different game.
 #[cfg(any(feature = "transport", test))]
@@ -1082,6 +1089,9 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // Separate finish events can replay Home updates. A terminal failure would stop recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish: Option<GameStreamFinish>,
     },
     GameStreamFailed { game_id: String, message: String },
     ErrorMsg { message: String },
@@ -1874,14 +1884,16 @@ mod tests {
     #[test]
     fn reconnect_signal_is_scoped_to_the_game_stream() {
         let json = serde_json::to_string(&BackendMessage::GameStreamReconnecting {
-            game_id: "g1".into(), retry_after_ms: None, wait_reason: None,
+            game_id: "g1".into(), retry_after_ms: None, wait_reason: None, finish: None,
         }).unwrap();
         assert_eq!(json, r#"{"type":"GameStreamReconnecting","game_id":"g1"}"#);
         let json = serde_json::to_value(BackendMessage::GameStreamReconnecting {
             game_id: "g1".into(), retry_after_ms: Some(5_000_000_000), wait_reason: Some(ReadWaitReason::Unavailable),
+            finish: Some(GameStreamFinish { aborted: false, rated: None }),
         }).unwrap();
         assert_eq!(json["retry_after_ms"], 5_000_000_000u64);
         assert_eq!(json["wait_reason"], "unavailable");
+        assert_eq!(json["finish"], serde_json::json!({"aborted": false}));
     }
 
     #[test]
