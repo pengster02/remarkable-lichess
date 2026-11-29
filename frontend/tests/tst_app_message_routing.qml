@@ -1454,10 +1454,11 @@ TestCase {
 
     function test_homeGamesAndRatingsAreScopedToTheCurrentVisit() {
         app.navigateTo("HomeScreen.qml")
-        var home = screen.item
         var previous = latestHomeRequest()
         verify(previous > 0)
-        home.refresh()
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
         var current = latestHomeRequest()
         verify(current > previous)
 
@@ -1503,6 +1504,7 @@ TestCase {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
         var gamesRequest = latestHomeRequest()
+        endpoint.reply({type: "HomeRatings", request_id: gamesRequest, ratings: []})
         home.refreshRatings()
         var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         compare(request, {type: "RequestHomeRatings", request_id: home.ratingsRequestId, replay_cached: true})
@@ -1522,6 +1524,36 @@ TestCase {
         verify(!home.ratingsLoadPending && home.gamesLoadPending && !status.visible)
         endpoint.reply({type: "HomeRatingsCached", request_id: request.request_id, ratings: cached})
         compare(home.ratings, updated)
+    }
+
+    function test_refreshAllKeepsThePendingRatingsRequest() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var playing = [{game_id: "playing", is_my_turn: true}]
+        var original = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: original, ongoing_games: playing})
+        var refresh = findChild(home, "homeRefreshButton")
+        verify(refresh.visible && refresh.enabled)
+        var before = endpoint.sentMessages.length
+        refresh.clicked()
+        var newGames = latestHomeRequest()
+        verify(newGames > original)
+        compare(endpoint.sentMessages.slice(before), [
+            {type: "RequestHome", request_id: newGames, games_only: true},
+            {type: "RequestChallenges", replay_cached: true}
+        ])
+        home.refreshRatings()
+        compare(endpoint.sentMessages.length, before + 2)
+        compare(home.ratingsRequestId, original)
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: [{speed: "rapid", rating: 1510}]})
+        verify(!home.ratingsLoadPending && home.gamesLoadPending)
+        compare(home.ratings[0].rating, 1510)
+
+        endpoint.reply({type: "HomeState", request_id: newGames, ongoing_games: playing})
+        refresh.clicked()
+        compare(home.ratingsRequestId, latestHomeRequest())
+        verify(home.ratingsRequestId > newGames && home.ratingsLoadPending)
+        verify(endpoint.sentMessages[before + 2].games_only !== true)
     }
 
     function test_homeRatingsDoNotMoveTheResumeButton() {
