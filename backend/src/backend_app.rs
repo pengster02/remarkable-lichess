@@ -2633,11 +2633,11 @@ async fn read_account_events(
                     }
                     Some(EventStreamMessage::GameFinish { game }) => {
                         let mut board = board_session.lock().await;
-                        let board_rated = board.as_mut().filter(|session| session.game_id == game.id)
-                            .map(|session| {
-                                session.wait_for_final_position();
-                                session.rated
-                            });
+                        let mut session = board.as_mut().filter(|session| session.game_id == game.id);
+                        let board_rated = session.as_mut().map(|session| {
+                            session.wait_for_final_position();
+                            session.rated
+                        });
                         // Trusting only the event can contradict the Board. Defaulting missing mode to Casual loses legacy deltas.
                         let rated = if game.rated == Some(false) || board_rated == Some(false) {
                             Some(false)
@@ -2646,6 +2646,9 @@ async fn read_account_events(
                         };
                         let aborted = game.status.as_ref().is_some_and(|status| status.name == "aborted");
                         let finish = report_game_finish(replier, write_lock, &games.list, &game.id, rated, aborted, game.rating_diff);
+                        if let (Some(session), Some(rated)) = (session, finish.rated) {
+                            session.rated = rated;
+                        }
                         // Record the finish first so a list read cannot see the ID disappear between stores.
                         challenges.lock().expect("challenge list lock poisoned").announced_games.remove(&game.id);
                         if finish.first {
@@ -3949,6 +3952,12 @@ fn spawn_game_stream(
                                         if observed.aborted {
                                             full.state.status = "aborted".into();
                                         }
+                                    } else {
+                                        let games = account.home_games.list.lock().expect("home game list lock poisoned");
+                                        if let Some(finished) = games.finished_game(&game_id) {
+                                            awaiting_final_position = true;
+                                            full.rated &= finished.rated.unwrap_or(true);
+                                        }
                                     }
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, mut board_msg)) => {
@@ -3963,12 +3972,9 @@ fn spawn_game_stream(
                                                 }
                                             }
                                             s.opponent_departure = opponent_departure;
-                                            if !is_over {
-                                                awaiting_final_position |= account.home_games.has_finished(&game_id);
-                                                if awaiting_final_position {
-                                                    final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
-                                                    s.wait_for_final_position();
-                                                }
+                                            if !is_over && awaiting_final_position {
+                                                final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
+                                                s.wait_for_final_position();
                                             }
                                             if s.berserked || opponent_departure.is_some() || s.awaiting_final_position() {
                                                 board_msg = s.board_state();
@@ -4108,8 +4114,11 @@ async fn announce_game_reconnect(
     });
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) {
         session.mark_stream_disconnected();
-        if finish.is_some() && !session.awaiting_final_position() {
-            session.wait_for_final_position();
+        if let Some(finish) = finish {
+            if !session.awaiting_final_position() {
+                session.wait_for_final_position();
+            }
+            session.rated &= finish.rated.unwrap_or(true);
         }
     }
     send_locked(replier, write_lock, &BackendMessage::GameStreamReconnecting {

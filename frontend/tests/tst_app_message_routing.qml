@@ -8349,6 +8349,73 @@ TestCase {
         compare(screen.item.game.rated, false)
     }
 
+    function test_boardDescriptionFollowsConfirmedMode_data() {
+        return [
+            {tag: "account finish", type: "GameFinished"},
+            {tag: "reconnect finish on narrow Board", type: "GameStreamReconnecting", narrow: true},
+            {tag: "late correction", type: "GameFinished", metadata_only: true}
+        ]
+    }
+
+    function test_boardDescriptionFollowsConfirmedMode(data) {
+        if (data.narrow) {
+            width = 620
+            height = 1100
+        }
+        app.openGame("finished")
+        var board = screen.item
+        var snapshot = Object.assign(boardState("finished"), {
+            rated: true, game_details: "Rapid • 10 min + 0 sec/move",
+            game_description: "Rated Rapid • 10 min + 0 sec/move",
+            game_stream_connected: true
+        })
+        endpoint.reply(snapshot)
+        var description = findChild(board, "gameDescriptionText")
+        compare(description.text, snapshot.game_description)
+        board.showGameActions = true
+        var menuDescription = findChild(board, "gameActionsDescription")
+        verify(menuDescription.visible)
+        compare(menuDescription.text, description.text)
+
+        endpoint.reply({type: "GameFinished", game_id: "other", rated: false})
+        compare(description.text, snapshot.game_description)
+        endpoint.reply({type: "GameFinished", game_id: "finished", aborted: true})
+        verify(!board.gameOver && board.awaitingFinalPosition)
+        compare(description.text, snapshot.game_description)
+        var correction = {type: data.type, game_id: "finished"}
+        if (data.type === "GameStreamReconnecting") correction.finish = {aborted: true, rated: false}
+        else {
+            correction.rated = false
+            correction.metadata_only = data.metadata_only === true
+        }
+        endpoint.reply(correction)
+        var casualDescription = "Casual Rapid • 10 min + 0 sec/move"
+        compare(description.text, casualDescription)
+        compare(menuDescription.text, casualDescription)
+        endpoint.reply(snapshot)
+        verify(!board.gameOver && board.awaitingFinalPosition)
+        compare(description.text, casualDescription)
+        compare(menuDescription.text, casualDescription)
+        var actions = findChild(board, "boardGameActionsButton")
+        var back = findChild(board, "boardBackButton")
+        tryVerify(function() {
+            return actions.mapToItem(board, 0, actions.height).y <= back.mapToItem(board, 0, 0).y
+        })
+
+        app.openGame("other")
+        compare(screen.item.gameDescription, "")
+        var other = Object.assign(boardState("other"), {
+            game_details: "Correspondence • 3 days/move",
+            game_description: "Rated Correspondence • 3 days/move"
+        })
+        endpoint.reply(other)
+        compare(findChild(screen.item, "gameDescriptionText").text, "Correspondence • 3 days/move")
+        verify(screen.item.moveInputAvailable)
+        delete other.game_details
+        endpoint.reply(other)
+        compare(findChild(screen.item, "gameDescriptionText").text, other.game_description)
+    }
+
     function test_waitingBoardReviewUsesTheSelectedFinish() {
         app.openGame("finished")
         var board = screen.item
