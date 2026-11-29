@@ -1623,6 +1623,32 @@ TestCase {
         verify(!home.ratingsRefreshQueued)
     }
 
+    function test_finishModeUpdateRefreshesRatingsWithoutReschedulingGames() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var original = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: original,
+                        ongoing_games: [{game_id: "finished1", is_my_turn: true}]})
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: [{speed: "rapid", rating: 1500}]})
+        endpoint.reply({type: "GameFinished", game_id: "finished1"})
+        tryVerify(function() { return latestHomeRequest() > original })
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: []})
+        verify(home.refreshGames(true))
+        var games = latestHomeRequest()
+        var count = endpoint.sentMessages.length
+        var correction = {type: "GameFinished", game_id: "finished1", rated: true, metadata_only: true}
+        endpoint.reply(correction)
+        endpoint.reply(correction)
+        verify(home.gamesLoadPending && !home.gamesRefreshQueued)
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        var ratings = home.ratingsRequestId
+        compare(endpoint.sentMessages[count], {type: "RequestHomeRatings", request_id: ratings})
+        endpoint.reply({type: "HomeRatings", request_id: ratings, ratings: [{speed: "rapid", rating: 1508}]})
+        endpoint.reply({type: "HomeState", request_id: games, ongoing_games: []})
+        compare(home.ratings[0].rating, 1508)
+        verify(!home.gamesRefreshQueued && !home.ratingsRefreshQueued)
+    }
+
     function test_ratedFinishWaitsForTheScheduledRatingsRetry() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
@@ -8693,7 +8719,8 @@ TestCase {
     function test_casualBoardClearsBufferedAndLateRatingChanges_data() {
         return [{tag: "terminal snapshot", source: "snapshot"},
                 {tag: "unavailable position", source: "fallback"},
-                {tag: "account finish before mode-less snapshot", source: "finish"}]
+                {tag: "account finish before mode-less snapshot", source: "finish"},
+                {tag: "late casual mode", source: "late-finish"}]
     }
 
     function test_casualBoardClearsBufferedAndLateRatingChanges(data) {
@@ -8709,7 +8736,10 @@ TestCase {
         var snapshot = boardState("casual01")
         snapshot.outcome = result
         if (data.source === "finish") endpoint.reply({type: "GameFinished", game_id: "casual01", rated: false})
-        else snapshot.rated = false
+        else if (data.source === "late-finish") {
+            endpoint.reply({type: "GameFinished", game_id: "casual01"})
+            endpoint.reply({type: "GameFinished", game_id: "casual01", rated: false, metadata_only: true})
+        } else snapshot.rated = false
         if (data.source === "fallback") {
             endpoint.reply({type: "FinalPositionUnavailable", game_id: "casual01", rated: false,
                             your_color: "white", outcome: result, review_supported: true})

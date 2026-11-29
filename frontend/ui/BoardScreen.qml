@@ -2405,7 +2405,7 @@ Rectangle {
             if (msg.game_id === (boardScreen.requestedGameId || boardScreen.gameId)) {
                 if (msg.aborted === true) boardScreen.rememberAbort(msg.game_id)
                 boardScreen.applyGameRating(msg.game_id, msg.rated)
-                boardScreen.waitForFinalPosition(msg.game_id)
+                if (msg.metadata_only !== true) boardScreen.waitForFinalPosition(msg.game_id)
                 boardScreen.finishAfterStreamRefusal()
             }
         } else if (msg.type === "FinalPositionUnavailable") {
