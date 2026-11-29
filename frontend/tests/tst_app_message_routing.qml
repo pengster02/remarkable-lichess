@@ -530,6 +530,68 @@ TestCase {
         tryCompare(loader, "item", null)
     }
 
+    function test_boardHistoryToolbarReturnsToTheCurrentPosition_data() {
+        return [
+            {tag: "narrow live", width: 620, height: 1100, label: "Return to live"},
+            {tag: "narrow takeback pending", width: 620, height: 1100, offer: true, label: "Return to live"},
+            {tag: "wide reconnecting", width: 954, height: 1696, reconnecting: true, label: "Return to live"},
+            {tag: "waiting for a final position", width: 620, height: 1100, waiting: true, label: "Last position"},
+            {tag: "finished game", width: 954, height: 1696, finished: true, label: "Final board"},
+            {tag: "short board with connection details", width: 620, height: 900, failed: true, label: "Last position"}
+        ]
+    }
+
+    function test_boardHistoryToolbarReturnsToTheCurrentPosition(data) {
+        width = data.width
+        height = data.height
+        app.openGame("history-return")
+        var snapshot = boardState("history-return")
+        snapshot.fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        snapshot.position_history.push(snapshot.fen)
+        snapshot.move_history.push("e4")
+        snapshot.turn = "black"
+        if (data.offer) snapshot.takeback_offered_by_you = true
+        if (data.finished) snapshot.outcome = {result: "draw", reason: "Agreement"}
+        endpoint.reply(snapshot)
+        var board = screen.item
+        if (data.finished) findChild(board, "viewFinalBoardButton").clicked()
+        var toolbar = findChild(board, "boardToolbar")
+        var actions = findChild(toolbar, "boardGameActionsButton")
+        var moves = findChild(toolbar, "boardMovesButton")
+        var current = findChild(toolbar, "boardReturnToLiveButton")
+        verify(!current.visible)
+        compare(actions.width, moves.width)
+        var heightBeforeHistory = toolbar.height
+        board.showHistoryPosition(0)
+        if (data.failed) {
+            endpoint.reply({type: "GameStreamFailed", game_id: snapshot.game_id,
+                message: "Updates stopped. " + "Long reference ".repeat(16)})
+            tryCompare(actions, "text", "Connection details")
+        } else if (data.waiting) {
+            endpoint.reply({type: "GameFinished", game_id: snapshot.game_id, rated: false})
+            verify(board.awaitingFinalPosition)
+        } else if (data.reconnecting) {
+            endpoint.reply({type: "GameStreamReconnecting", game_id: snapshot.game_id})
+            verify(board.streamReconnecting)
+        }
+
+        verify(current.visible && current.enabled && waitForRendering(current))
+        compare(current.text, data.label)
+        compare(toolbar.height, heightBeforeHistory)
+        verify(actions.visible && actions.enabled && moves.visible && moves.enabled)
+        for (var button of [actions, moves, current])
+            verify(!button.contentItem.truncated, button.text + " clipped at " + button.width + "px")
+        verify(actions.x + actions.width <= moves.x && moves.x + moves.width <= current.x)
+        verify(current.x + current.width <= toolbar.width + 0.5)
+        compare(board.fen, startFen)
+        var sent = endpoint.sentMessages.length
+        mouseClick(current, current.width / 2, current.height / 2)
+        verify(!board.viewingHistory && !current.visible)
+        compare(board.fen, snapshot.fen)
+        compare(endpoint.sentMessages.length, sent)
+        compare(actions.width, moves.width)
+    }
+
     function test_liveMovesOpensTheCustomStartWithoutSubmittingAMove_data() {
         return [
             {tag: "Paper Pro Move black", width: 954, height: 1696, side: "black"},
