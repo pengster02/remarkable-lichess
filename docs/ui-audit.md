@@ -1,0 +1,617 @@
+# UI audit and wave-2 backlog
+
+Baseline: `master` at 1abcb0d plus the screenshot harness (8d08ae2), audited
+on Qt 6.4.2 offscreen at the Paper Pro Move canvas (954×1696, 1 QML px = 1
+device px, ~229 PPI). Finding IDs (`F0xx`) refer to `ui-screenshots/audit.txt`
+from that run. They are renumbered on every run.
+
+## 1. Running the audit
+
+```bash
+./scripts/ui-audit.sh                  # all screens, light and dark (~25 s)
+./scripts/ui-audit.sh live review      # only some screens
+# screens: startup signin home newgame live history review settings
+
+cp ui-screenshots/audit.json /tmp/audit-before.json      # keep a baseline
+BASELINE=/tmp/audit-before.json ./scripts/ui-audit.sh   # print new / resolved
+```
+
+Outputs (all under the gitignored `ui-screenshots/`):
+
+| File | Content |
+| --- | --- |
+| `audit.txt` | Readable report, also printed. It contains a summary matrix, findings grouped by screen, color-pair, font-size and target-height inventories, per-state metrics and skipped states |
+| `audit.json` | Every finding with its occurrences (state + rect) and every state's metrics |
+| `audit/<state>.png` | Raw capture of each audited state/page |
+| `audit/annotated/<state>.png`, `sheet-*.png` | Captures with numbered boxes per finding (needs Pillow) |
+| `audit/run.log` | Raw qmltestrunner output, for debugging the harness |
+
+How it works: `frontend/screenshots/tst_audit.qml` boots the real `main.qml`
+with the stub endpoint (like `tst_capture.qml`) and drives each state through
+public screen functions, backend messages, and real taps on controls found by
+their visible label, with property fallbacks. A state that can no longer be
+reached is listed under "Skipped states" with the reason. It never fails the
+run. The checks live in `frontend/screenshots/UiAudit.js` and are duck-typed
+on properties (not objectNames), so they survive redesigns. For every visible
+pager (`pageUp`/`pageDown`/`pageCount`) the audit visits each page (first and
+last only when there are more than 4). A planted-defect self-test runs first,
+and the report header says `Self-test: ok (13/13 …)` when every check fires.
+
+| Check | Rule |
+| --- | --- |
+| `off-canvas` | A drawn item's visible part leaves the 954×1696 canvas |
+| `text-collision` | Two visible texts paint over each other |
+| `covered-target` / `overlap` | A touch target sits fully under, or partly overlaps, another target (nesting on a larger catcher is ignored) |
+| `eink-rule` | Kinetic `Flickable`/`ListView`, Qt `Popup`-family overlays, or declared `Animation`/`Behavior`/`Transition` (handoff rules) |
+| `small-target` | MouseArea / button / TapHandler / text input below `Theme.touchTarget` (96) in either dimension |
+| `clipped-target` | A target cut by a page or viewport edge. The sliver stays tappable |
+| `page-overlap` | Consecutive pages repeat more than one row (96 px) or skip content |
+| `contrast` | WCAG AA, with fg/bg sampled from the rendered pixels: 4.5:1, or 3:1 for text ≥ 44 px or bold ≥ 34 px. Disabled controls are exempt but still listed in the pair inventory with their AAA status |
+| `small-font` | Rendered size (`fontInfo`, so fitted text counts) below `Theme.fontSmall` (30) |
+| `clipped-text`, `overflow`, `truncated` | Text cut by a clip, wider than its box, spilling out of its card/button, or elided |
+
+Items under an opaque overlay, or behind a modal touch catcher, are skipped in
+that state. They are audited in their own state.
+
+Limits:
+
+- Offscreen rendering uses the host's default sans font (Inter here).
+- The real panel's contrast and waveform behaviour aren't modelled. The dark%
+  and color% columns are only a proxy for refresh cost.
+- Pickers living in a Qt `Popup` layer would not be walked. The `eink-rule`
+  check flags them instead.
+
+To cover a new state, add a `runState(...)` call to the matching `test_NN_*`
+function.
+
+## 2. Baseline results
+
+The self-test passed (13/13). The run audited 45 states and pages, skipped
+none, and found 30 unique findings: 13 clipped targets, 6 small fonts, 5
+contrast, 3 page overlaps, 2 clipped texts and 1 truncation. It found no
+off-canvas items, text collisions, overlaps, e-ink rule breaks or small targets.
+Every target is already ≥ 96 px. The problems are structural (paging, layout
+density) and tonal (dark accent, muted greens), not sizing.
+
+Prioritized:
+
+1. **Paging repeats and cuts content.**
+   - Settings page 3 repeats 60% of page 2 (F028), Sign-in page 2 repeats 83%
+     of page 1 (F002), and the live Moves overlay repeats 67% (F012).
+   - Page edges slice controls: "Start over" (F001/F004), "Log out" (F026), a
+     16 px toggle sliver (F027), and 6–72 px move-row slivers (F008–F011,
+     F019–F024).
+   - Root cause: `EinkPagedFlickable` bottom-aligns the last page and pages by
+     pixel stride.
+   - Fix: pages made of whole rows/sections (see pattern P1), with the last page
+     top-aligned and allowed to be short.
+2. **Dark-mode accent fails AA.**
+   - `#fffaf0` on `#648ba0` is 3.51:1, used by 20 texts: "On" toggles (F029),
+     "Draw offer" (F013), current-move clock (F025), and every primary button.
+   - Fix: `accentBackground` dark → `#456d87` (5.33:1) or `#3f6a82` (5.61:1).
+3. **Win green fails AA on cards.**
+   - `#2e7d32` on `#ebe6d8` is 4.11:1 ("+7", "+6"; F014/F015).
+   - Fix: `winText` light → `#256b2a` (5.24:1).
+4. **26 px eyebrows are below the 30 px floor.** `Theme.fontEyebrow` is used by
+   every page header and "CHANGE" (F003, F005, F006, F016, F017, F030). Drop the
+   eyebrows (they repeat the title) or set them to 30 px.
+5. **Elided opponent name pushes the rating away (F018).** History card. Keep
+   the rating attached to the name or move it to the meta line.
+6. **Muted text has little e-ink margin.**
+   - `#5c564a` on cards is 5.84:1. It passes AA but misses AAA on 135+ texts
+     (pair inventory).
+   - The Gallery 3 panel's real contrast is far below sRGB numbers, so use
+     `textMuted` light → `#4a453b` (7.64:1 on cards, 8.43:1 on page).
+
+## 3. Screen-by-screen critique
+
+References like P3 are patterns from section 5.
+
+### Startup
+
+- Fine as a splash. The status line breaks "sign-/in" at the hyphen. Use "Checking
+  your Lichess sign-in…", which fits on one line.
+- Dark startup is 98% near-black ink, the most expensive full refresh in the
+  app. Consider always showing the splash on paper, since it precedes settings.
+
+### Sign-in
+
+- The QR page needs two pages and page 2 repeats 83% (F002). "Start over" is cut
+  at the fold (F001/F004). Fit it on one page:
+  - QR (460 px).
+  - One instruction line ("Scan with your phone, approve on lichess.org").
+  - The URL.
+  - Two buttons.
+  Move the Wi-Fi/encryption paragraph behind a "Why same Wi-Fi?" row or into the
+  token page.
+- The URL text uses wrap-anywhere for the whole sentence, so "network" breaks as
+  "ne / twork". Put the URL in its own `Text` (wrap anywhere) under a normal
+  word-wrapped label.
+- The header ("WELCOME / Lichess / Chess, made for paper", ~230 px) is the only
+  place branding belongs. Keep it here and drop it from Home.
+
+### Home
+
+- Each game is a label and a separate 128 px "Resume" button, so 3 games take
+  ~650 px.
+  - Make each game one tappable row (≥ 120 px): opponent and rating, "Your
+    move" or "Waiting", correspondence time left, and a chevron.
+  - Sort "your move" first and bold it. Mobile's `games_carousel.dart` marks
+    your-turn games and dims the rest.
+  - A small static board thumbnail is affordable on e-ink and aids recognition.
+- "Refresh games" and "Refresh all" are ambiguous side by side. Keep one
+  "Refresh" control (top bar or section header) that refreshes everything.
+- The page header (logo, "YOUR BOARD", 64 px "Lichess", username, rule) uses
+  ~320 px.
+  - Replace it with a compact greeting: username, plus the connection dot.
+  - Put ratings in a 3-column grid of speed/rating cells: caption label above a
+    44 px number.
+- The top-row "New game / Game history / Settings" buttons work, but "New game"
+  is the main task.
+  - Make it a full-width primary button above the games list.
+  - Demote History and Settings to the top bar or a bottom row.
+- The empty state shows only "No games in progress". Use a placeholder: a short
+  explanation and a "New game" action (Kirigami `PlaceholderMessage`, P10).
+
+### New game (Seek)
+
+- Time control is two numeric text fields, so every game start opens the
+  keyboard, the slowest interaction on e-ink.
+  - Use a preset grid of the Board-API-eligible Lichess pools: 10+0, 10+5,
+    15+10, 30+0, 30+20, plus "Custom…", which opens the fields (P3).
+  - The seek floor is Rapid; see `seekClockLimits`.
+- "10 minutes + 0 seconds per move" restates the fields. With presets, the
+  selected tile is the summary.
+- The form spans 2 pages and page 1 ends in a cut "Challenge a player" card
+  (F007). Split the screen into three equal entry points instead, as the mobile
+  Play menu does: "Find opponent" (presets, rated, color), "Challenge a friend"
+  (username or shareable link), "Play the computer".
+- "Computer level (1-8)" is a text field. Use an 8-segment control (≈100 px per
+  segment) or a 4×2 grid.
+- "Create a shareable challenge" floats outside any card, unlike its siblings.
+  Put it inside "Challenge a friend".
+- Copy:
+  - "Games with other players" → drop it; Casual/Rated is self-explanatory.
+  - "Start casual computer game" → "Play computer".
+
+### Live game
+
+- **Board size.** Coordinates outside the board cost a ~76 px gutter, and ~270
+  px below the action strip is unused.
+  - Draw coordinates inside the edge squares (chessground, P7) at ≥ 30 px.
+  - The board grows from 787 to ~906 px (98 → 113 px squares).
+- **Turn status.**
+  - "Your move" is printed in the opponent's (top) bar, which reads as the
+    opponent's status.
+  - Put status in a neutral one-line strip between the board and your bar, or
+    next to the side to move. The inverted active clock already signals turn.
+- **Captured pieces.** Both bars list captured pieces ("♙♙" vs "♟♟") even when
+  material is equal. Show the material difference only ("+2", plus the extra
+  pieces), as lichobile's `renderMaterial` and Lichess web do (P8).
+- **Game description.** "Rated Rapid 10+5" floats between the bar and the board.
+  Move it into the top bar title.
+- **Inline moves.** Add a 1–2 line strip showing the last 3–4 moves below the
+  board, with the last move bold (lichobile inline replay, P8). Tapping it opens
+  Moves. Most of the time it removes the need for the Moves overlay.
+- **Moves overlay.**
+  - It has no title, covers the board, shows 12 rows per page, and repeats 67%
+    between pages (F012) with sliver rows (F008–F011).
+  - Use whole-row pages (P1) with the lila 3-column grid (P9), and open on the
+    current move's page.
+  - Consider a half-height sheet that leaves the top of the board visible.
+- **Actions overlay.**
+  - Order is good: offer responses first. "Close" duplicates the tap-outside
+    dismiss; keep it, but make it a less prominent footer.
+  - Separate "Resign" from benign items with a divider and the critical style.
+  - "Annotate board" is a mode, not an action. Label it "Draw arrows/circles"
+    or move it into the strip.
+- **Game over.**
+  - The result dialog hides the final (checkmate) position.
+  - "Back to Home" appears twice (dialog primary and page bottom), plus a
+    highlighted "Game over" strip button.
+  - Show the result in the status strip, keep the board visible, and put
+    `Review`, `New game` and `Home` in the strip.
+  - Arm the buttons ~1 s after the result arrives, so a late board tap cannot
+    hit them (mobile `GameResultDialog`, P6).
+- **Promotion.** The picker covers the board and the target square. Show the
+  four pieces in the promotion file over the board squares (chessground/web),
+  or in the action strip.
+- **Low-time clock.** It turns red (`#a03030`, 5.69:1). On Gallery 3, red is
+  dithered and dull. Add a non-color cue such as bold weight, a heavier border,
+  or tenths under 10 s like mobile's emergency style.
+
+### Review
+
+- The board is 672 px (84 px squares, below the 96 px target in Explore, where
+  you move pieces) while the live board is 787 px. Use the same `GameLayout`-
+  style geometry as live: one board size app-wide.
+- The move list shows only 2 rows per page (1/14 pages) because per-move clocks
+  double the row height (128 px).
+  - Drop the clocks from rows: show the current move's clock in the header
+    status line.
+  - Or use the lila column grid at 96 px rows, which gives 4–5 rows per page.
+- Two "previous" controls: the strip "‹ ›" steps moves and the pager
+  "Previous/Next" turns list pages.
+  - The strip glyphs are 30 px in 96 px buttons and hard to read.
+  - Use one nav group "|◀ ◀ ▶ ▶|" (first/prev/next/last) with ≥ 44 px glyphs,
+    as mobile `BottomBarGroup(navigation)` does (P4).
+  - Give the list pager small "Page" chevrons at the list edge.
+- First/Last position are buried in "Board options". Move them into the nav
+  group. The menu keeps Flip, Cloud evaluation, Opening explorer, Export PGN.
+- The meta line wraps "Saturday, 25 / July 2026". Use "25 Jul 2026", and drop the
+  weekday and the opening name when space is short.
+- "Back to Game History" at the bottom costs ~120 px; see navigation chrome
+  below.
+- Optional, from e-readers: when not in Explore, tapping the left quarter of the
+  move-list area goes back one move and the right three quarters go forward
+  (KOReader `DTAP_ZONE_BACKWARD/FORWARD`, P12).
+
+### History
+
+- Cards are the strongest component in the app: result rail, result word,
+  rating delta. Keep them.
+- "+7" in green fails AA (F014/F015). Use the darker win green, and bold the
+  delta.
+- The elided name leaves a gap before "(1988)" (F018). Render "vs name (rating)"
+  as one elided string, or move the rating into the meta line.
+- Use a relative or short date ("2 days ago", "25 Jul"), as mobile's
+  `game_list_tile.dart` does, so the meta line stops wrapping.
+- "Review unavailable · Export PGN" is plain text, yet tapping the card exports.
+  Make the action explicit with a small "Export PGN" button on that card, and a
+  "Review ›" chevron on reviewable ones.
+- Filter row: "CHANGE" is 26 px caps (F017). Make it "Change ›" at 34 px. The
+  whole row is already the target.
+- Filter dialog: the chips wrap unevenly (3/3/1). Use a fixed 3-column grid per
+  group, and drop "UltraBullet": the Board API cannot play it, but archives
+  could contain it, so keep it in a "More speeds" row.
+- "5 games loaded" is technical. Use "Last 5 games", or omit it.
+
+### Settings
+
+- Page 3 repeats 60% of page 2 (F028), and page 1 ends in a 16 px toggle sliver
+  (F027) and a cut "Log out" (F026).
+  - Use whole-row pages (P1).
+  - Or split settings into three short sub-pages reached from a list with
+    current values on the right: Board & pieces, Gameplay, Account (mobile
+    `SettingsListTile`, P10).
+- Toggles:
+  - Only the pill is tappable; tap the whole row to toggle (mobile
+    `SwitchSettingTile`, Kirigami/KOReader checkmark rows).
+  - The "On/Off" text inside the pill duplicates the knob. Keep one cue: a
+    checkbox ✓ or the pill alone.
+  - Dark "On" fails AA (F029).
+- "Minimal highlights", "Live clock", and "Confirm resign / abort" need one-line
+  explanations under the label (30 px muted). The behaviour isn't guessable.
+- The board preview is good. Show a last-move and a selected square in it, so
+  the highlight colors are previewed too.
+- "Log out" should use the critical style and a confirmation, since sign-in
+  costs a QR round trip.
+
+## 4. Cross-cutting recommendations
+
+**Navigation chrome.**
+
+- The always-on 96 px "● Online" bar plus a bottom "Back to …" button take ~230
+  px (about 14%) of every screen.
+- Replace both with one top bar: `‹ Back` (or nothing on Home), the screen title
+  (live: game description), and the connection state as a dot. Text appears only
+  when not online.
+- Like KOReader's TitleBar and lichess mobile's app bar, back lives at the top
+  left. Live games keep "no Home while playing" by hiding Back.
+
+**Type scale.**
+
+- 12 rendered size/weight combinations are in use: 26b, 30, 30b, 34, 34b, 38,
+  38b, 44, 44b, 58, 58b, 64b. Steps of 4 px (30/34/38) are indistinguishable on
+  e-ink.
+- Collapse to 5 sizes (~1.25 ratio) with weight carrying emphasis:
+
+| Token | Size | Use |
+| --- | --- | --- |
+| caption | 30 | Meta lines, helper text, coordinates, page counter |
+| body | 36 | Rows, labels, move tokens, secondary buttons |
+| title | 44 | Primary buttons, card titles, dialog titles |
+| heading | 56 | Screen title (one per screen) |
+| display | 72 | Clocks, result headline |
+
+- The clock grows from 58 to 72 px for glanceability.
+- Remove `fontEyebrow`.
+
+**Spacing rhythm.**
+
+- Today's tokens (12 / 26 / 46 / 66, margins 46) don't share a base.
+- Use multiples of 12: 12 / 24 / 36 / 48, page margin 24 on board screens and 36
+  elsewhere.
+- Board screens win 44 px of width for the board.
+
+**Color tokens.** Numbers are sRGB contrast; aim for AAA on text since the panel
+loses contrast.
+
+| Token | Current | Proposed | Contrast |
+| --- | --- | --- | --- |
+| `accentBackground`, dark | `#648ba0` | `#456d87` | 5.33:1 with `accentText` |
+| `winText`, light | `#2e7d32` | `#256b2a` | 5.24:1 on cards |
+| `textMuted`, light | `#5c564a` | `#4a453b` | 7.64:1 on cards |
+| `textMuted`, dark | `#c8c1b4` | `#d6d0c4` | 7.99:1 on dark cards |
+| Dark board squares | 2.02:1 apart | ≥ 3:1 apart | |
+
+- Last-move fill `#4f86ad` is only 2.07:1 against the dark square and 2.99:1
+  against the light one. It depends on hue the panel renders weakly.
+- Prefer a 6 px inset outline (or the existing corner ticks, enlarged) that
+  keeps the square's own color. Keep fills for selection and check.
+- That is chessground's approach (tint, not replace) adapted to e-ink. Use
+  solid outlines, not alpha tints.
+
+**Fonts.**
+
+- No font family is set anywhere, so the device renders with xochitl's default
+  and these captures with the host's Inter.
+- Metrics (truncation, wraps, paging) and glyph coverage (‹ › ½ ✓ ♟) can differ
+  on the tablet.
+- Bundle one OFL sans (Inter or Noto Sans) via a relative-path `FontLoader`, as
+  `ChessGlyphs.ttf` once was, and set it app-wide. Device, emulator and audit
+  then agree.
+
+**Iconography.**
+
+- `frontend/assets/ChessGlyphs.ttf` (a DejaVu subset with only U+2654–265F) is
+  orphaned: it is no longer in `application.qrc`, and pieces are PNGs. Delete
+  it, or replace it with a small icon font.
+- Add an e-ink-crisp glyph set (~15 glyphs: ‹ › « » |◀ ▶|, ≡ menu, ⇅ flip, ✓,
+  ✕, ↶ takeback, ½ draw, ⚑ resign, ⟳ refresh, ● status). Build it as a font
+  subset from a permissive set (Lucide ISC or Material Symbols Apache-2.0),
+  rendered by `Text`: it's monochrome, hinted, any size and needs no image
+  scaling.
+- Use icon + label for actions, as mobile's bottom bar does. Icon-only is
+  acceptable just for the move-navigation group.
+- Stroke ≥ 3 px at 229 PPI; avoid hairlines and anti-aliased greys.
+
+**Components.**
+
+- One row primitive: a `ListRow` with title, optional subtitle, trailing value
+  or chevron or check, whole-row tap, ≥ 96 px. It replaces MenuRow, the
+  SettingsToggle row, Home game rows, the filter row, and dialog action lists.
+- One paged list (P1) built on it.
+- `SectionCard` + left rail + uppercase header is used for everything,
+  including single buttons ("Account"). Reserve cards for groups of ≥ 2 related
+  rows. A single action is just a button. Avoid frames within frames (Kirigami
+  HIG).
+- `AppButton` (128 px) and `BoardToolButton` (96 px) are fine. Dialogs mix 96
+  and 128 px buttons, so pick 96 for list-style dialog actions.
+
+**Copy tone.**
+
+- Use sentence case for labels and title case nowhere: the current mix shows
+  in "Back to Home" vs "Game history".
+- Start actions with verbs ("Review game", "Export PGN").
+- Use the ellipsis only when more input follows ("Custom…", "Filters…").
+- No "you"-heavy explanations in compact UI (KDE HIG, P13).
+- Specific fixes:
+  - "Back to Home" → "Home"
+  - "Back to Game History" → "History"
+  - "View final board" → "Show board"
+  - "Board options" → "Review options"
+  - "Annotate board" → "Draw on board"
+  - "Games with other players" → remove
+
+**Refresh discipline.**
+
+- Shared buttons already follow KOReader's model: `Fast` invert on press, `UI`
+  at rest.
+- Add the remaining two rules:
+  - Opening or closing an overlay that covers more than a third of the screen
+    should request one `Content` (flashing) refresh, KOReader's `flashui` on
+    show/close.
+  - Page turns stay one `Content` refresh, which is already the case.
+- Offer a manual "Refresh screen" item in Actions/Menu for ghost cleanup
+  (chessmarkable's "Full Refresh" button, P11).
+
+## 5. Research survey
+
+### lichess-org/mobile (Flutter, the current official app)
+
+- [`widgets/game_layout.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/widgets/game_layout.dart)
+  centres the board between a top and a bottom "table" (player widgets) in
+  portrait, with an optional move list above. One layout serves live, analysis
+  and puzzles, so all boards share geometry.
+- [`view/game/game_body.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/view/game/game_body.dart)
+  bottom bar:
+  - `Menu` (opens an action sheet) and contextual buttons that appear only when
+    relevant, `highlighted: true`: "Your opponent offers a draw", takeback,
+    threefold claim.
+  - Analysis, resign, chat, "next game where it's your turn".
+  - Move navigation in a `BottomBarGroup(navigation: true)` on the right.
+- [`view/game/game_player.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/view/game/game_player.dart)
+  keeps decisions inline in the player table, with no dialog to dismiss:
+  - Move confirmation (`ConfirmMove`).
+  - The opponent-left countdown, then claim choices (`OpponentLeftCountdown`).
+  - The first-move expiration (`MoveExpiration`).
+- [`view/game/game_result_dialog.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/view/game/game_result_dialog.dart)
+  enables rematch / new opponent / analysis only after a 1000 ms timer, which
+  prevents stray taps at game end.
+- [`view/play/quick_game_matrix.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/view/play/quick_game_matrix.dart)
+  is a one-tap grid of time-control presets, configurable on the home screen.
+- [`widgets/settings.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/widgets/settings.dart):
+  - `SettingsListTile` shows the current value on the right and opens a chooser.
+  - `SwitchSettingTile` is a whole-row toggle.
+  - Rows are grouped by `ListSection` headers. See
+    [`board_settings_screen.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/view/settings/board_settings_screen.dart).
+- [`widgets/clock.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/widgets/clock.dart)
+  has active/inactive/emergency styles. Emergency shows tenths below a threshold.
+
+Not for e-ink:
+
+- 200 ms `ensureVisible` scroll animations in
+  [`move_list.dart`](https://github.com/lichess-org/mobile/blob/main/lib/src/widgets/move_list.dart).
+- Liquid-glass blur and translucent bars, shimmer loaders, carousels, sliding
+  bottom sheets, pull-to-refresh.
+
+### lichess-org/chessground (board marks)
+
+- [`assets/chessground.brown.css`](https://github.com/lichess-org/chessground/blob/master/assets/chessground.brown.css):
+  - Quiet destinations get a small centre dot (`radial-gradient … 22%`).
+  - Capture destinations (`oc.move-dest`) get an outer ring, so moves and
+    captures are distinct.
+  - Premove destinations and the queued premove (`current-premove`) use a
+    separate hue.
+  - `last-move` and `selected` tint the square rather than replacing it.
+  - `check` is a glow on the king's square.
+- [`assets/chessground.base.css`](https://github.com/lichess-org/chessground/blob/master/assets/chessground.base.css)
+  draws coordinates inside the edge squares, with colors alternating to
+  contrast each square.
+
+Copy the semantics (dot vs ring, tint-not-replace, coordinates inside), not the
+rendering. Alpha tints and radial gradients dither into mud on Gallery 3, and 9
+px coordinates are far too small. Use solid dots/rings, outlines, and 30 px
+coordinates.
+
+### lichess-org/lila (web)
+
+- [`modules/pool/src/main/PoolList.scala`](https://github.com/lichess-org/lila/blob/master/modules/pool/src/main/PoolList.scala)
+  defines the lobby pools: 1+0, 2+1, 3+0, 3+2, 5+0, 5+3, 10+0, 10+5, 15+10, 30+0,
+  30+20.
+  - Board-API seeks must be Rapid or slower: blitz is limited to direct
+    challenges, AI and bulk pairing. See the
+    [eBoards page](https://lichess.org/page/eboards) and
+    [API docs](https://lichess.org/api#tag/board).
+  - The app's presets are therefore 10+0, 10+5, 15+10, 30+0, 30+20.
+- [`ui/analyse/src/treeView/columnView.ts`](https://github.com/lichess-org/lila/blob/master/ui/analyse/src/treeView/columnView.ts)
+  is the column move list:
+  - A fixed grid of index | white | black, with a `…` placeholder when black
+    starts.
+  - Variations and comments break out as full-width `interrupt` blocks below
+    the row.
+  - This is exactly the structure for Review with saved Explore lines.
+
+### lichess-org/lichobile (previous app)
+
+[`src/ui/shared/round/view/roundView.tsx`](https://github.com/lichess-org/lichobile/blob/master/src/ui/shared/round/view/roundView.tsx):
+
+- In portrait, an inline one-line replay sits above the board when there is
+  room, followed by the opponent table, board, player table and action bar.
+- `renderMaterial` shows the material difference with a `+score`, not full
+  capture lists.
+- The menu button's icon changes to ½ or ↶ and glows when an offer needs an
+  answer. The app's highlighted "Draw offer" label is the same idea; keep it.
+
+### KOReader (the reference e-ink UI)
+
+- [`frontend/ui/uimanager.lua`](https://github.com/koreader/koreader/blob/master/frontend/ui/uimanager.lua)
+  refresh vocabulary:
+  - `ui` by default ("when in doubt, use this").
+  - `fast` for highlight inversion only, with the unhighlight back on `ui` so
+    text stays crisp.
+  - `flashui` when showing or closing a widget, to avoid ghosting.
+  - `a2` only for the keyboard.
+  - Overlapping dirty regions merge, and the stronger mode wins.
+- [`frontend/ui/widget/button.lua`](https://github.com/koreader/koreader/blob/master/frontend/ui/widget/button.lua)
+  shows feedback by inverting the button, forcing a repaint before the callback
+  runs, and then un-inverting.
+- [`frontend/ui/widget/menu.lua`](https://github.com/koreader/koreader/blob/master/frontend/ui/widget/menu.lua)
+  pages by item count:
+  - `items_per_page` (default 14), with row height = available height ÷
+    per-page, so a row is never cut.
+  - The footer has « ‹ "Page X of Y" › », and tapping the page text opens
+    "go to page".
+  - Swiping pages left and right.
+- [`frontend/ui/widget/touchmenu.lua`](https://github.com/koreader/koreader/blob/master/frontend/ui/widget/touchmenu.lua):
+  - A tabbed menu: a tab bar of icons, fixed-height items, and separators
+    between groups.
+  - The footer holds up-arrow, page chevrons (hold = first/last page) and the
+    time.
+  - Checkmark/radio items, and hold-for-help text on any item.
+  - `flashui` on open and close.
+- [`frontend/ui/size.lua`](https://github.com/koreader/koreader/blob/master/frontend/ui/size.lua)
+  has one small token set (border 1–2, radius 2–7, padding 2–15, item heights),
+  all scaled by DPI. Small radii and thin black borders read crisply on e-ink.
+- [`defaults.lua`](https://github.com/koreader/koreader/blob/master/defaults.lua)
+  defines tap zones as screen fractions: back = left ¼, forward = right ¾, menu =
+  top ⅛, config = bottom ⅛.
+
+Not for this app:
+
+- Wrap-around paging (last → first), which is fine for menus and confusing for
+  move lists.
+- Swipe-down-to-close.
+- Gesture-only affordances without visible controls.
+
+### reMarkable apps
+
+- [chessmarkable](https://github.com/LinusCDE/chessmarkable), Rust and
+  libremarkable:
+  - [`scene/game_scene.rs`](https://github.com/LinusCDE/chessmarkable/blob/master/src/bin/chessmarkable/scene/game_scene.rs)
+    redraws only the changed squares (`redraw_squares`), then merges the updates
+    into one board-rect partial refresh (GC16_FAST, see
+    [`canvas.rs`](https://github.com/LinusCDE/chessmarkable/blob/master/src/bin/chessmarkable/canvas.rs)).
+  - The game screen has an explicit "Full Refresh" button for ghost cleanup.
+  - Last move is shown with "moved from/to" overlays and destinations with
+    padded hint images on grey squares.
+- [Oxide](https://github.com/Eeems-Org/oxide), a Qt/QML launcher and apps for
+  reMarkable:
+  - [`process-manager/main.qml`](https://github.com/Eeems-Org/oxide/blob/master/applications/process-manager/main.qml)
+    uses `ListView { interactive: false }`, ▲/▼ buttons that
+    `positionViewAtIndex(i, ListView.Beginning)` (row-aligned paging), and a
+    `ScrollIndicator` as the page-position cue.
+  - [`liboxide/OxideButton.qml`](https://github.com/Eeems-Org/oxide/blob/master/shared/liboxide/OxideButton.qml)
+    is a black-on-white button with a 1 px border, radius 2, and 0.3 opacity
+    when disabled.
+  - It uses Qt `Popup`, which this app must not: AppLoad scaling issue, see the
+    handoff.
+- [rmkit](https://github.com/rmkit-dev/rmkit),
+  [`ui/pager.cpy`](https://github.com/rmkit-dev/rmkit/blob/master/src/rmkit/ui/pager.cpy):
+  the page size is rows that fit the dialog height, with PREV/NEXT buttons.
+  There's no page indicator. The count-rows-that-fit idea is right; the missing
+  "n / N" is a negative example.
+
+### KDE Kirigami (Qt Quick idioms)
+
+- HIG [layout](https://develop.kde.org/hig/layout_and_nav/):
+  - Use `smallSpacing` within groups and `largeSpacing` between them.
+  - Make grouping visible through spacing before frames.
+  - Common tools go in a thumb-reachable bottom toolbar on mobile.
+- HIG [status changes](https://develop.kde.org/hig/status_changes/):
+  - Show success by changing the related UI, not with a message.
+  - Use `InlineMessage` in the page header for attention without
+    interruption.
+  - Every error must be actionable and say whose fault it is (Lichess vs
+    Wi-Fi vs app).
+- HIG [text and labels](https://develop.kde.org/hig/text_and_labels/):
+  - Use imperative verbs and short labels.
+  - Use an ellipsis only when more input follows.
+  - Phrase confirmations directly.
+- [`PlaceholderMessage`](https://api.kde.org/qml-org-kde-kirigami-placeholdermessage.html)
+  for empty states has text, an explanation and a `helpfulAction`.
+  [`FormLayout`](https://develop.kde.org/docs/getting-started/kirigami/components-formlayouts/)
+  puts labels left and controls right in wide mode, stacks them in narrow mode,
+  and uses `FormData.isSection` headers.
+
+### Borrowed-pattern list (wave 2)
+
+| # | Pattern | Source | Use for |
+| --- | --- | --- | --- |
+| P1 | Whole-row pages: row height = page height ÷ rows. Never cut a row. "Page X of Y" with first/prev/next/last | KOReader `menu.lua`, Oxide `positionViewAtIndex` | `EinkPagedFlickable`, Moves, Settings, History |
+| P2 | Refresh vocabulary: `UI` default, `Fast` invert on press, one flashing `Content` refresh on overlay open/close | KOReader `uimanager.lua`, `button.lua`, `touchmenu.lua` | `EinkRefreshArea` policy, `AppDialog` |
+| P3 | One-tap time-control grid with "Custom…" | lila `PoolList.scala`, mobile `quick_game_matrix.dart` | New game |
+| P4 | One board layout for every board screen. Bottom bar with contextual highlighted offer buttons and a grouped move-nav cluster | mobile `game_layout.dart`, `game_body.dart` | Live and Review |
+| P5 | Inline decisions in the player table (confirm move, claim win, first-move countdown) | mobile `game_player.dart` | Live |
+| P6 | Arm result actions only after ~1 s | mobile `game_result_dialog.dart` | Game over |
+| P7 | Dot = move, ring = capture, distinct premove marks, check mark. Coordinates inside squares | chessground CSS | Board rendering |
+| P8 | Inline last-moves strip and material difference "+N" | lichobile `roundView.tsx` | Live |
+| P9 | Column move grid (no. / white / black) with full-width variation "interrupts" | lila `columnView.ts` | Review / Explore lines |
+| P10 | List rows with value on the right and chooser, whole-row switches, section headers. Placeholder empty states | mobile `settings.dart`, Kirigami `PlaceholderMessage`/`FormLayout` | Settings, Home empty |
+| P11 | Redraw changed squares only, merged into one board refresh. User-triggered full refresh | chessmarkable `game_scene.rs` | Board, Actions menu |
+| P12 | Screen-fraction tap zones (back ¼ / forward ¾) | KOReader `defaults.lua` | Optional Review stepping |
+| P13 | Verb-first sentence-case labels, actionable errors, no success toasts | KDE HIG | All copy |
+
+Don't copy:
+
+- Animations of any kind: piece slides, scroll-to animations, shimmer,
+  carousels, sliding sheets, pull-to-refresh.
+- Translucent or gradient marks (chessground alpha tints, radial check glow).
+- Glass and blur bars.
+- Hover tooltips as the only label.
+- Qt `Popup` (Oxide).
+- Auto-dismissing toasts, which cost two refreshes and are easy to miss on
+  e-ink.
+- Wrap-around paging.
+- A live engine gauge.
