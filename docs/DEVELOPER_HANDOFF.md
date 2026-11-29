@@ -210,6 +210,8 @@ Minimum emulator smoke test:
   `opponentGone` remains the live source for disconnect and claim state.
 - Game-over result logic keeps Lichess's raw status internally, but the backend
   sends a human-readable termination label such as `Time forfeit` for display.
+  As on Lichess, a draw is named from its final position (threefold, fifty
+  moves, insufficient material, agreement) and a disconnection names who left.
 - Live clocks and first-move deadlines refresh every 10 seconds above 60 seconds,
   every 5 seconds above 15 seconds through 60 seconds, and every second at 15
   seconds or less.
@@ -273,7 +275,7 @@ Minimum emulator smoke test:
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer
   abort, Berserk, draw, takeback, or time-gift eligibility independently in QML.
 - Cached `GameSession::board_state` advances the active clock from the last
-  stream snapshot. Keep that correction when changing Resume behavior; stream
+  stream snapshot. As on Lichess, main clocks start with the second ply. Keep that correction when changing Resume behavior; stream
   clocks update on game events, not once per second.
 - Live rules currently support the Standard and From Position variant keys.
   Adding another variant requires matching `shakmaty` rules and castling/UCI
