@@ -274,6 +274,7 @@ Rectangle {
     property string reviewInitialFenGameId: ""
     property string reviewInitialFen: ""
     property string reviewTerminalLineHash: ""
+    property bool reviewHistoryComplete: false
     property bool finishedPgnFallback: false
     readonly property bool finishedGameSelected: boardScreen.gameOver && boardScreen.gameId.length > 0 &&
         (!boardScreen.requestedGameId || boardScreen.requestedGameId === boardScreen.gameId)
@@ -2180,6 +2181,7 @@ Rectangle {
         if (gameChanged) {
             boardScreen.reviewInitialFen = ""
             boardScreen.reviewTerminalLineHash = ""
+            boardScreen.reviewHistoryComplete = false
             boardScreen.clearGameInput()
             boardScreen.fen = ""
             boardScreen.liveFen = ""
@@ -2252,6 +2254,15 @@ Rectangle {
         }
     }
 
+    function reviewBoardHistory() {
+        if (!boardScreen.reviewHistoryComplete || boardScreen.gameId !== boardScreen.waitingReviewGameId) return null
+        return {
+            game_id: boardScreen.gameId, position_id: boardScreen.livePositionId, fen: boardScreen.liveFen,
+            move_history: boardScreen.moveHistory, position_history: boardScreen.positionHistory,
+            capture_history: boardScreen.captureHistory, initial_in_check: boardScreen.initialInCheck
+        }
+    }
+
     function rememberAbort(gameId) {
         if (!gameId) return
         boardScreen.abortedGameId = gameId
@@ -2316,6 +2327,9 @@ Rectangle {
             var fullPositions = msg.position_history
             var fullMoves = msg.move_history
             var hasFullHistory = fullPositions !== undefined && fullPositions !== null
+            boardScreen.reviewHistoryComplete = chessDisplay.hasFullBoardHistory(msg) ||
+                (!gameChanged && boardScreen.reviewHistoryComplete &&
+                 chessDisplay.extendsBoardHistory(boardScreen.livePositionId, boardScreen.liveFen, msg))
             // A transposition can keep the FEN and change the line. Applying
             // every full snapshot interrupts browsing, while FEN alone misses it.
             var rewrittenHistory = !positionChanged && fullPositions && fullMoves &&

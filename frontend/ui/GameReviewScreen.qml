@@ -49,6 +49,7 @@ Rectangle {
     // A late terminal Board packet can complete this replay's context after navigation.
     // Holding the stream open costs a connection, while keeping this at root can affect another replay.
     property var pendingBoardOutcome: null
+    property var boardHistory: null
     property bool boardOrigin: false
     property bool initialFenInferred: false
     property bool archiveRetained: false

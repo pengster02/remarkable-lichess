@@ -985,6 +985,9 @@ pub enum BackendMessage {
         initial_in_check: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         appended_move: Option<Box<str>>,
+        // IDs can skip on reconnect, while sending another full history can exceed the socket limit.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous_position_id: Option<PositionId>,
         // Sparse capture events come from replay. FEN counts cannot distinguish
         // captures from promotions, and per-ply trays duplicate earlier events.
         // Box the update together. Separate fields enlarge every message, and
@@ -2066,6 +2069,7 @@ mod tests {
             position_history: Some(vec!["startpos".into()].into_boxed_slice()),
             initial_in_check: Some(false),
             appended_move: None,
+            previous_position_id: None,
             capture_update: Some(Box::new(CaptureHistoryUpdate::Full { capture_history: Box::default() })),
             captured_by_white: vec!["bP".into()].into_boxed_slice(),
             captured_by_black: vec![].into_boxed_slice(),
