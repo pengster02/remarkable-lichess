@@ -152,6 +152,9 @@ TestCase {
         var retainedFen = board.fen
         var retainedLegalMoves = board.legalMoves
         var retainedPositionHistory = board.positionHistory
+        var barBefore = findChild(board, "topPlayerBar")
+        var heightBefore = barBefore.height
+        var nameYBefore = findChild(barBefore, "playerNameText").mapToItem(barBefore, 0, 0).y
         board.handleMessage({
             type: "PlayerStatuses", game_id: "identity-game", players: [{
                 id: "bob", title: "GM", online: true, playing: true,
@@ -167,7 +170,12 @@ TestCase {
         var topName = findChild(topPlayerBar, "playerNameText")
         var rating = findChild(topPlayerBar, "playerRatingText")
         var profile = findChild(topPlayerBar, "playerProfileText")
-        compare(topPlayerBar.height, theme.playerBarHeight)
+        // The card keeps its height and the name its row; the top bar adds only
+        // the game status strip under its card.
+        compare(topPlayerBar.height, heightBefore)
+        compare(findChild(topPlayerBar, "playerCard").height, theme.playerBarHeight)
+        compare(topPlayerBar.height, theme.playerBarHeight + theme.liveStatusLineHeight)
+        compare(topName.mapToItem(topPlayerBar, 0, 0).y, nameYBefore)
         compare(topTitle.text, "GM")
         compare(topName.text, "Bob")
         compare(rating.text, "(2501?)")
@@ -181,7 +189,7 @@ TestCase {
         var compact = createTemporaryObject(playerBarComponent, testCase, {
             width: 620, playerName: "WWWWWWWWWWWWWWWWWWWW", opponent: true,
             playerTitle: "GM", rating: 2700, provisional: true,
-            statusText: "Your move", active: true, clockMs: 600000,
+            showStatusLine: true, statusText: "Your move", active: true, clockMs: 600000,
             materialAdvantage: 9, presenceText: "Disconnected",
             capturedPieces: ["wQ", "wR", "wR", "wN", "wN", "wB", "wB",
                              "wP", "wP", "wP", "wP", "wP", "wP", "wP", "wP"]
@@ -197,10 +205,14 @@ TestCase {
         verify(material.x + material.width <= material.parent.width,
                "Material edge " + (material.x + material.width) + " / " + material.parent.width)
         verify(status.width > 0)
-        verify(captured.x >= status.x + status.width)
+        // Status has its own strip under the card, so material never competes
+        // with it for the row (it used to truncate "Waiting for opponent").
+        verify(status.mapToItem(compact, 0, 0).y >= captured.mapToItem(compact, 0, captured.height).y)
+        verify(!status.truncated)
         verify(captured.x + captured.width <= captured.parent.width + 0.5)
-        verify(captured.pieceWidth < theme.fontLarge)
-        compare(compact.height, theme.playerBarHeight)
+        verify(captured.pieceWidth < theme.liveCapturedPieceSize)
+        compare(findChild(compact, "playerCard").height, theme.playerBarHeight)
+        compare(compact.height, theme.playerBarHeight + theme.liveStatusLineHeight)
     }
 
     function test_playerBarShowsAnEntireNameWhenThereIsRoom() {

@@ -103,4 +103,19 @@ QtObject {
     // fill: outlines survive e-ink ghosting and read in grayscale.
     readonly property int settingsSelectedBorder: 4
     readonly property int settingsRadioSize: 34
+
+    // --- live ---
+    // Live game screen (BoardScreen / PlayerBar). Status strip under the top
+    // player card: one line of fontLabel text plus its turn marker.
+    readonly property int liveStatusLineHeight: 56
+    readonly property int liveStatusMarkerSize: 18
+    // Heavy outline on the side to move; the idle card keeps a 1 px border.
+    readonly property int liveActiveCardBorder: 3
+    readonly property int liveCardPadding: 6
+    readonly property int liveCardRowSpacing: 4
+    readonly property int liveMaterialRowHeight: 44
+    readonly property int liveCapturedPieceSize: 44
+    // Smallest region a docked board prompt (move confirmation, promotion,
+    // result) may use before it grows upward over the board on short screens.
+    readonly property int liveDockedPromptMinHeight: 440
 }

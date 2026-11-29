@@ -1,4 +1,4 @@
-import QtQuick 2.5
+import QtQuick 2.9
 
 Rectangle {
     id: boardScreen
@@ -646,10 +646,10 @@ Rectangle {
                     : "")
         }
         if (boardScreen.pendingPremove !== null) {
-            return "Premove: " + boardScreen.pendingPremove.from + "–" +
+            return "Premove queued · " + boardScreen.pendingPremove.from + "–" +
                 boardScreen.pendingPremove.to
         }
-        if (boardScreen.annotationMode) return "Annotating board"
+        if (boardScreen.annotationMode) return "Annotating · tap or drag"
         if (boardScreen.inCheck) {
             return boardScreen.turn === boardScreen.yourColor
                 ? "Check — your move"
@@ -660,10 +660,29 @@ Rectangle {
             return "Move in ~" +
                 Math.ceil(boardScreen.displayFirstMoveTimeMs() / 1000) + "s"
         }
+        // Waiting on a player who left is misleading; say what can happen next.
+        if (boardScreen.opponentGone && boardScreen.turn !== boardScreen.yourColor) {
+            return boardScreen.canClaimDeparture
+                ? "Opponent left · claim in Actions"
+                : "Opponent left · claim in ~" + boardScreen.claimWinInSeconds + "s"
+        }
         return boardScreen.turn === boardScreen.yourColor
             ? "Your move"
             : "Waiting for opponent"
     }
+
+    // The status marker fills while the player has to act. Same source as the
+    // active clock, so the strip and the clock never disagree.
+    function statusNeedsYou() {
+        return boardScreen.activeTurnColor.length > 0 &&
+            boardScreen.activeTurnColor === boardScreen.yourColor
+    }
+
+    // A staged move's target stays marked on the board while its prompt is
+    // open, so the docked Confirm or promotion choice keeps its context.
+    readonly property string promptDestination: boardScreen.pendingMoveConfirmation
+        ? boardScreen.pendingMoveConfirmation.to
+        : (boardScreen.pendingPromotion ? boardScreen.pendingPromotion.to : "")
 
     function requestGameAction(message, action) {
         if (boardScreen.gameId.length === 0 || boardScreen.awaitingBoard ||
@@ -1059,18 +1078,20 @@ Rectangle {
         color: theme.text
     }
 
-    Column {
-        // Fixed (non-scrolling) chess frame: opponent bar, board, your bar --
-        // the standard sides arrangement every reference client uses. The
-        // action buttons and move list below stay independently reachable; the
-        // board itself never scrolls off-screen.
+    Item {
+        // Fixed (non-scrolling) chess frame: opponent card with the game status
+        // strip, board, your card -- the standard sides arrangement every
+        // reference client uses. The board takes the whole exit-safe width;
+        // BoardSquare draws coordinates inside the edge squares, not a gutter.
         id: boardColumn
+        objectName: "boardColumn"
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: theme.pageSideMargin
         anchors.topMargin: theme.pageTopMargin
-        spacing: theme.spacingXs
+        readonly property int spacing: theme.spacingXs
+        height: bottomPlayerBar.y + bottomPlayerBar.height
         visible: !boardScreen.awaitingBoard
 
         PlayerBar {
@@ -1083,6 +1104,7 @@ Rectangle {
             rating: boardScreen.ratingFor(boardScreen.topColor)
             provisional: boardScreen.provisionalFor(boardScreen.topColor)
             presenceText: boardScreen.presenceFor(boardScreen.topColor)
+            presenceAlert: boardScreen.opponentGone && boardScreen.topColor !== boardScreen.yourColor
             streaming: boardScreen.streamingFor(boardScreen.topColor)
             patron: boardScreen.patronFor(boardScreen.topColor)
             flair: boardScreen.flairFor(boardScreen.topColor)
@@ -1094,57 +1116,38 @@ Rectangle {
             lowTime: boardScreen.isLowTime(clockMs, boardScreen.initialClockMs)
             materialAdvantage: boardScreen.showCapturedPieces ? boardScreen.materialAdvantageFor(boardScreen.topColor) : 0
             capturedPieces: boardScreen.showCapturedPieces ? boardScreen.capturedPiecesFor(boardScreen.topColor) : []
+            showStatusLine: true
             statusText: boardScreen.loadedStreamNotice.length > 0 ? "" : boardScreen.topStatusText()
-            statusEmphasized: boardScreen.activeTurnColor === boardScreen.yourColor
+            statusEmphasized: boardScreen.statusNeedsYou()
             pieceSet: boardScreen.pieceSet
-        }
-
-        // Keeps the server-confirmed time control in view without shrinking the
-        // board. Alternatives were putting it in a player name or the toolbar.
-        Text {
-            id: gameDescriptionText
-            objectName: "gameDescriptionText"
-            width: parent.width
-            height: theme.fontSmall + theme.spacingXs
-            text: boardScreen.finalPositionUnavailable ? boardScreen.finalPositionNotice : boardScreen.gameDescription
-            visible: text.length > 0
-            font.pixelSize: theme.fontSmall
-            font.bold: true
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-            color: theme.textMuted
+            // Keeps the server-confirmed time control in view without shrinking
+            // the board: right-aligned on the status strip, yielding to status.
+            statusAccessory: Text {
+                id: gameDescriptionText
+                objectName: "gameDescriptionText"
+                width: parent ? parent.width : 0
+                height: parent ? parent.height : 0
+                text: boardScreen.finalPositionUnavailable ? boardScreen.finalPositionNotice : boardScreen.gameDescription
+                // No visibility toggle: an elided Text that starts hidden keeps
+                // a zero implicitWidth in Qt 6.4. Empty text already measures 0.
+                font.pixelSize: theme.fontSmall
+                horizontalAlignment: Text.AlignRight
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                color: theme.textMuted
+            }
         }
 
         Item {
+            id: boardFrame
+            objectName: "boardFrame"
+            y: topPlayerBar.height
             width: parent.width
             height: grid.height
 
-            Column {
-                id: rankLabels
-                objectName: "boardRankLabels"
-                width: 64
-                anchors.right: boardSurface.left
-                anchors.rightMargin: theme.spacingXs
-                visible: boardScreen.showCoordinates
-                Repeater {
-                    model: 8
-                    Text {
-                        required property int index
-                        width: rankLabels.width
-                        height: grid.height / 8
-                        verticalAlignment: Text.AlignVCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        text: boardScreen.fr.ranks[index]
-                        font.pixelSize: theme.fontSmall
-                        color: theme.text
-                    }
-                }
-            }
-
             Item {
                 id: boardSurface
-                x: chessDisplay.boardLeft(parent.width, width, rankLabels.width + theme.spacingXs)
+                x: Math.max(0, (parent.width - width) / 2)
                 width: grid.width
                 height: grid.height
 
@@ -1152,20 +1155,25 @@ Rectangle {
                     id: grid
                     columns: 8
                     rows: 8
-                    readonly property real widthWithoutNotice: Math.min(
-                        boardColumn.width - rankLabels.width - theme.spacingXs, boardScreen.height * 0.5)
-                    readonly property real heightAboveBack: backButton.y - boardColumn.y -
-                        topPlayerBar.height - bottomPlayerBar.height - 2 * boardColumn.spacing -
-                        (gameDescriptionText.visible ? gameDescriptionText.height + boardColumn.spacing : 0) -
-                        (fileLabels.visible ? fileLabels.height + boardColumn.spacing : 0) -
+                    // Space for the board between the top card and the bottom
+                    // stack, always leaving the Back to Home slot free so the
+                    // board keeps its size when the game ends.
+                    // From anchor margins, not y: reading an anchored item's y
+                    // here re-enters this binding while the column resizes.
+                    readonly property real heightAboveBack: boardScreen.height -
+                        backButton.anchors.bottomMargin - backButton.height - boardColumn.anchors.topMargin -
+                        topPlayerBar.height - boardColumn.spacing - bottomPlayerBar.height -
                         boardToolbar.height - boardToolbar.anchors.topMargin - theme.spacingXs
+                    readonly property real widthWithoutNotice: Math.min(boardColumn.width, heightAboveBack)
                     readonly property real heightWithNotice: heightAboveBack -
                         streamFailureNotice.implicitHeight - streamFailureNotice.anchors.topMargin
-                    width: Math.max(0, Math.min(
+                    // Whole-pixel squares: fractional ones blur piece edges and
+                    // mark strokes on e-ink.
+                    width: Math.floor(Math.max(0, Math.min(
                         widthWithoutNotice,
                         !boardScreen.loadedStreamNotice ? Infinity :
                             (boardScreen.streamFailureNeedsDetails ? heightAboveBack : heightWithNotice)
-                    ))
+                    )) / 8) * 8
                     height: width
 
                     Repeater {
@@ -1187,18 +1195,24 @@ Rectangle {
                             lightSquareColor: boardStyle.lightSquare
                             darkSquareColor: boardStyle.darkSquare
                             checkSquareColor: boardStyle.checkSquare
-                            highlightSquareColor: boardStyle.highlightSquare
                             lastMoveSquareColor: boardStyle.lastMoveSquare
-                            premoveSquareColor: boardStyle.premoveSquare
                             inkColor: boardStyle.ink
                             pieceSet: boardScreen.pieceSet
+                            // Lichess-style coordinates inside the edge squares
+                            // free the gutter, so the board takes the full width.
+                            rankLabel: boardScreen.showCoordinates && fileIdx === 0 ? boardScreen.fr.ranks[rankIdx] : ""
+                            fileLabel: boardScreen.showCoordinates && rankIdx === 7 ? boardScreen.fr.files[fileIdx] : ""
                             property bool isDestination:
                                 boardScreen.selectedDestinationLookup[squareName] === true
-                            isHighlighted: boardScreen.selectedSquare === squareName ||
-                                (!boardScreen.minimalHighlights && isDestination)
+                            // While a move prompt is open, only its target keeps a
+                            // target mark, next to the framed source square.
+                            property bool isPromptTarget: boardScreen.promptDestination === squareName
+                            property bool showsDestination: isPromptTarget ||
+                                (!boardScreen.minimalHighlights && isDestination &&
+                                 boardScreen.promptDestination.length === 0)
+                            isHighlighted: boardScreen.selectedSquare === squareName || showsDestination
                             isSelected: boardScreen.selectedSquare === squareName
-                            isLegalDestination: !boardScreen.minimalHighlights &&
-                                isDestination
+                            isLegalDestination: showsDestination
                             isLastMove: boardScreen.lastMoveSquareLookup[squareName] === true
                             isCheckSquare: squareName === boardScreen.checkedSquare
                             isPremoveSource: boardScreen.pendingPremove !== null &&
@@ -1328,32 +1342,13 @@ Rectangle {
                         }
                     }
                 }
-
-            }
-        }
-
-        Row {
-            id: fileLabels
-            objectName: "boardFileLabels"
-            x: boardSurface.x
-            width: grid.width
-            visible: boardScreen.showCoordinates
-            Repeater {
-                model: 8
-                Text {
-                    required property int index
-                    width: grid.width / 8
-                    horizontalAlignment: Text.AlignHCenter
-                    text: boardScreen.fr.files[index]
-                    font.pixelSize: theme.fontSmall
-                    color: theme.text
-                }
             }
         }
 
         PlayerBar {
             id: bottomPlayerBar
             objectName: "bottomPlayerBar"
+            y: boardFrame.y + boardFrame.height + boardColumn.spacing
             width: parent.width
             darkMode: boardScreen.darkMode
             playerName: boardScreen.nameFor(boardScreen.bottomColor)
@@ -1361,6 +1356,7 @@ Rectangle {
             rating: boardScreen.ratingFor(boardScreen.bottomColor)
             provisional: boardScreen.provisionalFor(boardScreen.bottomColor)
             presenceText: boardScreen.presenceFor(boardScreen.bottomColor)
+            presenceAlert: boardScreen.opponentGone && boardScreen.bottomColor !== boardScreen.yourColor
             streaming: boardScreen.streamingFor(boardScreen.bottomColor)
             patron: boardScreen.patronFor(boardScreen.bottomColor)
             flair: boardScreen.flairFor(boardScreen.bottomColor)
@@ -1429,6 +1425,69 @@ Rectangle {
         horizontalAlignment: Text.AlignHCenter
         font.pixelSize: theme.fontSmall
         color: theme.errorText
+    }
+
+    // Overlay composition. Menus and lists (Actions, Moves, connection details)
+    // open as a page: an opaque paper cover hides the board, so no squares or
+    // buttons show around the card and closing it repaints the board once.
+    // Board prompts (move confirmation, promotion, result) dock below the board
+    // instead, so the position they are about stays in view -- the lichess
+    // mobile pattern of confirming in the player area rather than over the
+    // board. Covers are flat theme fills: translucency is flat gray on e-ink.
+    readonly property bool pageOverlayOpen: boardScreen.showGameActions || boardScreen.showMoves ||
+        (boardScreen.streamFailureNeedsDetails && boardScreen.showStreamFailureDetails)
+    // Docks grow upward over the board only when a short screen leaves less
+    // than the minimum prompt height below it.
+    readonly property real promptDockTop: Math.max(0, Math.min(
+        boardColumn.y + boardFrame.y + boardFrame.height + boardColumn.spacing,
+        boardScreen.height - theme.liveDockedPromptMinHeight))
+    // Move confirmation keeps your clock in view: it docks under your card.
+    readonly property real confirmDockTop: Math.max(0, Math.min(
+        boardColumn.y + boardColumn.height + boardColumn.spacing,
+        boardScreen.height - theme.liveDockedPromptMinHeight * 2 / 3))
+
+    component PageCover: Rectangle {
+        anchors.fill: parent
+        color: theme.background
+    }
+
+    component PromptDock: Item {
+        id: dock
+        property real regionTop: 0
+        anchors.fill: parent
+        // The rest of the screen stays visible but inert, as with a full dialog.
+        MouseArea { anchors.fill: parent }
+        Rectangle {
+            y: dock.regionTop
+            width: parent.width
+            height: parent.height - y
+            color: theme.background
+            Rectangle {
+                width: parent.width
+                height: 2
+                color: theme.divider
+            }
+        }
+    }
+
+    PageCover {
+        objectName: "boardPageCover"
+        z: 90
+        visible: boardScreen.pageOverlayOpen
+    }
+
+    PromptDock {
+        objectName: "boardPromptDock"
+        z: 99
+        regionTop: boardScreen.pendingMoveConfirmation !== null ? boardScreen.confirmDockTop : boardScreen.promptDockTop
+        visible: boardScreen.pendingPromotion !== null || boardScreen.pendingMoveConfirmation !== null
+    }
+
+    PromptDock {
+        objectName: "boardResultDock"
+        z: 299
+        regionTop: boardScreen.promptDockTop
+        visible: boardScreen.gameOver && boardScreen.showGameOverDialog
     }
 
     Loader {
@@ -1512,6 +1571,7 @@ Rectangle {
         id: gameActionsLoader
         objectName: "gameActionsLoader"
         anchors.fill: parent
+        z: 100
         active: boardScreen.showGameActions
         onActiveChanged: if (!active && boardScreen.openingReview) boardScreen.cancelGameReview()
         sourceComponent: Component {
@@ -1536,7 +1596,6 @@ Rectangle {
             text: boardScreen.gameDescription
             visible: text.length > 0
             font.pixelSize: theme.fontSmall
-            horizontalAlignment: Text.AlignHCenter
             color: theme.textMuted
         }
         Text {
@@ -1727,21 +1786,30 @@ Rectangle {
             }
         }
 
-        AppButton {
+        // Board tools share a row: they are short, frequent and non-committal.
+        Row {
+            id: boardTools
             width: parent.width
-            text: "Flip board"
-            onClicked: {
-                boardScreen.manualFlip = !boardScreen.manualFlip
-                boardScreen.showGameActions = false
+            spacing: theme.spacingXs
+
+            AppButton {
+                objectName: "flipBoardButton"
+                width: (boardTools.width - boardTools.spacing) / 2
+                text: "Flip board"
+                onClicked: {
+                    boardScreen.manualFlip = !boardScreen.manualFlip
+                    boardScreen.showGameActions = false
+                }
             }
-        }
-        AppButton {
-            width: parent.width
-            text: boardScreen.annotationMode ? "Stop annotating" : "Annotate board"
-            highlighted: boardScreen.annotationMode
-            onClicked: {
-                boardScreen.setAnnotationMode(!boardScreen.annotationMode)
-                boardScreen.showGameActions = false
+            AppButton {
+                objectName: "annotateBoardButton"
+                width: (boardTools.width - boardTools.spacing) / 2
+                text: boardScreen.annotationMode ? "Stop annotating" : "Annotate board"
+                highlighted: boardScreen.annotationMode
+                onClicked: {
+                    boardScreen.setAnnotationMode(!boardScreen.annotationMode)
+                    boardScreen.showGameActions = false
+                }
             }
         }
         AppButton {
@@ -1768,12 +1836,15 @@ Rectangle {
             visible: boardScreen.gameplayAvailable && !boardScreen.canAbort
             onConfirmed: boardScreen.requestGameAction({type: "Resign"}, "Resign")
         }
-        AppButton {
-            width: parent.width
-            objectName: "closeGameActionsButton"
-            text: "Close"
-            onClicked: boardScreen.showGameActions = false
-        }
+
+            // Pinned like the Moves footer, so Close never pages away.
+            footer: AppButton {
+                objectName: "closeGameActionsButton"
+                width: parent.width
+                text: "Close"
+                compact: true
+                onClicked: boardScreen.showGameActions = false
+            }
         }
         }
     }
@@ -1781,6 +1852,7 @@ Rectangle {
     Loader {
         objectName: "moveHistoryLoader"
         anchors.fill: parent
+        z: 100
         active: boardScreen.showMoves
         sourceComponent: Component {
             AppDialog {
@@ -1886,7 +1958,10 @@ Rectangle {
 
     Loader {
         objectName: "promotionLoader"
-        anchors.fill: parent
+        y: boardScreen.promptDockTop
+        width: parent.width
+        height: parent.height - y
+        z: 100
         active: boardScreen.pendingPromotion !== null
         sourceComponent: Component {
             PromotionDialog {
@@ -1916,7 +1991,10 @@ Rectangle {
 
     Loader {
         objectName: "moveConfirmationLoader"
-        anchors.fill: parent
+        y: boardScreen.confirmDockTop
+        width: parent.width
+        height: parent.height - y
+        z: 100
         active: boardScreen.pendingMoveConfirmation !== null
         sourceComponent: Component {
             AppDialog {
@@ -1953,7 +2031,9 @@ Rectangle {
 
     Loader {
         objectName: "gameOverLoader"
-        anchors.fill: parent
+        y: boardScreen.promptDockTop
+        width: parent.width
+        height: parent.height - y
         active: boardScreen.gameOver && boardScreen.showGameOverDialog
         onActiveChanged: if (!active && boardScreen.openingReview) boardScreen.cancelGameReview()
         z: 300
@@ -1964,13 +2044,14 @@ Rectangle {
                 dismissOnBackground: false
                 title: "Game over"
 
+                // The result is the headline; the final position stays visible
+                // above this docked card.
                 Text {
                     width: parent.width
                     objectName: "gameOverSummary"
                     text: boardScreen.statusText
                     wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
-                    font.pixelSize: theme.fontBody
+                    font.pixelSize: theme.fontLarge
                     font.bold: true
                     color: theme.text
                 }
@@ -1980,23 +2061,33 @@ Rectangle {
                     visible: boardScreen.finalPositionUnavailable
                     text: boardScreen.finalPositionNotice
                     wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: theme.fontSmall
                     color: theme.textMuted
                 }
-                AppButton {
+                // Two columns keep the card short enough to dock under the board.
+                Row {
+                    id: resultActions
                     width: parent.width
-                    text: "Back to Home"
-                    highlighted: true
-                    onClicked: {
-                        boardScreen.showGameOverDialog = false
-                        boardScreen.navigateTo("HomeScreen.qml")
+                    spacing: theme.spacingXs
+                    readonly property real halfWidth: (width - spacing) / 2
+
+                    FinishedGameAction {
+                        id: resultReview
+                        width: resultActions.halfWidth
+                        reviewButtonName: "reviewFinishedGameButton"
+                        exportButtonName: "exportFinishedGameButton"
+                        reviewText: "Review game"
                     }
-                }
-                FinishedGameAction {
-                    reviewButtonName: "reviewFinishedGameButton"
-                    exportButtonName: "exportFinishedGameButton"
-                    reviewText: "Review game"
+                    AppButton {
+                        objectName: "gameOverHomeButton"
+                        width: resultReview.visible ? resultActions.halfWidth : resultActions.width
+                        text: "Back to Home"
+                        highlighted: true
+                        onClicked: {
+                            boardScreen.showGameOverDialog = false
+                            boardScreen.navigateTo("HomeScreen.qml")
+                        }
+                    }
                 }
                 AppButton {
                     width: parent.width
