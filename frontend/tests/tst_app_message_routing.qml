@@ -1565,7 +1565,6 @@ TestCase {
         endpoint.reply({type: "GameFinished", game_id: "casual", rated: false})
         endpoint.reply({type: "GameFinished", game_id: "aborted", rated: true, aborted: true})
         endpoint.reply({type: "GameFinished", game_id: "unknown"})
-        endpoint.reply({type: "RatingDiff", game_id: "unknown", rating_diff: 8})
         verify(!home.ratingsRefreshQueued)
 
         var finish = {type: "GameFinished", game_id: "rated01", rated: true}
@@ -1588,6 +1587,40 @@ TestCase {
         endpoint.reply({type: "GameFinished", game_id: "rated03", rated: true})
         tryCompare(endpoint.sentMessages, "length", count + 2)
         compare(endpoint.sentMessages[count + 1], {type: "RequestHomeRatings", request_id: home.ratingsRequestId})
+    }
+
+    function test_ratingDeltaWithUnknownModeSharesTheRatedFinishRefresh() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var original = latestHomeRequest()
+        var ratings = [{speed: "rapid", rating: 1500}]
+        endpoint.reply({type: "HomeState", request_id: original, ongoing_games: []})
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: ratings})
+        var count = endpoint.sentMessages.length
+        var delta = {type: "RatingDiff", game_id: "legacy01", rating_diff: 8}
+        endpoint.reply({type: "GameFinished", game_id: delta.game_id})
+        endpoint.reply(delta)
+        verify(home.ratingsRefreshQueued)
+        compare(home.ratings, ratings)
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        var request = home.ratingsRequestId
+        compare(endpoint.sentMessages[count], {type: "RequestHomeRatings", request_id: request})
+        endpoint.reply({type: "GameFinished", game_id: delta.game_id, rated: true})
+        endpoint.reply(delta)
+        verify(!home.ratingsRefreshQueued)
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [{speed: "rapid", rating: 1508}]})
+        compare(home.ratings[0].rating, 1508)
+    }
+
+    function test_casualAndAbortedFinishesSuppressLateRatingDeltasAcrossNavigation() {
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "GameFinished", game_id: "casual01", rated: false})
+        endpoint.reply({type: "GameFinished", game_id: "aborted1", rated: true, aborted: true})
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "RatingDiff", game_id: "casual01", rating_diff: 8})
+        endpoint.reply({type: "RatingDiff", game_id: "aborted1", rating_diff: 8})
+        verify(!home.ratingsRefreshQueued)
     }
 
     function test_ratedFinishWaitsForTheScheduledRatingsRetry() {

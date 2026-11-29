@@ -7,20 +7,19 @@ QtObject {
     property var ratingsWait: null
     property var startup: null
     // The game list drops finished IDs after a read. A screen-local set also
-    // forgets them on navigation, so keep a bounded account record for ratings.
-    property var ratedFinishIds: []
+    // forgets them on navigation, so keep scheduled and excluded updates here.
+    property var ratingsSeenGameIds: []
 
     function reset() {
         gamesWait = null
         ratingsWait = null
         startup = null
-        ratedFinishIds = []
+        ratingsSeenGameIds = []
     }
 
-    function rememberRatedFinish(msg) {
-        if (msg.rated !== true || msg.aborted === true || !msg.game_id ||
-                ratedFinishIds.indexOf(msg.game_id) !== -1) return false
-        ratedFinishIds = ratedFinishIds.concat([msg.game_id]).slice(-128)
+    function rememberRatingGame(gameId) {
+        if (typeof gameId !== "string" || !gameId || ratingsSeenGameIds.indexOf(gameId) !== -1) return false
+        ratingsSeenGameIds = ratingsSeenGameIds.concat([gameId]).slice(-128)
         return true
     }
 
@@ -69,6 +68,8 @@ QtObject {
     }
 
     function applyGameEvent(msg) {
+        if (msg.type === "GameFinished" && (msg.rated === false || msg.aborted === true))
+            rememberRatingGame(msg.game_id)
         var wait = gamesWait
         if (!wait) return
         if (msg.type === "GameFinished") {

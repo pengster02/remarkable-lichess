@@ -789,8 +789,14 @@ Rectangle {
             }
         } else if (msg.type === "HomeGameUpdated") {
             homeScreen.showGamePreview(msg.game)
+        } else if (msg.type === "RatingDiff") {
+            // The delta can arrive without mode or speed. Applying it directly
+            // can use a stale base; requiring finish metadata loses that update.
+            if (Number.isInteger(msg.rating_diff) && homeScreen.readState.rememberRatingGame(msg.game_id))
+                homeScreen.ratingsRefreshQueued = true
         } else if (msg.type === "GameFinished") {
-            if (homeScreen.readState.rememberRatedFinish(msg)) homeScreen.ratingsRefreshQueued = true
+            if (msg.rated === true && msg.aborted !== true && homeScreen.readState.rememberRatingGame(msg.game_id))
+                homeScreen.ratingsRefreshQueued = true
             if (homeScreen.finishedGameIds.indexOf(msg.game_id) !== -1) return
             var remaining = homeScreen.ongoingGames.filter(function(game) { return game.game_id !== msg.game_id })
             var removed = remaining.length !== homeScreen.ongoingGames.length
