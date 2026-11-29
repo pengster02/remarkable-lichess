@@ -1421,7 +1421,8 @@ Rectangle {
 
         // The right edge names the signed-in account when no shortcut needs
         // it, like a running head: which Lichess account this tablet acts as
-        // matters on a shared device. It changes only on sign-in or out.
+        // matters on a shared device. It changes only on sign-in or out, and
+        // yields the whole bar to an offline warning.
         Text {
             id: accountLabel
             objectName: "topBarAccount"
@@ -1430,6 +1431,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, parent.width * 0.45)
             visible: root.hasToken && root.username.length > 0 &&
+                (!root.connectivityKnown || root.online) &&
                 !challengeShortcut.visible && !variationRecovery.visible
             text: root.username
             textFormat: Text.PlainText

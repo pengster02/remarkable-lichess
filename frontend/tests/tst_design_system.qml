@@ -1,0 +1,253 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui"
+
+TestCase {
+    id: testCase
+    name: "DesignSystem"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    Theme { id: theme }
+
+    Component {
+        id: dialogComponent
+        Item {
+            id: host
+            width: 954
+            height: 1696
+            property int dismissals: 0
+            property alias dialog: dialog
+            AppDialog {
+                id: dialog
+                anchors.fill: parent
+                title: "Unsaved variations"
+                onDismissed: host.dismissals++
+                Repeater {
+                    model: 20
+                    MenuRow { required property int index; title: "Row " + index }
+                }
+                footer: AppButton { objectName: "dialogClose"; text: "Close" }
+            }
+        }
+    }
+
+    Component {
+        id: buttonsComponent
+        Column {
+            width: 600
+            AppButton { objectName: "secondary"; text: "Secondary" }
+            AppButton { objectName: "quiet"; text: "Quiet"; quiet: true }
+            AppButton { objectName: "disabled"; text: "Disabled"; enabled: false }
+            AppButton { objectName: "disabledPrimary"; text: "Primary"; highlighted: true; enabled: false }
+        }
+    }
+
+    Component {
+        id: segmentsComponent
+        SegmentedControl {
+            width: 600
+            options: [{id: "a", label: "A"}, {id: "b", label: "B"}, {id: "c", label: "C"}, {id: "d", label: "D"}]
+            value: "b"
+        }
+    }
+
+    Component {
+        id: cardsComponent
+        Column {
+            width: 600
+            SectionCard {
+                objectName: "compactCard"
+                compact: true
+                title: "Compact"
+                Text { objectName: "compactContent"; text: "Body" }
+            }
+            SectionCard {
+                objectName: "regularCard"
+                title: "Regular"
+                Text { objectName: "regularContent"; text: "Body" }
+            }
+        }
+    }
+
+    Component {
+        id: headerComponent
+        Column {
+            width: 862
+            AppPageHeader { objectName: "shortHeader"; title: "Settings" }
+            AppPageHeader {
+                objectName: "longHeader"
+                title: "Personal access token sign-in"
+                pieceSource: "../assets/pieces/cburnett/wK.png"
+            }
+        }
+    }
+
+    function test_dialogScrimDismissesOnlyOutsideThePanel() {
+        var host = createTemporaryObject(dialogComponent, testCase)
+        var scrim = findChild(host.dialog, "dialogScrim")
+        var panel = findChild(host.dialog, "dialogPanel")
+        verify(scrim && panel)
+        compare(scrim.width, host.width)
+        compare(scrim.height, host.height)
+        compare(scrim.color, theme.dialogScrim)
+        mouseClick(panel, panel.width / 2, panel.height / 2)
+        compare(host.dismissals, 0)
+        mouseClick(host, 10, 10)
+        compare(host.dismissals, 1)
+        host.dialog.dismissOnBackground = false
+        mouseClick(host, 10, 10)
+        compare(host.dismissals, 1)
+    }
+
+    function test_dialogTitleAndFooterStayWhileContentPages() {
+        var host = createTemporaryObject(dialogComponent, testCase)
+        var pager = findChild(host.dialog, "dialogPager")
+        var title = findChild(host.dialog, "dialogTitle")
+        var close = findChild(host.dialog, "dialogClose")
+        tryVerify(function() { return pager.pageCount > 1 })
+        var titleY = title.mapToItem(host, 0, 0).y
+        var closeY = close.mapToItem(host, 0, 0).y
+        // The title sits above the paged area, not inside it.
+        verify(titleY + title.height <= pager.mapToItem(host, 0, 0).y)
+        pager.pageDown()
+        compare(pager.currentPage, 2)
+        verify(title.visible)
+        compare(title.mapToItem(host, 0, 0).y, titleY)
+        compare(close.mapToItem(host, 0, 0).y, closeY)
+        // Every page, the last included, starts on a whole row.
+        verify(pager.pageBoundaries.indexOf(false) < 0)
+        compare(pager.maximumContentY, pager.lastPageOrigin)
+    }
+
+    Component {
+        id: dockedComponent
+        Item {
+            width: 954
+            height: 1500
+            property alias dialog: docked
+            AppDialog {
+                id: docked
+                anchors.fill: parent
+                title: "Confirm e2–e4"
+                subtitle: "Rated Rapid 10+5"
+                AppButton { width: parent.width; text: "Play move" }
+            }
+        }
+    }
+
+    function test_dialogDocksAndCoversOnRequest() {
+        var host = createTemporaryObject(dockedComponent, testCase)
+        var dialog = host.dialog
+        var panel = findChild(dialog, "dialogPanel")
+        var scrim = findChild(dialog, "dialogScrim")
+        var subtitle = findChild(dialog, "dialogSubtitle")
+        // Defaults: centered card on the scrim.
+        fuzzyCompare(panel.y + panel.height / 2, dialog.height / 2, 0.5)
+        compare(scrim.color, theme.dialogScrim)
+        verify(subtitle.visible)
+        compare(subtitle.text, "Rated Rapid 10+5")
+        var title = findChild(dialog, "dialogTitle")
+        // The header Column positions on polish.
+        tryVerify(function() { return subtitle.y >= title.y + title.height })
+
+        // Dock right below a 900 px board that stays in view.
+        dialog.placementTopMargin = 900
+        dialog.verticalAlignment = Qt.AlignTop
+        dialog.backdrop = "none"
+        compare(panel.y, 900 + theme.pageTopMargin)
+        compare(scrim.color, Qt.rgba(0, 0, 0, 0))
+        compare(scrim.height, dialog.height)
+        dialog.verticalAlignment = Qt.AlignBottom
+        compare(panel.y + panel.height, dialog.height - theme.pageBottomMargin)
+        dialog.placementBottomMargin = 100
+        compare(panel.y + panel.height, dialog.height - 100 - theme.pageBottomMargin)
+
+        // A full page cover replaces the screen behind the card.
+        dialog.backdrop = "page"
+        compare(scrim.color, theme.background)
+        compare(scrim.width, dialog.width)
+    }
+
+    function test_buttonVariantsUseOutlineWeightNotFills() {
+        var column = createTemporaryObject(buttonsComponent, testCase)
+        var secondary = findChild(column, "secondary")
+        var quiet = findChild(column, "quiet")
+        var disabled = findChild(column, "disabled")
+        var disabledPrimary = findChild(column, "disabledPrimary")
+        compare(secondary.background.border.width, theme.controlBorderWidth)
+        compare(quiet.background.border.width, 0)
+        compare(quiet.background.color, Qt.rgba(0, 0, 0, 0))
+        verify(quiet.height >= theme.touchTarget)
+        for (var button of [disabled, disabledPrimary]) {
+            compare(button.background.color, Qt.rgba(0, 0, 0, 0))
+            compare(button.background.border.color, theme.disabledBorder)
+            compare(button.contentItem.color, theme.disabledText)
+        }
+    }
+
+    function test_segmentDividersSkipTheSelectedTab() {
+        var control = createTemporaryObject(segmentsComponent, testCase)
+        var visible = []
+        function collect(item) {
+            if (item.objectName === "segmentDivider" && item.visible) visible.push(item.mapToItem(control, 0, 0).x)
+            for (var i = 0; i < item.children.length; i++) collect(item.children[i])
+        }
+        tryVerify(function() { visible = []; collect(control); return visible.length === 1 })
+        // Options A|B*|C|D: only the divider between C and D remains.
+        fuzzyCompare(visible[0], control.width * 3 / 4, 1)
+        compare(control.selectedIndex, 1)
+    }
+
+    function test_cardContentClearsTheRail() {
+        var column = createTemporaryObject(cardsComponent, testCase)
+        var inset = theme.spacingXs / 2 + theme.sectionRailWidth + theme.sectionRailGap
+        for (var name of ["compact", "regular"]) {
+            var card = findChild(column, name + "Card")
+            var content = findChild(column, name + "Content")
+            compare(content.mapToItem(card, 0, 0).x, inset)
+            verify(inset - theme.spacingXs / 2 - theme.sectionRailWidth >= theme.spacingSmall * 0.6)
+            compare(findChild(card, "sectionCardTitle").font.pixelSize, theme.fontSmall)
+        }
+    }
+
+    function test_longHeaderTitleStepsDownBeforeWrapping() {
+        var column = createTemporaryObject(headerComponent, testCase)
+        compare(findChild(column, "shortHeader").titlePixelSize, theme.fontHeading)
+        var longHeader = findChild(column, "longHeader")
+        compare(longHeader.titlePixelSize, theme.fontTitle)
+        compare(findChild(longHeader, "pageHeaderTitle").font.pixelSize, theme.fontTitle)
+    }
+
+    function test_topBarNamesTheAccountUnlessOffline() {
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var app = createTemporaryObject(component, testCase)
+        var endpoint = findChild(app, "testAppLoadEndpoint")
+        function latestHomeRequest() {
+            var requests = endpoint.sentMessages.filter(function(message) {
+                return message.type === "RequestHome"
+            })
+            return requests[requests.length - 1].request_id
+        }
+        endpoint.reply({type: "TokenVerified", username: "beezy93"})
+        var account = findChild(app, "topBarAccount")
+        var label = findChild(app, "connectivityLabel")
+        verify(account.visible)
+        compare(account.text, "beezy93")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: []})
+        compare(label.text, "Online")
+        verify(account.visible)
+        verify(label.x + label.width <= account.x)
+        // An offline warning gets the whole bar.
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), wifi_connected: false,
+                        message: "Wi-Fi is disconnected"})
+        compare(label.text, "Offline — Wi-Fi disconnected")
+        verify(!account.visible)
+        verify(!label.truncated)
+    }
+}
