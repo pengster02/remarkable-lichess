@@ -26,6 +26,8 @@ Item {
     property var rating: null
     property bool provisional: false
     property string presenceText: ""
+    // A departed opponent is actionable (claims), so it reads in full ink.
+    property bool presenceAlert: false
     property bool streaming: false
     property bool patron: false
     property string flair: ""
@@ -261,8 +263,9 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 text: playerBar.profileText
                 font.pixelSize: theme.fontSmall
+                font.bold: playerBar.presenceAlert
                 elide: Text.ElideRight
-                color: theme.textMuted
+                color: playerBar.presenceAlert ? theme.text : theme.textMuted
             }
         }
 
@@ -341,12 +344,15 @@ Item {
             anchors.left: statusMarker.right
             anchors.leftMargin: theme.spacingXs
             anchors.verticalCenter: parent.verticalCenter
-            // The status keeps at least half the line; long details elide first.
+            // The status gets the line first; it elides only if it alone overflows.
             width: Math.max(0, Math.min(Math.ceil(implicitWidth),
                 accessorySlot.x - x - (accessorySlot.width > 0 ? theme.spacingSmall : 0)))
             text: playerBar.statusText
             font.pixelSize: theme.fontLabel
             font.bold: playerBar.statusEmphasized
+            // Long service notices step down to fontSmall before eliding.
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: theme.fontSmall
             elide: Text.ElideRight
             color: theme.text
         }
@@ -361,19 +367,23 @@ Item {
             displayMethod: EinkRefreshArea.Fast
         }
 
+        // Details yield to the status: they keep their full width when it fits
+        // after the whole status, shrink down to a readable minimum, and
+        // otherwise step aside instead of eliding both texts.
         Item {
             id: accessorySlot
             readonly property Item accessory: playerBar.statusAccessory
             readonly property real wanted: accessory && accessory.visible ? Math.ceil(accessory.implicitWidth) : 0
-            readonly property real statusFloor: playStatus.visible
-                ? Math.min(Math.ceil(playStatus.implicitWidth), statusLine.width / 2) + statusMarker.width +
-                    theme.spacingXs + theme.spacingSmall * 2
+            readonly property real statusNeeds: playStatus.visible
+                ? theme.spacingSmall + statusMarker.width + theme.spacingXs +
+                    Math.ceil(playStatus.implicitWidth) + theme.spacingSmall
                 : theme.spacingSmall
+            readonly property real room: Math.max(0, statusLine.width - theme.spacingXs - statusNeeds)
             anchors.right: parent.right
             anchors.rightMargin: theme.spacingXs
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: Math.max(0, Math.min(wanted, statusLine.width - theme.spacingXs - statusFloor))
+            width: room >= Math.min(wanted, theme.touchTarget * 2) ? Math.min(wanted, room) : 0
         }
     }
 }

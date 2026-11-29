@@ -649,7 +649,7 @@ Rectangle {
             return "Premove queued · " + boardScreen.pendingPremove.from + "–" +
                 boardScreen.pendingPremove.to
         }
-        if (boardScreen.annotationMode) return "Annotating · tap a square or drag an arrow"
+        if (boardScreen.annotationMode) return "Annotating · tap or drag"
         if (boardScreen.inCheck) {
             return boardScreen.turn === boardScreen.yourColor
                 ? "Check — your move"
@@ -659,6 +659,12 @@ Rectangle {
                 boardScreen.displayFirstMoveTimeMs() !== null) {
             return "Move in ~" +
                 Math.ceil(boardScreen.displayFirstMoveTimeMs() / 1000) + "s"
+        }
+        // Waiting on a player who left is misleading; say what can happen next.
+        if (boardScreen.opponentGone && boardScreen.turn !== boardScreen.yourColor) {
+            return boardScreen.canClaimDeparture
+                ? "Opponent left · claim in Actions"
+                : "Opponent left · claim in ~" + boardScreen.claimWinInSeconds + "s"
         }
         return boardScreen.turn === boardScreen.yourColor
             ? "Your move"
@@ -1105,6 +1111,7 @@ Rectangle {
             rating: boardScreen.ratingFor(boardScreen.topColor)
             provisional: boardScreen.provisionalFor(boardScreen.topColor)
             presenceText: boardScreen.presenceFor(boardScreen.topColor)
+            presenceAlert: boardScreen.opponentGone && boardScreen.topColor !== boardScreen.yourColor
             streaming: boardScreen.streamingFor(boardScreen.topColor)
             patron: boardScreen.patronFor(boardScreen.topColor)
             flair: boardScreen.flairFor(boardScreen.topColor)
@@ -1404,6 +1411,7 @@ Rectangle {
             rating: boardScreen.ratingFor(boardScreen.bottomColor)
             provisional: boardScreen.provisionalFor(boardScreen.bottomColor)
             presenceText: boardScreen.presenceFor(boardScreen.bottomColor)
+            presenceAlert: boardScreen.opponentGone && boardScreen.bottomColor !== boardScreen.yourColor
             streaming: boardScreen.streamingFor(boardScreen.bottomColor)
             patron: boardScreen.patronFor(boardScreen.bottomColor)
             flair: boardScreen.flairFor(boardScreen.bottomColor)
@@ -2098,7 +2106,6 @@ Rectangle {
                     objectName: "gameOverSummary"
                     text: boardScreen.statusText
                     wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: theme.fontLarge
                     font.bold: true
                     color: theme.text
@@ -2109,7 +2116,6 @@ Rectangle {
                     visible: boardScreen.finalPositionUnavailable
                     text: boardScreen.finalPositionNotice
                     wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: theme.fontSmall
                     color: theme.textMuted
                 }
