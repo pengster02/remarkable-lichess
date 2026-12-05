@@ -28,6 +28,7 @@
         <file>ui/TimeControlGrid.qml</file>
         <file>ui/SeekModePicker.qml</file>
         <file>ui/ClockStepper.qml</file>
+        <file>ui/SeekMemory.js</file>
         <file>ui/StartupScreen.qml</file>
         <file>ui/LoginScreen.qml</file>
         <file>ui/LoginStep.qml</file>

@@ -1,4 +1,5 @@
 import QtQuick 2.5
+import "SeekMemory.js" as SeekMemory
 
 Rectangle {
     id: seekScreen
@@ -54,6 +55,16 @@ Rectangle {
     property bool matchCreationCoolingDown: false
     property bool matchCreationUnavailable: false
     readonly property bool canSubmit: !waiting && pendingAction.length === 0 && !matchCreationCoolingDown
+    // The game-starting action on screen, or "" while a status or a link
+    // replaces the setup. It names the docked button that shows.
+    readonly property string primaryAction: showingSetup ? (showingShare ? "" : mode)
+        : (seekEnded ? "seek" : "")
+    // Bottom edge of the area that the form, its feedback, and the docked
+    // action share: the page's bottom margin (Back lives in the top bar).
+    readonly property real setupAreaBottom: seekScreen.height - theme.pageBottomMargin
+    // Memory is written only after the last visit's setup is restored, so
+    // the defaults of a new screen never overwrite it.
+    property bool choicesRestored: false
     property string formError: ""
     readonly property string setupNotice: matchCreationCoolingDown
         ? (matchCreationUnavailable
@@ -104,9 +115,62 @@ Rectangle {
     readonly property bool keyboardActive: minutesField.activeFocus ||
         incrementField.activeFocus || usernameField.activeFocus
 
+    Component.onCompleted: restoreChoices()
     Component.onDestruction: {
         if (seekScreen.matchRequestId > 0 && seekScreen.backendSender)
             seekScreen.backendSender({type: "CancelMatch", request_id: seekScreen.matchRequestId})
+    }
+
+    onModeChanged: rememberChoices()
+    onRatedChanged: rememberChoices()
+    onSelectedColorChanged: rememberChoices()
+    onComputerLevelChanged: rememberChoices()
+    onCustomClockChanged: rememberChoices()
+    onClockMinutesChanged: rememberChoices()
+    onClockIncrementChanged: rememberChoices()
+
+    function isClockValue(value) {
+        return typeof value === "number" && value === Math.floor(value) && value >= 0 && value <= 180
+    }
+
+    // Reopening New game shows the setup it was left with in this session:
+    // the same tab, clock, side, level and opponent, as Lichess's own setup
+    // forms do. Every value is checked again, and anything unusable keeps
+    // its default.
+    function restoreChoices() {
+        var saved = SeekMemory.recall()
+        if (saved) {
+            if (modeOptions.some(function(option) { return option.id === saved.mode })) mode = saved.mode
+            if (isClockValue(saved.minutes) && isClockValue(saved.increment)) {
+                minutesStepper.text = String(saved.minutes)
+                incrementStepper.text = String(saved.increment)
+            }
+            customClock = saved.customClock === true
+            if (typeof saved.rated === "boolean") rated = saved.rated
+            if (["white", "black", "random"].indexOf(saved.color) !== -1) selectedColor = saved.color
+            if (saved.computerLevel >= 1 && saved.computerLevel <= 8 &&
+                    saved.computerLevel === Math.floor(saved.computerLevel)) {
+                computerLevel = saved.computerLevel
+            }
+            if (typeof saved.username === "string") usernameField.text = saved.username
+        }
+        choicesRestored = true
+    }
+
+    function rememberChoices() {
+        if (!choicesRestored) return
+        var previous = SeekMemory.recall() || {}
+        SeekMemory.remember({
+            mode: mode,
+            // A half-typed clock keeps the last whole values.
+            minutes: isNaN(clockMinutes) ? previous.minutes : clockMinutes,
+            increment: isNaN(clockIncrement) ? previous.increment : clockIncrement,
+            customClock: customClock,
+            rated: rated,
+            color: selectedColor,
+            computerLevel: computerLevel,
+            username: usernameField.text
+        })
     }
 
     Timer {
@@ -171,9 +235,12 @@ Rectangle {
         return ""
     }
 
-    function validateTimeControl(limits, retry) {
+    // The action is docked and always in view, so a form mistake turns to
+    // what needs fixing: the clock, the opponent or the level.
+    function validateTimeControl(limits) {
         var message = timeControlError(limits)
-        if (message) showSetupError(message, retry)
+        // The typed values when Custom is open, otherwise the tiles.
+        if (message) showSetupError(message, timeGrid.customActive ? customClockEditor : timeGrid, true)
         else formError = ""
         return message.length === 0
     }
@@ -212,7 +279,7 @@ Rectangle {
         if (!canSubmit) return
         // A submitted action shows its own form, so a rejection lands next to its retry.
         mode = "seek"
-        if (!validateTimeControl(seekClockLimits, findOpponentButton)) return
+        if (!validateTimeControl(seekClockLimits)) return
         var minutes = clockMinutes
         var increment = clockIncrement
         seekPreferences = {
@@ -278,10 +345,20 @@ Rectangle {
             (!game.speed || game.speed === preferences.speed)
     }
 
+    function inSetupPager(item) {
+        for (var parentItem = item; parentItem; parentItem = parentItem.parent) {
+            if (parentItem === seekColumn) return true
+        }
+        return false
+    }
+
+    // Docked actions never page. A form item counts only when the page shows
+    // all of it: the pager's visiblePageHeight leaves out the page bar and a
+    // block cut by the page's bottom edge, which pageHeight still includes.
     function setupRetryInView(retry) {
-        var top = retry.mapToItem(seekColumn, 0, 0).y
-        return retry.visible && top >= seekPager.contentY - seekPager.positionTolerance &&
-            top + retry.height <= seekPager.contentY + seekPager.pageHeight + seekPager.positionTolerance
+        if (!retry || !retry.visible) return false
+        if (!inSetupPager(retry)) return true
+        return seekPager.shows(retry.mapToItem(seekColumn, 0, 0).y, retry.height)
     }
 
     function showSetupError(message, retry, returnToSetup) {
@@ -292,12 +369,21 @@ Rectangle {
         if (setupRetryItem) Qt.callLater(seekScreen.revealSetupRetry)
     }
 
+    // Positioners lay out before the next frame. Settle the retry's own
+    // groups, innermost first, so its position is current.
+    function settleLayout(item) {
+        for (var parentItem = item; parentItem; parentItem = parentItem.parent) {
+            if (typeof parentItem.forceLayout === "function") parentItem.forceLayout()
+            if (parentItem === seekColumn) return
+        }
+    }
+
     function revealSetupRetry() {
         var retry = setupRetryItem
         setupRetryItem = null
         if (!retry || !seekScreen.showingSetup || !seekScreen.canSubmit || !seekScreen.formError ||
                 !retry.visible) return
-        seekColumn.forceLayout()
+        settleLayout(retry)
         if (setupRetryInView(retry)) return
         var top = retry.mapToItem(seekColumn, 0, 0).y
         seekPager.showPageContaining(top, retry.height)
@@ -313,15 +399,15 @@ Rectangle {
     function submitChallenge() {
         if (!showingSetup || !canSubmit) return
         mode = "challenge"
-        if (!validateTimeControl(challengeClockLimits, challengePlayerButton)) return
+        if (!validateTimeControl(challengeClockLimits)) return
         var username = usernameField.text.trim()
         if (username.length === 0) {
-            showSetupError("Enter the Lichess username you want to challenge.", challengePlayerButton)
+            showSetupError("Enter the Lichess username you want to challenge.", playerChallengeSection, true)
             return
         }
         if (!/^[A-Za-z0-9_-]{2,30}$/.test(username)) {
             showSetupError("Enter a Lichess username with 2–30 letters, digits, underscores, or hyphens.",
-                           challengePlayerButton)
+                           playerChallengeSection, true)
             return
         }
         dismissKeyboard()
@@ -345,7 +431,7 @@ Rectangle {
     function submitOpenChallenge() {
         if (!showingSetup || !canSubmit || openChallengeUrls !== null) return
         mode = "open"
-        if (!validateTimeControl(challengeClockLimits, openChallengeButton)) return
+        if (!validateTimeControl(challengeClockLimits)) return
         dismissKeyboard()
         matchRequestId = nextRequestId()
         matchSummary = clockDescription(clockMinutes, clockIncrement) + " · " + (rated ? "Rated" : "Casual")
@@ -362,10 +448,10 @@ Rectangle {
     function submitComputerGame() {
         if (!showingSetup || !canSubmit) return
         mode = "computer"
-        if (!validateTimeControl(challengeClockLimits, computerGameButton)) return
+        if (!validateTimeControl(challengeClockLimits)) return
         var level = computerLevel
         if (!(level >= 1 && level <= 8) || level !== Math.floor(level)) {
-            showSetupError("Computer level must be a whole number from 1 to 8.", computerGameButton)
+            showSetupError("Computer level must be a whole number from 1 to 8.", computerLevelSection, true)
             return
         }
         dismissKeyboard()
@@ -408,16 +494,17 @@ Rectangle {
     }
 
     // Keep one error outside the pager. Inline feedback can be clipped, while a dialog blocks correction.
-    // It sits directly under the page's last action, the one it refers to.
+    // It sits directly above the docked action it refers to, or under the
+    // page when a status or a link replaces the action; neither ever pages.
     Text {
         id: setupError
         objectName: "seekErrorText"
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: seekPager.bottom
         anchors.leftMargin: theme.pageSideMargin
         anchors.rightMargin: theme.pageSideMargin
-        anchors.topMargin: theme.spacingSmall
+        y: actionDock.visible ? actionDock.y - theme.spacingSmall - height
+            : seekPager.y + seekPager.height + theme.spacingSmall
         visible: seekScreen.setupNotice.length > 0
         text: seekScreen.setupNotice
         textFormat: Text.PlainText
@@ -429,14 +516,82 @@ Rectangle {
         color: theme.errorText
     }
 
+    // The game-starting action has one place in every mode: the bottom of
+    // the setup area. Inline after each form it moved with the form's height
+    // and the custom clock editor, and a paged form could leave it a page
+    // away from the choices it sends. Status actions (Cancel, Edit game
+    // setup) stay with their status, so a second tap on Find an opponent
+    // never lands on Cancel.
+    Column {
+        id: actionDock
+        objectName: "seekActionDock"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: theme.pageSideMargin
+        anchors.rightMargin: theme.pageSideMargin
+        y: seekScreen.setupAreaBottom - height
+        visible: seekScreen.primaryAction.length > 0
+
+        AppButton {
+            id: findOpponentButton
+            width: parent.width
+            objectName: "findOpponentButton"
+            text: seekScreen.seekEnded ? "Search again" : "Find an opponent"
+            highlighted: true
+            visible: seekScreen.primaryAction === "seek"
+            enabled: seekScreen.canSubmit
+            onClicked: seekScreen.submitSeek()
+        }
+
+        AppButton {
+            id: challengePlayerButton
+            objectName: "challengePlayerButton"
+            width: parent.width
+            text: seekScreen.pendingAction === "challenge"
+                ? "Sending challenge…"
+                : "Send challenge"
+            highlighted: true
+            visible: seekScreen.primaryAction === "challenge"
+            enabled: seekScreen.canSubmit
+            onClicked: seekScreen.submitChallenge()
+        }
+
+        AppButton {
+            id: openChallengeButton
+            objectName: "openChallengeButton"
+            width: parent.width
+            text: seekScreen.pendingAction === "open"
+                ? "Creating link…"
+                : "Create link and QR code"
+            highlighted: true
+            visible: seekScreen.primaryAction === "open"
+            enabled: seekScreen.canSubmit
+            onClicked: seekScreen.submitOpenChallenge()
+        }
+
+        AppButton {
+            id: computerGameButton
+            objectName: "computerGameButton"
+            width: parent.width
+            text: seekScreen.pendingAction === "computer"
+                ? "Starting game…"
+                : "Start casual computer game"
+            highlighted: true
+            visible: seekScreen.primaryAction === "computer"
+            enabled: seekScreen.canSubmit
+            onClicked: seekScreen.submitComputerGame()
+        }
+    }
+
     EinkPagedFlickable {
         id: seekPager
         objectName: "seekFlickable"
         // Top-anchored so every mode starts at the same place. Each mode is
         // sized to fit one page on the Paper Pro Move, and the pager hugs
-        // that content so feedback lands next to the action. Paging remains
-        // for the keyboard's Done button and smaller canvases.
-        readonly property real availableHeight: seekScreen.height - theme.pageBottomMargin - y -
+        // that content; feedback and the docked action stay below it.
+        // Paging remains for the keyboard's Done button and smaller canvases.
+        readonly property real availableHeight:
+            (actionDock.visible ? actionDock.y : seekScreen.setupAreaBottom) - y - theme.spacingSmall -
             (setupError.visible ? setupError.height + theme.spacingSmall : 0)
         anchors.top: parent.top
         anchors.left: parent.left
@@ -490,7 +645,10 @@ Rectangle {
                     font.pixelSize: theme.fontLarge
                     placeholderText: "Lichess username"
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhPreferLowercase
-                    onTextChanged: seekScreen.formError = ""
+                    onTextChanged: {
+                        seekScreen.formError = ""
+                        seekScreen.rememberChoices()
+                    }
                 }
 
                 KeyboardDismissButton {
@@ -550,6 +708,7 @@ Rectangle {
             }
 
             Row {
+                id: customClockEditor
                 objectName: "customClockEditor"
                 width: parent.width
                 spacing: theme.spacingSmall
@@ -711,49 +870,12 @@ Rectangle {
         }
 
         AppButton {
-            id: findOpponentButton
-            width: parent.width
-            objectName: "findOpponentButton"
-            text: seekScreen.seekEnded ? "Search again" : "Find an opponent"
-            highlighted: true
-            visible: (seekScreen.showingSetup && seekScreen.mode === "seek") || seekScreen.seekEnded
-            enabled: seekScreen.canSubmit
-            onClicked: seekScreen.submitSeek()
-        }
-
-        AppButton {
             width: parent.width
             objectName: "editSeekSetupButton"
             text: "Edit game setup"
             visible: seekScreen.seekEnded
             enabled: seekScreen.pendingAction.length === 0
             onClicked: seekScreen.seekEnded = false
-        }
-
-        AppButton {
-            id: challengePlayerButton
-            objectName: "challengePlayerButton"
-            width: parent.width
-            text: seekScreen.pendingAction === "challenge"
-                ? "Sending challenge…"
-                : "Send challenge"
-            highlighted: true
-            visible: seekScreen.showingSetup && seekScreen.mode === "challenge"
-            enabled: seekScreen.canSubmit
-            onClicked: seekScreen.submitChallenge()
-        }
-
-        AppButton {
-            id: openChallengeButton
-            objectName: "openChallengeButton"
-            width: parent.width
-            text: seekScreen.pendingAction === "open"
-                ? "Creating link…"
-                : "Create link and QR code"
-            highlighted: true
-            visible: seekScreen.showingSetup && seekScreen.mode === "open" && seekScreen.openChallengeUrls === null
-            enabled: seekScreen.canSubmit
-            onClicked: seekScreen.submitOpenChallenge()
         }
 
         OpenChallengeShare {
@@ -764,19 +886,6 @@ Rectangle {
             links: seekScreen.openChallengeUrls
             summary: seekScreen.openChallengeSummary
             darkMode: seekScreen.darkMode
-        }
-
-        AppButton {
-            id: computerGameButton
-            objectName: "computerGameButton"
-            width: parent.width
-            text: seekScreen.pendingAction === "computer"
-                ? "Starting game…"
-                : "Start casual computer game"
-            highlighted: true
-            visible: seekScreen.showingSetup && seekScreen.mode === "computer"
-            enabled: seekScreen.canSubmit
-            onClicked: seekScreen.submitComputerGame()
         }
 
         AppButton {
@@ -798,7 +907,7 @@ Rectangle {
             seekScreen.formError = ""
             seekScreen.seekEnded = false
             seekScreen.waiting = true
-            seekScreen.waitingLabel = "Waiting for an opponent..."
+            seekScreen.waitingLabel = "Waiting for an opponent…"
             if (seekScreen.seekMatchBeforeAckId) seekScreen.openMatchedGame(seekScreen.seekMatchBeforeAckId)
         } else if (msg.type === "SeekFailed") {
             if (seekScreen.pendingAction !== "seek" || msg.request_id !== seekScreen.matchRequestId) return
@@ -809,7 +918,7 @@ Rectangle {
                                       findOpponentButton, true)
         } else if (msg.type === "SeekEnded") {
             if (!seekScreen.waiting || msg.request_id !== seekScreen.matchRequestId) return
-            seekScreen.waitingLabel = "Checking for a match..."
+            seekScreen.waitingLabel = "Checking for a match…"
             matchSettlement.start()
         } else if (msg.type === "ChallengeCreated") {
             if (seekScreen.pendingAction !== "challenge" || msg.request_id !== seekScreen.matchRequestId) return
@@ -817,7 +926,7 @@ Rectangle {
             seekScreen.formError = ""
             seekScreen.waiting = true
             seekScreen.waitingChallengeGameId = msg.game_id
-            seekScreen.waitingLabel = "Challenge sent, waiting for a reply..."
+            seekScreen.waitingLabel = "Challenge sent, waiting for a reply…"
         } else if (msg.type === "ChallengeCreateFailed") {
             if (seekScreen.pendingAction !== "challenge" || msg.request_id !== seekScreen.matchRequestId) return
             seekScreen.pendingAction = ""

@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import QtTest 1.2
+import "../ui/SeekMemory.js" as SeekMemory
 
 TestCase {
     name: "AppMessageRouting"
@@ -14,6 +15,9 @@ TestCase {
     property string startFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
     function init() {
+        // New game remembers its setup for the engine's lifetime; each test
+        // is a fresh app session.
+        SeekMemory.reset()
         width = 954
         height = 1696
         var component = Qt.createComponent("../ui/main.qml")
@@ -7153,6 +7157,18 @@ TestCase {
         ])
     }
 
+    // New game docks its game-starting action below the paged form and the
+    // form's feedback; it shows whole above Back (or the screen's bottom).
+    function seekActionInView(seek, action) {
+        var pager = findChild(seek, "seekFlickable")
+        var error = findChild(seek, "seekErrorText")
+        var back = findChild(seek, "matchBackButton")
+        var top = action.mapToItem(seek, 0, 0).y
+        return action.visible && top >= pager.y + pager.height - 0.5 &&
+            (!error.visible || top >= error.y + error.height - 0.5) &&
+            top + action.height <= (back && back.visible ? back.y : seek.height) + 0.5
+    }
+
     function test_matchmakingCanBeCancelledBeforeAcknowledgement_data() {
         return [{tag: "seek", direct: false}, {tag: "direct challenge", direct: true}]
     }
@@ -7225,12 +7241,12 @@ TestCase {
         var first = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
         endpoint.reply({type: "SeekCreated", request_id: first})
         endpoint.reply({type: "SeekEnded", request_id: first})
-        compare(screen.item.waitingLabel, "Checking for a match...")
+        compare(screen.item.waitingLabel, "Checking for a match…")
         tryCompare(screen.item, "waiting", false, 6500)
         verify(findChild(screen.item, "seekEndedNotice").visible)
         var pager = findChild(screen.item, "seekFlickable")
         var retry = findChild(screen.item, "findOpponentButton")
-        tryVerify(function() { return retry.mapToItem(pager, 0, retry.height).y <= pager.pageHeight })
+        tryVerify(function() { return seekActionInView(screen.item, retry) })
         compare(retry.text, "Search again")
         verify(findChild(screen.item, "editSeekSetupButton").visible)
 
@@ -7239,7 +7255,7 @@ TestCase {
         verify(first !== second)
         endpoint.reply({type: "SeekCreated", request_id: second})
         endpoint.reply({type: "SeekEnded", request_id: first})
-        compare(screen.item.waitingLabel, "Waiting for an opponent...")
+        compare(screen.item.waitingLabel, "Waiting for an opponent…")
         verify(screen.item.waiting)
     }
 
@@ -7249,7 +7265,7 @@ TestCase {
         var request = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
         endpoint.reply({type: "SeekCreated", request_id: request})
         endpoint.reply({type: "SeekEnded", request_id: request})
-        compare(screen.item.waitingLabel, "Checking for a match...")
+        compare(screen.item.waitingLabel, "Checking for a match…")
         endpoint.reply({type: "GameStarted", game_id: "late-match", from_realtime_lobby: true})
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
                 {type: "ResumeGame", game_id: "late-match"})
@@ -7277,10 +7293,9 @@ TestCase {
         compare(screen.item.formError, "Challenge declined.")
         verify(!screen.item.waiting)
         var retry = findChild(seek, "challengePlayerButton")
-        tryVerify(function() {
-            var y = retry.mapToItem(pager, 0, 0).y
-            return y >= 0 && y + retry.height <= pager.pageHeight
-        })
+        tryVerify(function() { return seekActionInView(seek, retry) })
+        // The declined challenge returns to its opponent field, shown whole.
+        tryVerify(function() { return pager.shows(section.mapToItem(section.parent, 0, 0).y, section.height) })
 
         screen.item.submitChallenge()
         var second = screen.item.matchRequestId
@@ -7375,7 +7390,7 @@ TestCase {
         var nextRequest = submitDirectChallenge()
         endpoint.reply({type: "ChallengeCreated", game_id: "direct02", request_id: nextRequest})
         endpoint.reply(lost)
-        compare(screen.item.waitingLabel, "Challenge sent, waiting for a reply...")
+        compare(screen.item.waitingLabel, "Challenge sent, waiting for a reply…")
         compare(screen.item.formError, "")
     }
 
@@ -7641,8 +7656,7 @@ TestCase {
         if (!data.request) seek.computerLevel = 0
 
         function actionInView() {
-            var y = action.mapToItem(pager, 0, 0).y
-            return action.visible && y >= -0.5 && y + action.height <= pager.pageHeight + 0.5
+            return seekActionInView(seek, action)
         }
         verify(actionInView())
         var sent = endpoint.sentMessages.length
@@ -7756,6 +7770,72 @@ TestCase {
             compare(screen.item.openChallengeUrls.game_id, "current")
             compare(screen.item.formError, "")
             compare(screen.item.pendingAction, "")
+        }
+    }
+
+    function test_newGameReopensOnTheLastSetup_data() {
+        return [
+            {tag: "computer, after Home", mode: "computer", clock: "5+3", level: 6, color: "black"},
+            {tag: "challenge, after the game it started", mode: "challenge", clock: "3+2", rated: true,
+             username: "Friend_1", playGame: true}
+        ]
+    }
+
+    // The Loader recreates New game on every visit. Its setup comes back for
+    // the rest of the app session, so a second game is one tap away.
+    function test_newGameReopensOnTheLastSetup(data) {
+        function tap(item, xFraction) {
+            verify(item && item.visible)
+            waitForRendering(item, 200)
+            mouseClick(item, item.width * (xFraction === undefined ? 0.5 : xFraction), item.height / 2)
+        }
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        compare(seek.mode, "seek")
+        tap(findChild(seek, "seekMode_" + data.mode))
+        tap(findChild(seek, "timeControl_" + data.clock))
+        if (data.level) tap(findChild(seek, "computerLevelControl"), (data.level - 0.5) / 8)
+        if (data.rated) tap(findChild(seek, "gameTypeControl"), 3 / 4)
+        if (data.color) tap(findChild(seek, "colorControl"), data.color === "black" ? 1 / 2 : 1 / 6)
+        if (data.username) findChild(seek, "usernameField").text = data.username
+
+        if (data.playGame) {
+            findChild(seek, "challengePlayerButton").clicked()
+            var request = seek.matchRequestId
+            endpoint.reply({type: "ChallengeCreated", game_id: "friendly", request_id: request})
+            endpoint.reply({type: "ChallengeResolved", game_id: "friendly", request_id: request, error: null})
+            compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                    {type: "ResumeGame", game_id: "friendly"})
+        }
+        app.navigateTo("HomeScreen.qml")
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+
+        app.navigateTo("SeekScreen.qml")
+        seek = screen.item
+        verify(waitForRendering(seek))
+        compare(seek.mode, data.mode)
+        verify(findChild(seek, "seekMode_" + data.mode).current)
+        verify(findChild(seek, "timeControl_" + data.clock).selected)
+        verify(!findChild(seek, "customClockEditor").visible)
+        compare(seek.rated, data.rated === true)
+        compare(seek.selectedColor, data.color || "random")
+        compare(seek.computerLevel, data.level || 3)
+        compare(findChild(seek, "usernameField").text, data.username || "")
+        verify(seek.showingSetup)
+        verify(!findChild(seek, "seekErrorText").visible)
+
+        var clock = data.clock.split("+").map(Number)
+        var action = findChild(seek, data.mode === "computer" ? "computerGameButton" : "challengePlayerButton")
+        verify(seekActionInView(seek, action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        var sent = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        if (data.mode === "computer") {
+            compare(sent, {type: "ChallengeAi", request_id: seek.matchRequestId, level: data.level,
+                           minutes: clock[0], increment: clock[1], color: data.color})
+        } else {
+            compare(sent, {type: "CreateChallenge", request_id: seek.matchRequestId, username: data.username,
+                           minutes: clock[0], increment: clock[1], rated: true, color: "random"})
         }
     }
 
