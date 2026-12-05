@@ -1596,6 +1596,11 @@ Rectangle {
         anchors.rightMargin: theme.pageSideMargin
         anchors.bottomMargin: theme.spacingXs
         contentHeight: moveRowsColumn.height
+        // Pages hold whole lines (P1): the viewport is cut at the next page's
+        // first line, and every page starts on a line, the last one included,
+        // which may be short. The sheet is a single Flow, so the default
+        // mode's block breaks could not hide a line cut by the page bottom.
+        keepRowsTogether: true
         // The board is sized so this many sheet lines and the page bar fit.
         readonly property int reservedLines: 3
         readonly property real reservedHeight: reservedLines * theme.touchTarget + pageControlsHeight
@@ -1607,7 +1612,29 @@ Rectangle {
         }
 
         function updateMovePageStops() {
-            if (moveRowsColumn) pageStops = rowPageStops(moveRowsColumn.children)
+            if (moveRowsColumn) pageStops = rowPageStops(pageRows())
+        }
+
+        // Sheet items in reading order, for page breaks. A section heading
+        // travels with the first line under it, so no page ends on "Game
+        // moves" while its moves start the next one.
+        function pageRows() {
+            var rows = []
+            var heading = null
+            for (var i = 0; i < moveRowsColumn.children.length; ++i) {
+                var item = moveRowsColumn.children[i]
+                if (!item.visible || item.height <= 0) continue
+                if (item === candidateHeading || item === gameMovesHeading) {
+                    heading = item
+                } else if (heading) {
+                    rows.push({y: heading.y, height: item.y + item.height - heading.y, visible: true})
+                    heading = null
+                } else {
+                    rows.push(item)
+                }
+            }
+            if (heading) rows.push(heading)
+            return rows
         }
 
         function revealCurrentMove() {
@@ -1624,8 +1651,7 @@ Rectangle {
             moveRowsColumn.forceLayout()
             // Turn whole pages, like the page buttons: scrolling by a row would
             // split lines and repaint the sheet on every step past an edge.
-            if (item.y >= moveList.contentY - moveList.positionTolerance &&
-                    item.y + item.height <= moveList.contentY + moveList.pageHeight + moveList.positionTolerance) return
+            if (moveList.shows(item.y, item.height)) return
             moveList.showPageContaining(item.y, item.height)
         }
 
@@ -1638,6 +1664,7 @@ Rectangle {
             // One pager keeps archived moves reachable. A wrapping header shifts the board,
             // and separate panels need another way to switch between them.
             Text {
+                id: candidateHeading
                 width: parent.width
                 height: theme.fontSmall + theme.spacingXs
                 verticalAlignment: Text.AlignVCenter
@@ -1672,6 +1699,7 @@ Rectangle {
                 }
             }
             Text {
+                id: gameMovesHeading
                 width: parent.width
                 height: theme.fontSmall + theme.spacingSmall
                 verticalAlignment: Text.AlignBottom

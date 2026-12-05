@@ -122,7 +122,9 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   - 1 × "Previous" elided to "Previo…" in dialog-width pagers. Fixed: the
     chevrons stand alone when the label does not fit.
   - 3 × Review score sheet: the last page repeats part of the one before, and
-    two 5 px move-row slivers show at a page edge. **Open.**
+    two 5 px move-row slivers show at a page edge. Fixed: the sheet pages by
+    whole lines, the last page starts on a line and may be short, and a
+    section heading stays with its first line.
 - **Still open from section 3:** the live screen repeats the time control under
   the top-bar title, and leaves about 190 px empty under Actions and Moves;
   "Refresh screen" refreshes only the board screen's area, not the top bar.
