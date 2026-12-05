@@ -114,6 +114,26 @@ Rectangle {
     readonly property var clockIncrement: wholeNumber(incrementStepper.text)
     readonly property bool keyboardActive: minutesField.activeFocus ||
         incrementField.activeFocus || usernameField.activeFocus
+    // The account's ratings by speed, [{speed, rating, provisional}], as Home
+    // last loaded them; main.qml keeps this current.
+    property var speedRatings: []
+    // Lichess's own setup shows your rating at the chosen clock's speed.
+    // Computer games are unrated, so they show none.
+    readonly property bool speedRatingApplies: mode !== "computer" && !!speedRatings && speedRatings.length > 0
+    readonly property var selectedSpeedRating: {
+        if (!speedRatingApplies) return null
+        var key = speedKey(clockMinutes, clockIncrement)
+        for (var i = 0; key && i < speedRatings.length; ++i) {
+            var entry = speedRatings[i]
+            if (entry && entry.speed === key && typeof entry.rating === "number") return entry
+        }
+        return null
+    }
+    // "?" marks a provisional rating, as on Home.
+    readonly property string speedRatingText: selectedSpeedRating
+        ? "Your " + chessDisplay.speedLabel(selectedSpeedRating.speed) + " rating: " +
+          selectedSpeedRating.rating + (selectedSpeedRating.provisional === true ? "?" : "")
+        : ""
 
     Component.onCompleted: restoreChoices()
     Component.onDestruction: {
@@ -763,6 +783,29 @@ Rectangle {
                 font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 color: theme.textMuted
+            }
+
+            // The line keeps its place while the chosen speed has no rating,
+            // once any rating is known: picking another tile, or Casual,
+            // never moves the controls below it.
+            Item {
+                objectName: "seekSpeedRatingSlot"
+                width: parent.width
+                height: speedRatingLine.implicitHeight
+                visible: seekScreen.speedRatingApplies
+
+                Text {
+                    id: speedRatingLine
+                    objectName: "seekSpeedRating"
+                    width: parent.width
+                    visible: text.length > 0
+                    text: seekScreen.speedRatingText
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    color: theme.textMuted
+                }
             }
         }
 

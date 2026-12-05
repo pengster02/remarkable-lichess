@@ -79,8 +79,9 @@ TestCase {
         var mark = canvasTop("startupMark")
         var title = canvasTop("startupTitle")
         var status = canvasTop("startupStatus")
-        // main.qml shows its top bar once connectivity is known, which can
-        // happen while the check is still running.
+        // main.qml holds its top bar back while the check runs
+        // (tst_top_bar.qml); should a bar show above the screen anyway, the
+        // identity stays where it is.
         host.y = theme.topBarHeight
         host.height = 1696 - theme.topBarHeight
         compare(canvasTop("startupMark"), mark)
