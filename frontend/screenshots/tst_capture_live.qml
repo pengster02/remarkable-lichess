@@ -359,6 +359,28 @@ TestCase {
         shot("34-game-over-draw-dark")
     }
 
+    // Correspondence after your move: the top bar's Back and the strip's Next
+    // game lead on to the two other games awaiting your move (gap 1 in
+    // docs/ui-gap-research.md).
+    function test_36_correspondence_next_game() {
+        boot(false)
+        var reads = endpoint.sentMessages.filter(function(message) { return message.type === "RequestHome" })
+        endpoint.reply({type: "HomeState", request_id: reads[reads.length - 1].request_id, ongoing_games: [
+            {game_id: "corr0", is_my_turn: false, speed: "correspondence"},
+            {game_id: "live1", is_my_turn: true, speed: "correspondence"},
+            {game_id: "corr2", is_my_turn: true, speed: "correspondence"},
+            {game_id: "corr3", is_my_turn: true, speed: "correspondence"}
+        ]})
+        var board = openLive(snapshot(Sample.fens.length - 2, {
+            game_description: "Rated Correspondence", game_details: "Correspondence • 3 days/move",
+            initial_clock_ms: null, correspondence_time_ms: 86400000 * 2 + 3600000,
+            white_time_ms: 259200000, black_time_ms: 259200000, can_give_time: false
+        }))
+        verify(findChild(app, "topBarBackButton").visible)
+        verify(findChild(board, "boardNextGameButton").visible)
+        shot("36-correspondence-next-game")
+    }
+
     // Resign armed into its confirm/cancel pair (README "Confirming a resignation").
     function test_35_resign_armed() {
         boot(false)

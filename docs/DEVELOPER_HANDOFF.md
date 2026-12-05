@@ -163,7 +163,9 @@ Minimum emulator smoke test:
    saved lines are listed under Lines from any move. Delete one line.
 5. Start or resume a game and verify orientation, legal targets, promotion,
    premove behavior, fixed-width clock alignment, top status, and that the top
-   bar's ‹ Home appears only after GameOver.
+   bar's ‹ Home appears only after GameOver in a timed game. In a
+   correspondence game it appears between moves, and Next game opens the next
+   game awaiting your move.
 6. Verify abort is shown only through the first ply; after both players move,
    verify draw/takeback availability and that resign replaces abort.
 7. In a casual human clock game, verify Give opponent 15s; confirm it is absent
@@ -201,10 +203,18 @@ Minimum emulator smoke test:
   final content. Review can still reveal a particular row between starts.
 - Live play keeps a fixed two-control strip below the board: Actions and Moves.
   Draw/takeback offers and disconnect claims change and highlight the Actions
-  label.
+  label. A correspondence or untimed game adds a third equal slot, Next game
+  (N), while another ongoing game awaits your move (the next one after this
+  in Home's order, wrapping round); never with a move on its way, an
+  opponent's offer, or a past position shown. It opens through
+  `openGame(gameId, true)`, which leaves this game and starts a new board, as
+  Back to Home and Resume would, instead of switching the board in place.
 - Turn, submission, check, premove, and connection status share one compact
-  Fast-refresh line in the top player bar. Live games cannot navigate Home;
-  GameOver reveals the top bar's Back and the result card's Home.
+  Fast-refresh line in the top player bar. A real-time game cannot navigate
+  Home while playable; GameOver reveals the top bar's Back and the result
+  card's Home. A game whose BoardState has `initial_clock_ms: null`
+  (correspondence, untimed) shows Back between moves, but not while a move
+  waits for Confirm, a promotion piece, or `MoveRequestGate`.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   Presence, streaming, patron, and flair use one asynchronous `/api/users/status`
   request after that snapshot; never block or poll the authoritative game stream.
@@ -242,7 +252,10 @@ Minimum emulator smoke test:
 - Account-wide data that several screens show lives on the `main.qml` root and
   is bound into screens that declare the property, e.g. `speedRatings`
   (filled only from the newest ratings request, cleared on sign-out) for
-  New game's "Your Rapid rating" line.
+  New game's "Your Rapid rating" line, and `accountOngoingGames` (game_id,
+  is_my_turn and board_supported in Home's order, from the newest RequestHome;
+  finishes remove a row and BoardState keeps its game's turn) for the live
+  board's Next game.
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
