@@ -24,10 +24,18 @@ QtObject {
     }
 
     function recordGameClock(clocks, game, ageMs, receivedAtMs) {
-        if (game.is_my_turn && typeof game.correspondence_seconds_left === "number") {
-            var age = typeof game.correspondence_age_ms === "number" ? game.correspondence_age_ms : ageMs
+        if (!game.is_my_turn) return
+        var age = typeof game.correspondence_age_ms === "number" ? game.correspondence_age_ms : ageMs
+        if (typeof game.correspondence_seconds_left === "number") {
             clocks[game.game_id] = {remainingMs: game.correspondence_seconds_left * 1000 - age,
                                    receivedAtMs: receivedAtMs}
+        } else if (typeof game.clock_seconds_left === "number") {
+            // A real-time clock stands still until the account's first move
+            // (Lichess counts the first-move timer instead), so only a running
+            // one ages. Same map: a cooldown keeps and restores both kinds.
+            var running = game.clock_running === true
+            clocks[game.game_id] = {remainingMs: game.clock_seconds_left * 1000 - (running ? age : 0),
+                                   receivedAtMs: receivedAtMs, running: running, realtime: true}
         }
     }
 

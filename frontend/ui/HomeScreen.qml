@@ -13,9 +13,14 @@ Rectangle {
     property var respondToChallenge
     property bool darkMode: false
     property bool liveClockEnabled: true
+    // Board settings, pushed by main.qml like on every board screen, so game
+    // thumbnails match the live board's palette, pieces and last-move marking.
+    property string boardTheme: "brown"
+    property string pieceSet: "cburnett"
+    property bool highlightLastMove: true
     readonly property var navigationActions: [
         {name: "homeNewGame", label: "New game", screen: "SeekScreen.qml", primary: true},
-        {name: "homeGameHistory", label: "Game history", screen: "GameHistoryScreen.qml", primary: false},
+        {name: "homeGameHistory", label: "History", screen: "GameHistoryScreen.qml", primary: false},
         {name: "homeSettings", label: "Settings", screen: "SettingsScreen.qml", primary: false}
     ]
     // Every now-playing game, not just one -- replaces the old singular
@@ -26,13 +31,19 @@ Rectangle {
     CardIds { id: gameCardIds; rows: homeScreen.ongoingGames; idField: "game_id" }
     // Update deadlines separately from the rows. Recreating buttons interrupts
     // taps, while one timer per row wakes independently for the same snapshot.
+    // Real-time clocks share the map (marked realtime) and the one timer.
     property var correspondenceClocks: ({})
     property double correspondenceNowMs: Date.now()
     readonly property double nextCorrespondenceRefreshMs: {
         var next = Infinity
         for (var i = 0; i < homeScreen.ongoingGames.length; ++i) {
-            var remaining = homeScreen.correspondenceRemainingMs(homeScreen.ongoingGames[i].game_id)
-            if (remaining > 0) {
+            var gameId = homeScreen.ongoingGames[i].game_id
+            var clock = homeScreen.correspondenceClocks[gameId]
+            var remaining = homeScreen.clockRemainingMs(gameId)
+            if (!clock || clock.running === false || !(remaining > 0)) continue
+            if (clock.realtime) {
+                next = Math.min(next, homeScreen.nextRealtimeTickMs(remaining))
+            } else {
                 var displayMs = Math.ceil(remaining / 1000) * 1000
                 next = Math.min(next, chessDisplay.nextCorrespondenceTickMs(displayMs) - (displayMs - remaining))
             }
@@ -150,16 +161,40 @@ Rectangle {
         onTriggered: homeScreen.correspondenceNowMs = Date.now()
     }
 
-    function correspondenceRemainingMs(gameId) {
+    function clockRemainingMs(gameId) {
         var clock = homeScreen.correspondenceClocks[gameId]
         if (!clock) return null
-        var elapsed = homeScreen.liveClockEnabled ? Math.max(0, homeScreen.correspondenceNowMs - clock.receivedAtMs) : 0
+        var elapsed = homeScreen.liveClockEnabled && clock.running !== false
+            ? Math.max(0, homeScreen.correspondenceNowMs - clock.receivedAtMs) : 0
         return Math.max(0, clock.remainingMs - elapsed)
+    }
+
+    function correspondenceRemainingMs(gameId) {
+        var clock = homeScreen.correspondenceClocks[gameId]
+        return clock && !clock.realtime ? homeScreen.clockRemainingMs(gameId) : null
     }
 
     function correspondenceTimeLeftMs(gameId) {
         var remaining = homeScreen.correspondenceRemainingMs(gameId)
         return remaining === null ? null : Math.ceil(remaining / 1000) * 1000
+    }
+
+    // The account's real-time clock, in whole seconds like the deadline.
+    function realtimeClockMs(gameId) {
+        var clock = homeScreen.correspondenceClocks[gameId]
+        return clock && clock.realtime ? Math.ceil(homeScreen.clockRemainingMs(gameId) / 1000) * 1000 : null
+    }
+
+    // The live board's cadence (every 10 s above a minute, every 5 s down to
+    // 15 s, then every second), each wake landing where the shown second
+    // changes. A per-second timer would repaint Home all game long.
+    function nextRealtimeTickMs(remainingMs) {
+        var toNextSecond = remainingMs % 1000 || 1000
+        if (remainingMs <= 15000) return toNextSecond
+        var boundary = remainingMs <= 60000 ? 15000 : 60000
+        var cadence = remainingMs <= 60000 ? 5000 : 10000
+        var toBoundary = toNextSecond + Math.max(0, Math.ceil((remainingMs - boundary) / 1000) - 1) * 1000
+        return Math.min(toNextSecond + cadence - 1000, toBoundary)
     }
 
     function acceptsHomeReply(msg) {
@@ -693,7 +728,11 @@ Rectangle {
                     HomeGameRow {
                         modelData: gameCardIds.rowsById.get(cardId) || ({})
                         darkMode: homeScreen.darkMode
+                        boardTheme: homeScreen.boardTheme
+                        pieceSet: homeScreen.pieceSet
+                        highlightLastMove: homeScreen.highlightLastMove
                         correspondenceMs: homeScreen.correspondenceTimeLeftMs(modelData.game_id)
+                        clockMs: homeScreen.realtimeClockMs(modelData.game_id)
                         onResumeRequested: function(gameId) { homeScreen.openGame(gameId) }
                     }
                 }

@@ -144,6 +144,182 @@ TestCase {
         compare(opened, ["mine", "theirs"])
     }
 
+    // Placement fields as nowPlaying sends them.
+    readonly property string ruyLopez: "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R"
+    readonly property string queensGambit: "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/2N5/PP2PPPP/R1BQKBNR"
+
+    function boardPieces(board) {
+        return Array.prototype.filter.call(findChild(board, "miniBoardSquares").children, function(item) {
+            return item.objectName === "miniBoardPiece"
+        })
+    }
+
+    function lastMoveMarks(board) {
+        return Array.prototype.filter.call(findChild(board, "miniBoardSquares").children, function(item) {
+            return item.objectName === "miniBoardLastMove" && item.visible
+        })
+    }
+
+    function pieceAt(board, code, column, row) {
+        var size = board.squareSize
+        return boardPieces(board).some(function(piece) {
+            return piece.code === code && Math.floor(piece.x / size) === column && Math.floor(piece.y / size) === row
+        })
+    }
+
+    function hasText(item) {
+        for (var i = 0; i < item.children.length; ++i) {
+            var child = item.children[i]
+            if (child.visible && (child.text !== undefined && typeof child.font === "object" || hasText(child)))
+                return true
+        }
+        return false
+    }
+
+    function test_gameRowLeadsWithABoardFromTheAccountsSide() {
+        loadGames([
+            {game_id: "white", opponent_name: "MagnusFan", opponent_rating: 2241, is_my_turn: true,
+             correspondence_seconds_left: 90061, speed: "correspondence",
+             fen: ruyLopez, color: "white", last_move: "a7a6"},
+            {game_id: "black", opponent_name: "Opponent", is_my_turn: false, speed: "correspondence",
+             fen: queensGambit, color: "black", last_move: "b1c3"}
+        ])
+        var rows = gameRows()
+        var white = findChild(rows[0], "homeGameBoard")
+        var black = findChild(rows[1], "homeGameBoard")
+        verify(white.visible && black.visible)
+        compare(white.width, theme.homeMiniBoardSize)
+        compare(white.boardSize, theme.homeMiniBoardSize)
+
+        // The board sits inside the row, before the text, and the row is still
+        // one target: tapping the thumbnail opens the game.
+        var opponent = findChild(rows[0], "homeGameOpponent")
+        verify(topOf(white) >= topOf(rows[0]) && bottomOf(white) <= bottomOf(rows[0]))
+        verify(white.mapToItem(rows[0], white.width, 0).x < opponent.mapToItem(rows[0], 0, 0).x)
+        verify(rows[0].height >= theme.touchTarget && rows[0].height >= white.height)
+        var resume = findChild(rows[0], "homeResumeButton")
+        compare(resume.width, rows[0].width)
+        compare(resume.height, rows[0].height)
+        mouseClick(white, white.width / 2, white.height / 2)
+        compare(opened, ["white"])
+        compare(findChild(rows[0], "homeGameSummary").text, "Your move · 1d 1h left")
+
+        // White's view: White's king on e1 is bottom row, fifth column.
+        compare(boardPieces(white).length, 32)
+        verify(pieceAt(white, "wK", 4, 7) && pieceAt(white, "bK", 4, 0))
+        verify(pieceAt(white, "wB", 1, 3))
+        // Black's view turns the board: Black's king on e8 is bottom row, fourth column.
+        verify(pieceAt(black, "bK", 3, 7) && pieceAt(black, "wK", 3, 0))
+        verify(pieceAt(black, "wN", 5, 2))
+
+        // The last move is outlined on both squares, in board orientation.
+        var marks = lastMoveMarks(black).map(function(mark) {
+            return [mark.x / black.squareSize, mark.y / black.squareSize]
+        })
+        compare(marks, [[6, 0], [5, 2]])
+        verify(lastMoveMarks(black)[0].border.width >= 2)
+        // A thumbnail, not a board: no coordinates or other text inside it.
+        verify(!hasText(white) && !hasText(black))
+    }
+
+    function test_thumbnailFollowsBoardSettings() {
+        loadGames([{game_id: "mine", opponent_name: "MagnusFan", is_my_turn: true,
+                    fen: ruyLopez, color: "white", last_move: "a7a6"}])
+        var board = findChild(gameRows()[0], "homeGameBoard")
+        compare(lastMoveMarks(board).length, 2)
+        verify(String(boardPieces(board)[0].source).indexOf("/cburnett/") !== -1)
+        var brownDark = String(findChild(board, "miniBoardDarkSquare").color)
+
+        home.pieceSet = "merida"
+        home.boardTheme = "blue"
+        home.highlightLastMove = false
+        verify(waitForRendering(home))
+        verify(String(boardPieces(board)[0].source).indexOf("/merida/") !== -1)
+        verify(String(findChild(board, "miniBoardDarkSquare").color) !== brownDark)
+        compare(lastMoveMarks(board).length, 0)
+        home.pieceSet = "cburnett"
+        home.boardTheme = "brown"
+        home.highlightLastMove = true
+    }
+
+    function test_rowsWithoutADrawablePositionStayTextOnly_data() {
+        return [
+            {tag: "older payload", fields: {}},
+            {tag: "short placement", fields: {fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP", color: "white"}},
+            {tag: "overfull rank", fields: {fen: "rnbqkbnr/ppppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"}},
+            {tag: "unknown piece", fields: {fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBXR"}}
+        ]
+    }
+
+    function test_rowsWithoutADrawablePositionStayTextOnly(data) {
+        loadGames([
+            Object.assign({game_id: "text", opponent_name: "MagnusFan", is_my_turn: true}, data.fields),
+            {game_id: "board", opponent_name: "Opponent", is_my_turn: true, fen: ruyLopez, color: "white"}
+        ])
+        var rows = gameRows()
+        verify(!findChild(rows[0], "homeGameBoard").visible)
+        verify(findChild(rows[1], "homeGameBoard").visible)
+        // The text takes the board's place rather than leaving a gap.
+        var name = findChild(rows[0], "homeGameOpponent")
+        verify(name.mapToItem(rows[0], 0, 0).x < theme.homeMiniBoardSize / 2)
+        verify(rows[0].height >= theme.touchTarget && rows[0].height < rows[1].height)
+        mouseClick(rows[0], rows[0].width / 2, rows[0].height / 2)
+        compare(opened, ["text"])
+    }
+
+    function test_realTimeGamesNameTheirSpeedAndClock() {
+        loadGames([
+            {game_id: "blitz", opponent_name: "Fast", is_my_turn: true, speed: "blitz",
+             clock_seconds_left: 151, clock_running: true},
+            {game_id: "rapid", opponent_name: "Steady", is_my_turn: false, speed: "rapid", variant: "chess960"},
+            {game_id: "first", opponent_name: "Fresh", is_my_turn: true, speed: "classical",
+             clock_seconds_left: 3723},
+            {game_id: "corr", opponent_name: "Slow", is_my_turn: true, speed: "correspondence",
+             correspondence_seconds_left: 90061}
+        ])
+        var rows = gameRows()
+        var summaries = rows.map(function(row) { return findChild(row, "homeGameSummary").text })
+        compare(summaries, [
+            "Your move · Blitz · 2:31 left",
+            "Their move · Rapid · Chess960",
+            "Your move · Classical · 1:02:03 left",
+            // Correspondence is Home's usual game; the deadline says so.
+            "Your move · 1d 1h left"
+        ])
+    }
+
+    function test_boardRowsPageWhole() {
+        var games = []
+        for (var i = 0; i < 9; ++i) {
+            games.push({game_id: "g" + i, opponent_name: "Opponent " + i, is_my_turn: i % 2 === 0,
+                        fen: i % 2 ? queensGambit : ruyLopez, color: i % 2 ? "black" : "white",
+                        last_move: i % 2 ? "b1c3" : "a7a6"})
+        }
+        loadGames(games)
+        var pager = findChild(home, "homePager")
+        var section = findChild(home, "homeGamesSection")
+        verify(pager.pageCount > 1)
+        var seen = {}
+        for (var page = 1; page <= pager.pageCount; ++page) {
+            var top = pager.contentY
+            var bottom = top + pager.visiblePageHeight
+            for (var row of gameRows()) {
+                var rowTop = section.y + row.y
+                var rowBottom = rowTop + row.height
+                if (rowBottom <= top + 1 || rowTop >= bottom - 1) continue
+                // A row on a page is never cut by its edge.
+                verify(rowTop >= top - 1 && rowBottom <= bottom + 1, row.cardId + " on page " + page)
+                seen[row.cardId] = true
+            }
+            if (page === pager.pageCount) break
+            pager.pageDown()
+            verify(waitForRendering(home))
+            compare(pager.currentPage, page + 1)
+        }
+        compare(Object.keys(seen).length, games.length)
+        pager.moveTo(0)
+    }
+
     function test_longOpponentNamesElideBeforeTheRating() {
         loadGames([{game_id: "long", opponent_name: "an_extremely_long_lichess_username_value",
                     opponent_rating: 1999, is_my_turn: true}])

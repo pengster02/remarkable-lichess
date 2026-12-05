@@ -42,16 +42,32 @@ TestCase {
         shot("home-" + name + "-dark")
     }
 
+    // Positions as nowPlaying sends them: placement field only, the account's
+    // side, and the last move's squares.
+    readonly property var positions: ({
+        ruyLopez: "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R",
+        queensGambit: "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/2N5/PP2PPPP/R1BQKBNR",
+        sicilian: "rnbqkb1r/pp2pppp/3p1n2/8/3NP3/2N5/PPP2PPP/R1BQKB1R",
+        rookEnding: "8/5pk1/6p1/3R4/8/6P1/5PK1/3r4",
+        italian: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R"
+    })
+
     function games() {
         return [
             {game_id: "g1", opponent_name: "MagnusFan", opponent_rating: 2241, is_my_turn: true,
-             correspondence_seconds_left: 86400 * 2 + 3600},
-            {game_id: "g2", opponent_name: "corr_player", opponent_rating: 1890, is_my_turn: true},
-            {game_id: "g3", opponent_name: "Stockfish level 3", is_my_turn: false},
+             correspondence_seconds_left: 86400 * 2 + 3600, speed: "correspondence",
+             fen: positions.ruyLopez, color: "white", last_move: "a7a6"},
+            {game_id: "g2", opponent_name: "corr_player", opponent_rating: 1890, is_my_turn: true,
+             speed: "rapid", clock_seconds_left: 462, clock_running: true,
+             fen: positions.queensGambit, color: "black", last_move: "b1c3"},
+            {game_id: "g3", opponent_name: "Stockfish level 3", is_my_turn: false, speed: "classical",
+             fen: positions.sicilian, color: "white", last_move: "b1c3"},
             {game_id: "g4", opponent_name: "a_very_long_username_x", opponent_rating: 1720, is_my_turn: false,
-             variant: "fromPosition"},
+             variant: "fromPosition", speed: "correspondence",
+             fen: positions.rookEnding, color: "black", last_move: "d8d1"},
             {game_id: "g5", opponent_name: "zh_lover", opponent_rating: 2010, is_my_turn: true,
-             variant: "atomic", board_supported: false}
+             variant: "atomic", board_supported: false, speed: "blitz",
+             fen: positions.italian, color: "white", last_move: "b8c6"}
         ]
     }
 
@@ -131,10 +147,13 @@ TestCase {
     function test_07_many() {
         both("07-many", function(home) {
             var many = []
+            var boards = games()
             for (var i = 1; i <= 14; ++i) {
+                var board = boards[i % boards.length]
                 many.push({game_id: "m" + i, opponent_name: "Opponent " + i, opponent_rating: 1500 + i * 13,
-                           is_my_turn: i % 3 !== 0,
-                           correspondence_seconds_left: i % 3 !== 0 ? 3600 * i * 5 : undefined})
+                           is_my_turn: i % 3 !== 0, speed: "correspondence",
+                           correspondence_seconds_left: i % 3 !== 0 ? 3600 * i * 5 : undefined,
+                           fen: board.fen, color: board.color, last_move: board.last_move})
             }
             homeState(home, many)
             homeRatings(home)

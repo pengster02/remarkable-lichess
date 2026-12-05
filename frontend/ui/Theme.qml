@@ -154,4 +154,12 @@ QtObject {
     // Chevron strokes in the review navigation strip.
     readonly property int navIconSize: 30
     readonly property int navIconStroke: 5
+
+    // --- home2 ---
+    // Ongoing-game thumbnail on Home: 20 px squares (about 2.2 mm at 229 PPI)
+    // keep pieces recognizable; at 16 px white pieces faded into the light
+    // squares. A board row is 184 px, so a full page of games holds five.
+    readonly property int homeMiniBoardSize: 160
+    // Space between the thumbnail and the row's text.
+    readonly property int homeMiniBoardGap: 22
 }
