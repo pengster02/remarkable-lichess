@@ -45,6 +45,7 @@
         <file>ui/MiniBoard.qml</file>
         <file>ui/HomeChallengeRow.qml</file>
         <file>ui/HomeNotice.qml</file>
+        <file>ui/PostedSeeksNotice.qml</file>
         <file>ui/HomeReadState.qml</file>
         <file>ui/CardAction.qml</file>
         <file>ui/SeekScreen.qml</file>

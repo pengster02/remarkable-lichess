@@ -7910,6 +7910,132 @@ TestCase {
         }
     }
 
+    function tapNewGame(item, xFraction) {
+        verify(item && item.visible)
+        waitForRendering(item, 200)
+        mouseClick(item, item.width * (xFraction === undefined ? 0.5 : xFraction), item.height / 2)
+    }
+
+    function postedSeeksNotice() {
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        return findChild(screen.item, "postedSeeksNotice")
+    }
+
+    // A correspondence seek can wait days for an opponent, so nothing waits on
+    // it here: once Lichess has it, New game hands over to Home, which says
+    // where the game will appear until the note is dismissed.
+    function test_correspondenceSeekGoesHomeWithALastingNotice() {
+        app.navigateTo("HomeScreen.qml")
+        verify(!postedSeeksNotice().visible)
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        compare(seek.mode, "seek")
+        tapNewGame(findChild(seek, "timeControlDays"))
+        tapNewGame(findChild(seek, "daysFieldIncrease"))
+        compare(findChild(seek, "daysField").text, "5")
+        tapNewGame(findChild(seek, "gameTypeControl"), 3 / 4)
+        verify(!findChild(seek, "colorControl").visible)
+        var action = findChild(seek, "findOpponentButton")
+        verify(seekActionInView(seek, action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        var request = seek.matchRequestId
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                {type: "CreateSeek", request_id: request, days: 5, rated: true})
+        verify(!seek.waiting)
+        verify(!findChild(seek, "matchStatusPanel").visible)
+        compare(action.text, "Posting seek…")
+
+        var sent = endpoint.sentMessages.length
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request + 1, seek_id: "other", days: 5})
+        verify(String(screen.source).endsWith("SeekScreen.qml"))
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "seek0001", days: 5})
+        var notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 5 days per move")
+        compare(notice.text, "The game appears here when someone joins. Cancel it on lichess.org.")
+        // The seek stays open on Lichess; leaving New game must not cancel it.
+        var after = endpoint.sentMessages.slice(sent)
+        verify(!after.some(function(message) { return message.type === "CancelMatch" }),
+               JSON.stringify(after))
+        verify(after.some(function(message) { return message.type === "RequestHome" }))
+
+        // The note outlasts Home's refresh and a visit elsewhere.
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: [{game_id: "active", is_my_turn: true}]})
+        verify(postedSeeksNotice().visible)
+        app.navigateTo("SeekScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 5 days per move")
+
+        var dismiss = findChild(screen.item, "postedSeeksNoticeAction")
+        compare(dismiss.text, "Dismiss")
+        verify(dismiss.height >= 96)
+        tapNewGame(dismiss)
+        verify(!notice.visible)
+        app.navigateTo("SeekScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        verify(!postedSeeksNotice().visible)
+    }
+
+    // The note names a seek of this account; the next one to sign in must not see it.
+    function test_signOutForgetsPostedSeeks() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: seek.matchRequestId,
+                        seek_id: "seek0001", days: 3})
+        verify(postedSeeksNotice().visible)
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        compare(SeekMemory.postedSeeks(), [])
+    }
+
+    function test_correspondenceGameOpensOnceLichessStartsIt_data() {
+        return [
+            {tag: "challenge", mode: "challenge", button: "challengePlayerButton",
+             expected: {type: "CreateChallenge", username: "Friend_1", days: 3, rated: false, color: "random"}},
+            {tag: "computer", mode: "computer", button: "computerGameButton",
+             expected: {type: "ChallengeAi", level: 3, days: 3, color: "random"}}
+        ]
+    }
+
+    // A challenge or a computer game by correspondence starts like any other,
+    // through its usual wait, and leaves no note on Home.
+    function test_correspondenceGameOpensOnceLichessStartsIt(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        tapNewGame(findChild(seek, "seekMode_" + data.mode))
+        tapNewGame(findChild(seek, "timeControlDays"))
+        findChild(seek, "usernameField").text = "Friend_1"
+        verify(findChild(seek, "colorControl").visible)
+        var action = findChild(seek, data.button)
+        verify(seekActionInView(seek, action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        var request = seek.matchRequestId
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                Object.assign({request_id: request}, data.expected))
+
+        if (data.mode === "challenge") {
+            endpoint.reply({type: "ChallengeCreated", game_id: "corr", request_id: request})
+            verify(seek.waiting)
+            compare(seek.waitingLabel, "Challenge sent, waiting for a reply…")
+            compare(seek.matchSummary, "Friend_1 · 3 days per move · Casual · Random color")
+            endpoint.reply({type: "ChallengeResolved", game_id: "corr", request_id: request, error: null})
+        } else {
+            endpoint.reply({type: "ComputerGameCreated", game_id: "corr", request_id: request})
+        }
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "ResumeGame", game_id: "corr"})
+        compare(SeekMemory.postedSeeks(), [])
+    }
+
     function test_acceptChallengeWaitsForTheMatchingAcknowledgment() {
         app.navigateTo("HomeScreen.qml")
         screen.item.submitChallengeAction("accept", "incoming")
