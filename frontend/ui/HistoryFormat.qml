@@ -79,6 +79,15 @@ QtObject {
         return parts.join(" · ")
     }
 
+    // A " · " list that wraps only after a separator: no-break spaces hold
+    // each part together ("King of the Hill", "Blitz 3+2") and keep the dot
+    // off the start of a line.
+    function wrapBetweenParts(label) {
+        return String(label).split(" · ").map(function(part) {
+            return part.replace(/ /g, "\u00a0")
+        }).join("\u00a0· ")
+    }
+
     // How the game went: termination, then opening.
     function detailsLabel(game) {
         if (!game) return ""

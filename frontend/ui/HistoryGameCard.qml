@@ -265,13 +265,13 @@ Item {
             }
 
             // Wraps rather than elides: "Rated" at the end matters as much as
-            // the speed at the start.
+            // the speed at the start. Lines break only between parts.
             Text {
                 id: gameMeta
                 objectName: "historyGameMeta"
                 width: metaRow.width - (sideDisc.visible ? sideDisc.width + metaRow.spacing : 0) -
                     (gameCard.dateOnMetaLine ? gameCard.dateNeed + gameCard.headingGap : 0)
-                text: historyFormat.metaLabel(gameCard.modelData)
+                text: historyFormat.wrapBetweenParts(historyFormat.metaLabel(gameCard.modelData))
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
@@ -348,7 +348,7 @@ Item {
                     width: (reviewActions.width - reviewActions.spacing) / 2
                     darkMode: gameCard.darkMode
                     compact: true
-                    text: "Retry Review"
+                    text: "Retry review"
                     enabled: !gameCard.history.openingReview && !gameCard.history.gameExportCoolingDown
                     onClicked: gameCard.history.retryReview(gameCard.modelData)
                 }

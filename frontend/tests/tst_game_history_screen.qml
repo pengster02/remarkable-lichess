@@ -168,6 +168,27 @@ TestCase {
         return row
     }
 
+    // The meta line joins each part with no-break spaces so it wraps only
+    // between parts; compare its words.
+    function shownWords(label) {
+        return label.text.split(String.fromCharCode(160)).join(" ")
+    }
+
+    // Wrapping keeps each part whole and never starts a line with the dot.
+    function test_metaLineWrapsOnlyBetweenParts() {
+        width = 954
+        tryCompare(history, "width", 954)
+        var row = showGame({your_color: "black", speed: "correspondence", days_per_turn: 14,
+                            variant: "kingOfTheHill"})
+        var meta = findChild(row, "historyGameMeta")
+        compare(shownWords(meta), "Black · Correspondence · 14 days · King of the Hill · Rated")
+        compare(meta.lineCount, 2)
+        verify(!meta.truncated)
+        var nbsp = String.fromCharCode(160)
+        compare(meta.text.split(" ").map(function(part) { return part.split(nbsp).join(" ") }),
+                ["Black ·", "Correspondence ·", "14 days ·", "King of the Hill ·", "Rated"])
+    }
+
     // The name keeps priority: the date moves down a line first, then the
     // rating; only a name wider than the whole line is elided.
     function test_historyHeadingFitsItsCard_data() {
@@ -309,7 +330,7 @@ TestCase {
         var meta = findChild(row, "historyGameMeta")
         var details = findChild(row, "historyGameDetails")
         var unavailable = findChild(row, "historyReviewUnavailable")
-        compare(meta.text, "Rapid" + (data.label ? " · " + data.label : "") + " · Rated")
+        compare(shownWords(meta), "Rapid" + (data.label ? " · " + data.label : "") + " · Rated")
         compare(details.text, "Resignation")
         compare(unavailable.visible, !data.canReview)
         if (!data.canReview) compare(unavailable.text, "Review unavailable")
@@ -467,13 +488,13 @@ TestCase {
         var game = {game_id: "rate0001", speed: "rapid", termination: "Resignation"}
         if (data.rated !== undefined) game.rated = data.rated
         loadGames([game])
-        compare(findChild(history, "historyGameMeta").text, data.meta)
+        compare(shownWords(findChild(history, "historyGameMeta")), data.meta)
         compare(findChild(history, "historyGameDetails").text, "Resignation")
     }
 
     function test_cardShowsAnExplicitEpochDate() {
         loadGames([{game_id: "epoch001", speed: "rapid", created_at_ms: 0}])
-        compare(findChild(history, "historyGameMeta").text, "Rapid")
+        compare(shownWords(findChild(history, "historyGameMeta")), "Rapid")
         compare(findChild(history, "historyGameDate").text, Qt.formatDate(new Date(0), "d MMM yyyy"))
     }
 
@@ -629,7 +650,7 @@ TestCase {
         compare(marker.visible, data.marker.length > 0)
         compare(disc.side, data.side)
         compare(disc.visible, data.side.length > 0)
-        compare(findChild(row, "historyGameMeta").text, data.meta)
+        compare(shownWords(findChild(row, "historyGameMeta")), data.meta)
         if (data.side.length > 0) {
             // A light disc for White and a dark one for Black, in either mode.
             verify(data.side === "white" ? disc.color.hslLightness > 0.5 : disc.color.hslLightness < 0.5)
@@ -651,7 +672,7 @@ TestCase {
     function test_cardNamesTheTimeControl(data) {
         var row = showGame(data.fields)
         var meta = findChild(row, "historyGameMeta")
-        compare(meta.text, data.meta)
+        compare(shownWords(meta), data.meta)
         compare(meta.lineCount, 1)
         verify(!meta.truncated)
     }

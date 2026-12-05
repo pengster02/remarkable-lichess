@@ -143,6 +143,15 @@ TestCase {
         verify(format.fitsLines("", 70, 1, charWidths))
     }
 
+    // Only the space after each separator stays breakable.
+    function test_wrapBetweenPartsKeepsEachPartWhole() {
+        var n = String.fromCharCode(160)
+        compare(format.wrapBetweenParts("White · Blitz 3+2 · King of the Hill · Rated"),
+                "White" + n + "· Blitz" + n + "3+2" + n + "· King" + n + "of" + n + "the" + n + "Hill" + n + "· Rated")
+        compare(format.wrapBetweenParts("Correspondence"), "Correspondence")
+        compare(format.wrapBetweenParts(""), "")
+    }
+
     function test_fitAtWordBoundary_data() {
         var opening = "Queen's Gambit Declined: Orthodox Defense, Rubinstein Variation"
         return [
