@@ -1,3 +1,4 @@
+use crate::chat::{self, ChatPreset, PresetClaim, SentPresets};
 use crate::credentials;
 use crate::game::outcome::outcome;
 use crate::game::replay::{
@@ -7,12 +8,12 @@ use crate::game::session::GameSession;
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
-    http_retry_after, GameClock, LichessClient,
+    http_retry_after, seek_rating_range_error, GameClock, LichessClient,
     CORRESPONDENCE_DAYS, LICHESS_BASE_URL,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
-    ChallengeResolution, ChallengeResult, ChallengeTerms, EventGame, EventStreamMessage, GameStreamMessage,
+    ChallengeResolution, ChallengeResult, ChallengeTerms, ChatLine, EventGame, EventStreamMessage, GameStreamMessage,
     Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
@@ -22,7 +23,7 @@ use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
     MoveAnalysis, OngoingGameSummary,
-    OpeningExplorerRequest, RatingSummary, ReadWaitReason, ReviewGameDetails,
+    OpeningExplorerRequest, RatingRange, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
     APP_VERSION, MSG_TYPE_BACKEND_TO_FRONTEND,
 };
@@ -581,7 +582,8 @@ impl GameRequest {
 }
 
 enum MatchKind {
-    Seek { rated: bool, color: String },
+    // `rating_range` limits the opponents; None seeks anyone.
+    Seek { rated: bool, color: String, rating_range: Option<RatingRange> },
     Direct { username: String, rated: bool, color: String },
     Computer { level: u8, color: String },
     Open { rated: bool },
@@ -647,6 +649,12 @@ impl MatchRequest {
                 return Err("Choose some starting time or an increment.");
             }
         }
+        // Both kinds of seek take a range; answer a bad one before posting.
+        if let MatchKind::Seek { rating_range: Some(range), .. } = &self.kind {
+            if let Some(error) = seek_rating_range_error(*range) {
+                return Err(error);
+            }
+        }
         if let MatchKind::Computer { level, color } = &self.kind {
             if !(1..=8).contains(level) {
                 return Err("Computer level must be a whole number from 1 to 8.");
@@ -702,7 +710,7 @@ mod match_clock_tests {
 
     #[test]
     fn validates_match_clocks_using_the_selected_action() {
-        let seek = MatchKind::Seek { rated: false, color: "random".into() };
+        let seek = MatchKind::Seek { rated: false, color: "random".into(), rating_range: None };
         let direct = MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into() };
         let open = MatchKind::Open { rated: false };
         let computer = MatchKind::Computer { level: 3, color: "white".into() };
@@ -725,7 +733,7 @@ mod match_clock_tests {
 
     fn every_correspondence_kind() -> [MatchKind; 3] {
         [
-            MatchKind::Seek { rated: true, color: "random".into() },
+            MatchKind::Seek { rated: true, color: "random".into(), rating_range: None },
             MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into() },
             MatchKind::Computer { level: 3, color: "white".into() },
         ]
@@ -771,7 +779,7 @@ mod match_clock_tests {
     #[test]
     fn correspondence_seek_leaves_the_color_to_lichess() {
         for color in ["white", "black"] {
-            let seek = correspondence(MatchKind::Seek { rated: false, color: color.into() }, 3);
+            let seek = correspondence(MatchKind::Seek { rated: false, color: color.into(), rating_range: None }, 3);
             assert_eq!(seek.validate(), Err("Lichess picks your color in a correspondence seek."));
             let direct = correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: color.into() }, 3);
             assert_eq!(direct.validate(), Ok(()));
@@ -786,9 +794,9 @@ mod match_clock_tests {
     // mid-flight. A real-time seek is a held-open search that may be replaced.
     #[test]
     fn a_correspondence_seek_is_a_one_shot_creation() {
-        assert!(correspondence(MatchKind::Seek { rated: false, color: "random".into() }, 3).is_creation());
+        assert!(correspondence(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }, 3).is_creation());
         let real_time = MatchRequest {
-            kind: MatchKind::Seek { rated: false, color: "random".into() },
+            kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
             minutes: 10, increment: 0, days: None, request_id: Some(1),
         };
         assert!(!real_time.is_creation());
@@ -797,9 +805,41 @@ mod match_clock_tests {
         assert!(correspondence(MatchKind::Computer { level: 3, color: "white".into() }, 3).is_creation());
     }
 
+    fn seek_in_range(days: Option<u32>, min: u32, max: u32) -> MatchRequest {
+        MatchRequest {
+            kind: MatchKind::Seek { rated: true, color: "random".into(), rating_range: Some(RatingRange { min, max }) },
+            minutes: if days.is_some() { 0 } else { 10 }, increment: 0, days, request_id: Some(1),
+        }
+    }
+
+    // Real-time and correspondence seeks both take a range. One Lichess
+    // would refuse is answered on the form instead of being posted.
+    #[test]
+    fn seeks_check_their_rating_range_before_posting() {
+        for days in [None, Some(3)] {
+            assert_eq!(seek_in_range(days, 1320, 1720).validate(), Ok(()), "{days:?}");
+            assert_eq!(seek_in_range(days, 400, 800).validate(), Ok(()), "{days:?}");
+            for (min, max) in [(1720, 1320), (1500, 1500)] {
+                assert_eq!(seek_in_range(days, min, max).validate(),
+                    Err("Choose a lower opponent rating before a higher one."), "{days:?} {min}-{max}");
+            }
+            for (min, max) in [(0, 600), (399, 800), (3700, 4100)] {
+                assert_eq!(seek_in_range(days, min, max).validate(),
+                    Err("Opponent ratings must be between 400 and 4000."), "{days:?} {min}-{max}");
+            }
+            // The failure is the seek's own, so it lands beside Find an opponent.
+            assert!(matches!(seek_in_range(days, 1720, 1320).failure("No".into()),
+                BackendMessage::SeekFailed { request_id: 1, .. }));
+        }
+        // A seek for any opponent is unchanged.
+        let mut any = seek_in_range(None, 1320, 1720);
+        any.kind = MatchKind::Seek { rated: true, color: "random".into(), rating_range: None };
+        assert_eq!(any.validate(), Ok(()));
+    }
+
     #[test]
     fn correspondence_seek_failures_reply_as_seek_failures() {
-        let request = correspondence(MatchKind::Seek { rated: false, color: "random".into() }, 3);
+        let request = correspondence(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }, 3);
         assert!(matches!(request.failure("No".into()),
             BackendMessage::SeekFailed { request_id: 1, ref message, .. } if message == "No"));
     }
@@ -1067,6 +1107,78 @@ fn game_for_request<'a>(
     Ok(game)
 }
 
+/// A game stream's chat line as the board shows it: only the opponent's
+/// player-room lines, the opponent named by this game's own snapshot.
+fn chat_line_reply(game_id: &str, line: &ChatLine, session: Option<&GameSession>) -> Option<BackendMessage> {
+    let session = session.filter(|session| session.game_id == game_id)?;
+    chat::opponent_line(game_id, line, session.opponent_player.id.as_deref())
+}
+
+/// Why a SendChat posts nothing.
+#[derive(Debug, PartialEq, Eq)]
+enum ChatRefusal {
+    /// Not a preset, no account, or not the open board's game.
+    Failed(&'static str),
+    /// The same preset is already on its way: its own reply will answer.
+    InFlight,
+    /// Already sent in this game.
+    Sent,
+}
+
+impl ChatRefusal {
+    /// The reply that answers the refused SendChat at once, if any.
+    fn reply(self, game_id: &str, text: &str) -> Option<BackendMessage> {
+        let (game_id, text) = (game_id.to_owned(), text.to_owned());
+        match self {
+            Self::Failed(message) => Some(BackendMessage::ChatFailed { game_id, text, message: message.to_owned() }),
+            Self::InFlight => None,
+            Self::Sent => Some(BackendMessage::ChatSent { game_id, text }),
+        }
+    }
+}
+
+/// Whether a SendChat may post its preset. Claims the preset when it may.
+fn admit_chat(
+    game_id: &str,
+    text: &str,
+    connected: bool,
+    attached_game_id: Option<&str>,
+    presets: &SentPresets,
+) -> Result<ChatPreset, ChatRefusal> {
+    let preset = ChatPreset::parse(text).ok_or(ChatRefusal::Failed("Only the preset messages can be sent."))?;
+    if !connected {
+        return Err(ChatRefusal::Failed("Not connected to Lichess"));
+    }
+    // The open board's game, playing or finished: Lichess takes player chat
+    // after the end, when the session itself is gone.
+    if attached_game_id != Some(game_id) {
+        return Err(ChatRefusal::Failed("This game is no longer open."));
+    }
+    match presets.claim(game_id, preset) {
+        PresetClaim::Post => Ok(preset),
+        PresetClaim::InFlight => Err(ChatRefusal::InFlight),
+        PresetClaim::Sent => Err(ChatRefusal::Sent),
+    }
+}
+
+/// Posts a claimed preset and settles its claim. `None` when Lichess refused
+/// the credential, which signs the account out instead of answering.
+async fn settle_chat(
+    client: &LichessClient,
+    game_id: String,
+    preset: ChatPreset,
+    presets: &SentPresets,
+) -> Option<BackendMessage> {
+    let result = client.write_player_chat(&game_id, preset).await;
+    presets.settle(&game_id, preset, result.is_ok());
+    let text = preset.text().to_owned();
+    match result {
+        Ok(()) => Some(BackendMessage::ChatSent { game_id, text }),
+        Err(error) if is_unauthorized(&error) => None,
+        Err(error) => Some(BackendMessage::ChatFailed { game_id, text, message: error.to_string() }),
+    }
+}
+
 fn wifi_link_state_at(network_root: &Path) -> Option<bool> {
     let mut found = false;
     let mut connected = false;
@@ -1172,6 +1284,9 @@ pub struct LichessBackend {
     // Sharing the wait with moves would interfere with play during the pause.
     game_action_cooldown: HeaderRetryCooldown,
     game_stream: Option<GameStream>,
+    // Chat presets already sent in the newest game that sent one. Outside the
+    // stream, so leaving and reopening a board cannot send a preset twice.
+    chat_presets: SentPresets,
     // appload-client's own send_message does two unsynchronized raw libc::send()
     // calls (header, then payload) with no locking at all -- confirmed by reading
     // its source. We spawn multiple concurrent tasks that each hold a cloned
@@ -1227,6 +1342,7 @@ impl LichessBackend {
             game_action: None,
             game_action_cooldown: HeaderRetryCooldown::default(),
             game_stream: None,
+            chat_presets: SentPresets::default(),
             write_lock: Arc::new(std::sync::Mutex::new(())),
         }
     }
@@ -2371,6 +2487,35 @@ impl LichessBackend {
             self.game_stream = None;
         }
         *self.session.lock().await = None;
+    }
+
+    // Chat runs beside board actions, not through their one-at-a-time gate:
+    // a preset never waits for, or holds up, a draw offer or a resignation.
+    fn start_chat(&mut self, replier: &BackendReplier<Self>, game_id: String, text: String) {
+        let account = self.client.clone()
+            .zip(self.account_stream.as_ref().map(|account| account.credential_rejected.clone()));
+        let attached = self.game_stream.as_ref().map(|stream| stream.game_id.as_str());
+        let preset = match admit_chat(&game_id, &text, account.is_some(), attached, &self.chat_presets) {
+            Ok(preset) => preset,
+            Err(refusal) => {
+                if let Some(reply) = refusal.reply(&game_id, &text) {
+                    self.send(replier, &reply);
+                }
+                return;
+            }
+        };
+        let Some((client, credential_rejected)) = account else { return };
+        let presets = self.chat_presets.clone();
+        let replier = replier.clone();
+        let write_lock = self.write_lock.clone();
+        // Not tied to the board: a preset tapped just before leaving still
+        // goes, within the one-shot request deadline.
+        tokio::spawn(async move {
+            match settle_chat(&client, game_id, preset, &presets).await {
+                Some(reply) => send_locked(&replier, &write_lock, &reply),
+                None => report_account_rejection(&replier, &credential_rejected),
+            }
+        });
     }
 
     async fn start_game_action<F, Fut>(
@@ -4348,9 +4493,11 @@ async fn run_match_request(
     let MatchRequest { minutes, increment, request_id, .. } = request;
     let clock = request.clock();
     let result = match (&request.kind, request.days) {
-        (MatchKind::Seek { rated, .. }, Some(days)) => client.create_correspondence_seek(days, *rated).await
+        (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
+            .create_correspondence_seek(days, *rated, *rating_range).await
             .map(|seek_id| BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
-        (MatchKind::Seek { rated, color }, None) => match client.create_seek(minutes, increment, *rated, color).await {
+        (MatchKind::Seek { rated, color, rating_range }, None) => match client
+            .create_seek(minutes, increment, *rated, color, *rating_range).await {
             Ok(mut lines) => {
                 send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
                 while let Ok(Some(_)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {}
@@ -4688,7 +4835,7 @@ fn spawn_game_stream(
                                             }
                                         })
                                 }
-                                GameStreamMessage::Chat => None,
+                                GameStreamMessage::Chat(line) => chat_line_reply(&game_id, &line, guard.as_ref()),
                             };
                             if let Some(mut m) = board_msg {
                                 let terminal = matches!(&m, BackendMessage::BoardState { outcome: Some(_), .. });
@@ -5039,9 +5186,9 @@ impl AppLoadBackend for LichessBackend {
                     self.stop_game_stream().await;
                 }
             }
-            FrontendMessage::CreateSeek { minutes, increment, days, rated, color, request_id } => {
+            FrontendMessage::CreateSeek { minutes, increment, days, rated, color, rating_range, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Seek { rated, color }, minutes, increment, days, request_id,
+                    kind: MatchKind::Seek { rated, color, rating_range }, minutes, increment, days, request_id,
                 }).await;
             }
             FrontendMessage::CreateChallenge { username, minutes, increment, days, rated, color, request_id } => {
@@ -5120,6 +5267,7 @@ impl AppLoadBackend for LichessBackend {
                 })
                 .await;
             }
+            FrontendMessage::SendChat { game_id, text } => self.start_chat(replier, game_id, text),
             FrontendMessage::RequestChallenges { replay_cached } => self.queue_challenge_refresh(replier, replay_cached),
             FrontendMessage::AcceptChallenge { id, request_id } => {
                 self.start_challenge_action(replier, ChallengeRequest {
@@ -6334,5 +6482,131 @@ mod sign_out_tests {
         assert!(backend.remove_sign_in().await.unwrap().is_none());
         assert_eq!(sign_out_reply(None).await, BackendMessage::SignedOut { token_revoked: true });
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod chat_tests {
+    use super::{admit_chat, chat_line_reply, settle_chat, BackendMessage, GameSession, LichessClient};
+    use crate::chat::{ChatPreset, PresetClaim, SentPresets};
+    use crate::lichess::models::{ChatLine, GameStreamMessage};
+    use crate::lichess::stream::parse_ndjson_line;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn session(game_id: &str, black: serde_json::Value) -> GameSession {
+        let full = serde_json::from_value(serde_json::json!({
+            "id": game_id, "rated": true, "initialFen": "startpos",
+            "variant": {"key": "standard", "name": "Standard"},
+            "white": {"id": "beezy93", "name": "beezy93"}, "black": black,
+            "state": {"moves": "", "wtime": 600000, "btime": 600000, "winc": 0, "binc": 0, "status": "started"}
+        })).unwrap();
+        GameSession::from_game_full(&full, "beezy93").unwrap().0
+    }
+
+    fn stream_line(json: &str) -> ChatLine {
+        match parse_ndjson_line::<GameStreamMessage>(json) {
+            Some(GameStreamMessage::Chat(line)) => line,
+            other => panic!("expected a chat line, got {other:?}"),
+        }
+    }
+
+    fn failed(game_id: &str, text: &str, message: &str) -> Option<BackendMessage> {
+        Some(BackendMessage::ChatFailed { game_id: game_id.into(), text: text.into(), message: message.into() })
+    }
+
+    /// The reply a refused SendChat gets at once.
+    fn refused(
+        game_id: &str, text: &str, connected: bool, attached: Option<&str>, presets: &SentPresets,
+    ) -> Option<BackendMessage> {
+        admit_chat(game_id, text, connected, attached, presets).expect_err("refused").reply(game_id, text)
+    }
+
+    #[test]
+    fn the_stream_forwards_only_the_opponents_player_room_lines() {
+        let game = session("g1", serde_json::json!({"id": "magnusfan", "name": "MagnusFan"}));
+        let line = stream_line(r#"{"type":"chatLine","room":"player","username":"MagnusFan","text":"Good luck!"}"#);
+        assert_eq!(chat_line_reply("g1", &line, Some(&game)), Some(BackendMessage::ChatLine {
+            game_id: "g1".into(), username: "MagnusFan".into(), text: "Good luck!".into(),
+        }));
+        // The same line for another game's board, or before any snapshot, is dropped.
+        assert_eq!(chat_line_reply("g2", &line, Some(&game)), None);
+        assert_eq!(chat_line_reply("g1", &line, None), None);
+        for json in [
+            r#"{"type":"chatLine","room":"spectator","username":"MagnusFan","text":"hi all"}"#,
+            r#"{"type":"chatLine","room":"player","username":"beezy93","text":"Hello"}"#,
+            r#"{"type":"chatLine","room":"player","username":"lichess","text":"Black offers draw"}"#,
+        ] {
+            assert_eq!(chat_line_reply("g1", &stream_line(json), Some(&game)), None, "{json}");
+        }
+        // Stockfish has no account, so nothing in an AI game is shown.
+        let ai = session("g1", serde_json::json!({"aiLevel": 3}));
+        assert_eq!(chat_line_reply("g1", &line, Some(&ai)), None);
+    }
+
+    #[test]
+    fn only_a_preset_for_the_open_board_is_posted_once() {
+        let presets = SentPresets::default();
+        // Any other text is refused before anything is recorded or sent.
+        for text in ["gg", "Good luck!!", "Hello\nworld", ""] {
+            assert_eq!(refused("g1", text, true, Some("g1"), &presets),
+                failed("g1", text, "Only the preset messages can be sent."));
+        }
+        assert_eq!(refused("g1", "Hello", false, Some("g1"), &presets),
+            failed("g1", "Hello", "Not connected to Lichess"));
+        for attached in [None, Some("g2")] {
+            assert_eq!(refused("g1", "Hello", true, attached, &presets),
+                failed("g1", "Hello", "This game is no longer open."));
+        }
+        let hello = ChatPreset::parse("Hello").unwrap();
+        assert_eq!(presets.claim("g1", hello), PresetClaim::Post, "refusals record nothing");
+        presets.settle("g1", hello, false);
+
+        let gg = ChatPreset::parse("Good game").unwrap();
+        assert_eq!(admit_chat("g1", "Good game", true, Some("g1"), &presets), Ok(gg));
+        // A second tap while the first is on its way posts nothing and answers nothing.
+        assert_eq!(refused("g1", "Good game", true, Some("g1"), &presets), None);
+        presets.settle("g1", gg, true);
+        assert_eq!(refused("g1", "Good game", true, Some("g1"), &presets),
+            Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Good game".into() }));
+    }
+
+    #[tokio::test]
+    async fn a_settled_post_reports_sent_or_frees_the_preset_for_a_retry() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/game/g1/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .expect(1).mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/board/game/g2/chat"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "Not your game"})))
+            .expect(1).mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/board/game/g3/chat"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let presets = SentPresets::default();
+        let wp = ChatPreset::parse("Well played").unwrap();
+
+        assert_eq!(admit_chat("g1", "Well played", true, Some("g1"), &presets), Ok(wp));
+        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets).await,
+            Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Well played".into() }));
+        assert_eq!(presets.claim("g1", wp), PresetClaim::Sent);
+        let body = String::from_utf8(server.received_requests().await.unwrap()[0].body.clone()).unwrap();
+        assert_eq!(body, "room=player&text=Well+played");
+
+        assert_eq!(admit_chat("g2", "Well played", true, Some("g2"), &presets), Ok(wp));
+        match settle_chat(&client, "g2".into(), wp, &presets).await {
+            Some(BackendMessage::ChatFailed { game_id, text, message }) => {
+                assert_eq!((game_id.as_str(), text.as_str()), ("g2", "Well played"));
+                assert!(message.contains("Not your game"), "{message}");
+            }
+            other => panic!("expected ChatFailed, got {other:?}"),
+        }
+        assert_eq!(presets.claim("g2", wp), PresetClaim::Post, "a failed preset can be tried again");
+
+        // A refused credential signs the account out instead of answering.
+        assert_eq!(admit_chat("g3", "Well played", true, Some("g3"), &presets), Ok(wp));
+        assert_eq!(settle_chat(&client, "g3".into(), wp, &presets).await, None);
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
     }
 }

@@ -86,6 +86,16 @@ pub struct OfferRequest {
     pub expected_position_id: Option<PositionId>,
 }
 
+// The opponents' ratings a seek accepts, both ends included: the API's
+// `ratingRange` ("1500-1800"). New game works it out from your rating, as
+// Lichess mobile does; the backend checks it before it is sent. Numbers
+// instead of the API's string keep a malformed range from reaching Lichess.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub struct RatingRange {
+    pub min: u32,
+    pub max: u32,
+}
+
 // A delay alone would label maintenance as rate limiting. A separate
 // message would duplicate the game-scoped reconnect lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,7 +164,8 @@ pub enum FrontendMessage {
     // A separate correspondence message would duplicate each action's scoped
     // replies, while an enum on the wire drops a bad value before that reply.
     // A correspondence seek omits `color` too: the spec offers it only for
-    // real-time seeks.
+    // real-time seeks. `rating_range` is left out for any opponent; the spec
+    // offers it to both kinds of seek.
     CreateSeek {
         #[serde(default)]
         minutes: u32,
@@ -165,6 +176,8 @@ pub enum FrontendMessage {
         rated: bool,
         #[serde(default = "default_random_color")]
         color: String,
+        #[serde(default)]
+        rating_range: Option<RatingRange>,
         request_id: Option<u32>,
     },
     CreateChallenge {
@@ -202,6 +215,11 @@ pub enum FrontendMessage {
     AddTime { seconds: u32, request_id: Option<u32> },
     ClaimVictory { request_id: Option<u32> },
     ClaimDraw { request_id: Option<u32> },
+    // One of chat::START_PRESETS or chat::END_PRESETS, to the player room of
+    // the open board's game. Any other text is refused before any request.
+    // Answered by ChatSent or ChatFailed, keyed by game and text: each preset
+    // goes once per game, so the pair names the request.
+    SendChat { game_id: String, text: String },
     RequestChallenges {
         // A fresh Home needs the account snapshot. Always replaying adds traffic on
         // manual retry, and a frontend copy misses changes while detached.
@@ -1221,6 +1239,13 @@ pub enum BackendMessage {
     // Lichess refreshes the countdown in these events. Zero enables the claim
     // controls without a local timer, and the endpoint still verifies the claim.
     OpponentGone { game_id: String, gone: bool, claim_win_in_seconds: Option<u64> },
+    // The opponent's newest player-room line (chat::opponent_line): one
+    // plain, untrusted line. Spectator, system and your own lines never come.
+    ChatLine { game_id: String, username: String, text: String },
+    // A SendChat preset Lichess accepted, now or earlier in the game.
+    ChatSent { game_id: String, text: String },
+    // A SendChat that was refused or failed; the preset can be tried again.
+    ChatFailed { game_id: String, text: String, message: String },
     PlayerStatuses { game_id: String, players: Box<[PlayerStatusSummary]> },
     PendingChallenges { challenges: Vec<ChallengeInfo> },
     SettingsState {
@@ -1926,7 +1951,8 @@ mod tests {
         assert_eq!(
             parse(r#"{"type":"CreateSeek","days":3,"rated":true,"request_id":4}"#),
             FrontendMessage::CreateSeek {
-                minutes: 0, increment: 0, days: Some(3), rated: true, color: "random".into(), request_id: Some(4),
+                minutes: 0, increment: 0, days: Some(3), rated: true, color: "random".into(), rating_range: None,
+                request_id: Some(4),
             },
         );
         assert_eq!(
@@ -1945,16 +1971,56 @@ mod tests {
         assert_eq!(
             parse(r#"{"type":"CreateSeek","days":4,"rated":false}"#),
             FrontendMessage::CreateSeek {
-                minutes: 0, increment: 0, days: Some(4), rated: false, color: "random".into(), request_id: None,
+                minutes: 0, increment: 0, days: Some(4), rated: false, color: "random".into(), rating_range: None,
+                request_id: None,
             },
         );
         // Real-time requests are unchanged.
         assert_eq!(
             parse(r#"{"type":"CreateSeek","minutes":10,"increment":5,"rated":false,"color":"black"}"#),
             FrontendMessage::CreateSeek {
-                minutes: 10, increment: 5, days: None, rated: false, color: "black".into(), request_id: None,
+                minutes: 10, increment: 5, days: None, rated: false, color: "black".into(), rating_range: None,
+                request_id: None,
             },
         );
+    }
+
+    // Both kinds of seek may carry a range; leaving it out (or null) means
+    // any opponent. Its bounds are checked later, so a bad one still gets a
+    // scoped reply.
+    #[test]
+    fn seeks_take_an_optional_rating_range() {
+        let parse = |json: &str| serde_json::from_str::<FrontendMessage>(json);
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","minutes":10,"increment":0,"rated":true,"color":"random",
+                "rating_range":{"min":1320,"max":1720},"request_id":3}"#).unwrap(),
+            FrontendMessage::CreateSeek {
+                minutes: 10, increment: 0, days: None, rated: true, color: "random".into(),
+                rating_range: Some(RatingRange { min: 1320, max: 1720 }), request_id: Some(3),
+            },
+        );
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","days":3,"rated":false,"rating_range":{"min":1300,"max":2100}}"#).unwrap(),
+            FrontendMessage::CreateSeek {
+                minutes: 0, increment: 0, days: Some(3), rated: false, color: "random".into(),
+                rating_range: Some(RatingRange { min: 1300, max: 2100 }), request_id: None,
+            },
+        );
+        assert!(matches!(
+            parse(r#"{"type":"CreateSeek","minutes":10,"increment":0,"rated":false,"rating_range":null}"#).unwrap(),
+            FrontendMessage::CreateSeek { rating_range: None, .. }
+        ));
+        // Out of order still parses: the match request answers it.
+        assert!(matches!(
+            parse(r#"{"type":"CreateSeek","minutes":10,"increment":0,"rated":false,"rating_range":{"min":1700,"max":1300}}"#)
+                .unwrap(),
+            FrontendMessage::CreateSeek { rating_range: Some(RatingRange { min: 1700, max: 1300 }), .. }
+        ));
+        // The API's own string form, a half range or a negative rating is not a range.
+        for range in [r#""1500-1800""#, r#"{"min":1500}"#, r#"{"min":-100,"max":300}"#] {
+            let json = format!(r#"{{"type":"CreateSeek","minutes":10,"increment":0,"rated":false,"rating_range":{range}}}"#);
+            assert!(parse(&json).is_err(), "{range}");
+        }
     }
 
     #[test]
@@ -2223,6 +2289,23 @@ mod tests {
         assert!(json.contains(r#""type":"RatingDiff""#));
         assert!(json.contains(r#""game_id":"g1""#));
         assert!(json.contains(r#""rating_diff":-9"#));
+    }
+
+    #[test]
+    fn chat_messages_keep_their_wire_shape() {
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(r#"{"type":"SendChat","game_id":"g1","text":"Good luck"}"#).unwrap(),
+            FrontendMessage::SendChat { game_id: "g1".into(), text: "Good luck".into() }
+        );
+        assert!(serde_json::from_str::<FrontendMessage>(r#"{"type":"SendChat","text":"Good luck"}"#).is_err());
+        let line = BackendMessage::ChatLine { game_id: "g1".into(), username: "MagnusFan".into(), text: "Good luck!".into() };
+        assert_eq!(serde_json::to_string(&line).unwrap(),
+            r#"{"type":"ChatLine","game_id":"g1","username":"MagnusFan","text":"Good luck!"}"#);
+        let sent = BackendMessage::ChatSent { game_id: "g1".into(), text: "Hello".into() };
+        assert_eq!(serde_json::to_string(&sent).unwrap(), r#"{"type":"ChatSent","game_id":"g1","text":"Hello"}"#);
+        let failed = BackendMessage::ChatFailed { game_id: "g1".into(), text: "Hello".into(), message: "Not sent".into() };
+        assert_eq!(serde_json::to_string(&failed).unwrap(),
+            r#"{"type":"ChatFailed","game_id":"g1","text":"Hello","message":"Not sent"}"#);
     }
 
     #[test]

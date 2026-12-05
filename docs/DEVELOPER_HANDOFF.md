@@ -1,6 +1,6 @@
 # Developer handoff
 
-Last updated: 2026-08-21
+Last updated: 2026-12-05
 
 This is the fastest path to understanding, running, and safely extending
 `remarkable-lichess`.
@@ -13,7 +13,8 @@ HTTP/streaming APIs, chess rules, persistence, and the AppLoad message protocol.
 
 The current UI supports:
 
-- token setup, home ratings, ongoing games, seeks, direct/open/AI challenges;
+- token setup, home ratings, ongoing games, seeks (optionally limited to
+  opponents near your rating), direct/open/AI challenges;
 - live games with tap or drag input, legal targets, premoves, promotion,
   move confirmation (never, correspondence only, always) with the move shown
   on the board, engine-free Explore in correspondence and untimed games,
@@ -21,7 +22,8 @@ The current UI supports:
   markers, one-shot presence/profile metadata,
   contract-gated draw/takeback,
   abort/resign, opponent-left claims, time gifts, typed action-completion
-  feedback, reconnect and game-over states;
+  feedback, the opponent's chat line and one-tap preset chat, reconnect and
+  game-over states;
 - game-history filters, finished-game review, and local PGN export;
 - clickable move notation, first/previous/next/last, board flip, annotations,
   locally saved branches in Explore, on-demand opening statistics, and cached
@@ -36,6 +38,7 @@ The current UI supports:
 | --- | --- | --- |
 | Frontend shell | `frontend/ui/main.qml` | AppLoad endpoint, message routing, navigation, shared state |
 | Live board | `frontend/ui/BoardScreen.qml` | Game interaction and live-game actions |
+| Live chat | `frontend/ui/GameChat.qml`, `ChatPresetGrid.qml`, `backend/src/chat.rs` | Opponent's player-room line and preset-only, once-per-game chat |
 | Review | `frontend/ui/GameReviewScreen.qml` | Replay navigation, clickable moves, candidate exploration |
 | Review marks | `frontend/ui/BoardArrows.qml`, `ReviewMemory.js`, `backend/src/game/replay.rs` | Best-move and cloud arrows, judgment badges, judged-move jumps; legal `best` moves only |
 | Review variations | `frontend/ui/VariationTree.js`, `backend/src/variations.rs` | Branch navigation and per-account, per-game persistence |
@@ -225,6 +228,18 @@ Minimum emulator smoke test:
   card's Home. A game whose BoardState has `initial_clock_ms: null`
   (correspondence, untimed) shows Back between moves, but not while a move
   waits for Confirm, a promotion piece, or `MoveRequestGate`.
+- Chat has no keyboard and no history (`GameChat.qml`, `backend/src/chat.rs`).
+  The backend forwards a `chatLine` as `ChatLine` only when it is the player
+  room's line from the opponent's own user ID in the attached game, flattened
+  to one plain line; spectator, `lichess` system, your own echoed lines and AI
+  games never arrive. The status line's right slot shows it, plain and elided
+  at 30 px in its own UI refresh area, until your next move lands; the
+  final-position notice outranks it. `SendChat` accepts only lila's presets
+  (`START_PRESETS`, `END_PRESETS`) and keeps a per-game sent log outside the
+  game stream, so a reloaded frontend cannot send one twice. Start presets sit
+  in Actions until your second move (the strip slot holds the recent moves);
+  end presets take the blank status band beside the result card, above the
+  result dock and behind the same `TapGuard`, so the card is not changed.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   Presence, streaming, patron, and flair use one asynchronous `/api/users/status`
   request after that snapshot; never block or poll the authoritative game stream.
@@ -398,6 +413,15 @@ Minimum emulator smoke test:
   correspondence seek is a one-shot POST: the app goes Home and shows
   `PostedSeeksNotice` until dismissed, never "Waiting for an opponent…",
   because the API documents no cancel. Link or QR code mode stays real-time.
+- Quick pairing's Opponents row (Any, ±200, ±400) sits under the rating line
+  and sends `CreateSeek.rating_range: {min, max}`: your rating at the chosen
+  speed (correspondence for Days) ± the choice, clamped to lila's Glicko
+  bounds 400–4000. "Any" leaves the field out, and so does a provisional or
+  missing rating, as in Lichess mobile; a muted note then holds the row's
+  place. The backend sends `ratingRange=min-max` for real-time and
+  correspondence seeks alike (the spec puts it in their shared part) and
+  answers min ≥ max or a bound outside 400–4000 with `SeekFailed`, never
+  posting it. The choice is kept in `SeekMemory` as `ratingRangeDelta`.
 - Swipes are judged once, on release (`SwipeGesture.js`): west/east turns one
   pager page (≥ 160 px across, more than twice the vertical travel), a short
   diagonal anywhere off the board refreshes the window (`RefreshSwipe.qml`).

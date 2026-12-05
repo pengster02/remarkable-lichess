@@ -413,19 +413,19 @@ TestCase {
 
     // Correspondence confirms by default ("Correspondence only"), with the
     // move shown played under the dock.
-    function test_37_correspondence_confirmation() {
+    function test_40_correspondence_confirmation() {
         boot(false)
         var board = openLive(correspondenceGame())
         board.onSquareTapped("e1")
         board.onSquareTapped("e4")
         answerPreview("r2q1rk1/4bppp/2b5/8/4R3/1BP4P/P4PP1/R2Q2K1 b - - 0 20", "Rxe4", {captured_piece: "bN"})
-        shot("37-correspondence-confirmation")
+        shot("40-correspondence-confirmation")
     }
 
     // Explore in a correspondence game (gap 6): the Actions entry while the
     // opponent is to move, two tried moves with the line in the strip, and
     // the opponent's real move named while you keep exploring.
-    function test_38_correspondence_explore() {
+    function test_41_correspondence_explore() {
         var waiting = Sample.fens.length - 2
         for (var dark = 0; dark < 2; ++dark) {
             boot(dark === 1)
@@ -438,7 +438,7 @@ TestCase {
                 captured_by_white: capturedBy("white", waiting), captured_by_black: capturedBy("black", waiting)
             }))
             board.showGameActions = true
-            if (!dark) shot("38-explore-entry")
+            if (!dark) shot("41-explore-entry")
             findChild(findChild(board, "gameActionsLoader").item, "exploreGameButton").clicked()
             var position = endpoint.sentMessages.filter(function(message) {
                 return message.type === "RequestAnalysisPosition"
@@ -454,7 +454,7 @@ TestCase {
             board.onSquareTapped("f7")
             answerPreview("r2q1rk1/4bBpp/2b5/8/4n3/2P4P/P4PP1/R2QR1K1 b - - 0 20", "Bxf7+",
                           {captured_piece: "bP", in_check: true})
-            shot("38-explore" + suffix)
+            shot("41-explore" + suffix)
         }
         // The opponent really plays 19... Nxe4: named, the board stays put.
         endpoint.reply(snapshot(undefined, {
@@ -462,7 +462,7 @@ TestCase {
             initial_clock_ms: null, correspondence_time_ms: 86400000 * 3,
             white_time_ms: 259200000, black_time_ms: 259200000, can_give_time: false}))
         settle()
-        shot("38-explore-opponent-moved-dark")
+        shot("41-explore-opponent-moved-dark")
     }
 
     // Resign armed into its confirm/cancel pair (README "Confirming a resignation").
@@ -476,5 +476,41 @@ TestCase {
         primary.clicked()
         tryVerify(function() { return resign.armed })
         shot("35-resign-armed")
+    }
+
+    // The opponent's newest chat line on the status line, until your next
+    // move (gap 9 in docs/ui-gap-research.md).
+    function test_37_chat_line() {
+        boot(false)
+        var board = openLive(snapshot())
+        endpoint.reply({type: "ChatLine", game_id: "live1", username: "MagnusFan", text: "Good luck!"})
+        compare(findChild(board, "chatLineText").text, "MagnusFan: Good luck!")
+        shot("37-chat-line")
+    }
+
+    // The start presets in Actions, before your second move: "Hello" sent.
+    function test_38_chat_start_presets() {
+        boot(false)
+        var board = openLive(snapshot(2))
+        endpoint.reply({type: "ChatLine", game_id: "live1", username: "MagnusFan", text: "Hi, have fun!"})
+        board.showGameActions = true
+        var hello = findChild(board, "chatPreset:Hello")
+        verify(hello && hello.visible)
+        hello.clicked()
+        endpoint.reply({type: "ChatSent", game_id: "live1", text: "Hello"})
+        shot("38-chat-start-presets")
+    }
+
+    // The end presets in the status band beside the result: "Good game" sent.
+    function test_39_chat_end_presets() {
+        boot(false)
+        var board = openLive(snapshot())
+        endpoint.reply({type: "GameOver", game_id: "live1", result: "black", reason: "Time forfeit"})
+        endpoint.reply({type: "RatingDiff", game_id: "live1", rating_diff: -7})
+        var goodGame = findChild(board, "chatPreset:Good game")
+        verify(goodGame && goodGame.visible)
+        goodGame.clicked()
+        endpoint.reply({type: "ChatSent", game_id: "live1", text: "Good game"})
+        shot("39-chat-end-presets")
     }
 }

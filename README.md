@@ -68,7 +68,9 @@ posted seek waits on Home with a notice until someone joins.
 For an open challenge, scan the QR code with your phone or share the link.
 Choose White or Black if you want the link to claim a specific side. New game
 shows your rating for the chosen speed and remembers your last setup for the
-rest of the session.
+rest of the session. Quick pairing can keep to **Opponents** within ±200 or
+±400 of that rating, by clock or by days; with a provisional rating, or none
+yet at that speed, it pairs with anyone and says why.
 
 | Home | New game | Challenges and computer |
 | --- | --- | --- |
@@ -110,6 +112,14 @@ and the clocks stay live.
 Destructive actions arm into an explicit confirm/cancel pair rather than firing
 on one tap. Abort only appears through the first ply; after both players move it
 is replaced by resign, and draw and takeback become available.
+
+Chat needs no keyboard. The opponent's newest line shows on the status line,
+for example `MagnusFan: Good luck!`, until your next move; spectator chat is
+never shown. Until your second move, **Actions** offers Lichess's start
+presets (Hello, Good luck, Have fun!, You too!); when the game ends, the end
+presets (Good game, Well played, Thank you) sit above the board beside the
+result card. Each preset is sent once per game, and games against Stockfish
+have no chat.
 
 ### Review and analysis
 
@@ -181,6 +191,7 @@ keeps its old switch: on becomes Always, off becomes Never.
 **Play**
 - Rated and casual games over the Lichess Board API
 - Open seeks with auto-pairing, direct challenges, open challenge links
+- Opponent rating range (±200 or ±400 of your rating) for open seeks
 - Correspondence games (days per move): create, resume, leave between moves,
   and go to the next game awaiting your move
 - Games against Stockfish, levels 1–8
@@ -191,6 +202,7 @@ keeps its old switch: on becomes Always, off becomes Never.
 - Clocks with first-move deadlines
 - Player titles, provisional ratings, and one-shot presence/profile metadata
 - Draw and takeback offers, abort, resign, opponent-left claims, time gifts
+- The opponent's chat line and one-tap preset messages, once per game
 - Berserk in eligible arena games
 - Reconnect and game-over handling
 

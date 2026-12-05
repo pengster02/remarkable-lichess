@@ -71,6 +71,8 @@
         <file>ui/BoardStyle.qml</file>
         <file>ui/BoardPreview.qml</file>
         <file>ui/PlayerBar.qml</file>
+        <file>ui/GameChat.qml</file>
+        <file>ui/ChatPresetGrid.qml</file>
         <file>assets/fonts/Inter-Regular.otf</file>
         <file>assets/fonts/Inter-Bold.otf</file>
         <file>assets/fonts/LICENSE-Inter.txt</file>

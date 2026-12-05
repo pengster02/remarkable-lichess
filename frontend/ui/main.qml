@@ -1299,6 +1299,12 @@ Rectangle {
                     screenLoader.item.handleMessage(msg)
                     if (hasBoardOutcome) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
                 }
+            } else if (msg.type === "ChatLine" || msg.type === "ChatSent" || msg.type === "ChatFailed") {
+                // Chat belongs to the selected game's board and nowhere else.
+                if (!root.hasToken || !root.selectedGameId || msg.game_id !== root.selectedGameId) return
+                if (screenLoader.item && screenLoader.item.handleMessage) {
+                    screenLoader.item.handleMessage(msg)
+                }
             } else if (msg.type === "RatingDiff") {
                 if (!root.hasToken || typeof msg.rating_diff !== "number") return
                 var pending = root.pendingReview
