@@ -289,4 +289,20 @@ QtObject {
     // side, as many as fit at this width. At 400 px a line still gives each
     // move a 167 px cell, room for "exd8=Q+" at body size.
     readonly property int liveMoveStripLineMinWidth: 400
+
+    // --- swipe4 ---
+    // Release-judged swipes (SwipeGesture.js): west/east turns a pager's
+    // page, a diagonal refreshes the window. A press this close to a screen
+    // edge belongs to AppLoad and the system (Oxide leaves them 100 px).
+    readonly property int swipeEdgeMargin: 100
+    // Least travel: across for a page swipe, on both axes for a diagonal.
+    // About 1.8 cm at 229 PPI: far past a tap's jitter (boardDragThreshold)
+    // and taller than a list row, so no tap or row press reads as a swipe.
+    readonly property int swipeMinDistance: 160
+    // A page swipe travels more than this many times as far across as down;
+    // a diagonal stays within it on both axes.
+    readonly property real swipeDirectionRatio: 2
+    // From this many pages the page bar adds « and » for the first and last
+    // page, as KOReader's menus do for long lists.
+    readonly property int pagerJumpMinPages: 5
 }

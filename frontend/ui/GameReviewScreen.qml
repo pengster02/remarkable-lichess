@@ -1557,11 +1557,38 @@ Rectangle {
                         gameReviewScreen.openPgnExport(gameReviewScreen.pgnGameId, true)
                     }
                 }
+                // Ghost cleanup outside live games too, as the live Actions'
+                // "Refresh screen": one flashing repaint of the whole window.
+                AppButton {
+                    objectName: "reviewRefreshScreenButton"
+                    width: parent.width
+                    text: "Refresh screen"
+                    onClicked: gameReviewScreen.refreshScreen()
+                }
                 AppButton {
                     width: parent.width
                     text: "Close"
                     onClicked: gameReviewScreen.showReviewOptions = false
                 }
+    }
+
+    // main.qml supplies `refreshWindow` (the whole window, top bar included),
+    // as it does for the live board; used without main.qml, the screen
+    // refreshes its own area.
+    property var refreshWindow: null
+
+    function refreshScreen() {
+        gameReviewScreen.showReviewOptions = false
+        if (typeof gameReviewScreen.refreshWindow === "function") gameReviewScreen.refreshWindow()
+        else reviewScreenRefresh.start()
+    }
+
+    ScreenRefresh {
+        id: reviewScreenRefresh
+        objectName: "reviewScreenRefresh"
+        anchors.fill: parent
+        z: 1000
+        darkMode: gameReviewScreen.darkMode
     }
 
     OpeningExplorerDialog {

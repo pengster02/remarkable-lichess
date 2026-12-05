@@ -15,8 +15,10 @@
         <file>ui/ConfirmAction.qml</file>
         <file>ui/EinkRefreshArea.qml</file>
         <file>ui/ScreenRefresh.qml</file>
+        <file>ui/RefreshSwipe.qml</file>
         <file>ui/EinkFlash.js</file>
         <file>ui/EinkPagedFlickable.qml</file>
+        <file>ui/SwipeGesture.js</file>
         <file>ui/MoveRequestGate.qml</file>
         <file>ui/ChessDisplay.qml</file>
         <file>ui/MoveListCell.qml</file>

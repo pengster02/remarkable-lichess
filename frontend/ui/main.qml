@@ -1285,6 +1285,17 @@ Rectangle {
         darkMode: root.darkMode
     }
 
+    // A diagonal swipe also refreshes the window (KOReader). Beneath every
+    // screen and inside the edge band, it only watches presses.
+    RefreshSwipe {
+        objectName: "refreshSwipe"
+        anchors.fill: parent
+        anchors.margins: theme.swipeEdgeMargin
+        z: -1
+        scope: root
+        onTriggered: root.refreshWindow()
+    }
+
     // Covers the top bar like the recovery dialog: its Back would otherwise
     // leave the screen under a dialog that outlives navigation.
     PgnExportDialog {

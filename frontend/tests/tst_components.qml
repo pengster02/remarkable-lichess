@@ -480,4 +480,147 @@ TestCase {
         compare(flashesIn(host).length, 0)
         compare(flashesIn(pager).length, 0)
     }
+
+    // Drags a mouse from one point of the window to another in ten steps.
+    function swipe(x0, y0, x1, y1) {
+        mousePress(testCase, x0, y0)
+        for (var i = 1; i <= 10; i++)
+            mouseMove(testCase, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10)
+        mouseRelease(testCase, x1, y1)
+    }
+
+    // A swipe is one more page action: the same single page jump under the
+    // viewport's Content area, never a flash, and nothing while the finger
+    // moves.
+    function test_swipePageTurnsUseTheViewportContentArea() {
+        var host = createTemporaryObject(pagedComponent, testCase)
+        var pager = host.pager
+        tryVerify(function() { return pager.pageCount > 1 })
+        var viewport = findChild(pager, "pagedViewport")
+        var area = refreshAreaIn(viewport.parent.parent)
+        compare(area.displayMethod, EinkRefreshArea.Content)
+        mousePress(testCase, 700, 400)
+        for (var i = 1; i <= 10; i++) {
+            mouseMove(testCase, 700 - 40 * i, 400)
+            compare(pager.contentY, 0)
+            compare(area.displayMethod, EinkRefreshArea.Content)
+        }
+        mouseRelease(testCase, 300, 400)
+        compare(pager.currentPage, 2)
+        compare(pager.contentY, pager.effectivePageStops[1])
+        compare(area.displayMethod, EinkRefreshArea.Content)
+        compare(flashesIn(host).length, 0)
+        compare(flashesIn(pager).length, 0)
+        swipe(300, 400, 700, 400)
+        compare(pager.currentPage, 1)
+        compare(area.displayMethod, EinkRefreshArea.Content)
+        compare(flashesIn(host).length, 0)
+    }
+
+    Component {
+        id: dialogOverPagerComponent
+        Item {
+            id: dialogHost
+            width: 954
+            height: 1696
+            property alias pager: underPager
+            property alias pagedDialog: optionsDialog
+            property alias shortDialog: confirmDialog
+            property int optionClicks: 0
+            property int rowClicks: 0
+            EinkPagedFlickable {
+                id: underPager
+                anchors.fill: parent
+                contentHeight: underRows.height
+                Column {
+                    id: underRows
+                    width: parent.width
+                    Repeater {
+                        model: 40
+                        ListRow {
+                            required property int index
+                            title: "Row " + index
+                            onClicked: dialogHost.rowClicks++
+                        }
+                    }
+                }
+            }
+            AppDialog {
+                id: optionsDialog
+                anchors.fill: parent
+                visible: false
+                title: "Options"
+                Repeater {
+                    model: 30
+                    AppButton {
+                        required property int index
+                        objectName: "option-" + index
+                        width: parent.width
+                        text: "Option " + index
+                        onClicked: dialogHost.optionClicks++
+                    }
+                }
+            }
+            AppDialog {
+                id: confirmDialog
+                anchors.fill: parent
+                visible: false
+                dismissOnBackground: false
+                title: "Resign?"
+                AppButton { width: parent.width; text: "Resign" }
+                AppButton { width: parent.width; text: "Close" }
+            }
+        }
+    }
+
+    // A dialog's own long list pages by swipe like any other, while the
+    // pager under the dialog keeps its page: the dialog took the press.
+    function test_swipesTurnTheDialogPageNotThePageBelow() {
+        var host = createTemporaryObject(dialogOverPagerComponent, testCase)
+        var under = host.pager
+        tryVerify(function() { return under.pageCount > 1 })
+        host.pagedDialog.visible = true
+        var dialogPager = findChild(host.pagedDialog, "dialogPager")
+        tryVerify(function() { return dialogPager.pageCount > 1 })
+        var origin = dialogPager.mapToItem(testCase, 0, 0)
+        var y = origin.y + 200
+        swipe(700, y, 300, y)
+        compare(dialogPager.currentPage, 2)
+        compare(under.currentPage, 1)
+        compare(host.optionClicks, 0)
+        compare(host.rowClicks, 0)
+        swipe(300, y, 700, y)
+        compare(dialogPager.currentPage, 1)
+        compare(under.currentPage, 1)
+        // A tap on an option is still that option's.
+        mouseClick(findChild(host.pagedDialog, "option-1"))
+        compare(host.optionClicks, 1)
+        compare(dialogPager.currentPage, 1)
+        compare(under.currentPage, 1)
+    }
+
+    function test_swipesOnADialogLeaveThePagerBelow_data() {
+        return [
+            {tag: "on the scrim", y: 300},
+            {tag: "on the card", y: -1}
+        ]
+    }
+
+    function test_swipesOnADialogLeaveThePagerBelow(data) {
+        var host = createTemporaryObject(dialogOverPagerComponent, testCase)
+        var under = host.pager
+        tryVerify(function() { return under.pageCount > 1 })
+        host.shortDialog.visible = true
+        var panel = findChild(host.shortDialog, "dialogPanel")
+        verify(panel.mapToItem(testCase, 0, 0).y > 400)
+        var y = data.y >= 0 ? data.y : panel.mapToItem(testCase, 0, panel.height / 2).y
+        swipe(700, y, 300, y)
+        compare(under.currentPage, 1)
+        compare(host.rowClicks, 0)
+        // With the dialog closed the same swipe turns the page.
+        host.shortDialog.visible = false
+        swipe(700, y, 300, y)
+        compare(under.currentPage, 2)
+        compare(host.rowClicks, 0)
+    }
 }
