@@ -218,6 +218,12 @@ Minimum emulator smoke test:
   A refresh is aligned with each transition into a faster cadence.
 - Page actions use the 144 px `AppButton`; the board strip uses the visually
   smaller 96 px `BoardToolButton`, still about a 9 mm touch target.
+- Type and spacing come from `Theme.qml`: five sizes (caption 30, body 36,
+  title 44, heading 56, display 72) with weight, not a few pixels, carrying
+  emphasis, and gaps on a 12 px unit. Text uses the bundled Inter through
+  `font.family: theme.fontFamily`, with `font.bold` as the only weight switch.
+  `tst_theme_contrast.qml` holds every text color to at least 4.5:1 on the
+  surfaces it sits on.
 - Overlays use `AppDialog`, promotion uses `PromotionDialog`, and live/review
   notation uses `MoveTokenButton`. Extend these components instead of creating
   screen-local popup or button styles.

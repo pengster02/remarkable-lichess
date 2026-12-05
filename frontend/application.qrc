@@ -60,6 +60,9 @@
         <file>ui/BoardStyle.qml</file>
         <file>ui/BoardPreview.qml</file>
         <file>ui/PlayerBar.qml</file>
+        <file>assets/fonts/Inter-Regular.otf</file>
+        <file>assets/fonts/Inter-Bold.otf</file>
+        <file>assets/fonts/LICENSE-Inter.txt</file>
         <file>assets/pieces/cburnett/wK.png</file>
         <file>assets/pieces/cburnett/wQ.png</file>
         <file>assets/pieces/cburnett/wR.png</file>

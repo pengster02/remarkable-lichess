@@ -10,9 +10,13 @@ QtObject {
 
     // Slate annotation keeps states distinct; pure monochrome hid selection,
     // while a green-led palette fought the warm paper and brown board.
+    // Text colors aim for WCAG AAA (7:1) on every surface where they can and
+    // never drop below AA (4.5:1): the Gallery 3 panel's real contrast is well
+    // under these sRGB numbers. tst_theme_contrast.qml enforces the floor.
     readonly property color background: darkMode ? "#282724" : "#f4f1e8"
     readonly property color text: darkMode ? "#f6f1e6" : "#1f1d19"
-    readonly property color textMuted: darkMode ? "#c8c1b4" : "#5c564a"
+    // 7.6:1 on light cards (was 5.8:1) and 8.0:1 on dark cards.
+    readonly property color textMuted: darkMode ? "#d6d0c4" : "#4a453b"
 
     readonly property color cardBackground: darkMode ? "#37352f" : "#ebe6d8"
     readonly property color cardBorder: darkMode ? "#8f887a" : "#7d7463"
@@ -44,21 +48,26 @@ QtObject {
     // screen beneath (board squares, buttons) and reads as "inactive".
     readonly property color dialogScrim: darkMode ? "#161513" : "#cfc8b8"
     // Disabled controls drop their fill and keep a light outline: a filled
-    // disabled button read as a pressed or selected one.
+    // disabled button read as a pressed or selected one. Disabled text stays
+    // legible (≥ 4.5:1 on page and card) but clearly lighter than textMuted.
     readonly property color disabledBorder: darkMode ? "#5f5a50" : "#b4ab9a"
-    readonly property color disabledText: darkMode ? "#9c9588" : "#6f685b"
+    readonly property color disabledText: darkMode ? "#a8a194" : "#6b6457"
 
     readonly property color buttonBackground: darkMode ? "#46433b" : "#f8f4e9"
     readonly property color buttonBorder: darkMode ? "#aaa191" : "#857b69"
-    // Dark accent deepened from #648ba0 (3.5:1 under accentText) to clear
-    // 4.5:1 for button labels while staying distinct from the dark page.
-    readonly property color accentBackground: darkMode ? "#4b7690" : "#315f7c"
+    // Dark accent deepened from #648ba0 (3.5:1 under accentText) and #4b7690
+    // (4.7:1) to 5.3:1 for button labels while staying distinct from the
+    // dark page.
+    readonly property color accentBackground: darkMode ? "#456d87" : "#315f7c"
     readonly property color accentText: "#fffaf0"
     readonly property color criticalBackground: "#83382e"
     readonly property color criticalText: "#fffaf0"
 
-    readonly property color errorText: darkMode ? "#f08076" : "#a03030"
-    readonly property color winText: darkMode ? "#7dcc82" : "#2e7d32"
+    // Dark error text is lifted so it also clears 4.5:1 inside a dark
+    // button or text field (was 3.8:1).
+    readonly property color errorText: darkMode ? "#f69a91" : "#a03030"
+    // Light win green deepened from #2e7d32 (4.1:1 on cards) to 5.2:1.
+    readonly property color winText: darkMode ? "#7dcc82" : "#256b2a"
     readonly property color lossText: theme.errorText
     readonly property color drawText: theme.textMuted
 
@@ -69,38 +78,85 @@ QtObject {
 
     // manifest.json sets "supportsScaling": false, so 1 QML pixel = 1 real
     // screen pixel on this ~229 PPI panel -- these are scaled up accordingly.
-    readonly property int spacingXs: 12
-    readonly property int spacingSmall: 26
-    readonly property int spacingMedium: 46
-    readonly property int spacingLarge: 66
+    // One 12 px base unit (about 1.3 mm): every gap is a multiple of it, so
+    // stacked cards, rows and margins line up instead of drifting by a few
+    // pixels (the earlier 12/26/46/66 shared no base).
+    readonly property int spacingUnit: 12
+    readonly property int spacingXs: spacingUnit            // 12
+    readonly property int spacingSmall: spacingUnit * 2     // 24
+    readonly property int spacingMedium: spacingUnit * 3    // 36
+    readonly property int spacingLarge: spacingUnit * 4     // 48
 
-    readonly property int fontEyebrow: 26
-    readonly property int fontSmall: 30
-    readonly property int fontLabel: 34
-    readonly property int fontBody: 38
-    readonly property int fontLarge: 44
-    readonly property int fontTitle: 52
-    readonly property int fontHeading: 64
-    readonly property int fontDisplay: 76
+    // --- Type scale -------------------------------------------------------
+    // Five sizes on a ~1.25 ratio; weight, not a 4 px step, carries emphasis.
+    // The earlier 26/30/34/38/44/52/58/64 px steps were indistinguishable on
+    // e-ink. These five are the source of truth:
+    //   caption  meta lines, helper text, coordinates, page counter
+    //   body     rows, labels, move tokens, secondary buttons
+    //   title    primary buttons, card titles, dialog titles
+    //   heading  the one screen title
+    //   display  clocks, result headline
+    readonly property int fontCaption: 30
+    readonly property int fontBody: 36
+    readonly property int fontTitle: 44
+    readonly property int fontHeading: 56
+    readonly property int fontDisplay: 72
+    // Role aliases, so existing call sites follow the scale without edits.
+    // fontCaption is also the legibility floor (the UI audit's small-font
+    // check reads fontSmall).
+    readonly property int fontSmall: fontCaption
+    readonly property int fontEyebrow: fontCaption
+    readonly property int fontLabel: fontBody
+    readonly property int fontLarge: fontTitle
+    readonly property int fontButton: fontTitle
+
+    // --- Typeface ---------------------------------------------------------
+    // Inter (OFL, assets/fonts/LICENSE-Inter.txt) is bundled so the tablet,
+    // the emulator and offscreen captures share one set of metrics and glyphs
+    // instead of the firmware's or host's default sans. Usage contract: set
+    // `font.family: theme.fontFamily` and choose weight only with
+    // `font.bold`; the bundle has Regular and Bold faces, nothing between.
+    // The relative URLs resolve against this file, as the piece images do,
+    // so they work inside AppLoad's per-app resource namespace. FontLoader
+    // keeps a process-wide cache keyed by resolved URL and reads local/qrc
+    // files synchronously, so the many Theme instances register each face
+    // once and the family is ready by the time any binding reads it.
+    readonly property FontLoader regularFontLoader: FontLoader {
+        source: "../assets/fonts/Inter-Regular.otf"
+    }
+    readonly property FontLoader boldFontLoader: FontLoader {
+        source: "../assets/fonts/Inter-Bold.otf"
+    }
+    readonly property bool bundledFontReady: regularFontLoader.status === FontLoader.Ready
+        && boldFontLoader.status === FontLoader.Ready
+    // Falls back to the platform default family if the bundle is missing or
+    // still loading, so text never renders blank.
+    readonly property string fontFamily: bundledFontReady
+        ? regularFontLoader.name
+        : Qt.application.font.family
 
     // Persistent top bar (main.qml): always-on connection status + Exit, spanning
     // the full width above every screen.
     readonly property int topBarHeight: touchTarget
 
-    readonly property int fontButton: 44
-    readonly property int buttonPaddingV: 24
-    readonly property int buttonPaddingH: 36
+    readonly property int buttonPaddingV: spacingSmall
+    readonly property int buttonPaddingH: spacingMedium
     readonly property int buttonMinHeight: 128
 
     readonly property int pageSideMargin: spacingMedium
+    // Board screens (live, review) may use the narrower margin so the board
+    // gains width; nothing beside the board needs the extra air.
+    readonly property int boardPageSideMargin: spacingSmall
     // Gap below the persistent top bar, which every screen is anchored under.
     readonly property int pageTopMargin: spacingSmall
     readonly property int pageBottomMargin: spacingMedium
 
     // narrow: short numeric entry. medium: compact action. wide: a username.
-    readonly property int textFieldWidthNarrow: spacingLarge * 4
-    readonly property int textFieldWidthMedium: spacingLarge * 6
-    readonly property int textFieldWidthWide: spacingLarge * 10
+    // Fixed widths (multiples of the 12 px unit), not derived from a spacing
+    // token, so retuning the gaps does not resize every text field.
+    readonly property int textFieldWidthNarrow: spacingUnit * 22    // 264
+    readonly property int textFieldWidthMedium: spacingUnit * 33    // 396
+    readonly property int textFieldWidthWide: spacingUnit * 55      // 660
 
     // ~9mm minimum finger target (81px at this panel's 229 PPI).
     readonly property int touchTarget: 96
@@ -108,7 +164,8 @@ QtObject {
     readonly property int boardDragThreshold: 12
 
     readonly property int playerBarHeight: 140
-    readonly property int fontClock: 58
+    // Display size, up from 58 px, so the clock reads at a glance.
+    readonly property int fontClock: fontDisplay
     readonly property int clockChipWidth: 240
 
     // --- settings ---

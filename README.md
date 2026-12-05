@@ -395,7 +395,7 @@ frontend/
     MoveRequestGate.qml    Move submission gating
     ...                    Shared controls and dialogs
   tests/                   QML interaction tests
-  assets/                  Piece sets
+  assets/                  Piece sets and the Inter UI font
 
 scripts/
   connect-lichess.sh   Save a token and start the emulator
@@ -461,6 +461,9 @@ reMarkable.
   *cburnett* by Colin M.L. Burnett, *merida* by Armando Hernandez Marroquin, and
   *chessnut* by Alexis Luengas. Per-set license terms are in each directory
   under `frontend/assets/pieces/`.
+- **[Inter](https://github.com/rsms/inter)** by The Inter Project Authors — the
+  UI typeface, bundled as a Latin subset under the SIL Open Font License 1.1.
+  See [`frontend/assets/fonts/LICENSE-Inter.txt`](frontend/assets/fonts/LICENSE-Inter.txt).
 - **[shakmaty](https://github.com/niklasf/shakmaty)** — chess rules in Rust.
 
 No license has been chosen for this repository's own code yet.

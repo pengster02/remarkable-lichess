@@ -214,9 +214,10 @@ TestCase {
         var to = findChild(board, "boardSquare-e4")
         var squareSize = from.width
         if (data.flipped) {
-            // The live board spans the exit-safe width in whole-pixel squares.
-            fuzzyCompare(left, 49, 0.5)
-            compare(squareSize * 8, 856)
+            // The live board spans the exit-safe width in whole-pixel squares:
+            // 954 px less two 36 px page margins leaves 882, so 8 x 110 px.
+            fuzzyCompare(left, 37, 0.5)
+            compare(squareSize * 8, 880)
         } else {
             fuzzyCompare(left + squareSize * 4, width / 2, 0.5)
         }
