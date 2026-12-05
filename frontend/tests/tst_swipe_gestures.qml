@@ -31,16 +31,26 @@ TestCase {
         app.navigateTo("GameHistoryScreen.qml")
     }
 
-    function openReview(plies) {
+    // The knights' shuffle: 1. Nf3 Nf6 2. Ng1 Ng8, over and over.
+    readonly property var shuffleFens: [
+        "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1",
+        "rnbqkb1r/pppppppp/5n2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 2 2",
+        "rnbqkb1r/pppppppp/5n2/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 3 2",
+        startFen
+    ]
+
+    function openReview(plies, analysis) {
         var moves = []
         var fens = [startFen]
         for (var i = 0; i < plies; i++) {
             moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][i % 4])
-            fens.push(startFen)
+            fens.push(shuffleFens[i % 4])
         }
         screen.item.selectGameForReview({game_id: "swipes", opponent_name: "Owl"})
         var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
-        endpoint.reply({type: "GameMoves", request_id: requestId, moves: moves, fens: fens})
+        var packet = {type: "GameMoves", request_id: requestId, moves: moves, fens: fens}
+        if (analysis) packet.analysis = analysis
+        endpoint.reply(packet)
         var review = screen.item
         verify(waitForRendering(review))
         return review
@@ -182,5 +192,38 @@ TestCase {
         swipe(from[0], from[1], to[0], to[1])
         verify(!windowRefresh.refreshing)
         verify(!findChild(review, "reviewScreenRefresh").refreshing)
+    }
+
+    // The review's board overlay (best-move arrow and judgment badge) takes
+    // no input, so a press on it is a press on the board: never a refresh.
+    function test_diagonalSwipeNeverStartsOnTheReviewOverlay() {
+        var analysis = []
+        for (var i = 0; i < 60; i++) analysis.push({eval_cp: 20})
+        analysis[2] = {eval_cp: -10, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. Nc3 was best.",
+                       best: "b1c3"}
+        var review = openReview(60, analysis)
+        review.showArrows = true
+        review.currentIndex = 3
+        verify(waitForRendering(review))
+        var arrows = findChild(review, "reviewBoardArrows")
+        var badge = findChild(review, "reviewJudgmentBadge")
+        verify(arrows.visible)
+        compare(arrows.arrows.length, 1)
+        verify(badge.visible)
+        var start = arrows.squareCenter(arrows.arrows[0].from)
+        var end = arrows.squareCenter(arrows.arrows[0].to)
+        var points = [
+            badge.mapToItem(testCase, badge.width / 2, badge.height / 2),
+            arrows.mapToItem(testCase, (start.x + end.x) / 2, (start.y + end.y) / 2)
+        ]
+        var windowRefresh = findChild(app, "windowRefresh")
+        for (var p = 0; p < points.length; p++) {
+            var at = points[p]
+            verify(at.x > 100 && at.x < testCase.width - 100 && at.y > 100 && at.y < testCase.height - 100)
+            swipe(at.x, at.y, at.x + (at.x < testCase.width / 2 ? 200 : -200), at.y + 200)
+            verify(!windowRefresh.refreshing, "a diagonal from overlay point " + p + " refreshed")
+            verify(!findChild(review, "reviewScreenRefresh").refreshing)
+            compare(review.currentIndex, 3)
+        }
     }
 }

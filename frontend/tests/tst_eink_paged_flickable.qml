@@ -632,6 +632,8 @@ TestCase {
         return [
             {tag: "text field", y: 130, name: "exemptTextField"},
             {tag: "board square", y: 190, name: "exemptBoardSquare"},
+            // A board that takes no input still owns drags on it.
+            {tag: "disabled board square", y: 190, name: "exemptBoardSquare", disabled: true},
             {tag: "board input", y: 250, name: "exemptBoardInput"}
         ]
     }
@@ -640,6 +642,7 @@ TestCase {
         var swiped = createSwipePager(exemptPagerComponent)
         var item = findChild(swiped, data.name)
         verify(item && item.visible)
+        if (data.disabled) item.enabled = false
         var origin = item.mapToItem(testCase, 0, 0)
         verify(data.y > origin.y && data.y < origin.y + item.height)
         swipe(450, data.y, 150, data.y)

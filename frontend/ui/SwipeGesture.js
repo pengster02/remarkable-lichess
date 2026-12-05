@@ -73,25 +73,30 @@ function paintOrder(item) {
 
 // Only items that hold the point, or that have no size of their own (plain
 // wrappers whose children carry the geometry), are searched, so judging a
-// press stays cheap.
-function visit(item, x, y, stopAt) {
-    if (!item.visible || !item.enabled) return null
+// press stays cheap. A disabled item takes no press, but a board in it still
+// blocks swipes: a drag there is never a page turn or a refresh.
+function visit(item, x, y, stopAt, disabled) {
+    if (!item.visible) return null
     var inside = item.contains(item.mapFromItem(null, x, y))
     if (!inside && (item.clip || (item.width > 0 && item.height > 0))) return null
+    disabled = disabled || !item.enabled
     var children = paintOrder(item)
     var i = children.length - 1
     // Children with z >= 0 sit above their parent, the rest below it.
     for (; i >= 0 && children[i].z >= 0; --i) {
-        var above = visit(children[i], x, y, stopAt)
+        var above = visit(children[i], x, y, stopAt, disabled)
         if (above) return above
     }
     if (inside) {
-        if (item === stopAt) return {kind: "stop", item: item}
-        if (ownsItsDrags(item)) return {kind: "exempt", item: item}
-        if (takesPresses(item)) return {kind: "input", item: item}
+        if (item.blocksSwipes === true) return {kind: "exempt", item: item}
+        if (!disabled) {
+            if (item === stopAt) return {kind: "stop", item: item}
+            if (ownsItsDrags(item)) return {kind: "exempt", item: item}
+            if (takesPresses(item)) return {kind: "input", item: item}
+        }
     }
     for (; i >= 0; --i) {
-        var below = visit(children[i], x, y, stopAt)
+        var below = visit(children[i], x, y, stopAt, disabled)
         if (below) return below
     }
     return null
@@ -100,9 +105,10 @@ function visit(item, x, y, stopAt) {
 // What a press at scene point (x, y) lands on, picked the way Qt Quick picks
 // a pointer target: the topmost visible, enabled item that takes it. The
 // first match from the top is {kind: "exempt", item} for a text field or a
-// board (ownsItsDrags), {kind: "input", item} for a MouseArea or button, or
+// board (ownsItsDrags; a board even when disabled), {kind: "input", item}
+// for a MouseArea or button, or
 // {kind: "stop", item} on reaching `stopAt` itself (nothing above it took
 // the press); null when there is none.
 function pressTarget(root, x, y, stopAt) {
-    return root ? visit(root, x, y, stopAt || null) : null
+    return root ? visit(root, x, y, stopAt || null, false) : null
 }
