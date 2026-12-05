@@ -10,9 +10,13 @@ QtObject {
 
     // Slate annotation keeps states distinct; pure monochrome hid selection,
     // while a green-led palette fought the warm paper and brown board.
+    // Text colors aim for WCAG AAA (7:1) on every surface where they can and
+    // never drop below AA (4.5:1): the Gallery 3 panel's real contrast is well
+    // under these sRGB numbers. tst_theme_contrast.qml enforces the floor.
     readonly property color background: darkMode ? "#282724" : "#f4f1e8"
     readonly property color text: darkMode ? "#f6f1e6" : "#1f1d19"
-    readonly property color textMuted: darkMode ? "#c8c1b4" : "#5c564a"
+    // 7.6:1 on light cards (was 5.8:1) and 8.0:1 on dark cards.
+    readonly property color textMuted: darkMode ? "#d6d0c4" : "#4a453b"
 
     readonly property color cardBackground: darkMode ? "#37352f" : "#ebe6d8"
     readonly property color cardBorder: darkMode ? "#8f887a" : "#7d7463"
@@ -44,21 +48,26 @@ QtObject {
     // screen beneath (board squares, buttons) and reads as "inactive".
     readonly property color dialogScrim: darkMode ? "#161513" : "#cfc8b8"
     // Disabled controls drop their fill and keep a light outline: a filled
-    // disabled button read as a pressed or selected one.
+    // disabled button read as a pressed or selected one. Disabled text stays
+    // legible (≥ 4.5:1 on page and card) but clearly lighter than textMuted.
     readonly property color disabledBorder: darkMode ? "#5f5a50" : "#b4ab9a"
-    readonly property color disabledText: darkMode ? "#9c9588" : "#6f685b"
+    readonly property color disabledText: darkMode ? "#a8a194" : "#6b6457"
 
     readonly property color buttonBackground: darkMode ? "#46433b" : "#f8f4e9"
     readonly property color buttonBorder: darkMode ? "#aaa191" : "#857b69"
-    // Dark accent deepened from #648ba0 (3.5:1 under accentText) to clear
-    // 4.5:1 for button labels while staying distinct from the dark page.
-    readonly property color accentBackground: darkMode ? "#4b7690" : "#315f7c"
+    // Dark accent deepened from #648ba0 (3.5:1 under accentText) and #4b7690
+    // (4.7:1) to 5.3:1 for button labels while staying distinct from the
+    // dark page.
+    readonly property color accentBackground: darkMode ? "#456d87" : "#315f7c"
     readonly property color accentText: "#fffaf0"
     readonly property color criticalBackground: "#83382e"
     readonly property color criticalText: "#fffaf0"
 
-    readonly property color errorText: darkMode ? "#f08076" : "#a03030"
-    readonly property color winText: darkMode ? "#7dcc82" : "#2e7d32"
+    // Dark error text is lifted so it also clears 4.5:1 inside a dark
+    // button or text field (was 3.8:1).
+    readonly property color errorText: darkMode ? "#f69a91" : "#a03030"
+    // Light win green deepened from #2e7d32 (4.1:1 on cards) to 5.2:1.
+    readonly property color winText: darkMode ? "#7dcc82" : "#256b2a"
     readonly property color lossText: theme.errorText
     readonly property color drawText: theme.textMuted
 
