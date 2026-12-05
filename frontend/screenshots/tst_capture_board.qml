@@ -129,9 +129,7 @@ TestCase {
                                     lightSquareColor: style.lightSquare
                                     darkSquareColor: style.darkSquare
                                     checkSquareColor: style.checkSquare
-                                    highlightSquareColor: style.highlightSquare
                                     lastMoveSquareColor: style.lastMoveSquare
-                                    premoveSquareColor: style.premoveSquare
                                     inkColor: style.ink
                                     pieceSet: lab.pieceSet
                                     isSelected: boardColumn.modelData.selected === squareName
@@ -328,28 +326,115 @@ TestCase {
         liveShot("board-review-explore-" + data.tag)
     }
 
-    // Preview of the proposed wiring: the outside gutter labels hidden and the
-    // edge squares labelled in place. (Wired for real, the board would also
-    // take the reclaimed gutter width; see the board-agent report.)
-    function test_live_inSquareCoordinates_data() {
+    // Mark legend: every state, and the overlaps a game produces, on both
+    // shades of every palette at the live square size, to judge that the
+    // marks stay distinct from each other.
+    Component {
+        id: legendComponent
+
+        Rectangle {
+            id: legend
+            property bool darkMode: false
+            // Gapped cells, so each mark is judged on its own square.
+            readonly property int cell: 98
+            readonly property var palettes: ["brown", "blue", "green", "mono"]
+            readonly property var rows: [
+                {label: "rest", piece: "wN"},
+                {label: "last move", piece: "wN", lastMove: true},
+                {label: "selected", piece: "wB", selected: true},
+                {label: "target", piece: "", target: true},
+                {label: "capture", piece: "bN", target: true},
+                {label: "premove", piece: "wN", premove: true},
+                {label: "check", piece: "bK", check: true},
+                {label: "last+target", piece: "", lastMove: true, target: true},
+                {label: "last+capture", piece: "bP", lastMove: true, target: true},
+                {label: "last+selected", piece: "wN", lastMove: true, selected: true},
+                {label: "last+premove", piece: "wN", lastMove: true, premove: true},
+                {label: "coordinates", piece: "wR", coordinates: true},
+                {label: "last+coords", piece: "wR", lastMove: true, coordinates: true}
+            ]
+            width: testCase.width
+            height: testCase.height
+            color: theme.background
+
+            Theme { id: theme; darkMode: legend.darkMode }
+
+            Column {
+                x: theme.spacingXs
+                y: theme.spacingXs
+                spacing: 6
+
+                Text {
+                    text: (legend.darkMode ? "dark mode" : "paper") + " · brown, blue, green, mono · light | dark"
+                    color: theme.text
+                    font.pixelSize: theme.fontSmall
+                    font.bold: true
+                }
+
+                Repeater {
+                    model: legend.rows
+
+                    Row {
+                        id: legendRow
+                        required property var modelData
+                        spacing: 6
+
+                        Text {
+                            width: 106
+                            height: legend.cell
+                            verticalAlignment: Text.AlignVCenter
+                            wrapMode: Text.Wrap
+                            text: legendRow.modelData.label
+                            color: theme.text
+                            font.pixelSize: 22
+                        }
+
+                        Repeater {
+                            model: legend.palettes.length * 2
+
+                            BoardSquare {
+                                id: cell
+                                required property int index
+                                readonly property var row: legendRow.modelData
+                                BoardStyle {
+                                    id: cellStyle
+                                    darkMode: legend.darkMode
+                                    boardTheme: legend.palettes[Math.floor(cell.index / 2)]
+                                }
+                                width: legend.cell
+                                height: legend.cell
+                                isLight: index % 2 === 0
+                                darkMode: legend.darkMode
+                                lightSquareColor: cellStyle.lightSquare
+                                darkSquareColor: cellStyle.darkSquare
+                                checkSquareColor: cellStyle.checkSquare
+                                lastMoveSquareColor: cellStyle.lastMoveSquare
+                                inkColor: cellStyle.ink
+                                pieceCode: row.piece
+                                isLastMove: row.lastMove === true
+                                isSelected: row.selected === true
+                                isLegalDestination: row.target === true
+                                isHighlighted: isSelected || isLegalDestination
+                                isPremoveSource: row.premove === true
+                                isCheckSquare: row.check === true
+                                rankLabel: row.coordinates === true ? "1" : ""
+                                fileLabel: row.coordinates === true ? "a" : ""
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    function test_marks_data() {
         return [{tag: "light", dark: false}, {tag: "dark", dark: true}]
     }
 
-    function test_live_inSquareCoordinates(data) {
-        boot(data.dark)
-        app.openGame("live1")
-        endpoint.reply(liveState())
-        var board = screen.item
-        app.setShowCoordinates(false)
-        for (var file = 0; file < 8; file++) {
-            for (var rank = 0; rank < 8; rank++) {
-                var name = board.fr.files[file] + board.fr.ranks[rank]
-                var square = findChild(board, "boardSquare-" + name)
-                square.rankLabel = file === 0 ? board.fr.ranks[rank] : ""
-                square.fileLabel = rank === 7 ? board.fr.files[file] : ""
-            }
-        }
-        board.selectedSquare = "f3"
-        liveShot("board-live-insquare-coordinates-" + data.tag)
+    function test_marks(data) {
+        var legend = createTemporaryObject(legendComponent, testCase, {darkMode: data.dark})
+        verify(legend)
+        wait(60)
+        grabImage(legend).save(outDir + "/board-marks-" + data.tag + ".png")
     }
 }

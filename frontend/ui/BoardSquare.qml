@@ -1,25 +1,32 @@
 import QtQuick 2.5
 
-// One board square: base color, settled-state fills, the piece, and the ink
-// marks for interaction states. Live play, review/explore and the settings
-// preview all render this same component.
+// One board square: base color, the piece, and the marks for every board
+// state. Live play, review/explore and the settings preview all render this
+// same component.
 //
 // E-ink visual grammar (adapted from chessground's move-dest dots, occupied-
 // destination corners, last-move tint and radial check):
-// - Settled states refresh with Content and may use color: the last move tints
-//   the square shade, and check puts a red disc behind the king.
+// - The square always keeps its own shade, so a piece keeps its contrast and
+//   light/dark identity under every mark. Only check fills (a disc).
+// - Settled states refresh with Content and may use color: the last move is a
+//   solid outline in a deep palette hue, inset behind a paper keyline (the
+//   core carries it on light squares, the keyline on dark ones), and check puts
+//   a red disc behind the king.
 // - Interaction states (selection, legal targets, premoves) refresh with Fast,
 //   which cannot be trusted to render color, so they are ink-only marks with a
 //   paper halo: a heavy frame for the selection, a dot on an empty target,
 //   four corner wedges on a capture, and a dashed frame on both squares of a
 //   queued premove. The marks cover a fraction of the square, so selecting a
-//   piece repaints far fewer pixels than a full-square fill did, and the piece
-//   keeps the contrast of its own square.
+//   piece repaints far fewer pixels than a full-square fill did.
+// - The marks differ in shape and tone, not just hue: the selection frame is
+//   ink at the very edge and heavier than the last-move outline, whose edge is
+//   paper; the premove frame is dashed and inset; dots sit in the centre and
+//   capture wedges in the corners.
 // - Every palette keeps the board light in both canvas modes, so the marks
 //   stay dark ink with a paper halo in dark mode too.
-// - Precedence when states overlap: check > selection/legal-destination >
-//   last-move > base. The check disc paints over the last-move tint, and the
-//   ink marks paint over both, so a selection or target is never hidden.
+// - Precedence when states overlap: selection/legal-destination/premove >
+//   check > last-move > base. Each mark leaves the others visible where it
+//   can; the selection frame covers the last-move outline on its own square.
 Rectangle {
     id: square
     property string squareName: ""
@@ -42,31 +49,31 @@ Rectangle {
     // In-square coordinates, drawn Lichess-style in the edge squares' corners
     // instead of in a gutter outside the board: the rank in the top-left corner
     // of the left file, the file in the bottom-right corner of the bottom rank.
-    // Empty means no label. The text takes the opposite square shade, pushed
-    // further from the square's own shade so it stays legible on e-ink.
+    // Empty means no label. See coordinateColor for the shade.
     property string rankLabel: ""
     property string fileLabel: ""
-    property color lightSquareColor: "#ecdbbd"
-    property color darkSquareColor: "#ad8763"
+    // Interaction marks normally switch the square to the Fast waveform. A
+    // static preview turns this off so its marks keep the Content waveform's
+    // color and detail.
+    property bool fastMarks: true
+    property color lightSquareColor: "#f3e2c4"
+    property color darkSquareColor: "#9c7754"
     property color checkSquareColor: "#cc4a3e"
-    // Alpha sets the strength of the tint blended over the square shade, so a
-    // last-move square keeps its light/dark identity and piece contrast. An
-    // opaque color replaces the shade outright.
-    property color lastMoveSquareColor: "#994f86ad"
+    // Opaque core of the last-move outline. The square keeps its own shade.
+    property color lastMoveSquareColor: "#265f7d"
     property color inkColor: "#191817"
     property color haloColor: "#fffdf7"
-    // Legacy full-square fill colors. Selection and premoves are now drawn as
-    // ink marks, so these are accepted for compatibility but no longer painted.
-    property color highlightSquareColor: "#4f9d55"
-    property color premoveSquareColor: "#c9a227"
 
     readonly property color baseColor: isLight ? lightSquareColor : darkSquareColor
-    readonly property color coordinateColor: isLight
-        ? Qt.darker(darkSquareColor, 1.3) : Qt.lighter(lightSquareColor, 1.12)
+    // At least 4.5:1 against either shade of every palette (BoardStyle keeps
+    // dark squares light enough for black): a deep tone of the palette's dark
+    // shade on light squares and black on dark ones. A light label on a dark
+    // square, as chessground draws it, cannot reach 4.5:1 while black pieces
+    // keep 4.5:1 on the same square.
+    readonly property color coordinateColor: isLight ? Qt.darker(darkSquareColor, 2.2) : "#000000"
     readonly property color refreshFlashColor: darkMode ? "#fffdf7" : "#111111"
-    readonly property bool fastRefresh: isHighlighted || isSelected ||
-        isLegalDestination || isPremoveSource || isPremoveDestination ||
-        flashRefresh
+    readonly property bool fastRefresh: flashRefresh || (fastMarks && (isHighlighted || isSelected ||
+        isLegalDestination || isPremoveSource || isPremoveDestination))
     readonly property bool showsSelectionMark: isSelected ||
         (isHighlighted && !isLegalDestination)
     readonly property bool showsMoveDot: isLegalDestination && pieceCode === ""
@@ -77,12 +84,42 @@ Rectangle {
     readonly property int haloWidth: Math.max(2, Math.round(unit * 0.03))
     readonly property int selectionWidth: Math.max(6, Math.round(unit * 0.085))
     readonly property int premoveWidth: Math.max(3, Math.round(unit * 0.045))
-    readonly property int coordinatePadding: Math.max(3, Math.round(unit * 0.05))
-    readonly property int coordinateFontSize: Math.max(22, Math.round(unit * 0.25))
+    readonly property int lastMoveWidth: Math.max(4, Math.round(unit * 0.056))
+    // The last-move outline's keyline plus core.
+    readonly property int lastMoveBand: haloWidth + lastMoveWidth
+    // Coordinates hug the corner, as far from the piece art as they can get,
+    // and step inside the last-move outline only while it is drawn, so the
+    // outline never runs through a label.
+    readonly property int coordinatePadding: (isLastMove ? lastMoveBand : haloWidth) +
+        Math.max(1, Math.round(unit * 0.02))
+    // 30 px (Theme.fontSmall) on a ~107 px live square; never below 22 px.
+    readonly property int coordinateFontSize: Math.max(22, Math.round(unit * 0.28))
     // The source art already carries ~8% transparent padding.
     readonly property int pieceSize: Math.max(1, Math.round(unit * 0.9))
 
-    color: isLastMove ? Qt.tint(baseColor, lastMoveSquareColor) : baseColor
+    color: baseColor
+
+    // Last move: chessground's tint adapted to e-ink. A solid outline keeps the
+    // square's own shade (no alpha blend, which dithers into mud): a paper
+    // keyline on the edge, then the colored core, so the mark contrasts with
+    // light squares through the core and with dark squares through the keyline.
+    Loader {
+        objectName: "lastMoveMark"
+        anchors.fill: parent
+        active: square.isLastMove
+        sourceComponent: Rectangle {
+            color: "transparent"
+            border.width: square.haloWidth
+            border.color: square.haloColor
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: square.haloWidth
+                color: "transparent"
+                border.width: square.lastMoveWidth
+                border.color: square.lastMoveSquareColor
+            }
+        }
+    }
 
     // Check: a red disc behind the king (chessground's radial glow without the
     // gradient, which dithers on e-ink). The paper ring keeps it apart from a
@@ -99,10 +136,13 @@ Rectangle {
         visible: square.isCheckSquare
     }
 
+    // Each label is pulled toward its corner by about the line box's empty
+    // space there (internal leading above, descent below), so the glyph
+    // itself starts near one padding in, clear of the last-move outline.
     Text {
         objectName: "rankLabel"
         x: square.coordinatePadding
-        y: Math.max(0, square.coordinatePadding - Math.round(square.coordinateFontSize * 0.12))
+        y: Math.max(0, square.coordinatePadding - Math.round(square.coordinateFontSize * 0.22))
         text: square.rankLabel
         visible: text.length > 0
         color: square.coordinateColor
@@ -123,11 +163,10 @@ Rectangle {
         font.bold: true
     }
 
-    // Rasterized PNGs, not the earlier Unicode-glyph/ChessGlyphs.ttf approach.
-    // Relative path for the same AppLoad
-    // per-app-namespace reason as the old FontLoader source was (confirmed on
-    // device per scripts/build-rm.sh): a hardcoded "qrc:/assets/..." path would
-    // silently fail to resolve, a relative one resolves against this file's own
+    // Rasterized PNGs, not Unicode chess glyphs. The path is relative because
+    // AppLoad namespaces each app's resources (confirmed on device per
+    // scripts/build-rm.sh): a hardcoded "qrc:/assets/..." path would silently
+    // fail to resolve, a relative one resolves against this file's own
     // (namespaced) URL.
     Image {
         objectName: "pieceImage"

@@ -332,14 +332,16 @@ TestCase {
         compare(squares[0].lightSquareColor, style.lightSquare)
         compare(squares[0].pieceSet, settings.pieceSet)
 
-        var ranks = findChild(preview, "previewRankLabels")
-        var files = findChild(preview, "previewFileLabels")
+        // Coordinates sit inside the edge squares, as on the live board.
+        function labelled() {
+            return squares.filter(function(square) { return square.rankLabel + square.fileLabel !== "" }).length
+        }
         function marked() {
             return squares.filter(function(square) { return square.isLastMove }).length
         }
         settings.showCoordinates = true
         settings.highlightLastMove = true
-        verify(ranks.visible && files.visible)
+        compare(labelled(), 15)
         compare(marked(), 2)
         // Selection marks use BoardSquare's Fast waveform, which would redraw
         // the static preview in low fidelity.
@@ -347,7 +349,7 @@ TestCase {
 
         settings.showCoordinates = false
         settings.highlightLastMove = false
-        verify(!ranks.visible && !files.visible)
+        compare(labelled(), 0)
         compare(marked(), 0)
         compare(preview.width, preview.height)
 

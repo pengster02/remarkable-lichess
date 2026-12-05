@@ -14,10 +14,15 @@ pub struct AppSettings {
     // is a real cost, not just a safety net.
     #[serde(default)]
     pub move_confirmation: bool,
-    // E-ink-specific: full legal-destination spray can damage ~28 squares per
-    // tap. Default on so selection only refreshes the chosen square; users who
-    // want destinations can turn this off in Settings.
-    #[serde(default = "default_true")]
+    // E-ink-specific: when on, a selection marks only the chosen square. It
+    // defaulted on while legal destinations were full-square fills (up to ~28
+    // squares repainted per tap). Destinations are now small ink marks -- a dot,
+    // or corner wedges on a capture -- that add about a third of a square of
+    // redraw per tap on average and about one square at most in a sampled
+    // game, so destinations show by default, as on Lichess. Every saved file
+    // carries the key, so an explicit or previously saved choice is kept; only
+    // a missing file (or one older than this setting) takes the new default.
+    #[serde(default)]
     pub minimal_highlights: bool,
     #[serde(default)]
     pub premoves_enabled: bool,
@@ -81,7 +86,7 @@ impl Default for AppSettings {
             dark_mode: false,
             auto_queen_promotion: false,
             move_confirmation: false,
-            minimal_highlights: true,
+            minimal_highlights: false,
             premoves_enabled: false,
             live_clock_enabled: true,
             board_theme: default_board_theme(),
@@ -125,14 +130,22 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_minimal_highlights_on() {
-        assert!(AppSettings::default().minimal_highlights);
+    fn defaults_to_showing_legal_destinations() {
+        // Destinations are light marks now, not full-square fills.
+        assert!(!AppSettings::default().minimal_highlights);
     }
 
     #[test]
-    fn older_settings_default_minimal_highlights_on() {
+    fn older_settings_without_the_key_show_legal_destinations() {
         let settings: AppSettings =
             serde_json::from_str(r#"{"auto_queen_promotion":true}"#).unwrap();
+        assert!(!settings.minimal_highlights);
+    }
+
+    #[test]
+    fn a_saved_minimal_highlights_choice_survives_the_default_change() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"minimal_highlights":true}"#).unwrap();
         assert!(settings.minimal_highlights);
     }
 

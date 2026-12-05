@@ -2,10 +2,12 @@ import QtQuick 2.5
 
 // Settings preview drawn with the gameplay board's own BoardSquare renderer.
 // It shows a real opening rather than the start position, with the live
-// board's coordinate placement and last-move marks when those settings are on,
-// so a palette and piece set are judged on what a game actually looks like.
-// Selection and legal-move marks are left out: BoardSquare gives them the Fast
-// waveform, which would redraw this static colored preview in low fidelity.
+// board's in-square coordinates and marks, so a palette and piece set are
+// judged on what a game actually looks like: the last move outlined (when
+// that setting is on) and a selected knight with its targets (only the
+// selection frame when minimal highlights are on).
+// The preview is static, so its marks keep the Content waveform (fastMarks
+// off) instead of the Fast one a live selection uses.
 Item {
     id: preview
     property bool darkMode: false
@@ -13,14 +15,12 @@ Item {
     property string pieceSet: "cburnett"
     property bool showCoordinates: false
     property bool highlightLastMove: false
-    // Rank column on the left and file row below, as on BoardScreen. The block
-    // keeps one footprint so toggling coordinates never moves the layout.
-    readonly property real coordinateSize: preview.showCoordinates ? theme.fontSmall + theme.spacingXs : 0
-    readonly property real boardSize: Math.max(0, Math.min(preview.width, preview.height) - preview.coordinateSize)
-    readonly property real blockSize: preview.boardSize + preview.coordinateSize
+    // The app default (backend/src/settings.rs): legal targets show.
+    property bool minimalHighlights: false
+    readonly property real boardSize: Math.floor(Math.max(0, Math.min(preview.width, preview.height)) / 8) * 8
 
     // 1.e4 e5 2.Nf3 Nc6, white to move. The last move b8-c6 spans a dark and a
-    // light square, so its marking is judged against both square colors.
+    // light square, so its outline is judged against both square colors.
     readonly property var position: [
         "bR", "",   "bB", "bQ", "bK", "bB", "bN", "bR",
         "bP", "bP", "bP", "bP", "",   "bP", "bP", "bP",
@@ -32,8 +32,10 @@ Item {
         "wR", "wN", "wB", "wQ", "wK", "wB", "",   "wR"
     ]
     readonly property var lastMoveIndexes: [1, 18]
-
-    Theme { id: theme; darkMode: preview.darkMode }
+    // Nf3 selected: quiet targets g5, d4, h4, g1 and the capture on e5.
+    readonly property int selectedIndex: 45
+    readonly property var destinationIndexes: [30, 28, 35, 39, 62]
+    readonly property var files: ["a", "b", "c", "d", "e", "f", "g", "h"]
 
     BoardStyle {
         id: boardStyle
@@ -50,87 +52,45 @@ Item {
         return preview.highlightLastMove && preview.lastMoveIndexes.indexOf(index) !== -1
     }
 
-    Item {
-        id: block
-        x: (preview.width - preview.blockSize) / 2
-        y: (preview.height - preview.blockSize) / 2
-        width: preview.blockSize
-        height: preview.blockSize
+    function isDestinationAt(index) {
+        return !preview.minimalHighlights && preview.destinationIndexes.indexOf(index) !== -1
+    }
 
-        Column {
-            objectName: "previewRankLabels"
-            x: 0
-            y: 0
-            width: theme.fontSmall
-            visible: preview.showCoordinates
+    Grid {
+        objectName: "previewSquares"
+        x: Math.round((preview.width - preview.boardSize) / 2)
+        y: Math.round((preview.height - preview.boardSize) / 2)
+        width: preview.boardSize
+        height: preview.boardSize
+        columns: 8
+        rows: 8
 
-            Repeater {
-                model: 8
-                Text {
-                    required property int index
-                    width: parent.width
-                    height: preview.boardSize / 8
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: 8 - index
-                    font.pixelSize: theme.fontSmall
-                    color: theme.text
-                }
-            }
-        }
+        Repeater {
+            model: 64
 
-        Grid {
-            objectName: "previewSquares"
-            x: preview.coordinateSize
-            y: 0
-            width: preview.boardSize
-            height: preview.boardSize
-            columns: 8
-            rows: 8
-
-            Repeater {
-                model: 64
-
-                BoardSquare {
-                    required property int index
-                    width: preview.boardSize / 8
-                    height: preview.boardSize / 8
-                    isLight: (index % 8 + Math.floor(index / 8)) % 2 === 0
-                    darkMode: preview.darkMode
-                    lightSquareColor: boardStyle.lightSquare
-                    darkSquareColor: boardStyle.darkSquare
-                    checkSquareColor: boardStyle.checkSquare
-                    highlightSquareColor: boardStyle.highlightSquare
-                    lastMoveSquareColor: boardStyle.lastMoveSquare
-                    premoveSquareColor: boardStyle.premoveSquare
-                    inkColor: boardStyle.ink
-                    pieceSet: preview.pieceSet
-                    pieceCode: preview.pieceCodeAt(index)
-                    isLastMove: preview.isLastMoveAt(index)
-                }
-            }
-        }
-
-        Row {
-            objectName: "previewFileLabels"
-            x: preview.coordinateSize
-            y: preview.boardSize
-            width: preview.boardSize
-            height: preview.coordinateSize
-            visible: preview.showCoordinates
-
-            Repeater {
-                model: ["a", "b", "c", "d", "e", "f", "g", "h"]
-                Text {
-                    required property string modelData
-                    width: preview.boardSize / 8
-                    height: parent.height
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: modelData
-                    font.pixelSize: theme.fontSmall
-                    color: theme.text
-                }
+            BoardSquare {
+                required property int index
+                readonly property int fileIdx: index % 8
+                readonly property int rankIdx: Math.floor(index / 8)
+                width: preview.boardSize / 8
+                height: preview.boardSize / 8
+                squareName: preview.files[fileIdx] + (8 - rankIdx)
+                isLight: (fileIdx + rankIdx) % 2 === 0
+                darkMode: preview.darkMode
+                fastMarks: false
+                lightSquareColor: boardStyle.lightSquare
+                darkSquareColor: boardStyle.darkSquare
+                checkSquareColor: boardStyle.checkSquare
+                lastMoveSquareColor: boardStyle.lastMoveSquare
+                inkColor: boardStyle.ink
+                pieceSet: preview.pieceSet
+                pieceCode: preview.pieceCodeAt(index)
+                rankLabel: preview.showCoordinates && fileIdx === 0 ? String(8 - rankIdx) : ""
+                fileLabel: preview.showCoordinates && rankIdx === 7 ? preview.files[fileIdx] : ""
+                isLastMove: preview.isLastMoveAt(index)
+                isSelected: index === preview.selectedIndex
+                isLegalDestination: preview.isDestinationAt(index)
+                isHighlighted: isSelected || isLegalDestination
             }
         }
     }

@@ -62,14 +62,10 @@ QtObject {
     readonly property color lossText: theme.errorText
     readonly property color drawText: theme.textMuted
 
-    // Precedence when states overlap on one square: check > selection/legal-
-    // destination > last-move > base color (see BoardSquare.qml).
+    // Only the design gallery's busy backdrop uses these; real boards take
+    // their palette from BoardStyle.qml.
     readonly property color boardLightSquare: darkMode ? "#b0a48e" : "#e8e0d0"
     readonly property color boardDarkSquare: darkMode ? "#776f60" : "#5c4d3a"
-    readonly property color boardCheckSquare: darkMode ? "#b95b4f" : "#d1483f"
-    readonly property color boardHighlightSquare: darkMode ? "#66946a" : "#4f9d55"
-    readonly property color boardLastMoveSquare: darkMode ? "#6286a3" : "#4f86ad"
-    readonly property color boardPremoveSquare: darkMode ? "#a48d43" : "#c9a227"
 
     // manifest.json sets "supportsScaling": false, so 1 QML pixel = 1 real
     // screen pixel on this ~229 PPI panel -- these are scaled up accordingly.
@@ -108,7 +104,6 @@ QtObject {
 
     // ~9mm minimum finger target (81px at this panel's 229 PPI).
     readonly property int touchTarget: 96
-    readonly property int moveRowWithClockHeight: 128
     readonly property int listRowHeight: 120
     readonly property int boardDragThreshold: 12
 
