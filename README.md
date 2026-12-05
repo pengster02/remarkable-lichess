@@ -74,7 +74,7 @@ yet at that speed, it pairs with anyone and says why.
 
 | Home | New game | Challenges and computer |
 | --- | --- | --- |
-| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time controls including correspondence Days, your rating for that speed, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
+| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time controls including correspondence Days, your rating for that speed, an opponent rating range, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
 
 ### Live play
 
@@ -107,7 +107,7 @@ and the clocks stay live.
 
 | Move list | Confirming a resignation | Game over |
 | --- | --- | --- |
-| <img src="docs/images/live-moves.png" width="250" alt="Moves overlay showing the score sheet during a live game"> | <img src="docs/images/resign-confirm.png" width="250" alt="Resign armed into Confirm resignation and Cancel resignation"> | <img src="docs/images/game-over.png" width="250" alt="Game over card under the board offering Review game, New game, Show board, and Home"> |
+| <img src="docs/images/live-moves.png" width="250" alt="Moves overlay showing the score sheet during a live game"> | <img src="docs/images/resign-confirm.png" width="250" alt="Resign armed into Confirm resignation and Cancel resignation"> | <img src="docs/images/game-over.png" width="250" alt="Game over card under the board offering Review game, Rematch, New game, Show board, New opponent, and Home, with Good game, Well played and Thank you chat presets above the board"> |
 
 Destructive actions arm into an explicit confirm/cancel pair rather than firing
 on one tap. Abort only appears through the first ply; after both players move it

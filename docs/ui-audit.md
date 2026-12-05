@@ -130,6 +130,11 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   latest score-sheet moves, and "Refresh screen" now covers the whole window
   including the top bar. New game shows your rating for the chosen speed, and
   the top bar stays hidden during the startup sign-in check.
+- **Waves 4 and 5** closed all ten gaps in [`ui-gap-research.md`](ui-gap-research.md)
+  (correspondence play, Review marks and jumps, swipe paging, Rematch, chat
+  presets, the confirmation preview, correspondence Explore, rating range).
+  The audit grew to 49 states to cover them and still reports 30 resolved,
+  0 new.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
   file labels reach the 30 px floor like the live board's; the capture waits
