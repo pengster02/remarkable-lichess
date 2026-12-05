@@ -221,28 +221,51 @@ TestCase {
         compare(findChild(bar, "playerMaterialRow").height, theme.liveMaterialRowHeight)
     }
 
-    function test_menusOpenOnAnOpaquePageCover() {
-        open()
-        var cover = findChild(board, "boardPageCover")
-        verify(!cover.visible)
-        board.showGameActions = true
-        verify(cover.visible)
+    // Menus use AppDialog's own page backdrop, not a screen-local cover.
+    function verifyPageCover(dialog) {
+        var cover = findChild(dialog, "dialogScrim")
+        verify(cover && cover.visible)
+        var origin = cover.mapToItem(board, 0, 0)
+        compare(origin.x, 0)
+        compare(origin.y, 0)
         compare(cover.width, board.width)
         compare(cover.height, board.height)
+        compare(cover.color, theme.background)
         compare(cover.color.a, 1)
+    }
+
+    function test_menusOpenOnAnOpaquePageCover() {
+        open()
+        verify(!findChild(board, "boardPageCover"))
+        board.showGameActions = true
         var actions = findChild(board, "gameActionsLoader")
-        verify(actions.z > cover.z)
+        verifyPageCover(actions.item)
         // Close is pinned in the footer of the Actions card.
         var close = findChild(actions.item, "closeGameActionsButton")
         verify(close && close.visible)
         mouseClick(close, close.width / 2, close.height / 2)
         verify(!board.showGameActions)
-        verify(!cover.visible)
+        compare(actions.item, null)
 
         board.showMoves = true
-        verify(cover.visible)
+        var moves = findChild(board, "moveHistoryLoader")
+        verifyPageCover(moves.item)
         board.showMoves = false
-        verify(!cover.visible)
+        compare(moves.item, null)
+    }
+
+    function test_dockedPromptsPaintOnlyTheirDockInPageColor() {
+        app.setMoveConfirmation(true)
+        open()
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        var loader = findChild(board, "moveConfirmationLoader")
+        var cover = findChild(loader.item, "dialogScrim")
+        compare(cover.color, theme.background)
+        // The board above the dock stays in view.
+        var h1 = findChild(board, "boardSquare-h1")
+        verify(cover.mapToItem(board, 0, 0).y >= h1.mapToItem(board, 0, h1.height).y)
+        board.cancelPendingMove()
     }
 
     function test_moveConfirmationDocksBelowTheBoardAndMarksTheTarget() {
@@ -312,6 +335,233 @@ TestCase {
         verify(loader.y + loader.height <= board.height + 0.5)
         board.cancelPendingMove()
         testCase.height = 1696
+    }
+
+    function test_offerResponseSitsOnTheStatusLineWithoutMovingTheBoard_data() {
+        return [
+            {tag: "draw", flag: "draw_offered_by_opponent", label: "Draw offered"},
+            {tag: "takeback", flag: "takeback_offered_by_opponent", label: "Takeback offered"}
+        ]
+    }
+
+    function test_offerResponseSitsOnTheStatusLineWithoutMovingTheBoard(data) {
+        open()
+        var top = findChild(board, "topPlayerBar")
+        var a8 = findChild(board, "boardSquare-a8")
+        var h1 = findChild(board, "boardSquare-h1")
+        var before = [rectIn(a8, board), rectIn(h1, board), top.height]
+        var response = findChild(board, "offerResponse")
+        verify(!response.visible)
+        var extra = {}
+        extra[data.flag] = true
+        endpoint.reply(snapshot(extra))
+        verify(response.visible && waitForRendering(response))
+        // Same squares, same card: the band was already reserved.
+        compare([rectIn(a8, board), rectIn(h1, board), top.height], before)
+        var status = findChild(top, "playerStatusText")
+        compare(status.text, data.label)
+        verify(status.font.bold)
+        verify(!status.truncated)
+        verify(findChild(top, "playerStatusMarker").color.a > 0)
+        // The time control steps aside for the decision.
+        verify(!findChild(board, "gameDescriptionText").parent.visible)
+        var line = findChild(top, "playerStatusLine")
+        var lineRect = rectIn(line, board)
+        for (var name of ["offerAcceptButton", "offerDeclineButton"]) {
+            var button = findChild(board, name)
+            var rect = rectIn(button, board)
+            verify(button.visible && button.enabled)
+            verify(rect.h >= theme.touchTarget && rect.w >= theme.touchTarget, name)
+            verify(rect.y >= lineRect.y && rect.y + rect.h <= lineRect.y + lineRect.h, name)
+            verify(rect.x + rect.w <= lineRect.x + lineRect.w + 0.5, name)
+            verify(rect.y + rect.h <= rectIn(a8, board).y, name + " overlaps the board")
+            verify(rect.x >= status.mapToItem(board, status.width, 0).x, name + " covers the status")
+        }
+
+        endpoint.reply(snapshot())
+        verify(!response.visible)
+        compare(status.text, "Your move")
+        compare(findChild(board, "gameDescriptionText").text, "Rated Rapid 5+3")
+        verify(findChild(board, "gameDescriptionText").parent.visible)
+        compare([rectIn(a8, board), rectIn(h1, board), top.height], before)
+    }
+
+    // Actions copy is sentence case and verb first; drawing on the board is a
+    // mode named by what you do; Resign sits apart from the benign tools.
+    function test_actionsSpeakInVerbsAndSetResignApart() {
+        open({game_stream_connected: true, can_offer_draw: true})
+        board.showGameActions = true
+        var annotate = findChild(board, "annotateBoardButton")
+        compare(annotate.text, "Draw on board")
+        var drawOffer = findChild(board, "drawOfferAction")
+        compare(drawOffer.actionText, "Offer draw")
+        compare(drawOffer.cancelText, "Don't offer draw")
+        var refresh = findChild(board, "refreshScreenButton")
+        var clear = findChild(board, "clearDrawingsButton")
+        verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+        verify(refresh.visible && !clear.visible)
+        compare(refresh.width, findChild(board, "resignAction").width)
+        var divider = findChild(board, "resignDivider")
+        var resign = findChild(board, "resignAction")
+        verify(divider.visible && divider.height > 0)
+        verify(rectIn(divider, board).y >= rectIn(refresh, board).y + refresh.height)
+        verify(rectIn(divider, board).y + divider.height <= rectIn(resign, board).y)
+
+        annotate.clicked()
+        verify(board.annotationMode)
+        compare(board.topStatusText(), "Drawing · tap or drag")
+        board.toggleAnnotation("f3", "e5")
+        board.showGameActions = true
+        annotate = findChild(board, "annotateBoardButton")
+        compare(annotate.text, "Stop drawing")
+        clear = findChild(board, "clearDrawingsButton")
+        refresh = findChild(board, "refreshScreenButton")
+        verify(clear.visible && refresh.visible)
+        compare(clear.text, "Clear drawings")
+        // The two screen tools share one row.
+        compare(rectIn(clear, board).y, rectIn(refresh, board).y)
+        verify(clear.width >= theme.touchTarget && refresh.width >= theme.touchTarget)
+        clear.clicked()
+        compare(board.boardAnnotations.length, 0)
+        verify(!board.showGameActions)
+
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        board.showGameOverDialog = false
+        board.showGameActions = true
+        compare(findChild(board, "reviewFinishedActionButton").text, "Review game")
+        verify(findChild(board, "newGameActionButton").visible)
+        verify(!findChild(board, "resignDivider").visible)
+    }
+
+    // A trade drops out of both trays: each card lists only the captures its
+    // side is ahead by, so equal material shows empty trays.
+    function test_captureTraysShowOnlyTheMaterialDifference_data() {
+        return [
+            {tag: "white ahead", white: ["bP", "bP", "bN", "bQ"], black: ["wP", "wB", "wQ"],
+                bottom: ["bP", "bN"], top: ["wB"]},
+            {tag: "even trades", white: ["bP", "bB"], black: ["wB", "wP"], bottom: [], top: []},
+            {tag: "black ahead", white: [], black: ["wR"], bottom: [], top: ["wR"]}
+        ]
+    }
+
+    function test_captureTraysShowOnlyTheMaterialDifference(data) {
+        open({captured_by_white: data.white, captured_by_black: data.black})
+        compare(findChild(board, "bottomPlayerBar").capturedPieces, data.bottom)
+        compare(findChild(board, "topPlayerBar").capturedPieces, data.top)
+    }
+
+    function test_lowTimeClockCarriesANonColorCue_data() {
+        return [
+            {tag: "running", active: true, lowTime: true},
+            {tag: "waiting", active: false, lowTime: true},
+            {tag: "plenty of time", active: true, lowTime: false}
+        ]
+    }
+
+    // Red alone dithers to a dull tone on the color panel, so low time also
+    // gets a ring inside the chip, in the ink that contrasts with the chip.
+    function test_lowTimeClockCarriesANonColorCue(data) {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 860, playerName: "Rival", clockMs: 9000, showClock: true,
+            active: data.active, lowTime: data.lowTime
+        })
+        verify(bar && waitForRendering(bar))
+        var chip = findChild(bar, "playerClockChip")
+        var ring = findChild(bar, "playerLowTimeRing")
+        var text = findChild(bar, "playerClockText")
+        compare(ring.visible, data.lowTime)
+        if (!data.lowTime) return
+        verify(ring.border.width >= 3)
+        if (data.active) {
+            // A rim in the digits' ink inside the solid chip.
+            compare(String(ring.border.color), String(text.color))
+            verify(String(ring.border.color) !== String(chip.color))
+        } else {
+            // A second outline inside the chip's own.
+            compare(String(ring.border.color), String(chip.border.color))
+            verify(String(ring.border.color) !== String(theme.background))
+        }
+        var r = rectIn(ring, chip)
+        verify(r.x > 0 && r.y > 0 && r.x + r.w < chip.width && r.y + r.h < chip.height)
+        // The digits stay clear of the ring.
+        var t = rectIn(text, chip)
+        verify(t.x >= r.x + ring.border.width && t.x + text.contentWidth <= r.x + r.w - ring.border.width)
+        compare(text.text, "0:09")
+    }
+
+    // The band is for answering offers; once updates stop for good no offer
+    // can be answered, so it hands its room to the failure notice instead of
+    // the board giving it up.
+    function test_offerBandYieldsToAStoppedStreamNotice() {
+        open({game_stream_connected: true, draw_offered_by_opponent: true})
+        var top = findChild(board, "topPlayerBar")
+        var a8 = findChild(board, "boardSquare-a8")
+        var squareSize = a8.width
+        compare(top.height, theme.playerBarHeight + theme.liveStatusBandHeight)
+        verify(findChild(board, "offerResponse").visible)
+        endpoint.reply({type: "GameStreamFailed", game_id: "layout",
+                        message: "Updates stopped. Return to Home and reopen this game."})
+        var notice = findChild(board, "boardStreamFailureNotice")
+        verify(notice.visible && waitForRendering(notice))
+        compare(top.height, theme.playerBarHeight + theme.liveStatusLineHeight)
+        verify(!findChild(board, "offerResponse").visible)
+        compare(a8.width, squareSize)
+    }
+
+    // The reserved offer band costs the docks below the board some height;
+    // each docked prompt must still fit its dock once laid out, not grow over
+    // the board.
+    function test_dockedPromptsStillFitUnderTheBoard() {
+        var promotion = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        var legal = []
+        for (var piece of ["q", "r", "b", "n"])
+            legal.push({from: "a7", to: "a8", promotion: piece, san: "a8=" + piece.toUpperCase()})
+        open({fen: promotion, position_history: [promotion], move_history: [], last_move: null,
+              legal_moves: legal})
+        var a1 = findChild(board, "boardSquare-a1")
+        var boardBottom = a1.mapToItem(board, 0, a1.height).y
+        board.moveConfirmation = true
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        var picker = findChild(board, "promotionLoader")
+        verify(picker.item !== null && waitForRendering(picker.item))
+        compare(picker.y, board.promptDockTop)
+        verify(picker.y >= boardBottom)
+        compare(findChild(picker.item, "dialogPager").pageCount, 1)
+        picker.item.chosen("n")
+        var confirmation = findChild(board, "moveConfirmationLoader")
+        verify(confirmation.item !== null && waitForRendering(confirmation.item))
+        compare(confirmation.y, board.confirmDockTop)
+        var bottomBar = findChild(board, "bottomPlayerBar")
+        verify(confirmation.y >= bottomBar.mapToItem(board, 0, bottomBar.height).y)
+        compare(findChild(confirmation.item, "dialogPager").pageCount, 1)
+    }
+
+    function test_resultCardOffersNextStepsInTwoRows() {
+        open()
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        var review = findChild(result.item, "reviewFinishedGameButton")
+        var next = findChild(result.item, "gameOverNewGameButton")
+        var show = findChild(result.item, "viewFinalBoardButton")
+        var home = findChild(result.item, "gameOverHomeButton")
+        compare([review.text, next.text, show.text, home.text], ["Review game", "New game", "Show board", "Home"])
+        // The result itself is the headline: no "Game over" title above it.
+        verify(!findChild(result.item, "dialogHeader").visible)
+        compare(findChild(result.item, "gameOverSummary").text, "You won · Checkmate")
+        verify(review.highlighted && !home.highlighted)
+        compare(rectIn(review, board).y, rectIn(next, board).y)
+        compare(rectIn(show, board).y, rectIn(home, board).y)
+        verify(rectIn(show, board).y > rectIn(review, board).y)
+        for (var button of [review, next, show, home]) {
+            verify(button.height >= theme.touchTarget)
+            verify(!button.contentItem.truncated, button.text)
+        }
+        // The whole card fits its dock without paging.
+        var h1 = findChild(board, "boardSquare-h1")
+        verify(result.y >= h1.mapToItem(board, 0, h1.height).y)
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
     }
 
     function test_departedOpponentIsExplicit() {

@@ -16,7 +16,9 @@ import QtQuick 2.5
 //
 // The top bar can also carry the game's one-line status (turn, submission,
 // check, premove, connection) in a strip under its card: `statusText` plus an
-// optional `statusAccessory` item for right-aligned details.
+// optional `statusAccessory` item for right-aligned details. A visible
+// `statusActions` item (an offer's Accept/Decline) takes the right side
+// instead, so a decision sits on the line that names it.
 Item {
     id: playerBar
     property bool darkMode: false
@@ -52,14 +54,24 @@ Item {
     // Filled marker + bold text when the player has to act; hollow otherwise.
     property bool statusEmphasized: false
     property Item statusAccessory: null
+    property Item statusActions: null
+    // The live screen reserves a touch-height band; the default fits one line.
+    property real statusLineHeight: theme.liveStatusLineHeight
     property string pieceSet: "cburnett"
     readonly property real cardHeight: theme.playerBarHeight
 
     function adoptStatusAccessory() {
         if (playerBar.statusAccessory) playerBar.statusAccessory.parent = accessorySlot
     }
+    function adoptStatusActions() {
+        if (playerBar.statusActions) playerBar.statusActions.parent = actionsSlot
+    }
     onStatusAccessoryChanged: playerBar.adoptStatusAccessory()
-    Component.onCompleted: playerBar.adoptStatusAccessory()
+    onStatusActionsChanged: playerBar.adoptStatusActions()
+    Component.onCompleted: {
+        playerBar.adoptStatusAccessory()
+        playerBar.adoptStatusActions()
+    }
 
     function flairLabel(value) {
         if (!value || value.length === 0) return ""
@@ -117,7 +129,7 @@ Item {
     }
 
     Theme { id: theme; darkMode: playerBar.darkMode }
-    height: playerBar.cardHeight + (playerBar.showStatusLine ? theme.liveStatusLineHeight : 0)
+    height: playerBar.cardHeight + (playerBar.showStatusLine ? playerBar.statusLineHeight : 0)
 
     Rectangle {
         id: card
@@ -301,6 +313,20 @@ Item {
                     : (playerBar.lowTime ? theme.errorText : theme.text)
             }
 
+            // Low time needs a cue beyond red, which the color panel dithers
+            // to a dull tone: an inner ring, in the chip's contrasting ink,
+            // doubles the outline of a waiting clock and rims a running one.
+            Rectangle {
+                objectName: "playerLowTimeRing"
+                anchors.fill: parent
+                anchors.margins: theme.liveLowTimeRingInset
+                visible: playerBar.lowTime && playerBar.clockLabel.length === 0
+                color: "transparent"
+                radius: Math.max(0, clockChip.radius - theme.liveLowTimeRingInset)
+                border.width: theme.liveLowTimeRingWidth
+                border.color: playerBar.active ? theme.background : theme.errorText
+            }
+
             EinkRefreshArea {
                 anchors.fill: parent
                 // Only the side to move is ticking locally; keep the idle chip on
@@ -318,7 +344,7 @@ Item {
         visible: playerBar.showStatusLine
         y: card.height
         width: parent.width
-        height: theme.liveStatusLineHeight
+        height: playerBar.statusLineHeight
 
         // Filled = you have to act, hollow = waiting or informational -- the
         // same solid-vs-open language as the connectivity dot in main.qml.
@@ -379,11 +405,26 @@ Item {
                     Math.ceil(playStatus.implicitWidth) + theme.spacingSmall
                 : theme.spacingSmall
             readonly property real room: Math.max(0, statusLine.width - theme.spacingXs - statusNeeds)
-            anchors.right: parent.right
+            anchors.right: actionsSlot.shown ? actionsSlot.left : parent.right
             anchors.rightMargin: theme.spacingXs
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: room >= Math.min(wanted, theme.touchTarget * 2) ? Math.min(wanted, room) : 0
+            visible: !actionsSlot.shown
+            width: actionsSlot.shown ? 0
+                : room >= Math.min(wanted, theme.touchTarget * 2) ? Math.min(wanted, room) : 0
+        }
+
+        // Decisions keep their full touch size at the right end; the status
+        // text, not the buttons, gives way when the line is short.
+        Item {
+            id: actionsSlot
+            objectName: "playerStatusActions"
+            readonly property Item actions: playerBar.statusActions
+            readonly property bool shown: actions !== null && actions.visible
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: shown ? Math.ceil(actions.width) : 0
         }
     }
 }

@@ -27,6 +27,12 @@ pub struct LegalMove {
     pub from: String,
     pub to: String,
     pub promotion: Option<String>,
+    // SAN with its check or mate suffix ("Nf3", "exd6", "O-O", "e8=Q#") lets a
+    // move prompt name the move. Squares alone read as "g1–f3", and a second
+    // SAN generator in QML would duplicate disambiguation and suffix rules.
+    // Optional so older snapshots and hand-written fixtures still parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub san: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1519,6 +1525,7 @@ mod tests {
                 from: "e7".into(),
                 to: "e5".into(),
                 promotion: None,
+                san: None,
             }]
             .into_boxed_slice(),
             in_check: false,
@@ -2195,7 +2202,8 @@ mod tests {
             turn: "white".into(),
             white_time_ms: 600_000,
             black_time_ms: 600_000,
-            legal_moves: vec![LegalMove { from: "e2".into(), to: "e4".into(), promotion: None }].into_boxed_slice(),
+            legal_moves: vec![LegalMove { from: "e2".into(), to: "e4".into(), promotion: None, san: Some("e4".into()) }]
+                .into_boxed_slice(),
             last_move: None,
             your_color: "white",
             your_color_unverified: false,
@@ -2254,6 +2262,18 @@ mod tests {
         assert!(json.contains(r#""fen":"startpos""#));
         assert!(json.contains(r#""initial_in_check":false"#));
         assert!(json.contains(r#""your_player":{"id":"alice","name":"Alice","title":"IM","rating":1700,"provisional":true}"#));
+        assert!(json.contains(r#""legal_moves":[{"from":"e2","to":"e4","promotion":null,"san":"e4"}]"#));
+    }
+
+    #[test]
+    fn legal_move_san_is_optional_on_the_wire() {
+        let bare = LegalMove { from: "g1".into(), to: "f3".into(), promotion: None, san: None };
+        assert_eq!(serde_json::to_string(&bare).unwrap(), r#"{"from":"g1","to":"f3","promotion":null}"#);
+        let parsed: LegalMove = serde_json::from_str(r#"{"from":"g1","to":"f3","promotion":null}"#).unwrap();
+        assert_eq!(parsed, bare);
+        let named: LegalMove =
+            serde_json::from_str(r#"{"from":"e7","to":"e8","promotion":"q","san":"e8=Q+"}"#).unwrap();
+        assert_eq!(named.san.as_deref(), Some("e8=Q+"));
     }
 
     #[test]

@@ -192,8 +192,10 @@ TestCase {
             capture_history: [], captured_by_white: ["bQ", "bR", "bR", "bB", "bB", "bN", "bN",
                                                      "bP", "bP", "bP", "bP", "bP", "bP", "bP", "bP"],
             captured_by_black: ["wQ", "wR", "wR", "wB", "wB", "wN", "wN", "wP", "wP", "wP", "wP"],
-            legal_moves: [{from: "a7", to: "a8", promotion: "q"}, {from: "a7", to: "a8", promotion: "r"},
-                          {from: "a7", to: "a8", promotion: "b"}, {from: "a7", to: "a8", promotion: "n"}],
+            legal_moves: [{from: "a7", to: "a8", promotion: "q", san: "a8=Q+"},
+                          {from: "a7", to: "a8", promotion: "r", san: "a8=R+"},
+                          {from: "a7", to: "a8", promotion: "b", san: "a8=B"},
+                          {from: "a7", to: "a8", promotion: "n", san: "a8=N"}],
             last_move: null, white_time_ms: 41000, black_time_ms: 23000
         }))
         board.onSquareTapped("a7")
@@ -319,5 +321,41 @@ TestCase {
         board.toggleAnnotation("c3", "c3")
         board.annotationMode = true
         shot("30-annotating")
+    }
+
+    // The opponent's offers are answered on their card's status line.
+    function test_31_takeback_offered() {
+        boot(false)
+        openLive(snapshot(Sample.fens.length - 2, {takeback_offered_by_opponent: true}))
+        shot("31-takeback-offered")
+    }
+
+    function test_32_draw_offered_dark() {
+        boot(true)
+        openLive(snapshot(undefined, {draw_offered_by_opponent: true}))
+        shot("32-draw-offered-dark")
+    }
+
+    function test_33_promotion_confirmation() {
+        boot(false)
+        app.setMoveConfirmation(true)
+        var board = openLive(snapshot(0, {
+            fen: promotionFen, turn: "white", move_history: [], position_history: [promotionFen],
+            capture_history: [], captured_by_white: [], captured_by_black: [],
+            legal_moves: [{from: "a7", to: "a8", promotion: "q", san: "a8=Q+"},
+                          {from: "a7", to: "a8", promotion: "n", san: "a8=N"}],
+            last_move: null, white_time_ms: 41000, black_time_ms: 23000
+        }))
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        findChild(board, "promotionLoader").item.chosen("n")
+        shot("33-promotion-confirmation")
+    }
+
+    function test_34_game_over_draw_dark() {
+        boot(true)
+        var board = openLive(snapshot())
+        endpoint.reply({type: "GameOver", game_id: "live1", result: "draw", reason: "Agreement"})
+        shot("34-game-over-draw-dark")
     }
 }

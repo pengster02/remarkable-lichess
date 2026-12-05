@@ -981,6 +981,29 @@ mod tests {
     }
 
     #[test]
+    fn board_state_names_each_legal_move_in_san_after_a_stream_update() {
+        let full = sample_full("e2e4 e7e5");
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let json = serde_json::to_value(session.board_state()).unwrap();
+        let named = |from: &str, to: &str| {
+            json["legal_moves"].as_array().unwrap().iter()
+                .find(|m| m["from"] == from && m["to"] == to)
+                .map(|m| m["san"].clone())
+        };
+        assert_eq!(named("g1", "f3"), Some(serde_json::json!("Nf3")));
+        assert_eq!(named("d1", "h5"), Some(serde_json::json!("Qh5")));
+        assert!(json["legal_moves"].as_array().unwrap().iter().all(|m| m["san"].is_string()));
+
+        // The next position's moves are named against that position.
+        let mut state = full.state;
+        state.moves.push_str(" g1f3");
+        let after = serde_json::to_value(session.apply_state_update(state).unwrap()).unwrap();
+        let replies = after["legal_moves"].as_array().unwrap();
+        assert!(replies.iter().any(|m| m["from"] == "b8" && m["to"] == "c6" && m["san"] == "Nc6"));
+        assert!(replies.iter().all(|m| m["san"].is_string()));
+    }
+
+    #[test]
     fn checkmating_move_and_outcome_arrive_in_the_same_board_update() {
         let full = sample_full("f2f3 e7e5 g2g4");
         let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();

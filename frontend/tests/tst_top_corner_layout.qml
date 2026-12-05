@@ -172,10 +172,11 @@ TestCase {
         var rating = findChild(topPlayerBar, "playerRatingText")
         var profile = findChild(topPlayerBar, "playerProfileText")
         // The card keeps its height and the name its row; the top bar adds only
-        // the game status strip under its card.
+        // the game status strip under its card (a band tall enough for an
+        // offer's Accept/Decline pair).
         compare(topPlayerBar.height, heightBefore)
         compare(findChild(topPlayerBar, "playerCard").height, theme.playerBarHeight)
-        compare(topPlayerBar.height, theme.playerBarHeight + theme.liveStatusLineHeight)
+        compare(topPlayerBar.height, theme.playerBarHeight + theme.liveStatusBandHeight)
         compare(topName.mapToItem(topPlayerBar, 0, 0).y, nameYBefore)
         compare(topTitle.text, "GM")
         compare(topName.text, "Bob")

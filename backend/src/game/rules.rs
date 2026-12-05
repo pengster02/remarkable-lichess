@@ -39,17 +39,24 @@ pub struct GameAdvance {
 pub fn legal_moves(pos: &Chess) -> Vec<LegalMove> {
     pos.legal_moves()
         .iter()
-        .map(|m| {
+        .map(|&m| {
+            // Name each move once per position, as the move list does: the
+            // position already holds the candidates that disambiguate it, and
+            // playing it on a copy gives the check or mate suffix. Naming it
+            // only when a prompt opens would need a request round trip per tap.
+            let mut after = pos.clone();
+            let san = Some(SanPlus::from_move_and_play_unchecked(&mut after, m).to_string());
             // from_standard (not m.from()/m.to() directly) so castling stays in
             // standard UCI form -- e1g1, not the Chess960 king-takes-rook e1h1 the
             // raw Move carries. Reading the squares straight off the UciMove::Normal
             // fields skips the old to_string()-then-slice, which allocated a UCI
             // String plus three more for from/to/promotion on every legal move.
-            match lichess_uci(*m) {
+            match lichess_uci(m) {
                 UciMove::Normal { from, to, promotion } => LegalMove {
                     from: from.to_string(),
                     to: to.to_string(),
                     promotion: promotion.map(|role| role.char().to_string()),
+                    san,
                 },
                 // Board API standard play never yields drops/null; keep the old
                 // string form as a defensive fallback rather than dropping the move.
@@ -59,6 +66,7 @@ pub fn legal_moves(pos: &Chess) -> Vec<LegalMove> {
                         from: s.get(0..2).unwrap_or_default().to_string(),
                         to: s.get(2..4).unwrap_or_default().to_string(),
                         promotion: s.get(4..5).map(str::to_string),
+                        san,
                     }
                 }
             }
@@ -268,6 +276,71 @@ mod tests {
             .collect();
         promotions.sort();
         assert_eq!(promotions, ["b", "n", "q", "r"]);
+    }
+
+    fn san_for(fen: &str, from: &str, to: &str, promotion: Option<&str>) -> Option<String> {
+        let moves = legal_moves(&starting_position(fen).unwrap());
+        let found = moves.into_iter().find(|m| m.from == from && m.to == to && m.promotion.as_deref() == promotion);
+        found.unwrap_or_else(|| panic!("{from}{to} is not legal in {fen}")).san
+    }
+
+    #[test]
+    fn every_legal_move_carries_its_san() {
+        let pos = starting_position("startpos").unwrap();
+        let moves = legal_moves(&pos);
+        assert!(moves.iter().all(|m| m.san.is_some()), "{moves:?}");
+        assert_eq!(san_for("startpos", "g1", "f3", None).as_deref(), Some("Nf3"));
+        assert_eq!(san_for("startpos", "e2", "e4", None).as_deref(), Some("e4"));
+    }
+
+    #[test]
+    fn san_names_castles_in_standard_and_custom_starts() {
+        let castle = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1";
+        assert_eq!(san_for(castle, "e1", "g1", None).as_deref(), Some("O-O"));
+        assert_eq!(san_for(castle, "e1", "c1", None).as_deref(), Some("O-O-O"));
+        // A castle that gives check keeps the suffix.
+        assert_eq!(
+            san_for("rnbk1b1r/ppp2pp1/5n1p/4p1B1/2P5/2N5/PP2PPPP/R3KBNR w KQ - 0 7", "e1", "c1", None).as_deref(),
+            Some("O-O-O+")
+        );
+        // A Chess960-style start castles king-takes-rook and still reads as O-O.
+        assert_eq!(
+            san_for("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4K1R w KQkq - 0 1", "f1", "h1", None).as_deref(),
+            Some("O-O")
+        );
+    }
+
+    #[test]
+    fn san_names_each_promotion_piece_with_its_suffix() {
+        let fen = "7k/1p2Npbp/8/2P5/1P1r4/3b2QP/3q1pPK/2RB4 b - - 1 29";
+        assert_eq!(san_for(fen, "f2", "f1", Some("q")).as_deref(), Some("f1=Q"));
+        assert_eq!(san_for(fen, "f2", "f1", Some("n")).as_deref(), Some("f1=N+"));
+        // A capturing promotion names the pawn's file.
+        let capture = "k6r/6P1/8/8/8/8/8/4K3 w - - 0 1";
+        assert_eq!(san_for(capture, "g7", "h8", Some("q")).as_deref(), Some("gxh8=Q+"));
+        assert_eq!(san_for(capture, "g7", "g8", Some("r")).as_deref(), Some("g8=R+"));
+    }
+
+    #[test]
+    fn san_disambiguates_by_file_rank_or_both() {
+        let fen = "N3k2N/8/8/3N4/N4N1N/2R5/1R6/4K3 w - - 0 1";
+        assert_eq!(san_for(fen, "c3", "c2", None).as_deref(), Some("Rcc2"));
+        assert_eq!(san_for(fen, "b2", "c2", None).as_deref(), Some("Rbc2"));
+        assert_eq!(san_for(fen, "a4", "b6", None).as_deref(), Some("N4b6"));
+        assert_eq!(san_for(fen, "h8", "g6", None).as_deref(), Some("N8g6"));
+        assert_eq!(san_for(fen, "h4", "g6", None).as_deref(), Some("Nh4g6"));
+        // A pinned twin cannot reach the square, so no disambiguation is added.
+        assert_eq!(san_for("4k3/8/8/8/1b6/8/3N4/4K1N1 w - - 0 1", "g1", "f3", None).as_deref(), Some("Nf3"));
+    }
+
+    #[test]
+    fn san_marks_check_mate_and_en_passant() {
+        // Fool's mate: 2...Qh4#.
+        let fool = "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2";
+        assert_eq!(san_for(fool, "d8", "h4", None).as_deref(), Some("Qh4#"));
+        assert_eq!(san_for("8/8/8/R2nkn2/8/8/2K5/8 b - - 0 1", "f5", "e3", None).as_deref(), Some("Ne3+"));
+        assert_eq!(san_for("6bk/7b/8/3pP3/8/8/8/Q3K3 w - d6 0 2", "e5", "d6", None).as_deref(), Some("exd6#"));
+        assert_eq!(san_for("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5", "d6", None).as_deref(), Some("exd6"));
     }
 
     #[test]
