@@ -259,12 +259,12 @@ Rectangle {
     // official app's own ordering.
     property var pendingMoveConfirmation: null
     // Pushed from main.qml's root state, same pattern as autoQueenPromotion/
-    // moveConfirmation above -- when on, tap-to-select highlights only the
-    // selected square itself, skipping the legal-destination fill (up to
-    // ~28 squares otherwise) to halve the damaged redraw area per selection.
-    // On by default for fewer e-ink redraws; turning it off shows every
-    // legal or premove target.
-    property bool minimalHighlights: true
+    // moveConfirmation above -- when on, tap-to-select marks only the selected
+    // square, without the legal-destination dots and capture wedges. Off by
+    // default: the marks are small (about 0.3 squares of redraw per tap on
+    // average, against 2.5 for the old full-square fills), so showing every
+    // legal or premove target costs little.
+    property bool minimalHighlights: false
     property bool premovesEnabled: false
     property bool showCoordinates: true
     property bool showCapturedPieces: true

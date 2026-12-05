@@ -97,8 +97,9 @@ each page turn gets a slow clean refresh instead of repeated fast ones.
 `reveal()` is a no-op when the target row is already fully visible.
 
 Live clocks: only the active chip uses `Fast`; refresh cadence is 10s above one
-minute, 5s at or below one minute, and 1s in the last 15 seconds. Minimal
-legal-move highlights default on to keep selection damage to one square.
+minute, 5s at or below one minute, and 1s in the last 15 seconds. Legal-move
+hints default on: destination dots and capture wedges redraw about 0.3 squares
+per tap on average. Minimal highlights (selection frame only) remain a setting.
 
 Do not use `UFast` for the board by default. Its speed is not worth risking
 reduced color/detail on the Paper Pro Move. The PC emulator proves loading and

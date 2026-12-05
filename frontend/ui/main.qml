@@ -30,7 +30,7 @@ Rectangle {
     // loaded screen that declares it, same pattern as darkMode below.
     property bool autoQueenPromotion: false
     property bool moveConfirmation: false
-    property bool minimalHighlights: true
+    property bool minimalHighlights: false
     property bool premovesEnabled: false
     property bool liveClockEnabled: true
     property string boardTheme: "brown"
@@ -703,7 +703,7 @@ Rectangle {
         if (typeof msg.dark_mode === "boolean") root.darkMode = msg.dark_mode
         root.autoQueenPromotion = msg.auto_queen_promotion || false
         root.moveConfirmation = msg.move_confirmation || false
-        root.minimalHighlights = msg.minimal_highlights !== undefined ? msg.minimal_highlights : true
+        root.minimalHighlights = msg.minimal_highlights !== undefined ? msg.minimal_highlights : false
         root.premovesEnabled = msg.premoves_enabled || false
         root.liveClockEnabled = msg.live_clock_enabled !== undefined ? msg.live_clock_enabled : true
         root.boardTheme = msg.board_theme || "brown"

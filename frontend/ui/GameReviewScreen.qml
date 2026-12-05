@@ -22,7 +22,7 @@ Rectangle {
     // Visual bindings preserve legal moves and clearing pulses. Alternatives are separate replay settings or filtering board state.
     property bool showCoordinates: true
     property bool highlightLastMove: true
-    property bool minimalHighlights: true
+    property bool minimalHighlights: false
 
     BoardStyle {
         id: boardStyle

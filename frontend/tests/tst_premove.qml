@@ -180,6 +180,7 @@ TestCase {
     function test_premoveTargetsAreHintedLikeLegalTargets() {
         endpoint.reply(state([start, afterE4], ["e4"], "black"))
         board.premovesEnabled = true
+        board.minimalHighlights = true
         board.onSquareTapped("g1")
         compare(sorted(board.selectedDestinations), ["e2", "f3", "h3"])
         verify(!findChild(board, "boardSquare-f3").isLegalDestination)

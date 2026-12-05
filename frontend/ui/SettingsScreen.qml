@@ -18,7 +18,7 @@ Rectangle {
     property var setAutoQueenPromotion: function() {}
     property bool moveConfirmation: false
     property var setMoveConfirmation: function() {}
-    property bool minimalHighlights: true
+    property bool minimalHighlights: false
     property var setMinimalHighlights: function() {}
     property bool premovesEnabled: false
     property var setPremovesEnabled: function() {}
@@ -339,6 +339,7 @@ Rectangle {
                         pieceSet: settingsScreen.pieceSet
                         showCoordinates: settingsScreen.showCoordinates
                         highlightLastMove: settingsScreen.highlightLastMove
+                        minimalHighlights: settingsScreen.minimalHighlights
                     }
 
                     Column {
