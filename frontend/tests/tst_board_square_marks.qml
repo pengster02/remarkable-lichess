@@ -2,8 +2,9 @@ import QtQuick 2.5
 import QtTest 1.2
 import "../ui"
 
-// How BoardSquare draws each state: settled states as fills, interaction
-// states as small ink marks, plus in-square coordinates and piece sizing.
+// How BoardSquare draws each state: the square keeps its shade, the last move
+// is a solid outline, check a disc, interaction states small ink marks, plus
+// in-square coordinates and piece sizing.
 TestCase {
     name: "BoardSquareMarks"
     when: windowShown
@@ -22,9 +23,7 @@ TestCase {
         lightSquareColor: style.lightSquare
         darkSquareColor: style.darkSquare
         checkSquareColor: style.checkSquare
-        highlightSquareColor: style.highlightSquare
         lastMoveSquareColor: style.lastMoveSquare
-        premoveSquareColor: style.premoveSquare
         inkColor: style.ink
     }
 
@@ -34,6 +33,7 @@ TestCase {
         square.width = 100
         square.height = 100
         square.darkMode = false
+        square.fastMarks = true
         square.isLight = true
         square.pieceCode = ""
         square.isHighlighted = false
@@ -68,7 +68,7 @@ TestCase {
     }
 
     function verifyNoMarks() {
-        var names = ["selectionMark", "moveDot", "captureMark", "checkMark", "premoveMark"]
+        var names = ["selectionMark", "moveDot", "captureMark", "checkMark", "premoveMark", "lastMoveMark"]
         for (var i = 0; i < names.length; i++) verify(!shown(names[i]), names[i])
     }
 
@@ -80,6 +80,21 @@ TestCase {
         var la = 0.2126 * channel(a.r) + 0.7152 * channel(a.g) + 0.0722 * channel(a.b)
         var lb = 0.2126 * channel(b.r) + 0.7152 * channel(b.g) + 0.0722 * channel(b.b)
         return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+    }
+
+    function forEachPaletteAndShade(check) {
+        for (var t = 0; t < style.boardOptions.length; t++) {
+            for (var dark = 0; dark < 2; dark++) {
+                style.boardTheme = style.boardOptions[t].id
+                style.darkMode = dark === 1
+                square.darkMode = dark === 1
+                for (var light = 0; light < 2; light++) {
+                    square.isLight = light === 1
+                    check(style.boardTheme + (dark ? " dark mode" : " paper") + (light ? " light" : " dark") +
+                          " square")
+                }
+            }
+        }
     }
 
     function test_restingSquareShowsOnlyItsShade() {
@@ -153,18 +168,55 @@ TestCase {
         verifyNoMarks()
     }
 
-    function test_lastMoveTintsTheShadeUnderASelection() {
-        square.pieceCode = "wN"
-        square.isLastMove = true
-        verify(!Qt.colorEqual(square.color, style.lightSquare))
-        verify(!shown("selectionMark"))
-        square.isSelected = true
-        square.isHighlighted = true
-        verify(shown("selectionMark"))
-        verify(!Qt.colorEqual(square.color, style.lightSquare))
+    function test_lastMoveIsAnOutlineThatKeepsTheShade() {
+        forEachPaletteAndShade(function(label) {
+            square.isLastMove = false
+            var base = square.color
+            square.isLastMove = true
+            verify(shown("lastMoveMark"), label)
+            // Tint, not replace: the square and its piece keep their contrast.
+            verify(Qt.colorEqual(square.color, base), label)
+            var keyline = mark("lastMoveMark").item
+            var core = keyline.children[0]
+            // Solid strokes: alpha blends dither into mud on e-ink.
+            compare(core.border.color.a, 1, label)
+            verify(Qt.colorEqual(keyline.border.color, square.haloColor), label)
+            compare(keyline.border.width, square.haloWidth, label)
+            compare(core.x, square.haloWidth, label)
+            compare(core.border.width, square.lastMoveWidth, label)
+            verify(core.border.width >= 5, label + " core is " + core.border.width + " px")
+            // The core carries the mark on a light square, the paper keyline on
+            // a dark one, and the two always part from each other.
+            var edge = Math.max(contrast(core.border.color, square.color),
+                                contrast(keyline.border.color, square.color))
+            verify(edge >= 3, label + " outline vs square " + edge)
+            verify(contrast(core.border.color, keyline.border.color) >= 4.5, label + " core vs keyline")
+        })
     }
 
-    function test_checkDiscOutranksTheLastMoveTint() {
+    function test_lastMoveStaysUnderTargetsAndSelection() {
+        square.isLastMove = true
+        // Last-move from-square as a quiet target.
+        square.isHighlighted = true
+        square.isLegalDestination = true
+        verify(shown("lastMoveMark") && shown("moveDot"))
+        verify(childIndex(mark("lastMoveMark")) < childIndex(mark("moveDot")))
+        // Last-move to-square as a capture target.
+        square.pieceCode = "bN"
+        verify(shown("lastMoveMark") && shown("captureMark"))
+        verify(childIndex(mark("lastMoveMark")) < childIndex(mark("captureMark")))
+        verify(childIndex(mark("lastMoveMark")) < childIndex(mark("pieceImage")))
+        // Selecting a piece that just moved (a premove): the frame covers the
+        // whole outline band.
+        square.isLegalDestination = false
+        square.isSelected = true
+        verify(shown("lastMoveMark") && shown("selectionMark"))
+        verify(childIndex(mark("lastMoveMark")) < childIndex(mark("selectionMark")))
+        verify(square.selectionWidth >= square.lastMoveBand)
+        verify(Qt.colorEqual(square.color, style.lightSquare))
+    }
+
+    function test_checkDiscOutranksTheLastMoveOutline() {
         square.pieceCode = "bK"
         square.isLastMove = true
         square.isCheckSquare = true
@@ -172,6 +224,7 @@ TestCase {
         verify(disc.visible)
         verify(Qt.colorEqual(disc.color, style.checkSquare))
         verify(disc.width >= square.width * 0.85)
+        verify(childIndex(mark("lastMoveMark")) < childIndex(disc))
         // The red can match a dark-mode dark shade in lightness; the paper
         // ring keeps the disc's edge visible there.
         style.darkMode = true
@@ -211,12 +264,98 @@ TestCase {
         }
     }
 
+    function test_inkMarksContrastWithEveryShade() {
+        forEachPaletteAndShade(function(label) {
+            verify(contrast(square.inkColor, square.color) >= 4, label + " ink")
+            verify(contrast(square.haloColor, square.inkColor) >= 7, label + " halo")
+        })
+    }
+
+    // Rendered pixels, sampled where the marks differ: the square edge, the
+    // last-move band (where the check disc has its paper ring), the premove
+    // line, a corner and the centre. Two states count as distinct when at
+    // least one sample differs by 2:1 or more in luminance, hue aside.
+    function profile() {
+        var image = grabImage(square)
+        var u = square.unit
+        var mid = Math.round(u / 2)
+        var bandMid = square.haloWidth + Math.floor(square.lastMoveWidth / 2)
+        var premoveMid = Math.round(u * 0.07) + Math.floor(square.premoveWidth / 2)
+        var points = [[1, mid], [bandMid, mid], [Math.round(u * 0.15), premoveMid], [3, 3], [mid, mid]]
+        var samples = []
+        for (var i = 0; i < points.length; i++) samples.push(image.pixel(points[i][0], points[i][1]))
+        return samples
+    }
+
+    function setState(state) {
+        square.isLastMove = state === "last move"
+        square.isSelected = state === "selection"
+        square.isHighlighted = state === "selection" || state === "dot" || state === "capture"
+        square.isLegalDestination = state === "dot" || state === "capture"
+        square.isPremoveSource = state === "premove"
+        square.isCheckSquare = state === "check"
+        // Only a capture needs a piece; the others are sampled bare so the
+        // centre shows the mark, not the art.
+        square.pieceCode = state === "capture" ? "bN" : ""
+    }
+
+    function test_marksAreDistinctOnEveryShade() {
+        var states = ["none", "last move", "selection", "premove", "dot", "capture", "check"]
+        square.width = 107
+        square.height = 107
+        forEachPaletteAndShade(function(label) {
+            var profiles = {}
+            for (var s = 0; s < states.length; s++) {
+                setState(states[s])
+                verify(waitForRendering(square))
+                profiles[states[s]] = profile()
+            }
+            for (var a = 0; a < states.length; a++) {
+                for (var b = a + 1; b < states.length; b++) {
+                    var best = 0
+                    for (var p = 0; p < profiles[states[a]].length; p++)
+                        best = Math.max(best, contrast(profiles[states[a]][p], profiles[states[b]][p]))
+                    verify(best >= 2, label + ": " + states[a] + " vs " + states[b] + " differ by " + best)
+                }
+            }
+        })
+    }
+
+    function test_lastMoveNeverReadsAsASelection() {
+        forEachPaletteAndShade(function(label) {
+            // Tone: the core is far from the ink. Edge: paper, where the
+            // selection frame puts ink. Weight: thinner than the frame.
+            verify(contrast(style.lastMoveSquare, square.inkColor) >= 2.2, label)
+            verify(square.lastMoveWidth < square.selectionWidth)
+        })
+        // ...and solid, where the queued premove frame is dashed.
+        square.isLastMove = true
+        square.isPremoveSource = true
+        var strokes = 0
+        var dashes = mark("premoveMark").item
+        for (var i = 0; i < dashes.children.length; i++) if (dashes.children[i] instanceof Rectangle) strokes++
+        verify(strokes >= 12)
+        compare(mark("lastMoveMark").item.children.length, 1)
+    }
+
     function test_flashCoversEveryMark() {
         var flash = childIndex(mark("refreshFlash"))
         var names = ["selectionMark", "moveDot", "captureMark", "checkMark", "premoveMark", "pieceImage",
-                     "rankLabel", "fileLabel"]
+                     "rankLabel", "fileLabel", "lastMoveMark"]
         for (var i = 0; i < names.length; i++)
             verify(childIndex(mark(names[i])) < flash, names[i] + " below the clearing pulse")
+    }
+
+    function test_staticMarksKeepTheContentWaveform() {
+        square.isSelected = true
+        square.isHighlighted = true
+        verify(square.fastRefresh)
+        square.fastMarks = false
+        verify(!square.fastRefresh)
+        verify(shown("selectionMark"))
+        // The clearing pulse still needs Fast.
+        square.flashRefresh = true
+        verify(square.fastRefresh)
     }
 
     function test_coordinatesSitInsideOppositeCorners() {
@@ -233,6 +372,22 @@ TestCase {
         verify(file.x + file.width <= square.width && file.y + file.height <= square.height)
         verify(rank.font.pixelSize >= 22 && rank.font.bold)
         compare(file.font.pixelSize, rank.font.pixelSize)
+        // At rest they hug the corners, as far from the piece art as possible.
+        verify(rank.x <= square.haloWidth + 3)
+        verify(file.x + file.width >= square.width - square.haloWidth - 3)
+    }
+
+    function test_coordinatesStepInsideTheLastMoveOutline() {
+        square.rankLabel = "1"
+        square.fileLabel = "a"
+        square.isLastMove = true
+        var rank = mark("rankLabel")
+        var file = mark("fileLabel")
+        // The outline would otherwise run through them.
+        verify(rank.x >= square.lastMoveBand)
+        verify(file.x + file.width <= square.width - square.lastMoveBand)
+        verify(rank.x + rank.width <= square.width / 2 && file.x >= square.width / 2)
+        verify(childIndex(mark("lastMoveMark")) < childIndex(rank))
     }
 
     function test_coordinatesStayLegibleOnSmallSquares() {
@@ -242,20 +397,20 @@ TestCase {
         verify(mark("rankLabel").font.pixelSize >= 22)
     }
 
+    function test_liveSquareCoordinatesMeetTheSmallTextFloor() {
+        // Theme.fontSmall on the ~107 px squares of the live and review boards.
+        square.width = 107
+        square.height = 107
+        square.rankLabel = "1"
+        verify(mark("rankLabel").font.pixelSize >= 30)
+    }
+
     function test_coordinateColorContrastsWithEveryShade() {
         square.rankLabel = "4"
-        for (var t = 0; t < style.boardOptions.length; t++) {
-            for (var dark = 0; dark < 2; dark++) {
-                style.boardTheme = style.boardOptions[t].id
-                style.darkMode = dark === 1
-                for (var light = 0; light < 2; light++) {
-                    square.isLight = light === 1
-                    var ratio = contrast(mark("rankLabel").color, square.color)
-                    verify(ratio >= 2.2, style.boardTheme + (dark ? " dark" : "") +
-                           (light ? " light" : " dark") + " square: " + ratio)
-                }
-            }
-        }
+        forEachPaletteAndShade(function(label) {
+            var ratio = contrast(mark("rankLabel").color, square.color)
+            verify(ratio >= 4.5, label + ": " + ratio)
+        })
     }
 
     function test_pieceIsDecodedAtItsWholePixelSize() {

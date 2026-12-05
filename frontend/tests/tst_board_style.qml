@@ -21,9 +21,7 @@ TestCase {
         lightSquareColor: style.lightSquare
         darkSquareColor: style.darkSquare
         checkSquareColor: style.checkSquare
-        highlightSquareColor: style.highlightSquare
         lastMoveSquareColor: style.lastMoveSquare
-        premoveSquareColor: style.premoveSquare
         inkColor: style.ink
     }
 
@@ -82,7 +80,7 @@ TestCase {
 
     function test_paletteFlowsIntoBoardSquare() {
         style.boardTheme = "blue"
-        compare(style.lightSquare, "#d9e1e4")
+        compare(style.lightSquare, "#dde5e8")
         tryCompare(square, "color", style.lightSquare)
         square.isLight = false
         tryCompare(square, "color", style.darkSquare)
@@ -131,7 +129,23 @@ TestCase {
         }
     }
 
-    function test_lastMoveTintKeepsTheSquareShade() {
+    function test_shadesStayThreeToOneApart() {
+        // WCAG non-text contrast between the two shades, in both modes.
+        forEachPalette(function(label) {
+            var ratio = contrast(style.lightSquare, style.darkSquare)
+            verify(ratio >= 3, label + " shades " + ratio)
+        })
+    }
+
+    function test_piecesStayLegibleOnBothShades() {
+        // White piece bodies on the dark shade; black art on the light one.
+        forEachPalette(function(label) {
+            verify(contrast(style.darkSquare, Qt.rgba(1, 1, 1, 1)) >= 3.5, label + " white piece on dark")
+            verify(contrast(style.lightSquare, Qt.rgba(0, 0, 0, 1)) >= 12, label + " black piece on light")
+        })
+    }
+
+    function test_lastMoveOutlineKeepsTheSquareShade() {
         forEachPalette(function(label) {
             square.isLastMove = false
             square.isLight = true
@@ -139,14 +153,15 @@ TestCase {
             square.isLight = false
             var dark = snapshot(square.color)
             square.isLastMove = true
-            var tintedDark = snapshot(square.color)
+            verify(Qt.colorEqual(square.color, dark), label + " dark shade kept")
             square.isLight = true
-            var tintedLight = snapshot(square.color)
-            verify(!Qt.colorEqual(tintedLight, light) && !Qt.colorEqual(tintedDark, dark),
-                   label + " tint is visible")
-            verify(lightness(tintedLight) > lightness(tintedDark), label + " light stays lighter")
-            verify(contrast(tintedDark, Qt.rgba(0, 0, 0, 1)) >= 4,
-                   label + " black piece on a tinted dark square")
+            verify(Qt.colorEqual(square.color, light), label + " light shade kept")
+            // The outline core is opaque and reads on the light shade alone;
+            // BoardSquare's paper keyline carries it on the dark shade.
+            compare(style.lastMoveSquare.a, 1, label)
+            verify(contrast(style.lastMoveSquare, style.lightSquare) >= 4.5, label + " core vs light")
+            verify(contrast(square.haloColor, style.darkSquare) >= 3.5, label + " keyline vs dark")
+            verify(contrast(style.lastMoveSquare, style.ink) >= 2.2, label + " core vs ink")
         })
     }
 
