@@ -359,6 +359,7 @@ pub struct OngoingGameSummary {
     pub correspondence_seconds_left: Option<u32>,
     // An optional per-game age preserves both clocks' phases. A single age
     // resets one clock, while subtracting whole seconds loses its next tick.
+    // A running real-time clock (clock_running) is aged the same way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correspondence_age_ms: Option<u64>,
     // As with invitations, keep the label key and the backend's compatibility
@@ -369,6 +370,26 @@ pub struct OngoingGameSummary {
     pub board_supported: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board_unavailable_reason: Option<String>,
+    // Home's board thumbnail: the FEN's validated placement field, the
+    // account's side ("white"/"black", the thumbnail's orientation), and the
+    // last move's two squares ("e2e4"). Absent fields leave a text-only row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_move: Option<String>,
+    // A known Lichess speed key. Home names real-time speeds; correspondence
+    // keeps its deadline wording.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    // The account's real-time clock on its turn, like correspondence_seconds_left
+    // for deadlines. It runs only after the account's first move: before that
+    // Lichess counts the first-move timer instead, so a ticking label would lie.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_seconds_left: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clock_running: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1393,6 +1414,35 @@ mod tests {
             ).unwrap(),
             FrontendMessage::RequestHomeRatings { request_id: 4, replay_cached: true },
         );
+    }
+
+    #[test]
+    fn home_game_thumbnail_and_clock_fields_are_optional_on_the_wire() {
+        let mut game = OngoingGameSummary {
+            game_id: "g1".into(), opponent_name: None, opponent_rating: None, is_my_turn: true,
+            correspondence_seconds_left: None, correspondence_age_ms: None, variant: None,
+            board_supported: None, board_unavailable_reason: None, fen: None, color: None,
+            last_move: None, speed: None, clock_seconds_left: None, clock_running: false,
+        };
+        // An older-style row serializes exactly as before.
+        assert_eq!(serde_json::to_value(&game).unwrap(), serde_json::json!({
+            "game_id": "g1", "opponent_name": null, "opponent_rating": null, "is_my_turn": true,
+        }));
+        game.fen = Some("8/8/8/8/8/8/8/K6k".into());
+        game.color = Some("black".into());
+        game.last_move = Some("a2a1".into());
+        game.speed = Some("blitz".into());
+        game.clock_seconds_left = Some(151);
+        game.clock_running = true;
+        let message = BackendMessage::HomeGameUpdated { game: Box::new(game) };
+        assert_eq!(serde_json::to_value(&message).unwrap(), serde_json::json!({
+            "type": "HomeGameUpdated",
+            "game": {
+                "game_id": "g1", "opponent_name": null, "opponent_rating": null, "is_my_turn": true,
+                "fen": "8/8/8/8/8/8/8/K6k", "color": "black", "last_move": "a2a1", "speed": "blitz",
+                "clock_seconds_left": 151, "clock_running": true,
+            },
+        }));
     }
 
     #[test]

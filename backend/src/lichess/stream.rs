@@ -42,12 +42,13 @@ mod tests {
         let line = r#"{"type":"gameStart","game":{"id":"abcd1234"}}"#;
         let parsed: EventStreamMessage = parse_ndjson_line(line).unwrap();
         assert_eq!(parsed, EventStreamMessage::GameStart {
-            game: EventGame {
+            game: Box::new(EventGame {
                 id: "abcd1234".into(), source: None, speed: None,
                 rated: None, color: None,
                 variant: None, opponent: None, compat: None, status: None,
                 is_my_turn: None, seconds_left: None,
-            },
+                fen: None, last_move: None, has_moved: None,
+            }),
         });
     }
 
