@@ -49,28 +49,33 @@ TestCase {
         var base = [
             {game_id: "h1", opponent_name: "MagnusFan", opponent_rating: 2241, your_color: "white",
              result: "win", termination: "Checkmate", rating_diff: 7, rated: true, speed: "blitz",
+             clock_initial_seconds: 180, clock_increment_seconds: 2,
              opening_name: "Ruy Lopez: Closed", created_at_ms: now - 2 * hour, review_supported: true,
              your_analysis: {accuracy: 91, blunders: 0, mistakes: 1}},
             {game_id: "h2", opponent_name: "Stockfish level 3", your_color: "black",
              result: "loss", termination: "Resignation", rated: false, speed: "rapid",
+             clock_initial_seconds: 600, clock_increment_seconds: 5,
              opening_name: "Sicilian Defense: Najdorf Variation", created_at_ms: now - 26 * hour,
              review_supported: true},
-            {game_id: "h3", opponent_name: "a_very_long_username_x", opponent_rating: 1988, your_color: "white",
+            {game_id: "h3", opponent_name: "a_very_long_username_indeed", opponent_rating: 1988, your_color: "white",
              result: "draw", termination: "Stalemate", rating_diff: -1, rated: true, speed: "classical",
+             clock_initial_seconds: 1800, clock_increment_seconds: 20,
              opening_name: "Queen's Gambit Declined: Orthodox Defense, Rubinstein Variation",
              created_at_ms: now - 3 * day, review_supported: true},
             {game_id: "h4", opponent_name: "zh_lover", opponent_rating: 2010, your_color: "black",
              result: "win", termination: "Time forfeit", rating_diff: 6, rated: true, speed: "bullet",
+             clock_initial_seconds: 60, clock_increment_seconds: 0,
              variant: "crazyhouse", review_supported: false, created_at_ms: now - 9 * day},
             {game_id: "h5", opponent_name: "corr_player", opponent_rating: 1890, your_color: "white",
              result: "loss", termination: "Time forfeit", rating_diff: -12, rated: true,
-             speed: "correspondence", opening_name: "French Defense: Winawer Variation",
+             speed: "correspondence", days_per_turn: 3, opening_name: "French Defense: Winawer Variation",
              created_at_ms: now - 40 * day, review_supported: true},
             {game_id: "h6", opponent_name: "Owl", your_color: "black", result: "aborted",
-             termination: "Aborted", rated: true, speed: "blitz", created_at_ms: now - 41 * day,
-             review_supported: true},
+             termination: "Aborted", rated: true, speed: "blitz", clock_initial_seconds: 300,
+             clock_increment_seconds: 0, created_at_ms: now - 41 * day, review_supported: true},
             {game_id: "h7", opponent_name: "kingwalker", opponent_rating: 2302, your_color: "white",
              result: "win", termination: "Resignation", rating_diff: 0, rated: true, speed: "rapid",
+             clock_initial_seconds: 900, clock_increment_seconds: 10,
              variant: "chess960", created_at_ms: now - 400 * day, review_supported: true}
         ]
         var result = []
@@ -247,26 +252,44 @@ TestCase {
     }
 
     // Sparse and unusual rows: no side, neutral winner, first-move timeout,
-    // no rating, casual, longest names and speed labels, no date.
-    function test_18_edge_rows() {
-        boot(false)
+    // no rating, casual, longest names and speed labels, no date, sub-minute
+    // clocks, and an older backend without time-control terms.
+    function edgeRows() {
         var now = Date.now()
-        openHistory({type: "GameHistory", games: [
+        return [
             {game_id: "e1", opponent_name: "WWWWWWWWWWWWWWWWWWWW", opponent_rating: 2999, your_color: "black",
              result: "loss", termination: "Checkmate", rating_diff: -25, rated: true, speed: "correspondence",
-             variant: "kingOfTheHill", opening_name: "Sicilian Defense: Najdorf Variation, English Attack",
+             days_per_turn: 14, variant: "kingOfTheHill",
+             opening_name: "Sicilian Defense: Najdorf Variation, English Attack, Anti-English",
              created_at_ms: now - 50 * 60000},
             {game_id: "e2", opponent_name: "Anonymous", result: "white", termination: "Resignation",
              speed: "blitz", created_at_ms: now - 20000},
             {game_id: "e3", opponent_name: "late_starter", opponent_rating: 1500, your_color: "white",
-             result: "noStart", termination: "noStart", rated: true, speed: "rapid"},
+             result: "noStart", termination: "noStart", rated: true, speed: "rapid",
+             clock_initial_seconds: 600, clock_increment_seconds: 0},
             {game_id: "e4", opponent_name: "friend", your_color: "white", result: "draw",
-             termination: "Draw", rated: false, speed: "ultraBullet", opening_name: "Bongcloud Attack",
-             created_at_ms: now - 6 * 86400000},
-            {game_id: "e5", your_color: "black", result: "win", termination: "Time forfeit",
-             rating_diff: 13, rated: true, speed: "classical", created_at_ms: now - 30 * 3600000}
-        ]})
+             termination: "Draw", rated: false, speed: "ultraBullet", clock_initial_seconds: 15,
+             clock_increment_seconds: 0, opening_name: "Bongcloud Attack", created_at_ms: now - 6 * 86400000},
+            {game_id: "e5", opponent_name: "a_very_long_username", opponent_rating: 1712, your_color: "black",
+             result: "win", termination: "Time forfeit", rating_diff: 13, rated: true, speed: "bullet",
+             clock_initial_seconds: 30, clock_increment_seconds: 0, created_at_ms: now - 30 * 3600000},
+            {game_id: "e6", your_color: "white", result: "loss", termination: "Resignation", rating_diff: -6,
+             rated: true, speed: "classical", clock_initial_seconds: 90, clock_increment_seconds: 30,
+             opening_name: "Queen's Gambit Declined: Semi-Tarrasch Defense, Pillsbury Variation",
+             created_at_ms: now - 4 * 86400000}
+        ]
+    }
+
+    function test_18_edge_rows() {
+        boot(false)
+        openHistory({type: "GameHistory", games: edgeRows()})
         shot("18-edge-rows")
+    }
+
+    function test_18b_edge_rows_dark() {
+        boot(true)
+        openHistory({type: "GameHistory", games: edgeRows()})
+        shot("18b-edge-rows-dark")
     }
 
     function test_20_pgn_ready() {

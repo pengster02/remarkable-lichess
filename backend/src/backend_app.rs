@@ -4897,6 +4897,9 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
         .filter(|_| game.rated != Some(false) && !game.status.is_aborted());
     let your_analysis = you.and_then(|player| player.analysis.as_ref()).map(Into::into);
     let review_supported = game.variant.as_deref().map(crate::game::rules::supports_variant);
+    // A game has one kind of time control. Should an export carry both, the
+    // real-time clock is the one Lichess plays and names.
+    let days_per_turn = game.days_per_turn.filter(|_| game.clock.is_none());
     Some(HistoryGameSummary {
         game_id: game.id?,
         opponent_name,
@@ -4912,6 +4915,9 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
         speed: game.speed,
         opening_name: game.opening.map(|o| o.name),
         created_at_ms: game.created_at,
+        clock_initial_seconds: game.clock.map(|clock| clock.initial),
+        clock_increment_seconds: game.clock.map(|clock| clock.increment),
+        days_per_turn,
     })
 }
 
@@ -5428,7 +5434,7 @@ mod review_packet_tests {
 mod history_summary_tests {
     use super::history_game_to_summary;
     use crate::lichess::models::{
-        ArchiveStatus, GameWinner, GameOpening, GamePlayerUser, GamePlayers, HistoryGame, LightUser,
+        ArchiveClock, ArchiveStatus, GameWinner, GameOpening, GamePlayerUser, GamePlayers, HistoryGame, LightUser,
         PlayerAnalysisSummary,
     };
     use shakmaty::Color;
@@ -5480,7 +5486,42 @@ mod history_summary_tests {
             players: GamePlayers { white, black },
             winner: GameWinner::Color(Color::White),
             opening: Some(GameOpening { name: "Italian Game".to_string() }),
+            clock: None,
+            days_per_turn: None,
         }
+    }
+
+    #[test]
+    fn history_rows_carry_the_games_own_time_control() {
+        let players = || (human("myuser", "MyUser", 1500), human("bob", "Bob", 1480));
+        let (white, black) = players();
+        let mut blitz = game(white, black);
+        blitz.clock = Some(ArchiveClock { initial: 180, increment: 2 });
+        let summary = history_game_to_summary(blitz, "myuser").unwrap();
+        assert_eq!((summary.clock_initial_seconds, summary.clock_increment_seconds, summary.days_per_turn),
+                   (Some(180), Some(2), None));
+
+        let (white, black) = players();
+        let mut correspondence = game(white, black);
+        correspondence.speed = Some("correspondence".into());
+        correspondence.days_per_turn = Some(3);
+        let summary = history_game_to_summary(correspondence, "myuser").unwrap();
+        assert_eq!((summary.clock_initial_seconds, summary.clock_increment_seconds, summary.days_per_turn),
+                   (None, None, Some(3)));
+
+        // An inconsistent export names the clock it was played on.
+        let (white, black) = players();
+        let mut both = game(white, black);
+        both.clock = Some(ArchiveClock { initial: 30, increment: 0 });
+        both.days_per_turn = Some(3);
+        let summary = history_game_to_summary(both, "myuser").unwrap();
+        assert_eq!((summary.clock_initial_seconds, summary.clock_increment_seconds, summary.days_per_turn),
+                   (Some(30), Some(0), None));
+
+        let (white, black) = players();
+        let summary = history_game_to_summary(game(white, black), "myuser").unwrap();
+        assert_eq!((summary.clock_initial_seconds, summary.clock_increment_seconds, summary.days_per_turn),
+                   (None, None, None));
     }
 
     #[test]

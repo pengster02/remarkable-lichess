@@ -619,6 +619,30 @@ pub struct HistoryGame {
     pub winner: GameWinner,
     #[serde(default, deserialize_with = "deserialize_archive_opening")]
     pub opening: Option<GameOpening>,
+    // Real-time terms for a "Blitz 3+2" label. Speed alone groups many clocks,
+    // and deriving terms from the speed would invent them.
+    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
+    pub clock: Option<ArchiveClock>,
+    // Correspondence terms. Unlimited games carry neither field.
+    #[serde(default, rename = "daysPerTurn", deserialize_with = "deserialize_archive_days_per_turn")]
+    pub days_per_turn: Option<u32>,
+}
+
+// Export clocks are whole seconds, unlike the Board stream's milliseconds
+// (lichess-org/api GameJson.yaml `clock.initial`/`clock.increment`). Both
+// terms are required: a partial clock would show half a time control.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub struct ArchiveClock {
+    pub initial: u32,
+    pub increment: u32,
+}
+
+fn deserialize_archive_days_per_turn<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Zero days is no correspondence term. Keeping it would label "0 days".
+    Ok(deserialize_optional_metadata::<_, u32>(deserializer)?.filter(|days| *days > 0))
 }
 
 fn deserialize_history_game_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -1342,9 +1366,11 @@ mod tests {
 
     #[test]
     fn parses_history_game_ndjson_line() {
-        let json = r#"{"id":"abcd1234","rated":true,"variant":"standard","speed":"rapid","perf":"rapid","createdAt":1700000000000,"lastMoveAt":1700000600000,"status":"mate","players":{"white":{"user":{"id":"myuser","name":"MyUser"},"rating":1600},"black":{"user":{"id":"bob","name":"Bob"},"rating":1580}},"winner":"white","opening":{"eco":"C50","name":"Italian Game","ply":4}}"#;
+        let json = r#"{"id":"abcd1234","rated":true,"variant":"standard","speed":"rapid","perf":"rapid","createdAt":1700000000000,"lastMoveAt":1700000600000,"status":"mate","players":{"white":{"user":{"id":"myuser","name":"MyUser"},"rating":1600},"black":{"user":{"id":"bob","name":"Bob"},"rating":1580}},"winner":"white","opening":{"eco":"C50","name":"Italian Game","ply":4},"clock":{"initial":600,"increment":5,"totalTime":800}}"#;
         let game: HistoryGame = serde_json::from_str(json).unwrap();
         assert_eq!(game.id.as_deref(), Some("abcd1234"));
+        assert_eq!(game.clock, Some(ArchiveClock { initial: 600, increment: 5 }));
+        assert_eq!(game.days_per_turn, None);
         assert_eq!(game.rated, Some(true));
         assert_eq!(game.variant.as_deref(), Some("standard"));
         assert_eq!(game.speed.as_deref(), Some("rapid"));
@@ -1863,6 +1889,47 @@ mod tests {
             assert_eq!(game.created_at, Some(7));
             assert_eq!(game.winner, GameWinner::Color(Color::White));
             assert_eq!(game.opening.as_ref().map(|opening| opening.name.as_str()), expected);
+        }
+    }
+
+    #[test]
+    fn history_reads_clock_terms_in_seconds_and_correspondence_days() {
+        let row = serde_json::json!({"id": "abcd1234", "createdAt": 7, "speed": "blitz"});
+        let absent: HistoryGame = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!((absent.clock, absent.days_per_turn), (None, None));
+        for (clock, expected) in [
+            (serde_json::json!({"initial": 180, "increment": 2, "totalTime": 260}),
+                Some(ArchiveClock { initial: 180, increment: 2 })),
+            (serde_json::json!({"initial": 30, "increment": 0}), Some(ArchiveClock { initial: 30, increment: 0 })),
+            (serde_json::json!({"initial": 0, "increment": 1}), Some(ArchiveClock { initial: 0, increment: 1 })),
+            (serde_json::json!({"initial": 180}), None),
+            (serde_json::json!({"initial": -1, "increment": 2}), None),
+            (serde_json::json!({"initial": 1.5, "increment": 2}), None),
+            (serde_json::json!({"initial": "180", "increment": 2}), None),
+            (serde_json::json!([180, 2]), None),
+            (serde_json::json!("3+2"), None),
+            (serde_json::Value::Null, None),
+        ] {
+            let mut game = row.clone();
+            game["clock"] = clock;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.id.as_deref(), Some("abcd1234"));
+            assert_eq!(parsed.speed.as_deref(), Some("blitz"));
+            assert_eq!(parsed.clock, expected);
+        }
+        for (days, expected) in [
+            (serde_json::json!(3), Some(3)),
+            (serde_json::json!(14), Some(14)),
+            (serde_json::json!(0), None),
+            (serde_json::json!(-2), None),
+            (serde_json::json!("3"), None),
+            (serde_json::Value::Null, None),
+        ] {
+            let mut game = row.clone();
+            game["daysPerTurn"] = days;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.id.as_deref(), Some("abcd1234"));
+            assert_eq!(parsed.days_per_turn, expected);
         }
     }
 

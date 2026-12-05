@@ -61,6 +61,107 @@ TestCase {
         compare(format.metaLabel(data.game), data.label)
     }
 
+    function test_metaLabelNamesTheTimeControl_data() {
+        return [
+            {tag: "clock after the speed", game: {your_color: "white", speed: "blitz", rated: true,
+                clock_initial_seconds: 180, clock_increment_seconds: 2}, label: "White · Blitz 3+2 · Rated"},
+            {tag: "variant after the clock", game: {your_color: "black", speed: "bullet", variant: "crazyhouse",
+                rated: false, clock_initial_seconds: 60, clock_increment_seconds: 0},
+                label: "Black · Bullet 1+0 · Crazyhouse · Casual"},
+            {tag: "correspondence days", game: {your_color: "white", speed: "correspondence", rated: true,
+                days_per_turn: 3}, label: "White · Correspondence · 3 days · Rated"}
+        ]
+    }
+
+    function test_metaLabelNamesTheTimeControl(data) {
+        compare(format.metaLabel(data.game), data.label)
+    }
+
+    // Lichess's own notation (scalachess Clock.Config.limitString).
+    function test_clockLimitLabel_data() {
+        return [
+            {tag: "no initial time", seconds: 0, label: "0"},
+            {tag: "quarter minute", seconds: 15, label: "¼"},
+            {tag: "half minute", seconds: 30, label: "½"},
+            {tag: "three quarters", seconds: 45, label: "¾"},
+            {tag: "one minute", seconds: 60, label: "1"},
+            {tag: "ninety seconds", seconds: 90, label: "1.5"},
+            {tag: "odd seconds", seconds: 20, label: "0.33"},
+            {tag: "ten minutes", seconds: 600, label: "10"},
+            {tag: "three hours", seconds: 10800, label: "180"}
+        ]
+    }
+
+    function test_clockLimitLabel(data) {
+        compare(format.clockLimitLabel(data.seconds), data.label)
+    }
+
+    function test_speedWithTimeControl_data() {
+        return [
+            {tag: "blitz", game: {speed: "blitz", clock_initial_seconds: 180, clock_increment_seconds: 2},
+                label: "Blitz 3+2"},
+            {tag: "rapid", game: {speed: "rapid", clock_initial_seconds: 600, clock_increment_seconds: 5},
+                label: "Rapid 10+5"},
+            {tag: "half-minute bullet", game: {speed: "bullet", clock_initial_seconds: 30, clock_increment_seconds: 0},
+                label: "Bullet ½+0"},
+            {tag: "quarter-minute ultrabullet", game: {speed: "ultraBullet", clock_initial_seconds: 15,
+                clock_increment_seconds: 0}, label: "UltraBullet ¼+0"},
+            {tag: "increment only", game: {speed: "bullet", clock_initial_seconds: 0, clock_increment_seconds: 1},
+                label: "Bullet 0+1"},
+            {tag: "correspondence", game: {speed: "correspondence", days_per_turn: 3},
+                label: "Correspondence · 3 days"},
+            {tag: "one day", game: {speed: "correspondence", days_per_turn: 1}, label: "Correspondence · 1 day"},
+            {tag: "unlimited correspondence", game: {speed: "correspondence"}, label: "Correspondence"},
+            {tag: "older backend", game: {speed: "blitz"}, label: "Blitz"},
+            {tag: "terms without a speed", game: {clock_initial_seconds: 180, clock_increment_seconds: 2},
+                label: "3+2"},
+            {tag: "half a clock", game: {speed: "blitz", clock_initial_seconds: 180}, label: "Blitz"},
+            {tag: "malformed clock", game: {speed: "blitz", clock_initial_seconds: -60, clock_increment_seconds: 2},
+                label: "Blitz"},
+            {tag: "fractional clock", game: {speed: "blitz", clock_initial_seconds: 180.5,
+                clock_increment_seconds: 2}, label: "Blitz"},
+            {tag: "text clock", game: {speed: "blitz", clock_initial_seconds: "180", clock_increment_seconds: 2},
+                label: "Blitz"},
+            {tag: "zero days", game: {speed: "correspondence", days_per_turn: 0}, label: "Correspondence"},
+            {tag: "nothing known", game: {}, label: ""}
+        ]
+    }
+
+    function test_speedWithTimeControl(data) {
+        compare(format.speedWithTimeControl(data.game), data.label)
+    }
+
+    // A fixed advance per character stands in for font metrics.
+    function charWidths(text) { return text.length * 10 }
+
+    function test_fitsLinesWrapsAtSpaces() {
+        verify(format.fitsLines("aaa bbb ccc", 70, 2, charWidths))
+        verify(!format.fitsLines("aaa bbb ccc", 70, 1, charWidths))
+        verify(format.fitsLines("aaa bbb ccc", 110, 1, charWidths))
+        // A word wider than the line cannot wrap.
+        verify(!format.fitsLines("aaaaaaaa bb", 70, 3, charWidths))
+        verify(format.fitsLines("", 70, 1, charWidths))
+    }
+
+    function test_fitAtWordBoundary_data() {
+        var opening = "Queen's Gambit Declined: Orthodox Defense, Rubinstein Variation"
+        return [
+            {tag: "fits unchanged", text: opening, limit: 80, label: opening},
+            {tag: "cut between words", text: opening, limit: 40, label: "Queen's Gambit Declined: Orthodox…"},
+            {tag: "separator goes with the cut", text: opening, limit: 26, label: "Queen's Gambit Declined…"},
+            {tag: "after the termination", text: "Checkmate · Ruy Lopez: Closed", limit: 12, label: "Checkmate…"},
+            {tag: "one long word is left to the text's own elide", text: "Supercalifragilistic", limit: 8,
+                label: "Supercalifragilistic"},
+            {tag: "empty", text: "", limit: 8, label: ""}
+        ]
+    }
+
+    function test_fitAtWordBoundary(data) {
+        compare(format.fitAtWordBoundary(data.text, function(candidate) {
+            return candidate.length <= data.limit
+        }), data.label)
+    }
+
     function test_detailsLabel_data() {
         return [
             {tag: "termination and opening", game: {result: "win", termination: "Checkmate",
@@ -81,8 +182,10 @@ TestCase {
         return [
             {tag: "gain", game: {rating_diff: 7}, label: "+7"},
             {tag: "loss uses a typographic minus", game: {rating_diff: -12}, label: "−12"},
-            {tag: "no change", game: {rating_diff: 0, rated: true}, label: "0"},
+            // As Lichess writes an unchanged rating, and as Review's header does.
+            {tag: "no change", game: {rating_diff: 0, rated: true}, label: "±0"},
             {tag: "unknown", game: {rating_diff: null}, label: ""},
+            {tag: "not a number", game: {rating_diff: "7"}, label: ""},
             {tag: "casual", game: {rating_diff: 9, rated: false}, label: ""},
             {tag: "aborted", game: {rating_diff: 0, result: "aborted"}, label: ""}
         ]

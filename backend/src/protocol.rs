@@ -477,6 +477,15 @@ pub struct HistoryGameSummary {
     pub speed: Option<String>,
     pub opening_name: Option<String>,
     pub created_at_ms: Option<i64>,
+    // Lichess's clock terms in seconds ("Blitz 3+2"), or correspondence days
+    // per move. Omitted when the export has none, so older rows are unchanged;
+    // a preformatted label would hide the units from the frontend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_initial_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_increment_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days_per_turn: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1676,6 +1685,55 @@ mod tests {
             })).unwrap();
             assert!(matches!(request, FrontendMessage::RequestGameHistory { cursor: Some(value), .. } if value == cursor));
         }
+    }
+
+    #[test]
+    fn history_rows_carry_time_control_terms_only_when_known() {
+        let row = HistoryGameSummary {
+            game_id: "abcd1234".into(),
+            opponent_name: Some("Bob".into()),
+            opponent_rating: Some(1500),
+            your_color: Some("white"),
+            result: "win".into(),
+            termination: "Checkmate".into(),
+            rating_diff: Some(7),
+            your_analysis: None,
+            rated: Some(true),
+            variant: Some("standard".into()),
+            review_supported: Some(true),
+            speed: Some("blitz".into()),
+            opening_name: None,
+            created_at_ms: Some(1),
+            clock_initial_seconds: None,
+            clock_increment_seconds: None,
+            days_per_turn: None,
+        };
+        let history = |games| serde_json::to_value(BackendMessage::GameHistory {
+            request_id: Some(1), games, has_unavailable_games: false, next_cursor: None,
+        }).unwrap();
+
+        // Rows without terms keep the earlier wire shape.
+        let legacy = history(vec![row.clone()]);
+        let fields = legacy["games"][0].as_object().unwrap();
+        for key in ["clock_initial_seconds", "clock_increment_seconds", "days_per_turn"] {
+            assert!(!fields.contains_key(key), "{key} should be omitted");
+        }
+        assert_eq!(legacy["games"][0]["speed"], "blitz");
+        assert_eq!(legacy["games"][0]["opening_name"], serde_json::Value::Null);
+
+        let clock = HistoryGameSummary {
+            clock_initial_seconds: Some(30), clock_increment_seconds: Some(0), ..row.clone()
+        };
+        let correspondence = HistoryGameSummary {
+            game_id: "corr1234".into(), speed: Some("correspondence".into()), days_per_turn: Some(3), ..row
+        };
+        let wire = history(vec![clock, correspondence]);
+        assert_eq!(wire["games"][0]["clock_initial_seconds"], 30);
+        assert_eq!(wire["games"][0]["clock_increment_seconds"], 0);
+        assert!(wire["games"][0].get("days_per_turn").is_none());
+        assert_eq!(wire["games"][1]["days_per_turn"], 3);
+        assert!(wire["games"][1].get("clock_initial_seconds").is_none());
+        assert!(wire["games"][1].get("clock_increment_seconds").is_none());
     }
 
     #[test]

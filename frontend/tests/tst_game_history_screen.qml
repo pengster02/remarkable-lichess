@@ -168,16 +168,23 @@ TestCase {
         return row
     }
 
+    // The name keeps priority: the date moves down a line first, then the
+    // rating; only a name wider than the whole line is elided.
     function test_historyHeadingFitsItsCard_data() {
         return [
             {tag: "natural name", viewport: 954, name: "Opponent", result: "win",
-                truncated: false, resultWrapped: false},
+                truncated: false, resultWrapped: false, ratingLine: "name", dateLine: "name"},
             {tag: "stored name is plain text", viewport: 954, name: "<b>Guest</b>", result: "win",
-                truncated: false, resultWrapped: false},
+                truncated: false, resultWrapped: false, ratingLine: "name", dateLine: "name"},
+            {tag: "longest Lichess username", viewport: 954, name: "a_very_long_username", result: "win",
+                truncated: false, resultWrapped: false, ratingLine: "name", dateLine: "meta"},
+            {tag: "name wider than its rating's room", viewport: 954, name: "a_very_long_username_indeed",
+                result: "win", truncated: false, resultWrapped: false, ratingLine: "second", dateLine: "second"},
             {tag: "long name", viewport: 954, name: "WWWWWWWWWWWWWWWWWWWW", result: "win",
-                truncated: true, resultWrapped: false},
+                truncated: true, resultWrapped: false, ratingLine: "second", dateLine: "second"},
             {tag: "narrow card with long result and name", viewport: 620,
-                name: "WWWWWWWWWWWWWWWWWWWW", result: "noStart", truncated: true, resultWrapped: true}
+                name: "WWWWWWWWWWWWWWWWWWWW", result: "noStart", truncated: true, resultWrapped: true,
+                ratingLine: "second", dateLine: "second"}
         ]
     }
 
@@ -194,22 +201,53 @@ TestCase {
         var result = findChild(row, "historyResult")
         var resultColumn = findChild(row, "historyResultColumn")
         var heading = findChild(row, "historyGameHeading")
+        var meta = findChild(row, "historyGameMeta")
         compare(name.text, "vs " + data.name)
         compare(name.textFormat, Text.PlainText)
         compare(name.truncated, data.truncated)
-        // An elided name still shows its start next to the rating.
+        // An elided name still shows its start.
         verify(name.width >= 40)
         verify(rating.visible && !rating.truncated)
         compare(rating.text, "(2345)")
         verify(date.visible && !date.truncated)
         compare(date.text, "3 days ago")
-        // One line: the name gives way so the rating and date stay whole.
         compare(name.lineCount, 1)
-        verify(rating.mapToItem(heading, rating.width, 0).x <= date.mapToItem(heading, 0, 0).x)
-        verify(date.mapToItem(heading, date.width, 0).x <= heading.width)
+
+        function top(item) { return item.mapToItem(row, 0, 0).y }
+        function left(item) { return item.mapToItem(row, 0, 0).x }
+        function right(item) { return item.mapToItem(row, item.width, 0).x }
+        function baseline(item) { return top(item) + item.baselineOffset }
+        var secondLine = top(name) + name.height
+        if (data.ratingLine === "name") {
+            // Attached to the painted name, on its baseline.
+            fuzzyCompare(left(rating) - (left(name) + Math.min(name.width, name.contentWidth)), 12, 1)
+            fuzzyCompare(baseline(rating), baseline(name), 1)
+        } else {
+            // Starts the second heading line, under the name.
+            fuzzyCompare(left(rating), left(name), 1)
+            verify(top(rating) >= secondLine - 1)
+        }
+        if (data.dateLine === "name") {
+            fuzzyCompare(baseline(date), baseline(name), 1)
+            verify(right(rating) <= left(date))
+        } else if (data.dateLine === "meta") {
+            // At the end of the meta line, which keeps its words clear of it.
+            fuzzyCompare(baseline(date), baseline(meta), 1)
+            verify(right(meta) <= left(date))
+            compare(meta.lineCount, 1)
+        } else {
+            verify(top(date) >= secondLine - 1)
+            fuzzyCompare(baseline(date), baseline(rating), 1)
+            verify(right(rating) <= left(date))
+            // The second heading line sits above the meta line.
+            verify(top(meta) >= Math.max(top(date) + date.height, top(rating) + rating.height) - 1)
+        }
+        // Nothing leaves the row's text column.
+        for (var item of [name, rating, date, meta])
+            verify(right(item) <= right(heading) + 0.5, item.objectName + " overflows the row")
         verify(heading.mapToItem(row, heading.width, 0).x <= row.width)
         verify(delta.visible && !delta.truncated)
-        compare(delta.text, "0")
+        compare(delta.text, "±0")
         // The result keeps its own column, wrapping a long label inside it.
         compare(result.lineCount > 1, data.resultWrapped)
         for (var label of [result, delta]) {
@@ -295,7 +333,7 @@ TestCase {
                 game.your_analysis = {accuracy: 91, blunders: 0, mistakes: 3}
             }
             if (oversized && (i === 4 || i === count - 1)) {
-                // Rows stay single-line per field, so extra lines make the tall rows.
+                // Details stop at two lines, so a narrow card and extra lines make the tall rows.
                 game.opening_name = "A long opening description with several words ".repeat(35)
                 game.variant = "fromPosition"
                 game.your_analysis = {accuracy: 77, blunders: 2, mistakes: 1}
@@ -339,8 +377,10 @@ TestCase {
         var number = findChild(pager, "pageNumber")
         if (data.oversized) {
             var details = findChild(rows[4], "historyGameDetails")
-            compare(details.lineCount, 1)
-            verify(details.truncated)
+            // Two lines, then cut between words rather than inside one.
+            compare(details.lineCount, 2)
+            verify(!details.truncated)
+            verifyCutBetweenWords(details)
             verify(rows[4].height > rows[0].height)
             shrinkPageBetween(pager, rows[0].height, rows[4].height)
         }
@@ -593,6 +633,72 @@ TestCase {
         if (data.side.length > 0) {
             // A light disc for White and a dark one for Black, in either mode.
             verify(data.side === "white" ? disc.color.hslLightness > 0.5 : disc.color.hslLightness < 0.5)
+        }
+    }
+
+    function test_cardNamesTheTimeControl_data() {
+        return [
+            {tag: "blitz clock", fields: {speed: "blitz", clock_initial_seconds: 180, clock_increment_seconds: 2},
+                meta: "Blitz 3+2 · Rated"},
+            {tag: "half-minute bullet", fields: {speed: "bullet", clock_initial_seconds: 30,
+                clock_increment_seconds: 0}, meta: "Bullet ½+0 · Rated"},
+            {tag: "correspondence", fields: {speed: "correspondence", days_per_turn: 3},
+                meta: "Correspondence · 3 days · Rated"},
+            {tag: "older backend", fields: {speed: "rapid"}, meta: "Rapid · Rated"}
+        ]
+    }
+
+    function test_cardNamesTheTimeControl(data) {
+        var row = showGame(data.fields)
+        var meta = findChild(row, "historyGameMeta")
+        compare(meta.text, data.meta)
+        compare(meta.lineCount, 1)
+        verify(!meta.truncated)
+    }
+
+    // The shown text is the full label's start, ending where a word does (a
+    // dangling separator may go with the cut), then an ellipsis.
+    function verifyCutBetweenWords(details) {
+        verify(details.text.endsWith("…"), details.text)
+        var kept = details.text.slice(0, -1)
+        verify(details.fullText.startsWith(kept), details.text)
+        verify(/^[,;:·–—-]* /.test(details.fullText.slice(kept.length)), details.text)
+    }
+
+    // Long text wraps inside the text column and never reaches the result column.
+    function test_longOpeningWrapsBeforeItIsCut_data() {
+        return [
+            {tag: "tablet wraps the whole opening", viewport: 954, cut: false},
+            {tag: "narrow card cuts between words", viewport: 620, cut: true}
+        ]
+    }
+
+    function test_longOpeningWrapsBeforeItIsCut(data) {
+        width = data.viewport
+        tryCompare(history, "width", data.viewport)
+        var opening = "Queen's Gambit Declined: Orthodox Defense, Rubinstein Variation"
+        var row = showGame({your_color: "white", speed: "correspondence", days_per_turn: 14,
+                            variant: "kingOfTheHill", opening_name: opening,
+                            opponent_name: "a_very_long_username_indeed", opponent_rating: 1988,
+                            created_at_ms: history.referenceTimeMs - 2 * 3600000})
+        var details = findChild(row, "historyGameDetails")
+        var meta = findChild(row, "historyGameMeta")
+        var resultColumn = findChild(row, "historyResultColumn")
+        compare(details.fullText, "Resignation · " + opening)
+        compare(details.lineCount, 2)
+        verify(!details.truncated)
+        if (data.cut) verifyCutBetweenWords(details)
+        else compare(details.text, details.fullText)
+        // The meta line wraps instead of eliding "Rated".
+        verify(meta.text.endsWith("· Rated"))
+        verify(meta.lineCount <= 2)
+        if (data.viewport === 954) verify(!meta.truncated)
+        var columnRight = resultColumn.mapToItem(row, resultColumn.width, 0).x
+        for (var name of ["historyOpponentName", "historyOpponentRating", "historyGameDate",
+                          "historyGameMeta", "historyGameDetails"]) {
+            var item = findChild(row, name)
+            verify(item.mapToItem(row, 0, 0).x > columnRight, name + " reaches the result column")
+            verify(item.mapToItem(row, item.width, 0).x <= row.width, name + " overflows the row")
         }
     }
 
