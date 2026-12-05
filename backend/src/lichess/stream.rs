@@ -14,8 +14,8 @@ pub fn parse_ndjson_line<T: DeserializeOwned>(line: &str) -> Option<T> {
             // only symptom was a board that quietly stopped updating. Split the two
             // causes so real trouble isn't buried under normal traffic: malformed
             // JSON (a move/game-over event we should have read but can't) warns;
-            // well-formed JSON of a type we simply don't model (e.g. a chatLine on
-            // the game stream) stays at debug.
+            // well-formed JSON of a type we simply don't model (e.g. a future event
+            // type on the game stream) stays at debug.
             if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
                 log::debug!("ignoring unmodeled NDJSON line: {trimmed}");
             } else {

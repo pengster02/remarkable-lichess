@@ -146,6 +146,36 @@ Rectangle {
         ? "Your " + chessDisplay.speedLabel(selectedSpeedRating.speed) + " rating: " +
           selectedSpeedRating.rating + (selectedSpeedRating.provisional === true ? "?" : "")
         : ""
+    // Quick pairing can keep to opponents near your rating at the chosen
+    // speed, as Lichess mobile's rating filter does: 0 is any opponent,
+    // otherwise this many points either side. Real-time and correspondence
+    // seeks both take it (api-board-seek.yaml's shared `ratingRange`).
+    property int ratingRangeDelta: 0
+    readonly property var ratingRangeDeltas: [0, 200, 400]
+    // Lichess ratings run from 400 to 4000 (lila's Glicko bounds), and lila
+    // reads a range end at either bound as no limit that way, so clamping
+    // to them changes nothing Lichess does with the range.
+    readonly property int ratingRangeFloor: 400
+    readonly property int ratingRangeCeiling: 4000
+    // Like Lichess mobile, only an established rating at the chosen speed
+    // centres a range: a provisional one still moves fast, and with none
+    // there is nothing to centre on. Choosing stays remembered meanwhile.
+    readonly property bool ratingRangeAvailable: {
+        var entry = selectedSpeedRating
+        return mode === "seek" && !!entry && entry.provisional !== true &&
+            entry.rating === Math.floor(entry.rating) &&
+            entry.rating >= ratingRangeFloor && entry.rating <= ratingRangeCeiling
+    }
+    // What a seek sends: {min, max}, or null for any opponent.
+    readonly property var seekRatingRange: ratingRangeAvailable && ratingRangeDelta > 0
+        ? ratingRangeAround(selectedSpeedRating.rating, ratingRangeDelta) : null
+    // Holds the control's place when no range can be offered, saying why.
+    readonly property string ratingRangeNote: {
+        if (ratingRangeAvailable) return ""
+        if (selectedSpeedRating && selectedSpeedRating.provisional === true) return "Any: your rating is provisional."
+        var speed = correspondenceActive ? "correspondence" : speedKey(clockMinutes, clockIncrement)
+        return speed ? "Any: no " + chessDisplay.speedLabel(speed) + " rating yet." : "Any: no clock chosen yet."
+    }
 
     // A result card's Rematch or New opponent: the finished game's terms
     // (BoardScreen.playAgain), taken at once so no later visit resends them.
@@ -179,9 +209,22 @@ Rectangle {
     onClockIncrementChanged: rememberChoices()
     onCorrespondenceChanged: rememberChoices()
     onClockDaysChanged: rememberChoices()
+    onRatingRangeDeltaChanged: rememberChoices()
 
     function isClockValue(value) {
         return typeof value === "number" && value === Math.floor(value) && value >= 0 && value <= 180
+    }
+
+    // Your rating ± delta, kept within the ratings Lichess can hold.
+    function ratingRangeAround(rating, delta) {
+        var low = Math.max(ratingRangeFloor, rating - delta)
+        var high = Math.min(ratingRangeCeiling, rating + delta)
+        return low < high ? {min: low, max: high} : null
+    }
+
+    // A no-break space keeps the word with its numbers when the summary wraps.
+    function ratingRangeDescription(range) {
+        return "Opponents\u00a0" + range.min + "–" + range.max
     }
 
     // Reopening New game shows the setup it was left with in this session:
@@ -206,6 +249,7 @@ Rectangle {
                 computerLevel = saved.computerLevel
             }
             if (typeof saved.username === "string") usernameField.text = saved.username
+            if (ratingRangeDeltas.indexOf(saved.ratingRangeDelta) !== -1) ratingRangeDelta = saved.ratingRangeDelta
         }
         choicesRestored = true
     }
@@ -224,7 +268,8 @@ Rectangle {
             rated: rated,
             color: selectedColor,
             computerLevel: computerLevel,
-            username: usernameField.text
+            username: usernameField.text,
+            ratingRangeDelta: ratingRangeDelta
         })
     }
 
@@ -367,6 +412,7 @@ Rectangle {
         }
         var minutes = clockMinutes
         var increment = clockIncrement
+        var range = seekRatingRange
         seekPreferences = {
             rated: rated,
             color: selectedColor,
@@ -379,23 +425,31 @@ Rectangle {
         seekMatchBeforeAckId = ""
         seekEnded = false
         matchSummary = clockDescription(minutes, increment) + " · " +
-            (seekPreferences.rated ? "Rated" : "Casual") + " · " + colorDescription(seekPreferences.color)
+            (seekPreferences.rated ? "Rated" : "Casual") + " · " + colorDescription(seekPreferences.color) +
+            (range ? " · " + ratingRangeDescription(range) : "")
         waitingLabel = "Connecting to matchmaking…"
         formError = ""
         pendingAction = "seek"
-        backendSender({
+        backendSender(withRatingRange({
             type: "CreateSeek",
             request_id: matchRequestId,
             minutes: minutes,
             increment: increment,
             rated: seekPreferences.rated,
             color: seekPreferences.color
-        })
+        }, range))
+    }
+
+    // Any opponent leaves the range out, as the API advises.
+    function withRatingRange(message, range) {
+        if (range) message.rating_range = {min: range.min, max: range.max}
+        return message
     }
 
     // Sent once; CorrespondenceSeekPosted takes it to Home. No color: the
     // API offers it to real-time seeks only, and Lichess picks.
     function postCorrespondenceSeek() {
+        var range = seekRatingRange
         dismissKeyboard()
         matchRequestId = nextRequestId()
         seekMatchBeforeAckId = ""
@@ -403,7 +457,8 @@ Rectangle {
         postingSeekDays = clockDays
         formError = ""
         pendingAction = "seek"
-        backendSender({type: "CreateSeek", request_id: matchRequestId, days: postingSeekDays, rated: rated})
+        backendSender(withRatingRange({type: "CreateSeek", request_id: matchRequestId, days: postingSeekDays,
+                                       rated: rated}, range))
     }
 
     function clearWaiting() {
@@ -562,6 +617,8 @@ Rectangle {
         selectedColor = kind !== "seek" && (request.color === "white" || request.color === "black")
             ? request.color : "random"
         startFen = kind !== "seek" && typeof request.fen === "string" ? request.fen : ""
+        // New opponent keeps the remembered Opponents range, as Lichess
+        // mobile re-seeks with the stored setup; the summary names it.
         if (kind === "seek") submitSeek()
         else if (kind === "challenge") submitChallenge()
         else submitComputerGame()
@@ -952,6 +1009,60 @@ Rectangle {
                     font.pixelSize: theme.fontSmall
                     color: theme.textMuted
                 }
+            }
+        }
+
+        // Quick pairing's opponents, under the rating line they are centred
+        // on. The label and the choice share the columns of Casual/Rated and
+        // the color below. Without an established rating a note holds the
+        // control's place, as "Lichess picks your color" does, so nothing
+        // below moves when another tile is chosen.
+        Row {
+            id: ratingRangeRow
+            objectName: "seekRatingRange"
+            width: parent.width
+            spacing: theme.spacingSmall
+            visible: seekScreen.showingSetup && seekScreen.mode === "seek"
+
+            Text {
+                objectName: "seekRatingRangeLabel"
+                width: (parent.width - parent.spacing) * 2 / 5
+                height: theme.touchTarget
+                verticalAlignment: Text.AlignVCenter
+                text: "Opponents"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontLabel
+                color: theme.text
+            }
+
+            SegmentedControl {
+                objectName: "ratingRangeControl"
+                visible: seekScreen.ratingRangeAvailable
+                width: (parent.width - parent.spacing) * 3 / 5
+                darkMode: seekScreen.darkMode
+                options: seekScreen.ratingRangeDeltas.map(function(delta) {
+                    return {id: String(delta), label: delta > 0 ? "±" + delta : "Any"}
+                })
+                value: String(seekScreen.ratingRangeDelta)
+                onSelected: (value) => seekScreen.ratingRangeDelta = Number(value)
+            }
+
+            Text {
+                objectName: "seekRatingRangeNote"
+                visible: !seekScreen.ratingRangeAvailable
+                width: (parent.width - parent.spacing) * 3 / 5
+                height: theme.touchTarget
+                verticalAlignment: Text.AlignVCenter
+                text: seekScreen.ratingRangeNote
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontSmall
+                color: theme.textMuted
             }
         }
 

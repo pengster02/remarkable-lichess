@@ -1,0 +1,368 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui"
+
+// Player chat in a live game (gap 9 in docs/ui-gap-research.md): the
+// opponent's newest line on the status line until your next move, and
+// lila's one-tap presets, each sent once per game. Never a keyboard, a
+// history, spectator lines or any text but the presets.
+TestCase {
+    id: testCase
+    name: "LiveChat"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    readonly property string start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    readonly property string afterE5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    readonly property string afterNf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    readonly property string afterNc6: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    readonly property string afterBb5: "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+
+    property var app
+    property var endpoint
+    property var board
+
+    Theme { id: theme }
+
+    function init() {
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        app = createTemporaryObject(component, testCase)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.openGame("chat")
+        board = findChild(app, "screenLoader").item
+    }
+
+    // 1. e4 e5, White (you) to move: one move made, so the start presets show.
+    function snapshot(extra) {
+        var state = {
+            type: "BoardState", game_id: "chat", fen: afterE5, turn: "white", your_color: "white",
+            white_time_ms: 300000, black_time_ms: 300000, initial_clock_ms: 300000,
+            legal_moves: [{from: "g1", to: "f3", promotion: null}],
+            position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"],
+            last_move: ["e7", "e5"], game_description: "Rated Rapid 5+3", game_stream_connected: true,
+            your_player: {id: "player", name: "Player", rating: 1800},
+            opponent_player: {id: "rival", name: "Rival", rating: 1810}
+        }
+        if (extra) for (var key in extra) state[key] = extra[key]
+        return state
+    }
+
+    function open(extra) {
+        endpoint.reply(snapshot(extra))
+        verify(waitForRendering(board))
+    }
+
+    // A one-move advance, as the game stream sends it.
+    function advance(fen, turn, san, from, to) {
+        endpoint.reply(snapshot({fen: fen, turn: turn, appended_move: san, last_move: [from, to],
+                                 position_history: undefined, move_history: undefined}))
+    }
+
+    function rectIn(item, ancestor) {
+        var p = item.mapToItem(ancestor, 0, 0)
+        return {x: p.x, y: p.y, w: item.width, h: item.height}
+    }
+
+    function boardGeometry() {
+        return [rectIn(findChild(board, "boardSquare-a8"), board), rectIn(findChild(board, "boardSquare-h1"), board),
+                rectIn(findChild(board, "boardToolbar"), board), rectIn(findChild(board, "bottomPlayerBar"), board)]
+    }
+
+    function sentChat() {
+        return endpoint.sentMessages.filter(function(message) { return message.type === "SendChat" })
+    }
+
+    // A preset button in Actions (the default) or in the result's band.
+    function preset(text, place) {
+        return findChild(findChild(board, place || "actionsChatPresets"), "chatPreset:" + text)
+    }
+
+    function chatLine(text, extra) {
+        var msg = {type: "ChatLine", game_id: "chat", username: "Rival", text: text}
+        if (extra) for (var key in extra) msg[key] = extra[key]
+        endpoint.reply(msg)
+    }
+
+    // The line sits on the status line, right of the status, one plain
+    // 30 px line in full ink, and repaints only its own slot.
+    function test_opponentLineSitsOnTheStatusLine() {
+        open()
+        var geometry = boardGeometry()
+        var top = findChild(board, "topPlayerBar")
+        var status = findChild(top, "playerStatusText")
+        var line = findChild(board, "chatLineText")
+        compare(line.text, "")
+
+        chatLine("Good luck!")
+        verify(waitForRendering(line))
+        compare(line.text, "Rival: Good luck!")
+        verify(line.visible && line.width >= line.implicitWidth)
+        verify(!line.truncated)
+        compare(line.textFormat, Text.PlainText)
+        compare(line.elide, Text.ElideRight)
+        compare(line.lineCount, 1)
+        verify(line.font.pixelSize >= theme.fontSmall)
+        compare(line.color, theme.text)
+        // Beside the whole status, inside the status line, and the board stays put.
+        compare(status.text, "Your move")
+        verify(!status.truncated)
+        var band = rectIn(findChild(top, "playerStatusLine"), board)
+        var shown = rectIn(line, board)
+        verify(shown.x >= rectIn(status, board).x + status.width)
+        verify(shown.y >= band.y && shown.y + shown.h <= band.y + band.h)
+        verify(shown.x + shown.w <= band.x + band.w)
+        compare(boardGeometry(), geometry)
+        var area = findChild(board, "chatLineRefreshArea")
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        compare(rectIn(area, board), shown)
+    }
+
+    // Untrusted text stays text: markup is not rendered, and a long line
+    // elides on one line instead of growing or pushing the status aside.
+    function test_untrustedLineIsPlainAndElided() {
+        open()
+        var line = findChild(board, "chatLineText")
+        var status = findChild(findChild(board, "topPlayerBar"), "playerStatusText")
+        chatLine("<b>bold</b> <a href=\"https://example.org\">link</a> " + "very long words ".repeat(12))
+        verify(waitForRendering(line))
+        verify(line.text.indexOf("Rival: <b>bold</b> <a href=") === 0)
+        compare(line.textFormat, Text.PlainText)
+        verify(line.truncated)
+        compare(line.lineCount, 1)
+        compare(status.text, "Your move")
+        verify(!status.truncated)
+        var band = rectIn(findChild(findChild(board, "topPlayerBar"), "playerStatusLine"), board)
+        var shown = rectIn(line, board)
+        verify(shown.x + shown.w <= band.x + band.w && shown.h <= band.h)
+    }
+
+    // "Until the next move": the line outlasts the opponent's move and goes
+    // when yours lands; a newer line replaces it.
+    function test_lineStaysUntilYourNextMove() {
+        open()
+        var line = findChild(board, "chatLineText")
+        chatLine("Good luck!")
+        compare(line.text, "Rival: Good luck!")
+        // A clock-only update changes nothing.
+        endpoint.reply(snapshot({white_time_ms: 290000}))
+        compare(line.text, "Rival: Good luck!")
+        advance(afterNf3, "black", "Nf3", "g1", "f3")
+        compare(board.liveFen, afterNf3)
+        compare(line.text, "")
+
+        chatLine("Nice opening")
+        advance(afterNc6, "white", "Nc6", "b8", "c6")
+        compare(board.liveFen, afterNc6)
+        compare(line.text, "Rival: Nice opening")
+        chatLine("Thanks for the game so far")
+        compare(line.text, "Rival: Thanks for the game so far")
+        advance(afterBb5, "black", "Bb5", "f1", "b5")
+        compare(line.text, "")
+    }
+
+    // Only the open game's chat reaches the board; another game starts clean.
+    function test_otherGamesChatIsIgnored() {
+        open()
+        var line = findChild(board, "chatLineText")
+        chatLine("wrong board", {game_id: "other"})
+        compare(line.text, "")
+        chatLine("Hello")
+        compare(line.text, "Rival: Hello")
+        board.showGameActions = true
+        preset("Hello").clicked()
+        compare(sentChat().length, 1)
+
+        endpoint.reply({type: "ChatSent", game_id: "other", text: "Good luck"})
+        verify(preset("Good luck").enabled)
+        // The board moves on to another game: no line, no sent presets.
+        app.openGame("next")
+        board = findChild(app, "screenLoader").item
+        endpoint.reply(snapshot({game_id: "next"}))
+        compare(findChild(board, "chatLineText").text, "")
+        board.showGameActions = true
+        verify(preset("Hello").enabled)
+    }
+
+    // Start presets live in Actions, so the board and the move strip keep
+    // their places; each sends its exact text once, then stays disabled.
+    function test_startPresetsSendOncePerGame() {
+        open()
+        var strip = findChild(board, "recentMovesStrip")
+        verify(strip.visible)
+        var geometry = boardGeometry()
+        board.showGameActions = true
+        var section = findChild(board, "chatPresetSection")
+        verify(section && section.visible)
+        compare(findChild(board, "chatPresetCaption").text, "Say to Rival")
+        var texts = ["Hello", "Good luck", "Have fun!", "You too!"]
+        for (var text of texts) {
+            var button = preset(text)
+            verify(button && button.visible && button.enabled, text)
+            verify(button.height >= theme.touchTarget && button.width >= theme.touchTarget, text)
+            verify(!button.contentItem.truncated, text)
+            verify(button.font.pixelSize >= theme.fontSmall, text)
+        }
+        verify(!preset("Good game"))
+        verify(!findChild(board, "resultChatPresets").visible)
+        verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+        var hello = preset("Hello")
+        mouseClick(hello, hello.width / 2, hello.height / 2)
+        compare(sentChat(), [{type: "SendChat", game_id: "chat", text: "Hello"}])
+        verify(!hello.enabled)
+        compare(hello.icon.name, "")
+        // A second tap while it is on its way sends nothing.
+        hello.clicked()
+        compare(sentChat().length, 1)
+        // The page stays open for the result.
+        verify(board.showGameActions)
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Hello"})
+        verify(!hello.enabled)
+        compare(hello.icon.name, "check")
+        hello.clicked()
+        compare(sentChat().length, 1)
+
+        // A failure frees the preset and says why.
+        preset("Good luck").clicked()
+        compare(sentChat().length, 2)
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Good luck", message: "Not connected to Lichess"})
+        verify(preset("Good luck").enabled)
+        var caption = findChild(board, "chatPresetCaption")
+        compare(caption.text, "Not sent · Not connected to Lichess")
+        compare(caption.color, theme.errorText)
+        // A late failure cannot undo a send Lichess took.
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Hello", message: "late"})
+        verify(!hello.enabled)
+        compare(hello.icon.name, "check")
+        preset("Good luck").clicked()
+        compare(sentChat().length, 3)
+        compare(caption.text, "Say to Rival")
+
+        board.showGameActions = false
+        verify(strip.visible)
+        compare(boardGeometry(), geometry)
+    }
+
+    // lila offers the start group early in the game: here, until your second
+    // move, for either colour.
+    function test_startPresetsEndWithYourSecondMove_data() {
+        return [
+            {tag: "white, before the first move", fen: start, turn: "white", color: "white", shown: true},
+            {tag: "white, one move made", fen: afterE5, turn: "white", color: "white", shown: true},
+            {tag: "white, two moves made", fen: afterNf3, turn: "black", color: "white", shown: false},
+            {tag: "black, before the first move", fen: afterE4, turn: "black", color: "black", shown: true},
+            {tag: "black, one move made", fen: afterNf3, turn: "black", color: "black", shown: true},
+            {tag: "black, two moves made", fen: afterNc6, turn: "white", color: "black", shown: false}
+        ]
+    }
+
+    function test_startPresetsEndWithYourSecondMove(data) {
+        open({fen: data.fen, turn: data.turn, your_color: data.color, position_history: [data.fen],
+              move_history: [], last_move: null})
+        compare(board.chatPresetGroup, data.shown ? "start" : "")
+        board.showGameActions = true
+        compare(findChild(board, "chatPresetSection").visible, data.shown)
+    }
+
+    // No one to talk to (an AI, or a seat the app could not verify): no presets.
+    function test_noPresetsWithoutAHumanOpponentAndYourSeat_data() {
+        return [
+            {tag: "AI", extra: {opponent_player: {name: "Stockfish level 3"}}},
+            {tag: "unverified seat", extra: {your_color_unverified: true}}
+        ]
+    }
+
+    function test_noPresetsWithoutAHumanOpponentAndYourSeat(data) {
+        open(data.extra)
+        compare(board.chatPresetGroup, "")
+        board.showGameActions = true
+        verify(!findChild(board, "chatPresetSection").visible)
+        endpoint.reply({type: "GameOver", game_id: "chat", result: "white", reason: "Checkmate"})
+        compare(board.chatPresetGroup, "")
+        verify(!findChild(board, "resultChatPresets").visible)
+    }
+
+    // The end presets take the status band beside the result card: the card
+    // keeps its two rows and the final position stays uncovered.
+    function test_endPresetsSitInTheStatusBandBesideTheResult() {
+        open()
+        var geometry = boardGeometry()
+        endpoint.reply({type: "GameOver", game_id: "chat", result: "white", reason: "Checkmate"})
+        compare(board.chatPresetGroup, "end")
+        var row = findChild(board, "resultChatPresets")
+        verify(row.visible)
+        // Armed like the card: a tap aimed at the board as the result lands
+        // sends nothing.
+        var guard = findChild(row, "resultChatTapGuard")
+        var goodGame = preset("Good game", "resultChatPresets")
+        verify(!guard.armed)
+        mouseClick(goodGame, goodGame.width / 2, goodGame.height / 2)
+        compare(sentChat().length, 0)
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        var top = findChild(board, "topPlayerBar")
+        compare(rectIn(row, board), rectIn(findChild(top, "playerStatusLine"), board))
+        verify(row.z > findChild(board, "boardResultDock").z)
+        var a8 = rectIn(findChild(board, "boardSquare-a8"), board)
+        verify(rectIn(row, board).y + row.height <= a8.y)
+        compare(findChild(board, "resultChatLabel").text, "Say")
+        for (var text of ["Good game", "Well played", "Thank you"]) {
+            var button = preset(text, "resultChatPresets")
+            verify(button && button.visible && button.enabled, text)
+            var shown = rectIn(button, board)
+            verify(button.height >= theme.touchTarget, text)
+            verify(shown.y >= rectIn(row, board).y && shown.y + shown.h <= rectIn(row, board).y + row.height, text)
+            verify(!button.contentItem.truncated, text)
+            verify(button.contentItem.font.pixelSize >= theme.fontSmall, text)
+        }
+        verify(!preset("Hello", "resultChatPresets"))
+        // The card is unchanged: still under the board, on one page.
+        var h1 = findChild(board, "boardSquare-h1")
+        verify(result.y >= h1.mapToItem(board, 0, h1.height).y)
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
+        compare(boardGeometry(), geometry)
+
+        tryVerify(function() { return guard.armed }, 3000)
+        mouseClick(goodGame, goodGame.width / 2, goodGame.height / 2)
+        compare(sentChat(), [{type: "SendChat", game_id: "chat", text: "Good game"}])
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Good game"})
+        verify(!goodGame.enabled)
+        compare(goodGame.icon.name, "check")
+        verify(!goodGame.contentItem.truncated)
+
+        // Show board hands the band back; Actions keeps the same presets.
+        board.showGameOverDialog = false
+        verify(!row.visible)
+        board.showGameActions = true
+        verify(findChild(board, "chatPresetSection").visible)
+        verify(!preset("Good game").enabled)
+        verify(preset("Well played").enabled)
+    }
+
+    // An aborted game has no result to remark on.
+    function test_abortedGameOffersNoEndPresets() {
+        open({fen: start, turn: "white", position_history: [start], move_history: [], last_move: null})
+        endpoint.reply({type: "GameOver", game_id: "chat", result: "aborted", reason: "Aborted"})
+        verify(board.gameOver)
+        compare(board.chatPresetGroup, "")
+        verify(!findChild(board, "resultChatPresets").visible)
+    }
+
+    // The final-position notice outranks chat in the shared slot.
+    function test_finalPositionNoticeOutranksTheLine() {
+        open()
+        chatLine("gg")
+        var line = findChild(board, "chatLineText")
+        compare(line.text, "Rival: gg")
+        board.finalPositionUnavailable = true
+        verify(findChild(board, "finalPositionNoticeText").text.length > 0)
+        compare(line.text, "")
+        board.finalPositionUnavailable = false
+        compare(line.text, "Rival: gg")
+    }
+}

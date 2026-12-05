@@ -60,10 +60,10 @@ TestCase {
 
     // New game as a result card opens it: the request queued first, then
     // sent once the screen is connected, never while it is created.
-    function openWith(request) {
+    function openWith(request, properties) {
         if (request) SeekMemory.queueGame(request)
         var before = sentMessages.length
-        var screen = createTemporaryObject(seekComponent, screenArea)
+        var screen = createTemporaryObject(seekComponent, screenArea, properties || {})
         verify(screen)
         compare(sentMessages.length, before)
         tryVerify(function() { return screen.queuedGame === null })
@@ -156,6 +156,21 @@ TestCase {
         compare(sentMessages[0].color, "random")
         compare(screen.selectedColor, "random")
         verify(findChild(screen, "timeControl_15+10").selected)
+        screen.cancelWaiting()
+    }
+
+    // New opponent seeks with the remembered Opponents range, as Lichess
+    // mobile re-seeks with the stored setup, and says so in the summary.
+    function test_newOpponentKeepsTheRememberedRatingRange() {
+        SeekMemory.remember({mode: "seek", minutes: 10, increment: 0, rated: true, ratingRangeDelta: 200})
+        var screen = openWith({kind: "seek", minutes: 10, increment: 5, rated: true},
+                              {speedRatings: [{speed: "rapid", rating: 1520}]})
+        compareSent(screen, function(id) {
+            return {type: "CreateSeek", request_id: id, minutes: 10, increment: 5, rated: true, color: "random",
+                    rating_range: {min: 1320, max: 1720}}
+        })
+        compare(findChild(screen, "matchSummary").text,
+                "10+5 Rapid · Rated · Random color · Opponents 1320–1720")
         screen.cancelWaiting()
     }
 

@@ -384,7 +384,7 @@ TestCase {
     // Rematch and New opponent on the result card (gap 4 in
     // docs/ui-gap-research.md): a game from a seek offers both, and Rematch
     // waits for the opponent's answer in New game.
-    function test_37_game_over_rematch() {
+    function test_40_game_over_rematch() {
         boot(false)
         var board = openLive(snapshot(undefined, {
             legal_moves: [], outcome: {result: "white", reason: "Resignation", rating_diff: 6},
@@ -392,18 +392,18 @@ TestCase {
                       new_opponent: true}
         }))
         verify(board.rematchOffered && board.newOpponentOffered)
-        shot("37-game-over-rematch")
+        shot("40-game-over-rematch")
         board.startRematch()
         var challenges = function() {
             return endpoint.sentMessages.filter(function(message) { return message.type === "CreateChallenge" })
         }
         tryVerify(function() { return challenges().length === 1 })
         endpoint.reply({type: "ChallengeCreated", request_id: challenges()[0].request_id, game_id: "rematch1"})
-        shot("38-rematch-waiting")
+        shot("41-rematch-waiting")
     }
 
     // Against the computer: the same level, the other side.
-    function test_39_game_over_rematch_dark() {
+    function test_42_game_over_rematch_dark() {
         boot(true)
         var board = openLive(snapshot(undefined, {
             legal_moves: [], rated: false, game_description: "Casual Rapid 10+5",
@@ -412,7 +412,7 @@ TestCase {
             rematch: {level: 5, minutes: 10, increment: 5, rated: false, color: "black"}
         }))
         verify(board.rematchOffered && !board.newOpponentOffered)
-        shot("39-game-over-rematch-dark")
+        shot("42-game-over-rematch-dark")
     }
 
     // Resign armed into its confirm/cancel pair (README "Confirming a resignation").
@@ -426,5 +426,41 @@ TestCase {
         primary.clicked()
         tryVerify(function() { return resign.armed })
         shot("35-resign-armed")
+    }
+
+    // The opponent's newest chat line on the status line, until your next
+    // move (gap 9 in docs/ui-gap-research.md).
+    function test_37_chat_line() {
+        boot(false)
+        var board = openLive(snapshot())
+        endpoint.reply({type: "ChatLine", game_id: "live1", username: "MagnusFan", text: "Good luck!"})
+        compare(findChild(board, "chatLineText").text, "MagnusFan: Good luck!")
+        shot("37-chat-line")
+    }
+
+    // The start presets in Actions, before your second move: "Hello" sent.
+    function test_38_chat_start_presets() {
+        boot(false)
+        var board = openLive(snapshot(2))
+        endpoint.reply({type: "ChatLine", game_id: "live1", username: "MagnusFan", text: "Hi, have fun!"})
+        board.showGameActions = true
+        var hello = findChild(board, "chatPreset:Hello")
+        verify(hello && hello.visible)
+        hello.clicked()
+        endpoint.reply({type: "ChatSent", game_id: "live1", text: "Hello"})
+        shot("38-chat-start-presets")
+    }
+
+    // The end presets in the status band beside the result: "Good game" sent.
+    function test_39_chat_end_presets() {
+        boot(false)
+        var board = openLive(snapshot())
+        endpoint.reply({type: "GameOver", game_id: "live1", result: "black", reason: "Time forfeit"})
+        endpoint.reply({type: "RatingDiff", game_id: "live1", rating_diff: -7})
+        var goodGame = findChild(board, "chatPreset:Good game")
+        verify(goodGame && goodGame.visible)
+        goodGame.clicked()
+        endpoint.reply({type: "ChatSent", game_id: "live1", text: "Good game"})
+        shot("39-chat-end-presets")
     }
 }

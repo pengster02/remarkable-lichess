@@ -38,6 +38,34 @@ Rectangle {
     property string gameId: ""
     property string requestedGameId: ""
     onRequestedGameIdChanged: streamFailure = null
+
+    // Player chat: the opponent's newest line on the status line, and lila's
+    // one-tap presets (Actions, and the status band beside the result).
+    GameChat {
+        id: gameChat
+        objectName: "gameChat"
+        gameId: boardScreen.gameId
+        available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified
+        onSendRequested: (message) => { if (boardScreen.backendSender) boardScreen.backendSender(message) }
+    }
+    // lila's two preset groups (ui/lib/src/chat/preset.ts): the start group
+    // until your second move, the end group with a result. An aborted game,
+    // with no result to remark on, gets neither.
+    readonly property string chatPresetGroup: !gameChat.available || boardScreen.awaitingBoard ? ""
+        : boardScreen.gameOver ? (boardScreen.abortedGameId === boardScreen.gameId ? "" : "end")
+        : boardScreen.awaitingFinalPosition ? ""
+        : boardScreen.movesMadeBy(boardScreen.liveFen, boardScreen.yourColor) < 2 ? "start" : ""
+    readonly property var chatPresets: boardScreen.chatPresetGroup === "start" ? gameChat.startPresets
+        : boardScreen.chatPresetGroup === "end" ? gameChat.endPresets : []
+
+    // Moves `color` has made by `fen`, from its move number: the history
+    // arrays can start mid-game after a reconnect.
+    function movesMadeBy(fen, color) {
+        var fields = (fen || "").split(" ")
+        var fullmove = parseInt(fields[5], 10)
+        if (!(fullmove >= 1)) return 0
+        return color === "white" && fields[1] === "b" ? fullmove : fullmove - 1
+    }
     readonly property string reviewSelectionId: boardScreen.requestedGameId || boardScreen.gameId
     onReviewSelectionIdChanged: {
         boardScreen.reviewOpenError = ""
@@ -1392,22 +1420,52 @@ Rectangle {
             }
             // A finish without its final position says so beside the status,
             // right-aligned and yielding to it, without shrinking the board.
-            // The time control is the top bar's title (navigationTitle), so
-            // this line does not repeat it.
-            statusAccessory: Text {
-                id: finalPositionNoticeText
-                objectName: "finalPositionNoticeText"
+            // Otherwise the opponent's newest chat line sits there until your
+            // next move. The time control is the top bar's title
+            // (navigationTitle), so this line does not repeat it.
+            statusAccessory: Item {
+                objectName: "statusDetail"
                 width: parent ? parent.width : 0
                 height: parent ? parent.height : 0
-                text: boardScreen.finalPositionNotice
-                // No visibility toggle: an elided Text that starts hidden keeps
-                // a zero implicitWidth in Qt 6.4. Empty text already measures 0.
-                font.family: theme.fontFamily
-                font.pixelSize: theme.fontSmall
-                horizontalAlignment: Text.AlignRight
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-                color: theme.textMuted
+                implicitWidth: finalPositionNoticeText.text.length > 0
+                    ? finalPositionNoticeText.implicitWidth : chatLineText.implicitWidth
+
+                Text {
+                    id: finalPositionNoticeText
+                    objectName: "finalPositionNoticeText"
+                    anchors.fill: parent
+                    text: boardScreen.finalPositionNotice
+                    // No visibility toggle: an elided Text that starts hidden keeps
+                    // a zero implicitWidth in Qt 6.4. Empty text already measures 0.
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    color: theme.textMuted
+                }
+                // Someone else's words: plain text on one elided line, in
+                // full ink because the opponent is talking to you.
+                Text {
+                    id: chatLineText
+                    objectName: "chatLineText"
+                    anchors.fill: parent
+                    text: finalPositionNoticeText.text.length > 0 ? "" : gameChat.line
+                    textFormat: Text.PlainText
+                    maximumLineCount: 1
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    color: theme.text
+                }
+                // A line arriving or clearing repaints only this slot.
+                EinkRefreshArea {
+                    objectName: "chatLineRefreshArea"
+                    anchors.fill: parent
+                    displayMethod: EinkRefreshArea.UI
+                }
             }
         }
 
@@ -2151,6 +2209,34 @@ Rectangle {
             }
         }
 
+        // lila's chat presets, one tap each and no keyboard. The page stays
+        // open so the tapped preset shows it went (a check) or failed.
+        Column {
+            objectName: "chatPresetSection"
+            width: parent.width
+            spacing: theme.spacingXs
+            visible: boardScreen.chatPresets.length > 0
+
+            Text {
+                objectName: "chatPresetCaption"
+                width: parent.width
+                text: gameChat.failure.length > 0 ? "Not sent · " + gameChat.failure
+                    : "Say to " + (boardScreen.opponentName || "your opponent")
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontSmall
+                color: gameChat.failure.length > 0 ? theme.errorText : theme.textMuted
+            }
+            ChatPresetGrid {
+                objectName: "actionsChatPresets"
+                width: parent.width
+                darkMode: boardScreen.darkMode
+                chat: gameChat
+                presets: boardScreen.chatPresets
+            }
+        }
+
         // Board tools share a row: they are short, frequent and non-committal.
         Row {
             id: boardTools
@@ -2573,6 +2659,61 @@ Rectangle {
     }
     readonly property bool resultActionsArmed: resultTapGuard.armed
 
+    // The end presets beside the result. Lichess takes player chat after
+    // the end, and the status band under the opponent's card is blank while
+    // the result card shows, so they take that band: the card keeps its
+    // layout and the final position stays uncovered. Above the result dock's
+    // tap catcher, opaque, and armed like the card's buttons.
+    Item {
+        id: resultChat
+        objectName: "resultChatPresets"
+        x: boardColumn.x
+        y: boardColumn.y + topPlayerBar.y + topPlayerBar.cardHeight
+        width: boardColumn.width
+        height: topPlayerBar.statusLineHeight
+        z: 300
+        visible: gameOverLoader.active && boardScreen.chatPresetGroup === "end" && boardColumn.visible &&
+            height >= theme.touchTarget
+        // The board's buttons are 96 px tall, like the offer's Accept/Decline.
+        readonly property bool denseActions: true
+
+        Rectangle {
+            anchors.fill: parent
+            color: theme.background
+        }
+        EinkRefreshArea {
+            anchors.fill: parent
+            displayMethod: EinkRefreshArea.UI
+        }
+        // Names the buttons as chat, not as more result actions.
+        Text {
+            id: resultChatLabel
+            objectName: "resultChatLabel"
+            anchors.left: parent.left
+            anchors.leftMargin: theme.spacingSmall
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Say"
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
+        ChatPresetGrid {
+            anchors.left: resultChatLabel.right
+            anchors.leftMargin: theme.spacingSmall
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            columns: gameChat.endPresets.length
+            darkMode: boardScreen.darkMode
+            chat: gameChat
+            presets: gameChat.endPresets
+        }
+        TapGuard {
+            objectName: "resultChatTapGuard"
+            anchors.fill: parent
+            armKey: resultChat.visible ? "result" : ""
+        }
+    }
+
     // "Refresh screen" (ScreenRefresh.qml): main.qml supplies `refreshWindow`,
     // which refreshes the whole window, top bar included, the way it supplies
     // navigateTo. Used without main.qml, the screen refreshes its own area.
@@ -2946,6 +3087,9 @@ Rectangle {
                 boardScreen.captureHistory = null
             }
             boardScreen.gameId = nextGameId
+            // The opponent's chat line stays until your next move lands.
+            if (!gameChanged && positionChanged && msg.turn !== chessDisplay.verifiedSide(msg.your_color))
+                gameChat.clearLine()
             boardScreen.livePositionId = msg.position_id
             boardScreen.awaitingGameStart = awaitingStart
             boardScreen.opponentDeparture = msg.opponent_departure || null
@@ -3216,6 +3360,8 @@ Rectangle {
             boardScreen.streamWaitReason = ""
             boardScreen.streamFailure = {gameId: msg.game_id, message: msg.message || "Could not load this game."}
             boardScreen.finishAfterStreamRefusal()
+        } else if (msg.type === "ChatLine" || msg.type === "ChatSent" || msg.type === "ChatFailed") {
+            gameChat.handleMessage(msg)
         } else if (msg.type === "OpponentGone") {
             if (msg.game_id !== boardScreen.gameId || !boardScreen.gameplayAvailable) return
             boardScreen.opponentDeparture = msg.gone

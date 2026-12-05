@@ -383,4 +383,54 @@ TestCase {
         verify(waitForRendering(home))
         shot("seek-30-seek-posted-home")
     }
+
+    // Opponents: Quick pairing's rating range around your rating at the
+    // chosen speed, and its note when that rating is provisional.
+    function chooseRange(delta) {
+        var control = findChild(seek, "ratingRangeControl")
+        if (!control) return
+        verify(waitForRendering(seek))
+        mouseClick(control, control.width * ([0, 200, 400].indexOf(delta) + 0.5) / 3, control.height / 2)
+    }
+
+    function test_31_rating_range() {
+        boot(false)
+        sampleRatings(homeRatingsRequest())
+        seek.rated = true
+        chooseRange(200)
+        shot("seek-31-rating-range")
+    }
+
+    function test_32_rating_range_provisional() {
+        boot(false)
+        sampleRatings(homeRatingsRequest())
+        chooseRange(200)
+        findChild(seek, "timeControl_30+0").clicked()
+        shot("seek-32-rating-range-provisional")
+    }
+
+    function test_33_rating_range_provisional_dark() {
+        boot(true)
+        sampleRatings(homeRatingsRequest())
+        findChild(seek, "timeControl_30+0").clicked()
+        shot("seek-33-rating-range-provisional-dark")
+    }
+
+    function test_34_rating_range_correspondence_dark() {
+        boot(true)
+        correspondenceRatings(homeRatingsRequest())
+        chooseDays(0)
+        chooseRange(400)
+        shot("seek-34-rating-range-correspondence-dark")
+    }
+
+    function test_35_rating_range_seeking() {
+        boot(false)
+        sampleRatings(homeRatingsRequest())
+        seek.rated = true
+        chooseRange(200)
+        seek.submitSeek()
+        endpoint.reply({type: "SeekCreated", request_id: seek.matchRequestId})
+        shot("seek-35-rating-range-seeking")
+    }
 }
