@@ -5,6 +5,7 @@ use crate::lichess::models::{
 };
 #[cfg(any(feature = "transport", test))]
 use crate::lichess::models::TokenGrant;
+use crate::chat::ChatPreset;
 use crate::lichess::stream::parse_ndjson_line;
 use crate::pgn_export::{PgnExport, PgnGameId};
 use crate::protocol::{HistoryCursor, OpeningDatabase, OpeningExplorerData};
@@ -753,6 +754,17 @@ impl LichessClient {
     /// Only legal after Lichess reports that the opponent has left.
     pub async fn claim_draw(&self, game_id: &str) -> Result<()> {
         self.post_with_service_wait("claim_draw", &format!("/api/board/game/{game_id}/claim-draw")).await
+    }
+
+    /// Writes one preset to the game's player chat, the two players' private
+    /// room. Confirmed against lichess-org/api's api-board-game-gameId-chat.yaml
+    /// (294bdb4, L8-34): a `board:play` form POST with `room` and `text`.
+    /// Lichess accepts it after the game has ended too. Taking a `ChatPreset`
+    /// keeps any other text, and the spectator room, out of reach.
+    pub async fn write_player_chat(&self, game_id: &str, preset: ChatPreset) -> Result<()> {
+        self.send_with_service_wait("chat", self.no_redirect_http.post(format!("{}/api/board/game/{game_id}/chat", self.base_url))
+            .form(&[("room", "player"), ("text", preset.text())]))
+            .await.map(drop)
     }
 
     /// GET /api/challenge returns {"in": [...], "out": [...]} -- only "in"
@@ -2516,6 +2528,53 @@ mod tests {
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         client.claim_victory("g1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn chat_posts_the_preset_to_the_player_room_as_a_form() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/board/game/g1/chat"))
+            .and(header("Authorization", "Bearer test-token"))
+            .and(header("Content-Type", "application/x-www-form-urlencoded"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .expect(3)
+            .mount(&server)
+            .await;
+
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        for text in ["Good luck", "Have fun!", "Thank you"] {
+            client.write_player_chat("g1", ChatPreset::parse(text).unwrap()).await.unwrap();
+        }
+        let bodies = server.received_requests().await.unwrap().into_iter()
+            .map(|request| String::from_utf8(request.body).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(bodies, [
+            "room=player&text=Good+luck",
+            "room=player&text=Have+fun%21",
+            "room=player&text=Thank+you",
+        ]);
+    }
+
+    #[tokio::test]
+    async fn chat_surfaces_lichess_error_body_and_does_not_follow_redirects() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/board/game/g1/chat"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "Not your game"})))
+            .expect(1).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/api/board/game/g2/chat"))
+            .respond_with(ResponseTemplate::new(307).insert_header("Location", "/unexpected"))
+            .expect(1).mount(&server).await;
+
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let hello = ChatPreset::parse("Hello").unwrap();
+        let error = client.write_player_chat("g1", hello).await.unwrap_err();
+        assert!(error.to_string().contains("Not your game"), "{error}");
+        let error = client.write_player_chat("g2", hello).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<HttpResponseError>().unwrap().status, reqwest::StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[tokio::test]

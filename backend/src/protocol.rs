@@ -202,6 +202,11 @@ pub enum FrontendMessage {
     AddTime { seconds: u32, request_id: Option<u32> },
     ClaimVictory { request_id: Option<u32> },
     ClaimDraw { request_id: Option<u32> },
+    // One of chat::START_PRESETS or chat::END_PRESETS, to the player room of
+    // the open board's game. Any other text is refused before any request.
+    // Answered by ChatSent or ChatFailed, keyed by game and text: each preset
+    // goes once per game, so the pair names the request.
+    SendChat { game_id: String, text: String },
     RequestChallenges {
         // A fresh Home needs the account snapshot. Always replaying adds traffic on
         // manual retry, and a frontend copy misses changes while detached.
@@ -1216,6 +1221,13 @@ pub enum BackendMessage {
     // Lichess refreshes the countdown in these events. Zero enables the claim
     // controls without a local timer, and the endpoint still verifies the claim.
     OpponentGone { game_id: String, gone: bool, claim_win_in_seconds: Option<u64> },
+    // The opponent's newest player-room line (chat::opponent_line): one
+    // plain, untrusted line. Spectator, system and your own lines never come.
+    ChatLine { game_id: String, username: String, text: String },
+    // A SendChat preset Lichess accepted, now or earlier in the game.
+    ChatSent { game_id: String, text: String },
+    // A SendChat that was refused or failed; the preset can be tried again.
+    ChatFailed { game_id: String, text: String, message: String },
     PlayerStatuses { game_id: String, players: Box<[PlayerStatusSummary]> },
     PendingChallenges { challenges: Vec<ChallengeInfo> },
     SettingsState {
@@ -2180,6 +2192,23 @@ mod tests {
         assert!(json.contains(r#""type":"RatingDiff""#));
         assert!(json.contains(r#""game_id":"g1""#));
         assert!(json.contains(r#""rating_diff":-9"#));
+    }
+
+    #[test]
+    fn chat_messages_keep_their_wire_shape() {
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(r#"{"type":"SendChat","game_id":"g1","text":"Good luck"}"#).unwrap(),
+            FrontendMessage::SendChat { game_id: "g1".into(), text: "Good luck".into() }
+        );
+        assert!(serde_json::from_str::<FrontendMessage>(r#"{"type":"SendChat","text":"Good luck"}"#).is_err());
+        let line = BackendMessage::ChatLine { game_id: "g1".into(), username: "MagnusFan".into(), text: "Good luck!".into() };
+        assert_eq!(serde_json::to_string(&line).unwrap(),
+            r#"{"type":"ChatLine","game_id":"g1","username":"MagnusFan","text":"Good luck!"}"#);
+        let sent = BackendMessage::ChatSent { game_id: "g1".into(), text: "Hello".into() };
+        assert_eq!(serde_json::to_string(&sent).unwrap(), r#"{"type":"ChatSent","game_id":"g1","text":"Hello"}"#);
+        let failed = BackendMessage::ChatFailed { game_id: "g1".into(), text: "Hello".into(), message: "Not sent".into() };
+        assert_eq!(serde_json::to_string(&failed).unwrap(),
+            r#"{"type":"ChatFailed","game_id":"g1","text":"Hello","message":"Not sent"}"#);
     }
 
     #[test]
