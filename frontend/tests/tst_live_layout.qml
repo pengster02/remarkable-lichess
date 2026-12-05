@@ -63,6 +63,18 @@ TestCase {
         return {x: p.x, y: p.y, w: item.width, h: item.height}
     }
 
+    // Visible Text items under `item` that read exactly `text`, or every
+    // non-empty one when `text` is undefined.
+    function visibleTexts(item, text) {
+        var found = []
+        if (!item || !item.visible) return found
+        if (item.elide !== undefined && item.width > 0 &&
+                (text === undefined ? item.text.length > 0 : item.text === text)) found.push(item)
+        for (var i = 0; i < item.children.length; i++)
+            found = found.concat(visibleTexts(item.children[i], text))
+        return found
+    }
+
     function test_boardSpansTheExitSafeWidth() {
         open()
         var topBar = findChild(board, "topPlayerBar")
@@ -142,16 +154,21 @@ TestCase {
         var top = findChild(board, "topPlayerBar")
         var status = findChild(top, "playerStatusText")
         var marker = findChild(top, "playerStatusMarker")
-        var description = findChild(board, "gameDescriptionText")
+        var title = findChild(app, "topBarTitle")
         var card = findChild(top, "playerCard")
         compare(status.text, "Your move")
         verify(status.font.bold)
         verify(marker.color.a > 0)
-        // Strip sits under the card; the time control is right-aligned on it.
+        // Strip sits under the card. The time control is the top bar's title,
+        // whole and above the strip, and the screen does not repeat it.
         verify(status.mapToItem(top, 0, 0).y >= card.height)
-        compare(description.text, "Rated Rapid 5+3")
-        verify(description.width >= description.implicitWidth - 0.5)
-        verify(description.mapToItem(top, 0, 0).x >= status.mapToItem(top, status.width, 0).x)
+        compare(title.text, "Rated Rapid 5+3")
+        verify(title.visible && waitForRendering(title))
+        verify(!title.truncated)
+        verify(title.mapToItem(app, 0, title.height).y <= status.mapToItem(app, 0, 0).y)
+        var shown = visibleTexts(app, "Rated Rapid 5+3")
+        compare(shown.length, 1)
+        verify(shown[0] === title)
 
         endpoint.reply(snapshot({fen: afterE4, turn: "black", position_history: [start, afterE4],
                                  move_history: ["e4"], last_move: ["e2", "e4"]}))
@@ -363,8 +380,10 @@ TestCase {
         verify(status.font.bold)
         verify(!status.truncated)
         verify(findChild(top, "playerStatusMarker").color.a > 0)
-        // The time control steps aside for the decision.
-        verify(!findChild(board, "gameDescriptionText").parent.visible)
+        // The decision takes the line; the time control stays the top bar's title.
+        var title = findChild(app, "topBarTitle")
+        verify(title.visible)
+        compare(title.text, "Rated Rapid 5+3")
         var line = findChild(top, "playerStatusLine")
         var lineRect = rectIn(line, board)
         for (var name of ["offerAcceptButton", "offerDeclineButton"]) {
@@ -381,8 +400,8 @@ TestCase {
         endpoint.reply(snapshot())
         verify(!response.visible)
         compare(status.text, "Your move")
-        compare(findChild(board, "gameDescriptionText").text, "Rated Rapid 5+3")
-        verify(findChild(board, "gameDescriptionText").parent.visible)
+        compare(title.text, "Rated Rapid 5+3")
+        verify(title.visible)
         compare([rectIn(a8, board), rectIn(h1, board), top.height], before)
     }
 

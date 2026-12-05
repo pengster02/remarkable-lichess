@@ -8851,7 +8851,7 @@ TestCase {
             compare(view.text, "Show last position")
             view.clicked()
             compare(board.fen, startFen)
-            var boardNotice = findChild(board, "gameDescriptionText")
+            var boardNotice = findChild(board, "finalPositionNoticeText")
             verify(boardNotice.visible)
             compare(boardNotice.text, notice.text)
             board.showGameOverDialog = true
@@ -8979,7 +8979,8 @@ TestCase {
             game_stream_connected: true
         })
         endpoint.reply(snapshot)
-        var description = findChild(board, "gameDescriptionText")
+        // The time control is the top bar's title; the screen does not repeat it.
+        var description = findChild(app, "topBarTitle")
         compare(description.text, snapshot.game_description)
         board.showGameActions = true
         var menuDescription = findChild(board, "gameActionsDescription")
@@ -9022,11 +9023,11 @@ TestCase {
             game_description: "Rated Correspondence • 3 days/move"
         })
         endpoint.reply(other)
-        compare(findChild(screen.item, "gameDescriptionText").text, "Correspondence • 3 days/move")
+        compare(findChild(app, "topBarTitle").text, "Correspondence • 3 days/move")
         verify(screen.item.moveInputAvailable)
         delete other.game_details
         endpoint.reply(other)
-        compare(findChild(screen.item, "gameDescriptionText").text, other.game_description)
+        compare(findChild(app, "topBarTitle").text, other.game_description)
     }
 
     function test_retainedBoardReviewDuringExportCooldown_data() {

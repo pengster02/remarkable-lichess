@@ -111,15 +111,19 @@ TestCase {
         compare(topPlayerBar.y, 0)
     }
 
-    function test_timeControlDescriptionIsVisibleBesideTheBoard() {
-        var description = findChild(board, "gameDescriptionText")
-        verify(description !== null)
+    // The time control is the screen's title, which main.qml's top bar shows
+    // above the board; the status line beside the board does not repeat it.
+    function test_timeControlDescriptionIsTheNavigationTitle() {
+        var statusNotice = findChild(board, "finalPositionNoticeText")
+        verify(statusNotice !== null)
         compare(board.hasGameDescription, false)
+        compare(board.navigationTitle, "Game")
 
         board.gameId = "g1"
         board.gameDescriptionSource = {gameId: "g1", details: "", legacy: "Casual Rapid • 10 min + 0 sec/move"}
         compare(board.hasGameDescription, true)
-        compare(description.text, "Casual Rapid • 10 min + 0 sec/move")
+        compare(board.navigationTitle, "Casual Rapid • 10 min + 0 sec/move")
+        compare(statusNotice.text, "")
     }
 
     function test_opponentIdentityStaysBold() {

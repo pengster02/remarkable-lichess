@@ -1328,14 +1328,16 @@ Rectangle {
                     armKey: boardScreen.incomingOffer
                 }
             }
-            // Keeps the server-confirmed time control in view without shrinking
-            // the board: right-aligned on the status strip, yielding to status.
+            // A finish without its final position says so beside the status,
+            // right-aligned and yielding to it, without shrinking the board.
+            // The time control is the top bar's title (navigationTitle), so
+            // this line does not repeat it.
             statusAccessory: Text {
-                id: gameDescriptionText
-                objectName: "gameDescriptionText"
+                id: finalPositionNoticeText
+                objectName: "finalPositionNoticeText"
                 width: parent ? parent.width : 0
                 height: parent ? parent.height : 0
-                text: boardScreen.finalPositionUnavailable ? boardScreen.finalPositionNotice : boardScreen.gameDescription
+                text: boardScreen.finalPositionNotice
                 // No visibility toggle: an elided Text that starts hidden keeps
                 // a zero implicitWidth in Qt 6.4. Empty text already measures 0.
                 font.family: theme.fontFamily
