@@ -83,13 +83,21 @@ submission, check, premove, and connection status share one compact line that
 refreshes on its own so the rest of the screen stays still; a draw or takeback
 offer appears there with one-tap Accept and Decline. The rated/casual, speed,
 starting minutes, and increment description stays in the top bar. Move
-prompts name the move in SAN ("Confirm Rxe4"). Below the board, a fixed
+prompts name the move in SAN ("Confirm Rxe4"). While a move waits for
+**Confirm**, the board shows it played: the piece on its new square, a captured
+piece gone, castling and promotion done, and the from and to squares marked.
+**Cancel** puts the real position back, and nothing is sent before Confirm.
+Below the board, a fixed
 two-control strip, **Actions** and **Moves**, and under it the latest moves of
 the score sheet; tap one to look at that position. **Actions → Refresh screen**
 clears ghosting across the whole window. A real-time game keeps you on the
 board until it ends; in a correspondence or untimed game the top bar's
 **‹ Home** stays available between moves, and **Next game (N)** joins the strip
-when another game awaits your move.
+when another game awaits your move. There, **Actions → Explore position** lets
+you try moves for both sides on the board without an engine or opening
+explorer; none of them is sent. **Back to game** returns to the game. If the
+opponent moves meanwhile, you keep exploring: the status line names their move,
+and the clocks stay live.
 
 | Your move | Piece selected | Game actions |
 | --- | --- | --- |
@@ -161,8 +169,10 @@ same renderer as gameplay, so what you see in Settings is exactly what you get.
 Four board palettes (brown, blue, green, mono), three piece sets (cburnett,
 merida, chessnut), a dark-first high-contrast theme, and per-user toggles for
 coordinates, captured pieces, last-move highlighting, minimal highlights,
-auto-queen promotion, move confirmation, premoves, the live clock, and an extra
-resign/abort guard.
+auto-queen promotion, premoves, the live clock, and an extra resign/abort guard.
+**Confirm moves** is a choice, as on Lichess: **Never**, **Correspondence
+only** (the default) or **Always**. A settings file from before the choice
+keeps its old switch: on becomes Always, off becomes Never.
 
 ---
 
@@ -175,7 +185,10 @@ resign/abort guard.
   and go to the next game awaiting your move
 - Games against Stockfish, levels 1–8
 - Tap or drag input, legal-target display, premoves, promotion picker
-- Optional move confirmation, clocks with first-move deadlines
+- Move confirmation (never, correspondence only, or always) with the move
+  shown on the board before it is sent
+- Engine-free Explore of the position in a correspondence or untimed game
+- Clocks with first-move deadlines
 - Player titles, provisional ratings, and one-shot presence/profile metadata
 - Draw and takeback offers, abort, resign, opponent-left claims, time gifts
 - Berserk in eligible arena games
@@ -238,6 +251,10 @@ Notable properties:
   exact move appears in the authoritative stream, so a double tap cannot submit
   twice and no extra e-ink redraw happens between HTTP acceptance and the real
   `BoardState`.
+- A move waiting for Confirm, and every move tried in a live game's Explore,
+  is played by the backend's stateless `MakeAnalysisMove` (which also names
+  the captured piece), never by QML and never through `MoveRequestGate`.
+  Only Confirm sends the move.
 - One-shot requests have a 20-second deadline. Event and game streams reconnect
   after 30 seconds without a line or keepalive, so a half-open TCP connection
   cannot silently freeze the board.
