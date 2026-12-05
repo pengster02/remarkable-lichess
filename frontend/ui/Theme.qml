@@ -82,38 +82,60 @@ QtObject {
 
     // manifest.json sets "supportsScaling": false, so 1 QML pixel = 1 real
     // screen pixel on this ~229 PPI panel -- these are scaled up accordingly.
-    readonly property int spacingXs: 12
-    readonly property int spacingSmall: 26
-    readonly property int spacingMedium: 46
-    readonly property int spacingLarge: 66
+    // One 12 px base unit (about 1.3 mm): every gap is a multiple of it, so
+    // stacked cards, rows and margins line up instead of drifting by a few
+    // pixels (the earlier 12/26/46/66 shared no base).
+    readonly property int spacingUnit: 12
+    readonly property int spacingXs: spacingUnit            // 12
+    readonly property int spacingSmall: spacingUnit * 2     // 24
+    readonly property int spacingMedium: spacingUnit * 3    // 36
+    readonly property int spacingLarge: spacingUnit * 4     // 48
 
-    readonly property int fontEyebrow: 26
-    readonly property int fontSmall: 30
-    readonly property int fontLabel: 34
-    readonly property int fontBody: 38
-    readonly property int fontLarge: 44
-    readonly property int fontTitle: 52
-    readonly property int fontHeading: 64
-    readonly property int fontDisplay: 76
+    // --- Type scale -------------------------------------------------------
+    // Five sizes on a ~1.25 ratio; weight, not a 4 px step, carries emphasis.
+    // The earlier 26/30/34/38/44/52/58/64 px steps were indistinguishable on
+    // e-ink. These five are the source of truth:
+    //   caption  meta lines, helper text, coordinates, page counter
+    //   body     rows, labels, move tokens, secondary buttons
+    //   title    primary buttons, card titles, dialog titles
+    //   heading  the one screen title
+    //   display  clocks, result headline
+    readonly property int fontCaption: 30
+    readonly property int fontBody: 36
+    readonly property int fontTitle: 44
+    readonly property int fontHeading: 56
+    readonly property int fontDisplay: 72
+    // Role aliases, so existing call sites follow the scale without edits.
+    // fontCaption is also the legibility floor (the UI audit's small-font
+    // check reads fontSmall).
+    readonly property int fontSmall: fontCaption
+    readonly property int fontEyebrow: fontCaption
+    readonly property int fontLabel: fontBody
+    readonly property int fontLarge: fontTitle
+    readonly property int fontButton: fontTitle
 
     // Persistent top bar (main.qml): always-on connection status + Exit, spanning
     // the full width above every screen.
     readonly property int topBarHeight: touchTarget
 
-    readonly property int fontButton: 44
-    readonly property int buttonPaddingV: 24
-    readonly property int buttonPaddingH: 36
+    readonly property int buttonPaddingV: spacingSmall
+    readonly property int buttonPaddingH: spacingMedium
     readonly property int buttonMinHeight: 128
 
     readonly property int pageSideMargin: spacingMedium
+    // Board screens (live, review) may use the narrower margin so the board
+    // gains width; nothing beside the board needs the extra air.
+    readonly property int boardPageSideMargin: spacingSmall
     // Gap below the persistent top bar, which every screen is anchored under.
     readonly property int pageTopMargin: spacingSmall
     readonly property int pageBottomMargin: spacingMedium
 
     // narrow: short numeric entry. medium: compact action. wide: a username.
-    readonly property int textFieldWidthNarrow: spacingLarge * 4
-    readonly property int textFieldWidthMedium: spacingLarge * 6
-    readonly property int textFieldWidthWide: spacingLarge * 10
+    // Fixed widths (multiples of the 12 px unit), not derived from a spacing
+    // token, so retuning the gaps does not resize every text field.
+    readonly property int textFieldWidthNarrow: spacingUnit * 22    // 264
+    readonly property int textFieldWidthMedium: spacingUnit * 33    // 396
+    readonly property int textFieldWidthWide: spacingUnit * 55      // 660
 
     // ~9mm minimum finger target (81px at this panel's 229 PPI).
     readonly property int touchTarget: 96
@@ -122,7 +144,8 @@ QtObject {
     readonly property int boardDragThreshold: 12
 
     readonly property int playerBarHeight: 140
-    readonly property int fontClock: 58
+    // Display size, up from 58 px, so the clock reads at a glance.
+    readonly property int fontClock: fontDisplay
     readonly property int clockChipWidth: 240
 
     // --- settings ---

@@ -426,8 +426,20 @@ TestCase {
             verify(pager.contentY - origins[i - 1] <= pager.pageHeight + 0.01)
             origins.push(pager.contentY)
         }
-        verify(origins.indexOf(display.y) >= 0)
-        verify(origins.indexOf(gameplay.y) >= 0)
+        // Each section opens a page. When a card fits a page but the column
+        // gap after it does not, the planner starts the next page inside that
+        // gap (a break never advances more than one page), so the next card's
+        // top can sit up to one blank gap below the page origin.
+        var gap = findChild(compact, "settingsColumn").spacing
+        function opensAPage(section) {
+            for (var k = 0; k < origins.length; ++k) {
+                var offset = section.y - origins[k]
+                if (offset >= -0.01 && offset <= gap + 0.01) return true
+            }
+            return false
+        }
+        verify(opensAPage(display), "no page opens at Board display")
+        verify(opensAPage(gameplay), "no page opens at Gameplay")
         fuzzyCompare(pager.contentY, pager.maximumContentY, 0.01)
         verify(!next.enabled)
         verify(!findChild(pager, "pageNumber").truncated)
