@@ -102,6 +102,11 @@ Rectangle {
     // above to compute isLowTime()'s 1/8-of-total threshold correctly, since
     // the live values alone don't say what the total ever was.
     property var initialClockMs: null
+    // Correspondence (days per move) or untimed: the snapshot names no
+    // starting clock. The backend always sends initial_clock_ms, so only an
+    // explicit null counts; a snapshot without the field keeps the real-time
+    // rules (no Home while playing).
+    property bool noRealtimeClock: false
     property var legalMoves: []
     property string selectedSquare: ""
     // Position feedback survives metadata updates. A timeout can race the e-ink
@@ -315,10 +320,43 @@ Rectangle {
     readonly property bool moveInputAvailable: boardScreen.gameplayAvailable &&
         !boardScreen.moveSubmissionCoolingDown && boardScreen.streamError.length === 0
     property bool showGameOverDialog: false
+    // A move on its way: parked for Confirm, waiting for its promotion piece,
+    // or submitted and not yet settled by a BoardState.
+    readonly property bool moveUnsettled: moveRequestGate.pending !== null ||
+        boardScreen.pendingMoveConfirmation !== null || boardScreen.pendingPromotion !== null
+    // As in lichess mobile, only a real-time game that is still playable keeps
+    // you on the board. Correspondence and untimed games let you leave between
+    // moves, but not with a move on its way.
     readonly property bool canNavigateHome: boardScreen.gameOver || boardScreen.awaitingBoard ||
         boardScreen.awaitingGameStart || boardScreen.awaitingFinalPosition ||
         boardScreen.streamWaitReason.length > 0 || boardScreen.moveSubmissionCoolingDown ||
-        boardScreen.gameActionCoolingDown || boardScreen.streamError.length > 0
+        boardScreen.gameActionCoolingDown || boardScreen.streamError.length > 0 ||
+        (boardScreen.noRealtimeClock && !boardScreen.moveUnsettled)
+    // The account's ongoing games in Home's order ([{game_id, is_my_turn,
+    // board_supported}]), kept on main.qml's root, and Home's way of opening one.
+    property var accountOngoingGames: []
+    property var openGame: function() {}
+    // lichess mobile's "Go to the next game": the other ongoing games where it
+    // is your move, starting after this one in Home's order and wrapping round.
+    // Only games Home can resume count.
+    readonly property var nextGameIds: {
+        var games = boardScreen.accountOngoingGames || []
+        var current = boardScreen.reviewSelectionId
+        var start = games.findIndex(function(row) { return row.game_id === current })
+        var ids = []
+        for (var step = 1; step <= games.length; ++step) {
+            var game = games[(start + step) % games.length]
+            if (game && game.game_id && game.game_id !== current && game.is_my_turn === true &&
+                    game.board_supported !== false && ids.indexOf(game.game_id) === -1) ids.push(game.game_id)
+        }
+        return ids
+    }
+    // Offered in the strip while this game is playable without a real-time
+    // clock, not with a move on its way or an offer waiting for your answer.
+    readonly property bool nextGameOffered: boardScreen.noRealtimeClock && boardScreen.gameplayAvailable &&
+        boardScreen.streamError.length === 0 && !boardScreen.viewingHistory && !boardScreen.moveUnsettled &&
+        !boardScreen.drawOfferedByOpponent && !boardScreen.takebackOfferedByOpponent &&
+        boardScreen.nextGameIds.length > 0
     property string gameResult: ""
     property string gameReason: ""
     property string resultPerspective: ""
@@ -1616,10 +1654,13 @@ Rectangle {
             ? width - 2 * spacing - theme.touchTarget : width - spacing
         readonly property real gameActionWidth: sideActionWidth / 2 +
             (boardScreen.viewingHistory ? theme.spacingSmall : 0)
+        // Next game takes a third slot in the same row (never with the
+        // connection details or Return to live), so the board stays put.
+        readonly property real thirdWidth: (width - 2 * spacing) / 3
 
         BoardToolButton {
             objectName: "boardGameActionsButton"
-            width: boardToolbar.gameActionWidth
+            width: boardScreen.nextGameOffered ? boardToolbar.thirdWidth : boardToolbar.gameActionWidth
             text: boardScreen.streamFailureNeedsDetails ? "Connection details" : boardScreen.gameActionsLabel()
             enabled: boardScreen.streamError.length === 0 || boardScreen.streamFailureNeedsDetails
             highlighted: boardScreen.pendingGameAction.length > 0 ||
@@ -1637,7 +1678,8 @@ Rectangle {
         }
         BoardToolButton {
             objectName: "boardMovesButton"
-            width: boardScreen.viewingHistory ? theme.touchTarget : boardToolbar.gameActionWidth
+            width: boardScreen.viewingHistory ? theme.touchTarget
+                : boardScreen.nextGameOffered ? boardToolbar.thirdWidth : boardToolbar.gameActionWidth
             text: "Moves"
             onClicked: boardScreen.showMoves = true
         }
@@ -1648,6 +1690,23 @@ Rectangle {
             visible: boardScreen.viewingHistory
             highlighted: true
             onClicked: boardScreen.returnToLive()
+        }
+        // Correspondence and untimed games: the next game awaiting your move,
+        // with how many do.
+        BoardToolButton {
+            objectName: "boardNextGameButton"
+            width: boardToolbar.thirdWidth
+            text: "Next game (" + boardScreen.nextGameIds.length + ")"
+            visible: boardScreen.nextGameOffered
+            onClicked: boardScreen.openNextGame()
+
+            // It appears where Moves just was, so a tap aimed at Moves as
+            // your move settles cannot open another game.
+            TapGuard {
+                objectName: "nextGameTapGuard"
+                anchors.fill: parent
+                armKey: boardScreen.nextGameOffered ? "next" : ""
+            }
         }
     }
 
@@ -2334,6 +2393,11 @@ Rectangle {
         if (boardScreen.canNavigateHome) boardScreen.navigateTo("HomeScreen.qml")
     }
 
+    // Opens the next game the way Home's Resume does, on a new board.
+    function openNextGame() {
+        if (boardScreen.nextGameOffered) boardScreen.openGame(boardScreen.nextGameIds[0], true)
+    }
+
     Loader {
         id: promotionLoader
         objectName: "promotionLoader"
@@ -2960,6 +3024,7 @@ Rectangle {
             }
             boardScreen.clockPulse += 1
             boardScreen.initialClockMs = msg.initial_clock_ms !== undefined ? msg.initial_clock_ms : null
+            boardScreen.noRealtimeClock = msg.initial_clock_ms === null
             var side = chessDisplay.verifiedSide(msg.your_color)
             boardScreen.yourColor = side || "white"
             boardScreen.yourColorUnverified = msg.your_color_unverified === true || !side

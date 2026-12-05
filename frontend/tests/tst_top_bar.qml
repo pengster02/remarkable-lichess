@@ -263,6 +263,114 @@ TestCase {
         verify(String(screen.source).endsWith("HomeScreen.qml"))
     }
 
+    readonly property string promotionFen: "7k/P7/8/8/8/8/5PPP/4K3 w - - 0 1"
+
+    // A snapshot of game "corr" with White, the account, to move.
+    function clockState(extra) {
+        var state = {type: "BoardState", game_id: "corr", position_id: 1, fen: promotionFen, turn: "white",
+                     your_color: "white", white_time_ms: 259200000, black_time_ms: 259200000,
+                     legal_moves: [{from: "e1", to: "e2", promotion: null, san: "Ke2"},
+                                   {from: "a7", to: "a8", promotion: "q", san: "a8=Q+"},
+                                   {from: "a7", to: "a8", promotion: "n", san: "a8=N"}],
+                     position_history: [promotionFen], move_history: [],
+                     game_description: "Casual Correspondence", game_stream_connected: true}
+        for (var key in extra) {
+            if (extra[key] === undefined) delete state[key]
+            else state[key] = extra[key]
+        }
+        return state
+    }
+
+    // As in lichess mobile, only a real-time game that is still playable
+    // keeps you on the board. A game with no starting clock (correspondence,
+    // untimed) shows Back between moves.
+    function test_backBetweenMovesWithoutARealtimeClock_data() {
+        return [
+            {tag: "correspondence", clock: null, deadline: 172800000, back: true},
+            {tag: "untimed", clock: null, back: true},
+            {tag: "timed", clock: 600000, back: false},
+            // A snapshot without the field keeps the real-time rule.
+            {tag: "no clock field", clock: undefined, back: false}
+        ]
+    }
+
+    function test_backBetweenMovesWithoutARealtimeClock(data) {
+        signIn()
+        app.openGame("corr")
+        endpoint.reply(clockState({initial_clock_ms: data.clock, correspondence_time_ms: data.deadline}))
+        var board = screen.item
+        var back = findChild(app, "topBarBackButton")
+        verify(board.gameplayAvailable && !board.gameOver)
+        compare(board.canNavigateHome, data.back)
+        compare(back.visible, data.back)
+        compare(findChild(app, "topBarTitle").text, "Casual Correspondence")
+        if (!data.back) {
+            // Nothing at the left edge of the bar reacts while the game runs.
+            mouseClick(app, theme.pageSideMargin + 10, theme.topBarHeight / 2)
+            verify(String(screen.source).endsWith("BoardScreen.qml"))
+            return
+        }
+        compare(back.text, "Home")
+        verify(waitForRendering(back))
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        verify(endpoint.sentMessages.some(function(message) {
+            return message.type === "LeaveGame" && message.game_id === "corr"
+        }))
+    }
+
+    // Not with a move on its way: a promotion piece to pick, a move parked
+    // for Confirm, or a submission Lichess has not settled yet.
+    function test_backWaitsForAMoveOnItsWay() {
+        signIn()
+        app.setMoveConfirmation(true)
+        app.openGame("corr")
+        var state = clockState({initial_clock_ms: null, correspondence_time_ms: 172800000})
+        endpoint.reply(state)
+        var board = screen.item
+        var back = findChild(app, "topBarBackButton")
+        verify(back.visible)
+
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        verify(board.pendingPromotion !== null)
+        verify(!board.canNavigateHome && !back.visible)
+        board.navigateBack()
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        findChild(board, "promotionLoader").item.dismissed()
+        compare(board.pendingPromotion, null)
+        verify(back.visible)
+
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e2")
+        verify(board.pendingMoveConfirmation !== null)
+        verify(!back.visible)
+        board.cancelPendingMove()
+        verify(back.visible)
+
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e2")
+        board.confirmPendingMove()
+        var move = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(move.type, "MakeMove")
+        compare(board.topStatusText(), "Submitting Ke2")
+        verify(!board.canNavigateHome && !back.visible)
+        board.navigateBack()
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+
+        // The snapshot that settles it hands Back back.
+        var after = "7k/P7/8/8/8/8/4KPPP/8 b - - 1 1"
+        endpoint.reply(clockState({initial_clock_ms: null, correspondence_time_ms: 172800000, position_id: 2,
+                                   fen: after, turn: "black", legal_moves: [], last_move: ["e1", "e2"],
+                                   position_history: [promotionFen, after], move_history: ["Ke2"],
+                                   resolved_move_request_id: move.request_id}))
+        compare(board.topStatusText(), "Waiting for opponent")
+        verify(board.canNavigateHome && back.visible)
+        verify(waitForRendering(back))
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+    }
+
     function test_signInHasATitleButNoBack() {
         openApp()
         endpoint.reply({type: "AuthenticationRequired"})
