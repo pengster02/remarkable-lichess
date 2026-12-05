@@ -84,7 +84,10 @@ starting minutes, and increment description stays in the top bar. Move
 prompts name the move in SAN ("Confirm Rxe4"). Below the board, a fixed
 two-control strip, **Actions** and **Moves**, and under it the latest moves of
 the score sheet; tap one to look at that position. **Actions → Refresh screen**
-clears ghosting across the whole window.
+clears ghosting across the whole window. A real-time game keeps you on the
+board until it ends; in a correspondence or untimed game the top bar's
+**‹ Home** stays available between moves, and **Next game (N)** joins the strip
+when another game awaits your move.
 
 | Your move | Piece selected | Game actions |
 | --- | --- | --- |
