@@ -176,12 +176,31 @@ TestCase {
         shot("12-opponent-gone-actions")
     }
 
+    // The parked move is shown played (gap 7 in docs/ui-gap-research.md):
+    // the rook on e4, the knight in White's tray, e1 and e4 marked.
+    function answerPreview(fen, san, extra) {
+        var request = endpoint.sentMessages.filter(function(message) {
+            return message.type === "MakeAnalysisMove"
+        }).pop()
+        var reply = {type: "AnalysisMove", request_id: request.request_id, from_fen: request.fen, fen: fen,
+                     san: san, legal_moves: [], in_check: false, status: "playing"}
+        if (extra) for (var key in extra) reply[key] = extra[key]
+        endpoint.reply(reply)
+        settle()
+    }
+
+    // The changed squares' refresh flash is over, so the shot shows pieces.
+    function settle() {
+        tryVerify(function() { return screen.item.flashSquares.length === 0 }, 1000)
+    }
+
     function test_13_move_confirmation() {
         boot(false)
-        app.setMoveConfirmation(true)
+        app.setConfirmMoves("always")
         var board = openLive(snapshot())
         board.onSquareTapped("e1")
         board.onSquareTapped("e4")
+        answerPreview("r2q1rk1/4bppp/2b5/8/4R3/1BP4P/P4PP1/R2Q2K1 b - - 0 20", "Rxe4", {captured_piece: "bN"})
         shot("13-move-confirmation")
     }
 
@@ -338,7 +357,7 @@ TestCase {
 
     function test_33_promotion_confirmation() {
         boot(false)
-        app.setMoveConfirmation(true)
+        app.setConfirmMoves("always")
         var board = openLive(snapshot(0, {
             fen: promotionFen, turn: "white", move_history: [], position_history: [promotionFen],
             capture_history: [], captured_by_white: [], captured_by_black: [],
@@ -349,6 +368,7 @@ TestCase {
         board.onSquareTapped("a7")
         board.onSquareTapped("a8")
         findChild(board, "promotionLoader").item.chosen("n")
+        answerPreview("N6k/8/8/8/8/8/5PPP/4K3 b - - 0 1", "a8=N")
         shot("33-promotion-confirmation")
     }
 
@@ -379,6 +399,70 @@ TestCase {
         verify(findChild(app, "topBarBackButton").visible)
         verify(findChild(board, "boardNextGameButton").visible)
         shot("36-correspondence-next-game")
+    }
+
+    function correspondenceGame(extra) {
+        var state = snapshot(Sample.fens.length - 1, {
+            game_description: "Rated Correspondence", game_details: "Correspondence • 3 days/move",
+            initial_clock_ms: null, correspondence_time_ms: 86400000 * 2 + 3600000,
+            white_time_ms: 259200000, black_time_ms: 259200000, can_give_time: false
+        })
+        if (extra) for (var key in extra) state[key] = extra[key]
+        return state
+    }
+
+    // Correspondence confirms by default ("Correspondence only"), with the
+    // move shown played under the dock.
+    function test_37_correspondence_confirmation() {
+        boot(false)
+        var board = openLive(correspondenceGame())
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e4")
+        answerPreview("r2q1rk1/4bppp/2b5/8/4R3/1BP4P/P4PP1/R2Q2K1 b - - 0 20", "Rxe4", {captured_piece: "bN"})
+        shot("37-correspondence-confirmation")
+    }
+
+    // Explore in a correspondence game (gap 6): the Actions entry while the
+    // opponent is to move, two tried moves with the line in the strip, and
+    // the opponent's real move named while you keep exploring.
+    function test_38_correspondence_explore() {
+        var waiting = Sample.fens.length - 2
+        for (var dark = 0; dark < 2; ++dark) {
+            boot(dark === 1)
+            var suffix = dark ? "-dark" : ""
+            var board = openLive(correspondenceGame({
+                position_id: 40 + waiting, fen: Sample.fens[waiting], turn: "black", legal_moves: [],
+                last_move: ["b2", "c3"], move_history: Sample.sans.slice(0, waiting),
+                position_history: Sample.fens.slice(0, waiting + 1),
+                capture_history: Sample.captures.filter(function(c) { return c.ply <= waiting }),
+                captured_by_white: capturedBy("white", waiting), captured_by_black: capturedBy("black", waiting)
+            }))
+            board.showGameActions = true
+            if (!dark) shot("38-explore-entry")
+            findChild(findChild(board, "gameActionsLoader").item, "exploreGameButton").clicked()
+            var position = endpoint.sentMessages.filter(function(message) {
+                return message.type === "RequestAnalysisPosition"
+            }).pop()
+            endpoint.reply({type: "AnalysisPosition", request_id: position.request_id, requested_fen: position.fen,
+                            fen: position.fen, in_check: false, status: "playing",
+                            legal_moves: [{from: "f6", to: "e4", promotion: null, san: "Nxe4"},
+                                          {from: "f6", to: "d5", promotion: null, san: "Nd5"}]})
+            board.onSquareTapped("f6")
+            board.onSquareTapped("e4")
+            answerPreview(Sample.fens[waiting + 1], "Nxe4", {captured_piece: "wP", legal_moves: Sample.finalLegal})
+            board.onSquareTapped("b3")
+            board.onSquareTapped("f7")
+            answerPreview("r2q1rk1/4bBpp/2b5/8/4n3/2P4P/P4PP1/R2QR1K1 b - - 0 20", "Bxf7+",
+                          {captured_piece: "bP", in_check: true})
+            shot("38-explore" + suffix)
+        }
+        // The opponent really plays 19... Nxe4: named, the board stays put.
+        endpoint.reply(snapshot(undefined, {
+            game_description: "Rated Correspondence", game_details: "Correspondence • 3 days/move",
+            initial_clock_ms: null, correspondence_time_ms: 86400000 * 3,
+            white_time_ms: 259200000, black_time_ms: 259200000, can_give_time: false}))
+        settle()
+        shot("38-explore-opponent-moved-dark")
     }
 
     // Resign armed into its confirm/cancel pair (README "Confirming a resignation").

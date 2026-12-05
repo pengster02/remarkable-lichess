@@ -16,8 +16,16 @@ Rectangle {
     // than fetched fresh here. The root owns saves across navigation.
     property bool autoQueenPromotion: false
     property var setAutoQueenPromotion: function() {}
-    property bool moveConfirmation: false
-    property var setMoveConfirmation: function() {}
+    // "never", "correspondence" or "always" (see settings.rs ConfirmMoves).
+    property string confirmMoves: "correspondence"
+    property var setConfirmMoves: function() {}
+    // lila's submitMove choices, named as Lichess names them.
+    readonly property var confirmMovesOptions: [
+        {id: "never", label: "Never", detail: "Every move is sent as you play it"},
+        {id: "correspondence", label: "Correspondence only", detail: "Games without a real-time clock"},
+        {id: "always", label: "Always", detail: "Every game, real-time ones too"}
+    ]
+    property bool showConfirmMovesChoice: false
     property bool minimalHighlights: false
     property var setMinimalHighlights: function() {}
     property bool premovesEnabled: false
@@ -77,6 +85,19 @@ Rectangle {
     function change(control, apply, value) {
         settingsScreen.lastChangedControl = control
         apply(value)
+    }
+
+    function confirmMovesLabel(choice) {
+        for (var i = 0; i < settingsScreen.confirmMovesOptions.length; ++i) {
+            if (settingsScreen.confirmMovesOptions[i].id === choice) return settingsScreen.confirmMovesOptions[i].label
+        }
+        return ""
+    }
+
+    function chooseConfirmMoves(choice) {
+        settingsScreen.showConfirmMovesChoice = false
+        if (choice !== settingsScreen.confirmMoves)
+            settingsScreen.change(confirmMovesSetting, settingsScreen.setConfirmMoves, choice)
     }
 
     function contentYOf(item) {
@@ -598,17 +619,36 @@ Rectangle {
                                                      !settingsScreen.autoQueenPromotion)
                 }
 
-                SettingsToggle {
+                // Three choices, so a row naming the current one that opens
+                // them (ListRow's chooser pattern, the choice where the
+                // switch rows explain themselves) rather than a switch; the
+                // card keeps its height and its page.
+                ListRow {
                     id: confirmMovesSetting
                     objectName: "confirmMovesSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
-                    divider: true
-                    label: "Confirm moves"
-                    description: "Tap Confirm before each move is sent"
-                    value: settingsScreen.moveConfirmation
-                    onToggled: settingsScreen.change(confirmMovesSetting, settingsScreen.setMoveConfirmation,
-                                                     !settingsScreen.moveConfirmation)
+                    flat: true
+                    divider: false
+                    // Text lines up with the switch rows around it.
+                    leftPadding: 0
+                    rightPadding: 0
+                    minimumHeight: theme.touchTarget
+                    titlePixelSize: theme.fontLabel
+                    title: "Confirm moves"
+                    subtitle: settingsScreen.confirmMovesLabel(settingsScreen.confirmMoves)
+                    chevron: true
+                    onClicked: settingsScreen.showConfirmMovesChoice = true
+
+                    // The switch rows' hairline above, for the same rhythm.
+                    Rectangle {
+                        objectName: "confirmMovesDivider"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: 1
+                        color: theme.divider
+                    }
                 }
 
                 SettingsToggle {
@@ -784,6 +824,60 @@ Rectangle {
                         wrapMode: Text.WordWrap
                     }
                 }
+            }
+        }
+    }
+
+    // The choices open over the page, in the canvas (never a Qt Popup).
+    Loader {
+        id: confirmMovesChoiceLoader
+        objectName: "confirmMovesChoiceLoader"
+        anchors.fill: parent
+        z: 100
+        active: settingsScreen.showConfirmMovesChoice
+        sourceComponent: AppDialog {
+            objectName: "confirmMovesChoiceDialog"
+            anchors.fill: parent
+            darkMode: settingsScreen.darkMode
+            title: "Confirm moves"
+            backdrop: "page"
+            onDismissed: settingsScreen.showConfirmMovesChoice = false
+
+            Text {
+                objectName: "confirmMovesChoiceDescription"
+                width: parent.width
+                text: "The board shows your move until you tap Confirm. Nothing is sent before that."
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontSmall
+                color: theme.textMuted
+            }
+
+            Repeater {
+                model: settingsScreen.confirmMovesOptions
+
+                ListRow {
+                    required property var modelData
+                    objectName: "confirmMovesOption-" + modelData.id
+                    width: parent.width
+                    darkMode: settingsScreen.darkMode
+                    flat: true
+                    title: modelData.label
+                    subtitle: modelData.detail
+                    wrapSubtitle: true
+                    checked: settingsScreen.confirmMoves === modelData.id
+                    highlighted: settingsScreen.confirmMoves === modelData.id
+                    onClicked: settingsScreen.chooseConfirmMoves(modelData.id)
+                }
+            }
+
+            footer: AppButton {
+                objectName: "confirmMovesChoiceClose"
+                width: parent.width
+                text: "Close"
+                compact: true
+                onClicked: settingsScreen.showConfirmMovesChoice = false
             }
         }
     }

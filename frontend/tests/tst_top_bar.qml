@@ -323,7 +323,7 @@ TestCase {
     // for Confirm, or a submission Lichess has not settled yet.
     function test_backWaitsForAMoveOnItsWay() {
         signIn()
-        app.setMoveConfirmation(true)
+        app.setConfirmMoves("always")
         app.openGame("corr")
         var state = clockState({initial_clock_ms: null, correspondence_time_ms: 172800000})
         endpoint.reply(state)

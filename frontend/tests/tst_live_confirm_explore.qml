@@ -1,0 +1,520 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui"
+
+// A move waiting for Confirm is shown played (lichess mobile draws the
+// position after the parked move), the "Confirm moves" choice (never,
+// correspondence only, always), and Explore in a correspondence game. None of
+// it may reach MoveRequestGate or send MakeMove before the user confirms.
+TestCase {
+    id: testCase
+    name: "LiveConfirmExplore"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    readonly property string start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    readonly property string afterE5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    readonly property string afterC5: "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    readonly property string afterNf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    readonly property string afterNc6: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    // The screenshot sample's last position: White to play Rxe4.
+    readonly property string rookTakes: "r2q1rk1/4bppp/2b5/8/4n3/1BP4P/P4PP1/R2QR1K1 w - - 0 20"
+    readonly property string rookTook: "r2q1rk1/4bppp/2b5/8/4R3/1BP4P/P4PP1/R2Q2K1 b - - 0 20"
+
+    property var app
+    property var endpoint
+    property var board
+
+    Theme { id: theme }
+
+    function init() {
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        app = createTemporaryObject(component, testCase)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.openGame("game")
+        board = findChild(app, "screenLoader").item
+    }
+
+    // A real-time game, White (you) to play Rxe4 after ...Nxe4.
+    function realtime(extra) {
+        var state = {
+            type: "BoardState", game_id: "game", position_id: 7, fen: rookTakes, turn: "white", your_color: "white",
+            white_time_ms: 300000, black_time_ms: 300000, initial_clock_ms: 300000,
+            legal_moves: [{from: "e1", to: "e4", promotion: null, san: "Rxe4"},
+                          {from: "e1", to: "e3", promotion: null, san: "Re3"},
+                          {from: "g1", to: "h1", promotion: null, san: "Kh1"}],
+            position_history: [rookTakes], move_history: [], last_move: ["f6", "e4"],
+            captured_by_white: ["bP"], captured_by_black: ["wP"],
+            game_description: "Rated Rapid 5+3",
+            your_player: {id: "player", name: "Player", rating: 1800},
+            opponent_player: {id: "rival", name: "Rival", rating: 1810}
+        }
+        if (extra) for (var key in extra) state[key] = extra[key]
+        return state
+    }
+
+    // A correspondence game after 1. e4 e5, White (you) to move.
+    function correspondence(extra) {
+        var state = realtime({
+            fen: afterE5, legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}],
+            position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"], last_move: ["e7", "e5"],
+            captured_by_white: [], captured_by_black: [],
+            initial_clock_ms: null, correspondence_time_ms: 172800000,
+            white_time_ms: 259200000, black_time_ms: 259200000, game_description: "Casual Correspondence"
+        })
+        if (extra) for (var key in extra) state[key] = extra[key]
+        return state
+    }
+
+    function open(state) {
+        endpoint.reply(state)
+        verify(waitForRendering(board))
+        settle()
+    }
+
+    // The board's partial-refresh marks from the last change have cleared.
+    function settle() {
+        tryVerify(function() { return board.flashSquares.length === 0 }, 1000)
+    }
+
+    function piece(square) {
+        return findChild(board, "boardSquare-" + square).pieceCode
+    }
+
+    function marked(square) {
+        return findChild(board, "boardSquare-" + square).isLastMove
+    }
+
+    function sent(type) {
+        return endpoint.sentMessages.filter(function(message) { return message.type === type })
+    }
+
+    function last(type) {
+        var messages = sent(type)
+        return messages.length > 0 ? messages[messages.length - 1] : null
+    }
+
+    function gate() {
+        return findChild(board, "moveRequestGate")
+    }
+
+    function sorted(squares) {
+        return squares.slice().sort()
+    }
+
+    // What the backend answers a MakeAnalysisMove with.
+    function analysisMove(request, fen, san, extra) {
+        var reply = {type: "AnalysisMove", request_id: request.request_id, from_fen: request.fen, fen: fen, san: san,
+                     legal_moves: [], in_check: false, status: "playing"}
+        if (extra) for (var key in extra) reply[key] = extra[key]
+        return reply
+    }
+
+    // --- The parked move is shown played ---
+
+    function test_parkedMoveShowsOnTheBoardUntilConfirm() {
+        app.setConfirmMoves("always")
+        open(realtime())
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e4")
+        verify(board.pendingMoveConfirmation !== null)
+        var request = last("MakeAnalysisMove")
+        compare([request.fen, request.from, request.to, request.promotion], [rookTakes, "e1", "e4", null])
+        compare(sent("MakeMove").length, 0)
+        compare(gate().pending, null)
+        // Until the position comes back the board is the game's.
+        compare([piece("e1"), piece("e4")], ["wR", "bN"])
+
+        endpoint.reply(analysisMove(request, rookTook, "Rxe4", {captured_piece: "bN"}))
+        compare([piece("e1"), piece("e4")], ["", "wR"])
+        verify(marked("e1") && marked("e4") && !marked("f6"))
+        // The moved piece and its marks show the move; no source frame or
+        // target mark is left on top of them.
+        compare(board.selectedSquare, "")
+        verify(!findChild(board, "boardSquare-e4").isLegalDestination)
+        compare(board.capturedPiecesFor("white"), ["bP", "bN"])
+        compare(findChild(board, "moveConfirmationLoader").item.title, "Confirm Rxe4")
+        // Only the squares that changed refresh.
+        compare(sorted(board.flashSquares), ["e1", "e4", "f6"])
+        compare(sent("MakeMove").length, 0)
+        compare(gate().pending, null)
+        compare(board.liveFen, rookTakes)
+
+        // Cancel puts the game's position back, refreshing the same squares.
+        settle()
+        mouseClick(findChild(board, "cancelMoveButton"))
+        compare(board.pendingMoveConfirmation, null)
+        compare([piece("e1"), piece("e4")], ["wR", "bN"])
+        verify(marked("f6") && marked("e4") && !marked("e1"))
+        compare(board.capturedPiecesFor("white"), ["bP"])
+        compare(sorted(board.flashSquares), ["e1", "e4", "f6"])
+        compare(sent("MakeMove").length, 0)
+        compare(gate().pending, null)
+    }
+
+    function test_confirmSendsTheMoveWithoutRepaintingIt() {
+        app.setConfirmMoves("always")
+        open(realtime())
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e4")
+        var first = last("MakeAnalysisMove")
+        // A reply to an earlier park does not show.
+        board.cancelPendingMove()
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e4")
+        var request = last("MakeAnalysisMove")
+        verify(request.request_id !== first.request_id)
+        endpoint.reply(analysisMove(first, rookTook, "Rxe4", {captured_piece: "bN"}))
+        compare(piece("e4"), "bN")
+        endpoint.reply(analysisMove(request, rookTook, "Rxe4", {captured_piece: "bN"}))
+        compare(piece("e4"), "wR")
+        settle()
+
+        mouseClick(findChild(board, "confirmMoveButton"))
+        var move = last("MakeMove")
+        compare([move.from, move.to], ["e1", "e4"])
+        compare(gate().pending.id, move.request_id)
+        // Still the played position, its marks and captures: nothing to repaint.
+        compare([piece("e1"), piece("e4")], ["", "wR"])
+        verify(marked("e1") && marked("e4"))
+        compare(board.capturedPiecesFor("white"), ["bP", "bN"])
+        compare(board.flashSquares, [])
+        // The backend's own preview repeats it.
+        endpoint.reply({type: "MovePreview", game_id: "game", request_id: move.request_id, fen: rookTook,
+                        turn: "black", white_time_ms: 299000, black_time_ms: 300000, last_move: ["e1", "e4"],
+                        in_check: false, captured_piece: "bN"})
+        compare(board.flashSquares, [])
+        compare(board.confirmationPreview, null)
+        compare(board.topStatusText(), "Submitting Rxe4")
+    }
+
+    function test_aRejectedConfirmRestoresTheGame() {
+        app.setConfirmMoves("always")
+        open(realtime())
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e4")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), rookTook, "Rxe4", {captured_piece: "bN"}))
+        board.confirmPendingMove()
+        var move = last("MakeMove")
+        // Lichess can refuse before the backend's preview arrives.
+        endpoint.reply({type: "MoveRejected", game_id: "game", request_id: move.request_id, reason: "Board changed."})
+        compare([piece("e1"), piece("e4")], ["wR", "bN"])
+        verify(marked("f6") && !marked("e1"))
+        compare(board.capturedPiecesFor("white"), ["bP"])
+        compare(board.confirmationPreview, null)
+        compare(gate().pending, null)
+    }
+
+    function test_previewShowsCastlingPromotionAndCheck_data() {
+        return [
+            {tag: "castling onto the rook", fen: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1",
+                legal: [{from: "e1", to: "g1", promotion: null, san: "O-O"}],
+                taps: ["e1", "h1"], from: "e1", to: "g1", promotion: null, title: "Confirm O-O",
+                after: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 b kq - 1 1", san: "O-O",
+                pieces: {e1: "", f1: "wR", g1: "wK", h1: ""}},
+            {tag: "promotion to the chosen piece", fen: "3r3k/4P3/8/8/8/8/8/K7 w - - 0 1",
+                legal: [{from: "e7", to: "d8", promotion: "q", san: "exd8=Q+"},
+                        {from: "e7", to: "d8", promotion: "n", san: "exd8=N"}],
+                taps: ["e7", "d8"], choose: "n", from: "e7", to: "d8", promotion: "n", title: "Confirm exd8=N",
+                after: "3N3k/8/8/8/8/8/8/K7 b - - 0 1", san: "exd8=N", captured: "bR",
+                pieces: {e7: "", d8: "wN"}},
+            {tag: "check on the other king", fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+                legal: [{from: "a1", to: "a8", promotion: null, san: "Ra8+"}],
+                taps: ["a1", "a8"], from: "a1", to: "a8", promotion: null, title: "Confirm Ra8+",
+                after: "R3k3/8/8/8/8/8/8/4K3 b - - 1 1", san: "Ra8+", check: "e8",
+                pieces: {a1: "", a8: "wR"}}
+        ]
+    }
+
+    function test_previewShowsCastlingPromotionAndCheck(data) {
+        app.setConfirmMoves("always")
+        open(realtime({fen: data.fen, legal_moves: data.legal, position_history: [data.fen], last_move: null,
+                       captured_by_white: [], captured_by_black: []}))
+        board.onSquareTapped(data.taps[0])
+        board.onSquareTapped(data.taps[1])
+        if (data.choose) findChild(board, "promotionLoader").item.chosen(data.choose)
+        var request = last("MakeAnalysisMove")
+        compare([request.from, request.to, request.promotion], [data.from, data.to, data.promotion])
+        endpoint.reply(analysisMove(request, data.after, data.san,
+                                    {in_check: !!data.check, captured_piece: data.captured || null}))
+        for (var square in data.pieces) compare(piece(square), data.pieces[square], square)
+        verify(marked(data.from) && marked(data.to))
+        compare(board.checkedSquare, data.check || "")
+        compare(findChild(board, "moveConfirmationLoader").item.title, data.title)
+        if (data.captured) compare(board.capturedPiecesFor("white"), [data.captured])
+        compare(sent("MakeMove").length, 0)
+
+        board.cancelPendingMove()
+        compare(board.fen, data.fen)
+        compare(board.checkedSquare, "")
+        compare(sent("MakeMove").length, 0)
+    }
+
+    // The parked move is marked even with last-move highlights off.
+    function test_parkedMoveIsMarkedWithHighlightsOff() {
+        endpoint.reply({type: "SettingsState", confirm_moves: "always", highlight_last_move: false})
+        compare(app.confirmMoves, "always")
+        open(realtime())
+        verify(!marked("e4") && !marked("f6"))
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e4")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), rookTook, "Rxe4", {captured_piece: "bN"}))
+        verify(marked("e1") && marked("e4"))
+        board.cancelPendingMove()
+        verify(!marked("e1") && !marked("e4"))
+    }
+
+    // --- Never, correspondence only, always ---
+
+    function test_confirmMovesChoiceDecidesWhichGamesConfirm_data() {
+        return [
+            {tag: "never, real-time", choice: "never", corr: false, parks: false},
+            {tag: "never, correspondence", choice: "never", corr: true, parks: false},
+            {tag: "correspondence only, real-time", choice: "correspondence", corr: false, parks: false},
+            {tag: "correspondence only, correspondence", choice: "correspondence", corr: true, parks: true},
+            {tag: "always, real-time", choice: "always", corr: false, parks: true},
+            {tag: "always, correspondence", choice: "always", corr: true, parks: true}
+        ]
+    }
+
+    function test_confirmMovesChoiceDecidesWhichGamesConfirm(data) {
+        app.setConfirmMoves(data.choice)
+        compare(last("SaveSettings").confirm_moves, data.choice)
+        open(data.corr ? correspondence() : realtime({fen: afterE5, position_history: [afterE5],
+            legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}]}))
+        compare(board.confirmMoves, data.choice)
+        compare(board.moveConfirmation, data.parks)
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        compare(board.pendingMoveConfirmation !== null, data.parks)
+        compare(sent("MakeMove").length, data.parks ? 0 : 1)
+        compare(sent("MakeAnalysisMove").length, data.parks ? 1 : 0)
+    }
+
+    function test_newUsersConfirmCorrespondenceMovesOnly() {
+        compare(app.confirmMoves, "correspondence")
+        open(correspondence())
+        verify(board.moveConfirmation)
+        open(realtime({position_id: 8}))
+        verify(!board.moveConfirmation)
+    }
+
+    // Read like settings.rs: a saved choice, else the old switch (on: always,
+    // off: never), else the default. Saving writes the choice only.
+    function test_settingsReadTheChoiceOrTheOldSwitch_data() {
+        return [
+            {tag: "choice", reply: {confirm_moves: "always"}, choice: "always"},
+            {tag: "choice wins over the switch", reply: {confirm_moves: "never", move_confirmation: true},
+                choice: "never"},
+            {tag: "old switch on", reply: {move_confirmation: true}, choice: "always"},
+            {tag: "old switch off", reply: {move_confirmation: false}, choice: "never"},
+            {tag: "unknown choice, switch on", reply: {confirm_moves: "sometimes", move_confirmation: true},
+                choice: "always"},
+            {tag: "unknown choice", reply: {confirm_moves: "sometimes"}, choice: "correspondence"},
+            {tag: "neither", reply: {}, choice: "correspondence"}
+        ]
+    }
+
+    function test_settingsReadTheChoiceOrTheOldSwitch(data) {
+        open(correspondence())
+        app.setConfirmMoves(data.choice === "never" ? "always" : "never")
+        var reply = {type: "SettingsState", request_id: last("SaveSettings").request_id}
+        for (var key in data.reply) reply[key] = data.reply[key]
+        endpoint.reply(reply)
+        compare(app.confirmMoves, data.choice)
+        compare(board.confirmMoves, data.choice)
+        compare(board.moveConfirmation, data.choice !== "never")
+
+        app.setConfirmMoves(data.choice)
+        var save = last("SaveSettings")
+        compare(save.confirm_moves, data.choice)
+        verify(!save.hasOwnProperty("move_confirmation"))
+        // Settings receives the choice and its setter.
+        app.navigateTo("SettingsScreen.qml")
+        var settings = findChild(app, "screenLoader").item
+        compare(settings.confirmMoves, data.choice)
+        settings.setConfirmMoves("always")
+        compare(last("SaveSettings").confirm_moves, "always")
+        compare(settings.confirmMoves, "always")
+    }
+
+    // --- Explore in a correspondence game ---
+
+    function openActions() {
+        board.showGameActions = true
+        var dialog = findChild(board, "gameActionsLoader").item
+        verify(dialog !== null && waitForRendering(dialog))
+        return findChild(dialog, "exploreGameButton")
+    }
+
+    function startExploring(legal) {
+        var button = openActions()
+        verify(button.visible)
+        mouseClick(button)
+        verify(board.exploring)
+        verify(!board.showGameActions)
+        var request = last("RequestAnalysisPosition")
+        compare(request.fen, board.liveFen)
+        endpoint.reply({type: "AnalysisPosition", request_id: request.request_id, requested_fen: request.fen,
+                        fen: request.fen, legal_moves: legal, in_check: false, status: "playing"})
+        settle()
+    }
+
+    function test_exploreIsOfferedOnlyInGamesWithoutARealtimeClock() {
+        open(realtime({fen: afterE5, position_history: [afterE5]}))
+        verify(!openActions().visible)
+        board.showGameActions = false
+        open(correspondence())
+        verify(openActions().visible)
+        board.showGameActions = false
+        // Not with a move on its way.
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        verify(board.pendingMoveConfirmation !== null)
+        verify(!board.exploreOffered)
+        board.cancelPendingMove()
+        verify(board.exploreOffered)
+        endpoint.reply({type: "GameOver", game_id: "game", result: "white", reason: "Resignation"})
+        verify(!board.exploreOffered)
+    }
+
+    function test_exploreTriesMovesWithoutSubmittingThem() {
+        // Never confirm: a live tap would send at once, so any leak shows.
+        app.setConfirmMoves("never")
+        open(correspondence())
+        var liveMarks = [marked("e7"), marked("e5")]
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"},
+                        {from: "b1", to: "c3", promotion: null, san: "Nc3"}])
+        // Entering repaints no square: same position, same marks.
+        compare(board.fen, afterE5)
+        compare([marked("e7"), marked("e5")], liveMarks)
+        compare(board.topStatusText(), "Exploring · moves are not sent")
+        verify(findChild(board, "boardBackToGameButton").visible)
+        verify(!findChild(board, "boardGameActionsButton").visible)
+        verify(!findChild(board, "boardMovesButton").visible)
+
+        board.onSquareTapped("g1")
+        verify(findChild(board, "boardSquare-f3").isLegalDestination)
+        board.onSquareTapped("f3")
+        var white = last("MakeAnalysisMove")
+        compare([white.fen, white.from, white.to], [afterE5, "g1", "f3"])
+        endpoint.reply(analysisMove(white, afterNf3, "Nf3", {legal_moves: [{from: "b8", to: "c6", promotion: null, san: "Nc6"}]}))
+        compare([piece("g1"), piece("f3")], ["", "wN"])
+        verify(marked("g1") && marked("f3"))
+        compare(sorted(board.flashSquares), ["e5", "e7", "f3", "g1"])
+        // Either side moves in Explore, as on an analysis board.
+        board.onBoardGesture("b8", "c6")
+        var black = last("MakeAnalysisMove")
+        compare([black.fen, black.from, black.to], [afterNf3, "b8", "c6"])
+        endpoint.reply(analysisMove(black, afterNc6, "Nc6"))
+        compare(piece("c6"), "bN")
+        compare(board.exploreIndex, 2)
+        var lines = findChild(board, "recentMovesStrip")
+        verify(lines.visible)
+        compare(board.recentMoveRows(4).length, 1)
+        compare(board.recentMoveRows(4)[0].number, 2)
+        compare(board.recentMoveRows(4)[0].white.san, "Nf3")
+        compare(board.recentMoveRows(4)[0].black.san, "Nc6")
+
+        findChild(board, "boardExplorePreviousButton").clicked()
+        compare(board.fen, afterNf3)
+        findChild(board, "boardExploreNextButton").clicked()
+        compare(board.fen, afterNc6)
+        board.showExploreStep(0)
+        compare(board.fen, afterE5)
+
+        // Nothing reached the game: no MakeMove, no gate, same game position.
+        board.requestMove("g1", "f3", null)
+        verify(!board.submitMove("g1", "f3", null))
+        compare(sent("MakeMove").length, 0)
+        compare(gate().pending, null)
+        compare(board.liveFen, afterE5)
+        verify(!board.moveUnsettled)
+
+        board.showExploreStep(2)
+        settle()
+        mouseClick(findChild(board, "boardBackToGameButton"))
+        verify(!board.exploring)
+        compare(board.fen, afterE5)
+        compare([piece("g1"), piece("f3"), piece("c6"), piece("b8")], ["wN", "", "", "bN"])
+        compare([marked("e7"), marked("e5")], liveMarks)
+        verify(findChild(board, "boardGameActionsButton").visible)
+        compare(board.topStatusText(), "Your move")
+        compare(sent("MakeMove").length, 0)
+        // The game's own move goes through as before.
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        compare(sent("MakeMove").length, 1)
+    }
+
+    // The game moves on while you explore: the board stays on your line, the
+    // status line names the move and the clocks follow the game.
+    function test_anOpponentMoveWhileExploringIsNamed() {
+        open(correspondence({fen: afterE4, turn: "black", legal_moves: [], last_move: ["e2", "e4"],
+                             position_history: [start, afterE4], move_history: ["e4"]}))
+        startExploring([{from: "e7", to: "e5", promotion: null, san: "e5"}])
+        compare(board.activeTurnColor, "black")
+        board.onSquareTapped("e7")
+        board.onSquareTapped("e5")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterE5, "e5"))
+        compare(board.fen, afterE5)
+        settle()
+
+        endpoint.reply(correspondence({position_id: 8, fen: afterC5, last_move: ["c7", "c5"],
+                                       position_history: [start, afterE4, afterC5], move_history: ["e4", "c5"]}))
+        verify(board.exploring)
+        compare(board.fen, afterE5)
+        compare(board.flashSquares, [])
+        compare(board.topStatusText(), "Opponent played 1… c5")
+        compare(board.liveFen, afterC5)
+        compare(board.activeTurnColor, "white")
+        verify(board.statusNeedsYou())
+        verify(findChild(board, "bottomPlayerBar").active)
+
+        mouseClick(findChild(board, "boardBackToGameButton"))
+        compare(board.fen, afterC5)
+        compare(piece("c5"), "bP")
+        compare(board.topStatusText(), "Your move")
+        compare(sent("MakeMove").length, 0)
+    }
+
+    function test_exploreEndsWithTheGame() {
+        open(correspondence())
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"}])
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterNf3, "Nf3"))
+        compare(board.fen, afterNf3)
+        endpoint.reply({type: "GameOver", game_id: "game", result: "black", reason: "Resignation"})
+        verify(!board.exploring)
+        compare(board.fen, afterE5)
+        verify(board.showGameOverDialog)
+        compare(sent("MakeMove").length, 0)
+    }
+
+    function test_explorePromotionUsesThePicker() {
+        var promotion = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
+        open(correspondence({fen: promotion, position_history: [promotion], move_history: [], last_move: null,
+                             legal_moves: []}))
+        startExploring([{from: "a7", to: "a8", promotion: "q", san: "a8=Q+"},
+                        {from: "a7", to: "a8", promotion: "n", san: "a8=N"}])
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        var picker = findChild(board, "promotionLoader").item
+        verify(picker !== null)
+        compare(picker.moveLabel, "a8")
+        picker.chosen("n")
+        var request = last("MakeAnalysisMove")
+        compare([request.from, request.to, request.promotion], ["a7", "a8", "n"])
+        endpoint.reply(analysisMove(request, "N6k/8/8/8/8/8/8/K7 b - - 0 1", "a8=N"))
+        compare(piece("a8"), "wN")
+        compare(sent("MakeMove").length, 0)
+        compare(gate().pending, null)
+    }
+}

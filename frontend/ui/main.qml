@@ -45,7 +45,10 @@ Rectangle {
     // Persisted server-side (see backend/src/settings.rs) -- pushed into any
     // loaded screen that declares it, same pattern as darkMode below.
     property bool autoQueenPromotion: false
-    property bool moveConfirmation: false
+    // When a move waits for Confirm: "never", "correspondence" (games
+    // without a real-time clock, the default) or "always" -- lichess's
+    // submitMove preference. settings.rs migrates the old on/off switch.
+    property string confirmMoves: "correspondence"
     property bool minimalHighlights: false
     property bool premovesEnabled: false
     property bool liveClockEnabled: true
@@ -767,7 +770,7 @@ Rectangle {
             request_id: root.pendingSettingsSaveId,
             dark_mode: root.darkMode,
             auto_queen_promotion: root.autoQueenPromotion,
-            move_confirmation: root.moveConfirmation,
+            confirm_moves: root.confirmMoves,
             minimal_highlights: root.minimalHighlights,
             premoves_enabled: root.premovesEnabled,
             live_clock_enabled: root.liveClockEnabled,
@@ -804,7 +807,7 @@ Rectangle {
         root.settingsReceived = true
         if (typeof msg.dark_mode === "boolean") root.darkMode = msg.dark_mode
         root.autoQueenPromotion = msg.auto_queen_promotion || false
-        root.moveConfirmation = msg.move_confirmation || false
+        root.confirmMoves = root.confirmMovesChoice(msg.confirm_moves, msg.move_confirmation)
         root.minimalHighlights = msg.minimal_highlights !== undefined ? msg.minimal_highlights : false
         root.premovesEnabled = msg.premoves_enabled || false
         root.liveClockEnabled = msg.live_clock_enabled !== undefined ? msg.live_clock_enabled : true
@@ -821,8 +824,16 @@ Rectangle {
         root.persistSettings()
     }
 
-    function setMoveConfirmation(value) {
-        root.moveConfirmation = value
+    // A saved choice, else an older backend's switch (on: always, off:
+    // never), else the default -- the same reading as settings.rs.
+    function confirmMovesChoice(choice, legacySwitch) {
+        if (choice === "never" || choice === "correspondence" || choice === "always") return choice
+        if (typeof legacySwitch === "boolean") return legacySwitch ? "always" : "never"
+        return "correspondence"
+    }
+
+    function setConfirmMoves(value) {
+        root.confirmMoves = root.confirmMovesChoice(value)
         root.persistSettings()
     }
 
@@ -891,9 +902,9 @@ Rectangle {
         }
     }
 
-    onMoveConfirmationChanged: {
-        if (screenLoader.item && screenLoader.item.hasOwnProperty("moveConfirmation")) {
-            screenLoader.item.moveConfirmation = root.moveConfirmation
+    onConfirmMovesChanged: {
+        if (screenLoader.item && screenLoader.item.hasOwnProperty("confirmMoves")) {
+            screenLoader.item.confirmMoves = root.confirmMoves
         }
     }
 
@@ -1517,11 +1528,11 @@ Rectangle {
             if (item.hasOwnProperty("setAutoQueenPromotion")) {
                 item.setAutoQueenPromotion = root.setAutoQueenPromotion
             }
-            if (item.hasOwnProperty("moveConfirmation")) {
-                item.moveConfirmation = root.moveConfirmation
+            if (item.hasOwnProperty("confirmMoves")) {
+                item.confirmMoves = root.confirmMoves
             }
-            if (item.hasOwnProperty("setMoveConfirmation")) {
-                item.setMoveConfirmation = root.setMoveConfirmation
+            if (item.hasOwnProperty("setConfirmMoves")) {
+                item.setConfirmMoves = root.setConfirmMoves
             }
             if (item.hasOwnProperty("minimalHighlights")) {
                 item.minimalHighlights = root.minimalHighlights
