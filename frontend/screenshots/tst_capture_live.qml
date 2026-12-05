@@ -381,6 +381,40 @@ TestCase {
         shot("36-correspondence-next-game")
     }
 
+    // Rematch and New opponent on the result card (gap 4 in
+    // docs/ui-gap-research.md): a game from a seek offers both, and Rematch
+    // waits for the opponent's answer in New game.
+    function test_37_game_over_rematch() {
+        boot(false)
+        var board = openLive(snapshot(undefined, {
+            legal_moves: [], outcome: {result: "white", reason: "Resignation", rating_diff: 6},
+            rematch: {username: "MagnusFan", minutes: 10, increment: 5, rated: true, color: "black",
+                      new_opponent: true}
+        }))
+        verify(board.rematchOffered && board.newOpponentOffered)
+        shot("37-game-over-rematch")
+        board.startRematch()
+        var challenges = function() {
+            return endpoint.sentMessages.filter(function(message) { return message.type === "CreateChallenge" })
+        }
+        tryVerify(function() { return challenges().length === 1 })
+        endpoint.reply({type: "ChallengeCreated", request_id: challenges()[0].request_id, game_id: "rematch1"})
+        shot("38-rematch-waiting")
+    }
+
+    // Against the computer: the same level, the other side.
+    function test_39_game_over_rematch_dark() {
+        boot(true)
+        var board = openLive(snapshot(undefined, {
+            legal_moves: [], rated: false, game_description: "Casual Rapid 10+5",
+            opponent_player: {name: "Stockfish level 5", rating: null},
+            outcome: {result: "black", reason: "Checkmate"},
+            rematch: {level: 5, minutes: 10, increment: 5, rated: false, color: "black"}
+        }))
+        verify(board.rematchOffered && !board.newOpponentOffered)
+        shot("39-game-over-rematch-dark")
+    }
+
     // Resign armed into its confirm/cancel pair (README "Confirming a resignation").
     function test_35_resign_armed() {
         boot(false)

@@ -598,6 +598,65 @@ TestCase {
         verify(findChild(result.item, "dialogPager").pageCount <= 1)
     }
 
+    // Rematch and New opponent join the two rows three-up rather than adding
+    // a third row, which would push the card over the board. They share the
+    // middle column; nothing else moves or leaves.
+    function test_resultCardFitsRematchAndNewOpponentThreeUp() {
+        open()
+        var geometry = [rectIn(findChild(board, "boardSquare-a8"), board),
+                        rectIn(findChild(board, "boardSquare-h1"), board)]
+        open({legal_moves: [], outcome: {result: "white", reason: "Resignation"},
+              rematch: {username: "Rival", minutes: 5, increment: 3, rated: true, color: "black", new_opponent: true}})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        var top = ["reviewFinishedGameButton", "rematchButton", "gameOverNewGameButton"].map(function(name) {
+            return findChild(result.item, name)
+        })
+        var bottom = ["viewFinalBoardButton", "newOpponentButton", "gameOverHomeButton"].map(function(name) {
+            return findChild(result.item, name)
+        })
+        compare(top.map(function(button) { return button.text }), ["Review game", "Rematch", "New game"])
+        compare(bottom.map(function(button) { return button.text }), ["Show board", "New opponent", "Home"])
+        for (var column = 0; column < 3; column++) {
+            var upper = rectIn(top[column], board)
+            var lower = rectIn(bottom[column], board)
+            compare(upper.y, rectIn(top[0], board).y)
+            compare(lower.y, rectIn(bottom[0], board).y)
+            compare(upper.x, lower.x)
+            verify(lower.y >= upper.y + upper.h)
+            if (column > 0) verify(upper.x >= rectIn(top[column - 1], board).x + top[column - 1].width)
+        }
+        for (var button of top.concat(bottom)) {
+            verify(button.visible, button.text)
+            verify(button.height >= theme.touchTarget, button.text)
+            verify(button.width >= theme.touchTarget, button.text)
+            verify(button.font.pixelSize >= theme.fontSmall, button.text)
+            verify(!button.contentItem.truncated, button.text)
+        }
+        verify(top[0].highlighted && !top[1].highlighted)
+        // The card stays docked under the board, unpaged, and the board stays put.
+        var h1 = findChild(board, "boardSquare-h1")
+        verify(result.y >= h1.mapToItem(board, 0, h1.height).y)
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
+        compare([rectIn(findChild(board, "boardSquare-a8"), board), rectIn(h1, board)], geometry)
+    }
+
+    // With only one of them, that row alone goes three-up.
+    function test_resultCardWithOnlyARematchKeepsTheLeaveRowInHalves() {
+        open({legal_moves: [], outcome: {result: "black", reason: "Checkmate"},
+              rematch: {level: 3, minutes: 5, increment: 3, rated: false, color: "black"}})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        verify(findChild(result.item, "rematchButton").visible)
+        verify(!findChild(result.item, "newOpponentButton").visible)
+        var show = findChild(result.item, "viewFinalBoardButton")
+        var home = findChild(result.item, "gameOverHomeButton")
+        compare(show.width, home.width)
+        verify(show.width > findChild(result.item, "rematchButton").width)
+        for (var button of [show, home]) verify(!button.contentItem.truncated, button.text)
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
+    }
+
     function test_departedOpponentIsExplicit() {
         open({fen: afterE4, turn: "black", position_history: [start, afterE4], move_history: ["e4"],
               last_move: ["e2", "e4"], game_stream_connected: true,
