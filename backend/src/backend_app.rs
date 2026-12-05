@@ -1,6 +1,8 @@
 use crate::credentials;
 use crate::game::outcome::outcome;
-use crate::game::replay::{replay_export, review_line_hash, ExportReplay, OpeningExplorerPosition};
+use crate::game::replay::{
+    cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
+};
 use crate::game::session::GameSession;
 use crate::game::rules::{analysis_position, apply_analysis_move, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
@@ -11,7 +13,7 @@ use crate::lichess::client::{
 use crate::lichess::oauth;
 use crate::lichess::models::{
     ChallengeResolution, ChallengeResult, ChallengeTerms, EventGame, EventStreamMessage, GameStreamMessage,
-    Account, ArchivedScore, ExportText, GameExport, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
+    Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
@@ -1780,18 +1782,7 @@ impl LichessBackend {
         while clock_ms.last() == Some(&None) {
             clock_ms.pop();
         }
-        let analysis: Vec<MoveAnalysis> = export.analysis.iter().take(replay.moves.len())
-            .map(|entry| {
-                let (eval_cp, mate_in) = match entry.score {
-                    Some(ArchivedScore::Centipawns(cp)) => (Some(cp), None),
-                    Some(ArchivedScore::Mate(mate)) => (None, Some(mate)),
-                    None => (None, None),
-                };
-                let (judgment, judgment_comment) = entry.judgment.as_ref()
-                    .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
-                MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment }
-            })
-            .collect();
+        let analysis = review_move_analysis(&export.analysis, &replay.fens, replay.moves.len());
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id.clone(), request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
             line_hash,
@@ -2016,14 +2007,15 @@ impl LichessBackend {
                 match replay_uci_game_from_position(position, &pv.moves) {
                     Ok(replay) => BackendMessage::CloudEvaluation {
                         request_id: request.request_id,
-                        requested_fen: request.requested_fen,
                         evaluation: CloudEvaluationLine {
                             eval_cp: pv.cp,
                             mate_in: pv.mate,
                             depth: cloud.depth,
                             knodes: cloud.knodes,
                             best_line: replay.move_history,
+                            best_move: cloud_first_move(&request.requested_fen, &pv.moves),
                         },
+                        requested_fen: request.requested_fen,
                     },
                     Err(error) => {
                         log::warn!("could not replay cloud best line: {error:#}");
@@ -3006,6 +2998,26 @@ fn encode_board_reply(mut reply: BackendMessage) -> Option<String> {
     encode_bounded_reply(&reply)
 }
 
+// Per-ply analysis for Review, aligned with the replay's moves. `fens[ply]` is
+// the position ply `ply` was played from, where Lichess's best move must be
+// legal to be drawn.
+fn review_move_analysis(analysis: &[GameMoveAnalysis], fens: &[String], plies: usize) -> Vec<MoveAnalysis> {
+    analysis.iter().take(plies).enumerate()
+        .map(|(ply, entry)| {
+            let (eval_cp, mate_in) = match entry.score {
+                Some(ArchivedScore::Centipawns(cp)) => (Some(cp), None),
+                Some(ArchivedScore::Mate(mate)) => (None, Some(mate)),
+                None => (None, None),
+            };
+            let (judgment, judgment_comment) = entry.judgment.as_ref()
+                .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
+            let best = entry.best.as_ref()
+                .and_then(|best| review_best_move(fens.get(ply)?, best));
+            MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment, best }
+        })
+        .collect()
+}
+
 fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(reply) {
         return Some(json);
@@ -3036,6 +3048,18 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     }
     // Dropping optional data keeps every ply. Truncating the replay hides the
     // ending, while splitting it requires a different frontend protocol.
+    // Best-move arrows go first: the caption still names the move, and a
+    // packet that fitted before they were sent keeps everything it had.
+    let BackendMessage::GameMoves { analysis, .. } = reply else { return None; };
+    let mut removed_best_moves = false;
+    for entry in analysis.iter_mut() {
+        removed_best_moves |= entry.best.take().is_some();
+    }
+    if removed_best_moves {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
+    }
     let BackendMessage::GameMoves { analysis, .. } = reply else { return None; };
     let mut removed_captions = false;
     for entry in analysis {
@@ -5316,6 +5340,8 @@ mod cloud_evaluation_tests {
                 assert_eq!(reply["evaluation"]["eval_cp"], pv["cp"]);
                 assert_eq!(reply["evaluation"]["mate_in"], pv["mate"]);
                 assert_eq!(reply["evaluation"]["best_line"], json!(["e4"]));
+                // The board arrow's squares for the line's first move.
+                assert_eq!(reply["evaluation"]["best_move"], "e2e4");
             } else {
                 assert!(reply.get("evaluation").is_none());
                 if pv["moves"] == "e2e5" {
@@ -5501,7 +5527,8 @@ mod pending_seek_tests {
 
 #[cfg(test)]
 mod review_packet_tests {
-    use super::{encode_review_reply, BackendMessage, MAX_APPLOAD_REPLY_BYTES};
+    use super::{encode_review_reply, replay_export, review_move_analysis, BackendMessage, GameExport, MAX_APPLOAD_REPLY_BYTES};
+    use serde_json::json;
     use crate::protocol::{GameAnalysisSummary, MoveAnalysis, ReviewGameDetails, ReviewOpponent, ReviewOutcome};
 
     #[test]
@@ -5559,6 +5586,74 @@ mod review_packet_tests {
     }
 
     #[test]
+    fn review_analysis_keeps_a_best_move_only_where_it_is_legal() {
+        let export: GameExport = serde_json::from_value(json!({
+            "id": "abcd1234", "moves": "e4 e5 Qh5 Nc6",
+            "analysis": [
+                {"eval": 20, "best": "d2d4"},
+                {"eval": 30, "best": "e2e4"},
+                {"eval": -80, "best": "e1g1", "judgment": {"name": "Inaccuracy", "comment": "Inaccuracy. Nf3 was best."}},
+                {"eval": 0, "best": "g8f6", "judgment": {"name": "Blunder", "comment": "Blunder. g6 was best."}},
+                {"eval": 0, "best": "a2a4"}
+            ]
+        })).unwrap();
+        let replay = replay_export(None, None, &["e4", "e5", "Qh5", "Nc6"]).unwrap();
+        let analysis = review_move_analysis(&export.analysis, &replay.fens, replay.moves.len());
+        // Ply 1 moves from the square 1. e4 emptied and ply 2 castles through
+        // its own pieces: neither is drawn. The fifth entry has no ply.
+        let best: Vec<_> = analysis.iter().map(|entry| entry.best.as_deref()).collect();
+        assert_eq!(best, [Some("d2d4"), None, None, Some("g8f6")]);
+        assert_eq!(analysis[2].judgment.as_deref(), Some("Inaccuracy"));
+        assert_eq!(analysis[3].judgment_comment.as_deref(), Some("Blunder. g6 was best."));
+        let json = serde_json::to_string(&analysis).unwrap();
+        assert_eq!(json.matches(r#""best":"#).count(), 2);
+    }
+
+    #[test]
+    fn review_packet_drops_best_moves_before_captions() {
+        let judged = MoveAnalysis {
+            eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),
+            judgment_comment: Some("Inaccuracy. d4 was best.".into()), best: Some("d2d4".into()),
+        };
+        let mut reply = BackendMessage::GameMoves {
+            game_id: "scope002".into(),
+            request_id: Some(2),
+            moves: vec!["e4".into()],
+            fens: vec![String::new(), "next position".into()],
+            initial_in_check: false,
+            line_hash: "c".repeat(64),
+            initial_fen_inferred: None,
+            archive_retained: false,
+            clock_ms: vec![Some(12_345)],
+            analysis: vec![judged.clone(), MoveAnalysis { best: None, ..judged }],
+            rating_diff: None,
+            your_color: Some("white"),
+            archive_opponent: None,
+            archive_analysis: None,
+            archive_details: None,
+            archive_rated: Some(true),
+            archive_in_progress: false,
+            archive_outcome: None,
+            variation_storage: Some(true),
+        };
+        let mut expected = reply.clone();
+        let BackendMessage::GameMoves { analysis, .. } = &mut expected else { unreachable!() };
+        analysis[0].best = None;
+        // Exactly full without the arrow: it goes, and the caption, the
+        // judgments and the clocks stay.
+        let padding = MAX_APPLOAD_REPLY_BYTES - serde_json::to_string(&expected).unwrap().len();
+        for packet in [&mut reply, &mut expected] {
+            let BackendMessage::GameMoves { fens, .. } = packet else { unreachable!() };
+            fens[0] = "a".repeat(padding);
+        }
+        let json = encode_review_reply(&mut reply).unwrap();
+        assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert_eq!(reply, expected);
+        assert!(json.contains("Inaccuracy. d4 was best."));
+        assert!(!json.contains(r#""best":"#));
+    }
+
+    #[test]
     fn review_packet_keeps_the_outcome_at_each_optional_data_reduction() {
         let full = BackendMessage::GameMoves {
             game_id: "scope001".into(),
@@ -5572,7 +5667,7 @@ mod review_packet_tests {
             clock_ms: vec![Some(12_345)],
             analysis: vec![MoveAnalysis {
                 eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),
-                judgment_comment: Some("Développer le cavalier.".into()),
+                judgment_comment: Some("Développer le cavalier.".into()), best: None,
             }],
             rating_diff: Some(-6),
             your_color: Some("black"),

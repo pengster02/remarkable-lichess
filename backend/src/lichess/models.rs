@@ -1,5 +1,6 @@
 use crate::pgn_export::PgnGameId;
 use serde::Deserialize;
+use shakmaty::uci::UciMove;
 use shakmaty::Color;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -719,6 +720,10 @@ impl HistoryGame {
 pub struct GameMoveAnalysis {
     pub score: Option<ArchivedScore>,
     pub judgment: Option<MoveJudgment>,
+    // Lichess's best move from the position before this ply, as an ordinary
+    // from-to UCI move. Only its shape is checked here; Review checks it is
+    // legal there before drawing it (`game::replay::review_best_move`).
+    pub best: Option<UciMove>,
 }
 
 // Independent fields admit conflicting scores. Picking a preferred field
@@ -1112,7 +1117,11 @@ where
                 .map(str::to_owned);
             Some(MoveJudgment { name: name.into(), comment })
         });
-        GameMoveAnalysis { score, judgment }
+        // A drop or null move has no board arrow, so only a from-to move is kept.
+        let best = entry.get("best").and_then(serde_json::Value::as_str)
+            .and_then(|uci| uci.parse::<UciMove>().ok())
+            .filter(|uci| matches!(uci, UciMove::Normal { .. }));
+        GameMoveAnalysis { score, judgment, best }
     }).collect())
 }
 
@@ -2012,6 +2021,38 @@ mod tests {
         assert_eq!(export.analysis[0].score, Some(ArchivedScore::Centipawns(25)));
         assert_eq!(export.analysis[1].judgment.as_ref().unwrap().name, "Inaccuracy");
         assert_eq!(export.analysis[2].score, Some(ArchivedScore::Mate(3)));
+    }
+
+    #[test]
+    fn game_export_keeps_only_well_formed_best_moves() {
+        use shakmaty::{Role, Square};
+        let export: GameExport = serde_json::from_str(r#"{
+            "id":"abcd1234","moves":"e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1",
+            "analysis":[
+                {"eval":25},
+                {"eval":85,"best":"d5e4","judgment":{"name":"Inaccuracy"}},
+                {"eval":90,"best":"e7e8q"},
+                {"eval":10,"best":"e1h1"},
+                {"eval":10,"best":"0000"},
+                {"eval":10,"best":"Q@e4"},
+                {"eval":10,"best":"e9e4"},
+                {"eval":10,"best":"d5e4x"},
+                {"eval":10,"best":""},
+                {"eval":10,"best":42},
+                {"eval":10,"best":null}
+            ]
+        }"#).unwrap();
+        let best: Vec<_> = export.analysis.iter().map(|entry| entry.best).collect();
+        assert_eq!(best, [
+            None,
+            Some(UciMove::Normal { from: Square::D5, to: Square::E4, promotion: None }),
+            Some(UciMove::Normal { from: Square::E7, to: Square::E8, promotion: Some(Role::Queen) }),
+            Some(UciMove::Normal { from: Square::E1, to: Square::H1, promotion: None }),
+            None, None, None, None, None, None, None,
+        ]);
+        // A rejected best move leaves the rest of its ply intact.
+        assert_eq!(export.analysis[4].score, Some(ArchivedScore::Centipawns(10)));
+        assert_eq!(export.analysis[1].judgment.as_ref().unwrap().name, "Inaccuracy");
     }
 
     #[test]
