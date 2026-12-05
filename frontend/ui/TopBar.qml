@@ -1,0 +1,168 @@
+import QtQuick 2.5
+
+// The one bar above every screen, like KOReader's TitleBar and the Lichess
+// app bar: Back at the top left, named after its destination, then the
+// screen title, then a connection dot and the account. A status strip plus a
+// bottom Back button cost about 14% of every screen.
+// The connection is spelled out only when it is not online. An offline
+// warning takes the title's place, since it matters more than the title.
+Rectangle {
+    id: topBar
+    property bool darkMode: false
+    property string title: ""
+    // Destination in sentence case ("Home", "History"). Empty hides Back.
+    property string backLabel: ""
+    property string account: ""
+    property bool connectivityKnown: false
+    property bool online: false
+    // Wording for a state that is not online: "Connecting…" or the warning.
+    property string connectivityText: ""
+    // Trailing shortcuts take the account's place while they are shown.
+    property bool actionsShown: false
+    default property alias actions: actionRow.data
+    readonly property bool offline: connectivityKnown && !online
+    // Horizontal slots between Back and the trailing shortcuts.
+    readonly property real leadingEdge: backButton.visible
+        ? backButton.x + backButton.width + theme.spacingXs : theme.pageSideMargin
+    readonly property real trailingEdge: actionsShown
+        ? actionRow.x - theme.spacingSmall : width - theme.pageSideMargin
+    readonly property Text statusLabel: accountLabel.visible ? accountLabel : connectivityLabel
+    signal backClicked()
+
+    height: theme.topBarHeight
+    color: theme.background
+
+    Theme { id: theme; darkMode: topBar.darkMode }
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: theme.ruleWidth
+        color: theme.divider
+    }
+
+    // Quiet at rest like the pager chevrons: the chevron is the affordance,
+    // and a framed button beside the title read as two equal controls. It
+    // inverts while pressed. The whole bar height stays the touch target.
+    AppButton {
+        id: backButton
+        objectName: "topBarBackButton"
+        anchors.left: parent.left
+        anchors.leftMargin: theme.pageSideMargin - leftPadding
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.max(naturalWidth, theme.touchTarget)
+        darkMode: topBar.darkMode
+        compact: true
+        quiet: true
+        topInset: theme.spacingXs / 2
+        bottomInset: theme.spacingXs / 2
+        visible: topBar.backLabel.length > 0
+        text: topBar.backLabel
+        onClicked: if (visible) topBar.backClicked()
+
+        readonly property color ink: pressed ? theme.background : theme.text
+
+        contentItem: Row {
+            spacing: theme.spacingXs
+
+            ReviewNavIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                kind: "previous"
+                darkMode: topBar.darkMode
+                color: backButton.ink
+            }
+
+            Text {
+                objectName: "topBarBackLabel"
+                anchors.verticalCenter: parent.verticalCenter
+                text: backButton.text
+                textFormat: Text.PlainText
+                font.pixelSize: theme.fontLabel
+                color: backButton.ink
+            }
+        }
+    }
+
+    Text {
+        id: titleText
+        objectName: "topBarTitle"
+        x: topBar.leadingEdge
+        width: Math.max(0, statusDot.x - theme.spacingSmall - x)
+        anchors.verticalCenter: parent.verticalCenter
+        visible: !topBar.offline && text.length > 0
+        text: topBar.title
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font.pixelSize: theme.fontLarge
+        font.bold: true
+        color: theme.text
+    }
+
+    // Filled dot = online, hollow ring = connecting or offline: a solid-vs-open
+    // shape reads at a glance on e-ink even where the color barely shifts.
+    Rectangle {
+        id: statusDot
+        objectName: "topBarStatusDot"
+        x: topBar.offline ? topBar.leadingEdge
+            : statusLabel.visible ? statusLabel.x - theme.spacingXs - width
+            : topBar.trailingEdge - width
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.round(theme.fontLabel * 0.48)
+        height: width
+        radius: width / 2
+        color: topBar.online ? theme.text : "transparent"
+        border.width: topBar.online ? 0 : theme.controlBorderWidth
+        border.color: topBar.offline ? theme.errorText : theme.textMuted
+    }
+
+    // Names the signed-in account like a running head: which Lichess account
+    // this tablet acts as matters on a shared device. Capped so the title
+    // keeps the room it needs. While connecting, the ring alone says so.
+    Text {
+        id: accountLabel
+        objectName: "topBarAccount"
+        x: topBar.trailingEdge - width
+        width: Math.min(implicitWidth, topBar.width * 0.4)
+        anchors.verticalCenter: parent.verticalCenter
+        visible: !topBar.offline && topBar.account.length > 0 && !topBar.actionsShown
+        text: topBar.account
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        horizontalAlignment: Text.AlignRight
+        font.pixelSize: theme.fontLabel
+        color: theme.textMuted
+    }
+
+    Text {
+        id: connectivityLabel
+        objectName: "connectivityLabel"
+        readonly property real maximumWidth: topBar.offline
+            ? topBar.trailingEdge - (statusDot.x + statusDot.width + theme.spacingXs)
+            : topBar.width * 0.4
+        x: topBar.offline ? statusDot.x + statusDot.width + theme.spacingXs : topBar.trailingEdge - width
+        width: Math.max(0, Math.min(implicitWidth, maximumWidth))
+        anchors.verticalCenter: parent.verticalCenter
+        visible: topBar.offline || (!topBar.online && !accountLabel.visible && !topBar.actionsShown)
+        text: topBar.connectivityText
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font.pixelSize: theme.fontLabel
+        font.bold: topBar.offline
+        color: topBar.offline ? theme.errorText : theme.textMuted
+    }
+
+    Row {
+        id: actionRow
+        objectName: "topBarActions"
+        anchors.right: parent.right
+        anchors.rightMargin: theme.pageSideMargin
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: theme.spacingSmall
+    }
+
+    EinkRefreshArea {
+        anchors.fill: parent
+        displayMethod: EinkRefreshArea.UI
+    }
+}

@@ -266,19 +266,25 @@ TestCase {
         endpoint.reply({type: "TokenVerified", username: "beezy93"})
         var account = findChild(app, "topBarAccount")
         var label = findChild(app, "connectivityLabel")
+        var dot = findChild(app, "topBarStatusDot")
+        var title = findChild(app, "topBarTitle")
+        // While connecting, a hollow ring beside the account says so.
         verify(account.visible)
         compare(account.text, "beezy93")
+        verify(!label.visible)
         endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
                         ongoing_games: []})
-        compare(label.text, "Online")
-        verify(account.visible)
-        verify(label.x + label.width <= account.x)
-        // An offline warning gets the whole bar.
+        // Online is a filled dot; the bar spells nothing out.
+        verify(account.visible && !label.visible)
+        verify(waitForRendering(account))
+        verify(title.x + title.width <= dot.x)
+        verify(dot.x + dot.width <= account.x)
+        // An offline warning takes the title's place, and the account's.
         app.navigateTo("HomeScreen.qml")
         endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), wifi_connected: false,
                         message: "Wi-Fi is disconnected"})
         compare(label.text, "Offline — Wi-Fi disconnected")
-        verify(!account.visible)
+        verify(label.visible && !account.visible && !title.visible)
         verify(!label.truncated)
     }
 }

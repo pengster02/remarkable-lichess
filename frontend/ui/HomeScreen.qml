@@ -365,11 +365,13 @@ Rectangle {
         return rows
     }
 
-    // Identity and the secondary destinations share one header row, then the
-    // primary action spans the page. Keeping all three outside the pager keeps
-    // them reachable from every page; a first-page menu requires paging back.
-    // The old order put three equal buttons above the title, which read the
-    // hierarchy backwards and made New game one choice among three.
+    // The top bar names the app and the account, so Home opens on its
+    // actions: one row with New game first and widest, filled, then the two
+    // secondary destinations. Keeping all three outside the pager keeps them
+    // reachable from every page; a first-page menu requires paging back. A
+    // second row for History and Settings would cost the games list a row.
+    readonly property string navigationTitle: "Lichess"
+
     Item {
         id: homeHeader
         objectName: "homeHeader"
@@ -379,56 +381,20 @@ Rectangle {
         anchors.topMargin: theme.pageTopMargin
         anchors.leftMargin: theme.pageSideMargin
         anchors.rightMargin: theme.pageSideMargin
-        height: Math.max(piecePlate.height, identity.height, secondaryNavigation.height)
+        height: Math.max(newGameButton.height, secondaryNavigation.height)
 
-        Rectangle {
-            id: piecePlate
+        AppButton {
+            id: newGameButton
+            readonly property var destination: homeScreen.navigationActions.find(function(action) { return action.primary })
+            objectName: destination.name
             anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            width: theme.touchTarget
-            height: width
-            radius: theme.cardRadius
-            color: theme.sectionRail
-
-            Image {
-                anchors.centerIn: parent
-                source: "../assets/pieces/cburnett/wN.png"
-                width: parent.width * 0.82
-                height: width
-                fillMode: Image.PreserveAspectFit
-                smooth: false
-                sourceSize.width: width
-                sourceSize.height: height
-            }
-        }
-
-        Column {
-            id: identity
-            anchors.left: piecePlate.right
-            anchors.leftMargin: theme.spacingSmall
             anchors.right: secondaryNavigation.left
-            anchors.rightMargin: theme.spacingSmall
+            anchors.rightMargin: theme.spacingXs
             anchors.verticalCenter: parent.verticalCenter
-
-            Text {
-                width: parent.width
-                text: "Lichess"
-                elide: Text.ElideRight
-                font.pixelSize: theme.fontTitle
-                font.bold: true
-                color: theme.text
-            }
-
-            Text {
-                objectName: "homeUsername"
-                visible: homeScreen.username.length > 0
-                width: parent.width
-                text: homeScreen.username
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font.pixelSize: theme.fontLabel
-                color: theme.textMuted
-            }
+            text: destination.label
+            highlighted: true
+            enabled: !!homeScreen.navigateTo
+            onClicked: homeScreen.navigateTo(destination.screen)
         }
 
         Row {
@@ -442,7 +408,7 @@ Rectangle {
                 AppButton {
                     required property var modelData
                     objectName: modelData.name
-                    compact: true
+                    width: naturalWidth
                     text: modelData.label
                     enabled: !!homeScreen.navigateTo
                     onClicked: homeScreen.navigateTo(modelData.screen)
@@ -451,27 +417,11 @@ Rectangle {
         }
     }
 
-    AppButton {
-        id: newGameButton
-        readonly property var destination: homeScreen.navigationActions.find(function(action) { return action.primary })
-        objectName: destination.name
-        anchors.top: homeHeader.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.topMargin: theme.spacingSmall
-        anchors.leftMargin: theme.pageSideMargin
-        anchors.rightMargin: theme.pageSideMargin
-        text: destination.label
-        highlighted: true
-        enabled: !!homeScreen.navigateTo
-        onClicked: homeScreen.navigateTo(destination.screen)
-    }
-
     // The score-sheet rule from AppPageHeader, here marking where the fixed
     // actions end and the paged content begins.
     Row {
         id: headerRule
-        anchors.top: newGameButton.bottom
+        anchors.top: homeHeader.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.topMargin: theme.spacingSmall

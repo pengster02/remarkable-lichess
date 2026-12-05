@@ -1255,16 +1255,15 @@ Rectangle {
                     columns: 8
                     rows: 8
                     // Space for the board between the top card and the bottom
-                    // stack, always leaving the Back to Home slot free so the
-                    // board keeps its size when the game ends.
+                    // stack. Back lives in the top bar, so the game ending adds
+                    // nothing below and the board keeps its size.
                     // From anchor margins, not y: reading an anchored item's y
                     // here re-enters this binding while the column resizes.
                     // A finish that is still waiting for its final position
-                    // stacks Review above Back; the board yields that room too.
+                    // docks Review at the bottom; the board yields that room.
                     readonly property real heightAboveBack: boardScreen.height -
-                        backButton.anchors.bottomMargin - backButton.height - boardColumn.anchors.topMargin -
-                        (waitingReviewAction.visible
-                            ? waitingReviewAction.height + waitingReviewAction.anchors.bottomMargin : 0) -
+                        theme.pageBottomMargin - boardColumn.anchors.topMargin -
+                        (waitingReviewAction.visible ? waitingReviewAction.height + theme.spacingXs : 0) -
                         topPlayerBar.height - boardColumn.spacing - bottomPlayerBar.height -
                         boardToolbar.height - boardToolbar.anchors.topMargin - theme.spacingXs
                     readonly property real widthWithoutNotice: Math.min(boardColumn.width, heightAboveBack)
@@ -2102,24 +2101,18 @@ Rectangle {
         exportButtonName: "exportWaitingGameButton"
         reviewText: "Review game"
         width: Math.min(parent.width - 2 * theme.pageSideMargin, theme.textFieldWidthWide)
-        anchors.horizontalCenter: backButton.horizontalCenter
-        anchors.bottom: backButton.top
-        anchors.bottomMargin: theme.spacingXs
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: theme.pageBottomMargin
     }
 
-    AppButton {
-        id: backButton
-        objectName: "boardBackButton"
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: theme.pageSideMargin
-        width: Math.min(parent.width - theme.pageSideMargin * 2,
-                        Math.max(theme.textFieldWidthMedium, naturalWidth))
-        compact: true
-        text: "Back to Home"
-        visible: boardScreen.canNavigateHome
-        enabled: boardScreen.canNavigateHome
-        onClicked: boardScreen.navigateTo("HomeScreen.qml")
+    // Top bar (main.qml): the game is the title. Back appears only once
+    // leaving cannot abandon a game in progress.
+    readonly property string navigationTitle: boardScreen.gameDescription || "Game"
+    readonly property string navigationBackLabel: boardScreen.canNavigateHome ? "Home" : ""
+
+    function navigateBack() {
+        if (boardScreen.canNavigateHome) boardScreen.navigateTo("HomeScreen.qml")
     }
 
     Loader {
@@ -2250,7 +2243,7 @@ Rectangle {
                     AppButton {
                         objectName: "gameOverHomeButton"
                         width: resultReview.visible ? resultActions.halfWidth : resultActions.width
-                        text: "Back to Home"
+                        text: "Home"
                         highlighted: true
                         onClicked: {
                             boardScreen.showGameOverDialog = false

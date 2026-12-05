@@ -101,14 +101,14 @@ TestCase {
         open()
         var square = findChild(board, "boardSquare-e4")
         var size = square.width
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         verify(!back.visible)
         endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
         board.showGameOverDialog = false
         verify(back.visible)
         compare(square.width, size)
         var toolbar = findChild(board, "boardToolbar")
-        verify(toolbar.mapToItem(board, 0, toolbar.height).y <= back.mapToItem(board, 0, 0).y)
+        verify(toolbar.mapToItem(board, 0, toolbar.height).y <= board.height)
     }
 
     function test_turnChangeKeepsTextInPlace() {

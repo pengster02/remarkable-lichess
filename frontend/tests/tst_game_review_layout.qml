@@ -169,7 +169,7 @@ TestCase {
         compare(details.lineCount, 1)
         verify(findChild(review, "reviewOpponentRating").visible)
         compare(findChild(review, "reviewRatingChange").text, "\u221212")
-        var back = findChild(review, "reviewBackButton")
+        var back = findChild(app, "topBarBackButton")
         verify(back.height >= 96 && back.width >= 96)
         // The complete label, opening included, stays available in the menu.
         compare(findChild(review, "reviewMenuDetails").text, review.gameDetailsLabel())

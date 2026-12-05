@@ -1,9 +1,12 @@
 import QtQuick 2.5
 
+// A step heading inside a screen (sign-in). The screen's own name lives in
+// the top bar (TopBar.qml); a header that only repeated it cost ~190 px. The
+// eyebrow above the title went too: it restated the title at 26 px, under the
+// 30 px floor.
 Item {
     id: pageHeader
     property bool darkMode: false
-    property string eyebrow: ""
     property string title: ""
     property string detail: ""
     property string pieceSource: ""
@@ -62,17 +65,6 @@ Item {
                     (piecePlate.visible ? parent.spacing : 0)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: theme.spacingXs / 2
-
-                Text {
-                    visible: pageHeader.eyebrow.length > 0
-                    width: parent.width
-                    text: pageHeader.eyebrow
-                    font.pixelSize: theme.fontEyebrow
-                    font.bold: true
-                    font.capitalization: Font.AllUppercase
-                    font.letterSpacing: 2
-                    color: theme.textMuted
-                }
 
                 Text {
                     objectName: "pageHeaderTitle"

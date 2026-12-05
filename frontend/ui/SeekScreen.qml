@@ -397,26 +397,18 @@ Rectangle {
         color: style.textMuted
     }
 
-    AppButton {
-        id: backButton
-        objectName: "matchBackButton"
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: theme.pageSideMargin
-        width: Math.min(parent.width - theme.pageSideMargin * 2,
-                        Math.max(theme.textFieldWidthMedium, naturalWidth))
-        compact: true
-        text: "Back to Home"
-        onClicked: {
-            seekScreen.dismissKeyboard()
-            seekScreen.cancelWaiting()
-            seekScreen.navigateTo("HomeScreen.qml")
-        }
+    // Top bar (main.qml): title and Back, which also ends a pending search.
+    readonly property string navigationTitle: "New game"
+    readonly property string navigationBackLabel: "Home"
+
+    function navigateBack() {
+        seekScreen.dismissKeyboard()
+        seekScreen.cancelWaiting()
+        seekScreen.navigateTo("HomeScreen.qml")
     }
 
     // Keep one error outside the pager. Inline feedback can be clipped, while a dialog blocks correction.
-    // It sits directly under the page's last action, the one it refers to;
-    // Back stays put because it never pages.
+    // It sits directly under the page's last action, the one it refers to.
     Text {
         id: setupError
         objectName: "seekErrorText"
@@ -444,7 +436,7 @@ Rectangle {
         // sized to fit one page on the Paper Pro Move, and the pager hugs
         // that content so feedback lands next to the action. Paging remains
         // for the keyboard's Done button and smaller canvases.
-        readonly property real availableHeight: backButton.y - y - theme.spacingSmall -
+        readonly property real availableHeight: seekScreen.height - theme.pageBottomMargin - y -
             (setupError.visible ? setupError.height + theme.spacingSmall : 0)
         anchors.top: parent.top
         anchors.left: parent.left
@@ -466,13 +458,6 @@ Rectangle {
         id: seekColumn
         width: parent.width
         spacing: theme.spacingSmall
-
-        AppPageHeader {
-            width: parent.width
-            darkMode: seekScreen.darkMode
-            eyebrow: "Play"
-            title: "New game"
-        }
 
         SeekModePicker {
             id: modePicker
