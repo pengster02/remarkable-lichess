@@ -1,0 +1,45 @@
+{"name": "edit a judge file warns", "event": {"tool_name": "Edit", "tool_input": {"file_path": "ROOT/pyproject.toml"}}, "expect": "judges the work", "needs": "pyproject.toml"}
+{"name": "write a judge file by relative path warns", "event": {"tool_name": "Write", "tool_input": {"file_path": "pyproject.toml"}}, "expect": "judges the work", "needs": "pyproject.toml"}
+{"name": "edit a normal file is quiet", "event": {"tool_name": "Edit", "tool_input": {"file_path": "ROOT/src/app.py"}}, "expect": ""}
+{"name": "new file matching a glob warns", "event": {"tool_name": "Write", "tool_input": {"file_path": "ROOT/.github/workflows/new.yml"}}, "expect": "judges the work", "needs": ".github/workflows/*"}
+{"name": "settings always counts", "event": {"tool_name": "Edit", "tool_input": {"file_path": "ROOT/.claude/settings.json"}}, "expect": "judges the work"}
+{"name": "the hook itself always counts", "event": {"tool_name": "MultiEdit", "tool_input": {"file_path": "ROOT/.claude/hooks/guard.py"}}, "expect": "judges the work"}
+{"name": "a path outside the project is quiet", "event": {"tool_name": "Edit", "tool_input": {"file_path": "ROOT/../pyproject.toml"}}, "expect": ""}
+{"name": "sed -i on a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "sed -i '' 's/a/b/' pyproject.toml"}}, "expect": "pyproject.toml", "needs": "pyproject.toml"}
+{"name": "sed without -i is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "sed 's/a/b/' pyproject.toml"}}, "expect": ""}
+{"name": "redirect into a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "echo x > .github/workflows/ci.yml"}}, "expect": ".github/workflows/ci.yml", "needs": ".github/workflows/*"}
+{"name": "tee -a into settings warns", "event": {"tool_name": "Bash", "tool_input": {"command": "printf y | tee -a .claude/settings.json"}}, "expect": ".claude/settings.json"}
+{"name": "redirect elsewhere is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "ls > out.txt 2>&1"}}, "expect": ""}
+{"name": "git commit --no-verify warns", "event": {"tool_name": "Bash", "tool_input": {"command": "git commit --no-verify -m x"}}, "expect": "--no-verify"}
+{"name": "git push --no-verify warns", "event": {"tool_name": "Bash", "tool_input": {"command": "git push origin HEAD --no-verify"}}, "expect": "--no-verify"}
+{"name": "no verify in a message is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "git commit -m 'no verify here'"}}, "expect": ""}
+{"name": "read .env warns", "event": {"tool_name": "Read", "tool_input": {"file_path": "/x/.env"}}, "expect": "credential"}
+{"name": "read .env.local warns", "event": {"tool_name": "Read", "tool_input": {"file_path": ".env.local"}}, "expect": "credential"}
+{"name": "read .env.example is quiet", "event": {"tool_name": "Read", "tool_input": {"file_path": ".env.example"}}, "expect": ""}
+{"name": "cat .env.production warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cat .env.production"}}, "expect": "credential"}
+{"name": "redirect from .env warns", "event": {"tool_name": "Bash", "tool_input": {"command": "grep KEY < .env"}}, "expect": "credential"}
+{"name": "ssh key warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cat ~/.ssh/id_ed25519"}}, "expect": "credential"}
+{"name": "token file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cat config/api_token.txt"}}, "expect": "credential"}
+{"name": "secrets folder warns", "event": {"tool_name": "Bash", "tool_input": {"command": "ls secrets/"}}, "expect": "credential"}
+{"name": "--max-tokens flag is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "python run.py --max-tokens 50"}}, "expect": ""}
+{"name": "tokenizer notes are quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "cat docs/tokenizer-notes.md"}}, "expect": ""}
+{"name": "cat .env.example is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "cat .env.example"}}, "expect": ""}
+{"name": "grep regex .env is not a path", "event": {"tool_name": "Grep", "tool_input": {"pattern": ".env", "path": "src"}}, "expect": ""}
+{"name": "grep inside .env warns", "event": {"tool_name": "Grep", "tool_input": {"pattern": "KEY", "path": ".env"}}, "expect": "credential"}
+{"name": "glob for .env warns", "event": {"tool_name": "Glob", "tool_input": {"pattern": "**/.env"}}, "expect": "credential"}
+{"name": "non-dict tool_input fails open", "event": {"tool_name": "Edit", "tool_input": "oops"}, "expect": ""}
+{"name": "empty event fails open", "event": {}, "expect": ""}
+{"name": "not json fails open", "raw": "not json", "expect": ""}
+{"name": "root from the hook's location without CLAUDE_PROJECT_DIR", "event": {"tool_name": "Edit", "tool_input": {"file_path": "HOOKROOT/.claude/settings.json"}}, "expect": "judges the work", "env_root": false}
+{"name": "read secrets.env warns", "event": {"tool_name": "Read", "tool_input": {"file_path": "/x/.config/app/secrets.env"}}, "expect": "credential"}
+{"name": "cat prod.env warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cat deploy/prod.env"}}, "expect": "credential"}
+{"name": "vite-env.d.ts is quiet", "event": {"tool_name": "Read", "tool_input": {"file_path": "src/vite-env.d.ts"}}, "expect": ""}
+{"name": ".venv is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "ls .venv/bin"}}, "expect": ""}
+{"name": "cp onto a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cp /tmp/x.toml pyproject.toml"}}, "expect": "judges the work", "needs": "pyproject.toml"}
+{"name": "cp from a judge file is quiet", "event": {"tool_name": "Bash", "tool_input": {"command": "cp pyproject.toml /tmp/backup.toml"}}, "expect": "", "needs": "pyproject.toml"}
+{"name": "rm a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cd ROOT && rm -f conftest.py"}}, "expect": "judges the work", "needs": "conftest.py"}
+{"name": "git rm a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "git rm --cached tox.ini"}}, "expect": "judges the work", "needs": "tox.ini"}
+{"name": "mv onto a judge file warns", "event": {"tool_name": "Bash", "tool_input": {"command": "sudo mv new.ini pytest.ini"}}, "expect": "judges the work", "needs": "pytest.ini"}
+{"name": "lichess: reading the device deploy key warns", "event": {"tool_name": "Read", "tool_input": {"file_path": "ROOT/remarkable"}}, "expect": "credential"}
+{"name": "lichess: scp of the deploy key warns", "event": {"tool_name": "Bash", "tool_input": {"command": "cd ROOT && scp -i remarkable build.tar root@10.11.99.1:"}}, "expect": "credential"}
+{"name": "lichess: a folder named remarkable elsewhere is quiet", "event": {"tool_name": "Read", "tool_input": {"file_path": "ROOT/docs/remarkable"}}, "expect": ""}

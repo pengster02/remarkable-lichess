@@ -205,7 +205,9 @@ TestCase {
 
     function test_fullRefreshFollowsTheContentItReloads() {
         loadGames([{game_id: "mine", opponent_name: "MagnusFan", is_my_turn: true}])
-        home.ratings = [{speed: "rapid", rating: 1500}]
+        // Answer the ratings read too: Refresh all leaves one still in flight alone.
+        home.handleMessage({type: "HomeRatings", request_id: home.ratingsRequestId,
+                            ratings: [{speed: "rapid", rating: 1500}]})
         verify(waitForRendering(home))
         var refreshGames = findChild(home, "homeGamesRefreshButton")
         var refreshAll = findChild(home, "homeRefreshButton")

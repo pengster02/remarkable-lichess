@@ -1,0 +1,30 @@
+{
+  "_comment": "Globs (repo-relative, fnmatch) for files that judge the work in this Rust + QML repo. There is no CI. DECISION: list the Cargo manifest and lockfile as judges. Alt 1: omit Cargo.toml (it is edited for every dependency, so the warning would be noise). Alt 2: list only toolchain/lint config (misses a [features] or [lints] edit that changes what cargo test compiles). Rust unit tests live inline under backend/src, so they cannot be fenced by path.",
+  "patterns": [
+    "backend/Cargo.toml",
+    "backend/Cargo.lock",
+    "backend/rust-toolchain*",
+    "rust-toolchain*",
+    "backend/rustfmt.toml",
+    "backend/.rustfmt.toml",
+    "rustfmt.toml",
+    ".rustfmt.toml",
+    "backend/clippy.toml",
+    "backend/.clippy.toml",
+    "clippy.toml",
+    "backend/.cargo/config*",
+    ".cargo/config*",
+    "backend/deny.toml",
+    "backend/tests/*",
+    "frontend/tests/*",
+    "scripts/tests/*",
+    ".github/workflows/*",
+    ".git/hooks/*",
+    ".claude/hooks/*",
+    ".claude/agents/*"
+  ],
+  "_credentials": "Repo-relative globs for this repo's own key files: the device deploy key (gitignored, `/remarkable`). Reading one warns as a credential.",
+  "credentials": [
+    "remarkable"
+  ]
+}

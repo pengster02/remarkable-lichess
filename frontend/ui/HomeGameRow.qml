@@ -10,12 +10,16 @@ import QtQuick.Templates 2.5 as T
 // on its own line, bold for the item that needs attention).
 Rectangle {
     id: gameRow
-    required property var modelData
+    // Keyed by game ID (see HomeScreen's CardIds) so a press stays with its
+    // game while the list refreshes or reorders underneath it.
+    required property string cardId
+    required property int index
+    property var modelData: ({})
     property bool darkMode: false
     // Remaining correspondence time for this game in ms, or null when Lichess
     // gave no deadline (opponent's turn, real-time game, older payload).
     property var correspondenceMs: null
-    readonly property bool canResume: modelData.board_supported !== false
+    readonly property bool canResume: !!modelData.game_id && modelData.board_supported !== false
     readonly property bool myTurn: modelData.is_my_turn === true
     readonly property string variantLabel: chessDisplay.variantLabel(modelData.variant)
     readonly property string summary: {
@@ -148,13 +152,29 @@ Rectangle {
 
     // The whole row opens the game. A separate Resume button repeated a
     // second tall target per game and doubled the list's height.
+    // Fires only for the game it was pressed on: a list change that moves this
+    // row mid-press voids the press (as CardAction does for buttons).
     T.AbstractButton {
         id: resumeButton
         objectName: "homeResumeButton"
         anchors.fill: parent
         visible: gameRow.canResume
-        onClicked: gameRow.resumeRequested(gameRow.modelData.game_id)
+        enabled: gameRow.canResume
+        property bool pressMoved: false
+        property var pressPoint: null
+        onPressed: {
+            pressMoved = false
+            pressPoint = mapToItem(null, pressX, pressY)
+        }
+        onCanceled: pressPoint = null
+        onClicked: {
+            var point = pressPoint
+            pressPoint = null
+            if (enabled && !pressMoved && (point === null || contains(mapFromItem(null, point.x, point.y))))
+                gameRow.resumeRequested(gameRow.cardId)
+        }
     }
+    onIndexChanged: if (resumeButton.pressed) resumeButton.pressMoved = true
 
     EinkRefreshArea {
         anchors.fill: parent

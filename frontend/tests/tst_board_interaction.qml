@@ -1,0 +1,171 @@
+import QtQuick 2.5
+import QtTest 1.2
+
+TestCase {
+    name: "BoardInteraction"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    readonly property string start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    readonly property string afterE5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    readonly property string afterNf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    readonly property string afterNc6: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    readonly property string castles: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+
+    property var endpoint
+    property var board
+
+    function init() {
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var app = createTemporaryObject(component, this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.openGame("selected")
+        board = findChild(app, "screenLoader").item
+    }
+
+    function state(positions, moves, turn) {
+        return {
+            type: "BoardState", game_id: "selected", fen: positions[positions.length - 1],
+            your_color: "white", turn: turn, white_time_ms: 300000, black_time_ms: 300000,
+            legal_moves: [], position_history: positions, move_history: moves
+        }
+    }
+
+    function appended(snapshot, san) {
+        delete snapshot.position_history
+        delete snapshot.move_history
+        snapshot.appended_move = san
+        return snapshot
+    }
+
+    function sentMoves() {
+        return endpoint.sentMessages.filter(function(message) { return message.type === "MakeMove" })
+    }
+
+    function castlingState(legal) {
+        var snapshot = state([castles], [], "white")
+        snapshot.legal_moves = legal.map(function(uci) {
+            return {from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: null}
+        })
+        return snapshot
+    }
+
+    // The backend lists castling as the king's two-square move; lichess also
+    // castles when the king is put on its own rook (chessground's rookCastle).
+    function test_kingOntoItsRookCastles_data() {
+        return [
+            {tag: "tap kingside", drag: false, rook: "h1", to: "g1"},
+            {tag: "tap queenside", drag: false, rook: "a1", to: "c1"},
+            {tag: "drag kingside", drag: true, rook: "h1", to: "g1"},
+            {tag: "drag queenside", drag: true, rook: "a1", to: "c1"}
+        ]
+    }
+
+    function test_kingOntoItsRookCastles(row) {
+        endpoint.reply(castlingState(["e1g1", "e1c1", "e1f1", "e1d1"]))
+        board.minimalHighlights = false
+        if (row.drag) {
+            board.onBoardGesture("e1", row.rook)
+        } else {
+            board.onSquareTapped("e1")
+            verify(findChild(board, "boardSquare-" + row.rook).isLegalDestination)
+            verify(findChild(board, "boardSquare-" + row.to).isLegalDestination)
+            board.onSquareTapped(row.rook)
+        }
+        compare(sentMoves().length, 1)
+        compare(sentMoves()[0].from, "e1")
+        compare(sentMoves()[0].to, row.to)
+    }
+
+    function test_kingOntoItsRookUsesMoveConfirmation() {
+        endpoint.reply(castlingState(["e1g1", "e1f1"]))
+        board.moveConfirmation = true
+        board.onSquareTapped("e1")
+        board.onSquareTapped("h1")
+        compare(board.pendingMoveConfirmation.to, "g1")
+        compare(sentMoves().length, 0)
+        board.confirmPendingMove()
+        compare(sentMoves()[0].to, "g1")
+    }
+
+    function test_rookTapReselectsWhenThatCastleIsIllegal() {
+        endpoint.reply(castlingState(["e1f1", "e1c1", "h1h2"]))
+        board.minimalHighlights = false
+        board.onSquareTapped("e1")
+        verify(!findChild(board, "boardSquare-h1").isLegalDestination)
+        verify(findChild(board, "boardSquare-a1").isLegalDestination)
+        board.onSquareTapped("h1")
+        compare(sentMoves().length, 0)
+        compare(board.selectedSquare, "h1")
+        board.onBoardGesture("e1", "h1")
+        compare(sentMoves().length, 0)
+        compare(board.selectedSquare, "")
+    }
+
+    function test_selectionSurvivesTheOpponentsMove() {
+        var line = [start, afterE4, afterE5, afterNf3]
+        var moves = ["e4", "e5", "Nf3"]
+        endpoint.reply(state(line, moves, "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("f1")
+        compare(board.selectedSquare, "f1")
+
+        var reply = appended(state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white"), "Nc6")
+        reply.legal_moves = [{from: "f1", to: "c4", promotion: null}, {from: "f1", to: "b5", promotion: null}]
+        endpoint.reply(reply)
+        compare(board.selectedSquare, "f1")
+        compare(board.selectedDestinations.slice().sort(), ["b5", "c4"])
+        board.onSquareTapped("c4")
+        compare(sentMoves().length, 1)
+        compare(sentMoves()[0].from, "f1")
+        compare(sentMoves()[0].to, "c4")
+    }
+
+    function test_takebackClearsTheSelection() {
+        var line = [start, afterE4, afterE5, afterNf3]
+        var moves = ["e4", "e5", "Nf3"]
+        endpoint.reply(state(line, moves, "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("f1")
+        compare(board.selectedSquare, "f1")
+        var takeback = state(line.slice(0, -1), moves.slice(0, -1), "white")
+        takeback.legal_moves = [{from: "f1", to: "c4", promotion: null}]
+        endpoint.reply(takeback)
+        compare(board.selectedSquare, "")
+    }
+
+    function test_capturedSelectionClears() {
+        var before = "4k3/8/5n2/8/4P3/8/8/4K3 b - - 0 1"
+        var after = "4k3/8/8/8/4n3/8/8/4K3 w - - 0 2"
+        endpoint.reply(state([before], [], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("e4")
+        compare(board.selectedSquare, "e4")
+        var capture = appended(state([before, after], ["Nxe4"], "white"), "Nxe4")
+        capture.legal_moves = [{from: "e1", to: "e2", promotion: null}]
+        endpoint.reply(capture)
+        compare(board.selectedSquare, "")
+    }
+
+    function test_historyStatusUsesScoreSheetNumbering() {
+        var custom = "4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"
+        var afterBlack = "4k3/8/8/4p3/8/8/P7/4K3 w - - 0 18"
+        var afterWhite = "4k3/8/8/4p3/P7/8/8/4K3 b - - 0 18"
+        var live = "8/3k4/8/4p3/P7/8/8/4K3 w - - 1 19"
+        endpoint.reply(state([custom, afterBlack, afterWhite, live], ["e5", "a4", "Kd7"], "white"))
+        board.showHistoryPosition(1)
+        compare(board.topStatusText(), "Viewing 17… e5")
+        board.showHistoryPosition(2)
+        compare(board.topStatusText(), "Viewing 18. a4")
+        board.showHistoryPosition(0)
+        compare(board.topStatusText(), "Viewing starting position")
+        board.returnToLive()
+        compare(board.topStatusText(), "Your move")
+    }
+}

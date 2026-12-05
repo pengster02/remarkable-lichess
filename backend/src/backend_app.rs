@@ -1,6 +1,6 @@
 use crate::credentials;
 use crate::game::outcome::outcome;
-use crate::game::replay::OpeningExplorerPosition;
+use crate::game::replay::{replay_export, review_line_hash, ExportReplay, OpeningExplorerPosition};
 use crate::game::session::GameSession;
 use crate::game::rules::{analysis_position, apply_analysis_move, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
@@ -11,14 +11,15 @@ use crate::lichess::client::{
 use crate::lichess::oauth;
 use crate::lichess::models::{
     ChallengeResolution, ChallengeResult, ChallengeTerms, EventGame, EventStreamMessage, GameStreamMessage,
-    Account, ArchivedScore, ExportText, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
+    Account, ArchivedScore, ExportText, GameExport, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
 use crate::pgn_export::PgnGameId;
 use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
-    GameAction, GameActionRequest, HistoryCursor, HistoryGameSummary, MoveAnalysis, OngoingGameSummary,
+    GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
+    MoveAnalysis, OngoingGameSummary,
     OpeningExplorerRequest, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
     MSG_TYPE_BACKEND_TO_FRONTEND,
@@ -131,6 +132,9 @@ impl AccountProfile {
 struct GameStream {
     game_id: String,
     task: tokio::task::JoinHandle<()>,
+    // An account-wide cache could outlive the attachment. Keeping the finished
+    // session in the live slot would also keep it visible to game actions.
+    finished_board: Arc<OnceLock<Box<str>>>,
 }
 
 // An idle timeout restarts on keepalives. Applying deltas before gameFull would reuse a previous connection's board.
@@ -214,12 +218,16 @@ struct HomeGameList {
 struct FinishedHomeGame {
     id: String,
     aborted: bool,
+    // Partial repeats must preserve known mode. Using just the latest event
+    // loses casual exclusions; a separate mode cache could expire independently.
+    rated: Option<bool>,
 }
 
 struct FinishObservation {
     first: bool,
-    learned_abort: bool,
+    metadata_changed: bool,
     aborted: bool,
+    rated: Option<bool>,
 }
 
 struct HomeGameSnapshot {
@@ -242,6 +250,21 @@ impl HomeGamePreview {
     }
 }
 
+fn fill_home_preview_details(game: &mut OngoingGameSummary, known: &OngoingGameSummary) {
+    // Sparse events still own the turn and deadline. Replacing the whole row loses
+    // opponent details; copying every absent field can revive an expired clock.
+    if game.opponent_name.is_none() {
+        game.opponent_name.clone_from(&known.opponent_name);
+    }
+    if game.opponent_rating.is_none() {
+        game.opponent_rating = known.opponent_rating;
+    }
+    if game.board_supported.is_none() {
+        game.board_supported = known.board_supported;
+        game.board_unavailable_reason.clone_from(&known.board_unavailable_reason);
+    }
+}
+
 impl HomeGameList {
     fn record(&mut self, requested_at: Instant, received_at: Instant, games: Vec<OngoingGameSummary>) -> Vec<OngoingGameSummary> {
         self.previews.retain(|preview| preview.observed_after() > requested_at
@@ -253,21 +276,27 @@ impl HomeGameList {
     }
 
     fn record_preview(&mut self, attachment_requested_at: Instant, received_at: Instant,
-        game: &OngoingGameSummary, previously_announced: bool,
-    ) -> bool {
+        mut game: OngoingGameSummary, previously_announced: bool,
+    ) -> Option<OngoingGameSummary> {
         if self.has_finished(&game.game_id) {
-            return false;
+            return None;
         }
         let existing = self.previews.iter().position(|preview| preview.game.game_id == game.game_id);
-        let listed = self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.games.iter().any(|listed| listed.game_id == game.game_id)
+        let listed = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot.games.iter().find(|listed| listed.game_id == game.game_id)
         });
-        let replay_requested_at = (previously_announced || listed || existing.is_some()).then_some(attachment_requested_at);
+        let replay_requested_at = (previously_announced || listed.is_some() || existing.is_some()).then_some(attachment_requested_at);
         if replay_requested_at.is_some()
             && (self.snapshot.as_ref().is_some_and(|snapshot| snapshot.requested_at >= attachment_requested_at)
                 || existing.is_some_and(|index| self.previews[index].observed_after() >= attachment_requested_at))
         {
-            return false;
+            return None;
+        }
+        if let Some(index) = existing {
+            fill_home_preview_details(&mut game, &self.previews[index].game);
+        }
+        if let Some(listed) = listed {
+            fill_home_preview_details(&mut game, listed);
         }
         let preview = HomeGamePreview { replay_requested_at, received_at, game: game.clone() };
         if let Some(index) = existing {
@@ -280,28 +309,36 @@ impl HomeGameList {
             }
             self.previews.push(preview);
         }
-        true
+        Some(game)
     }
 
     fn has_finished(&self, id: &str) -> bool {
-        self.finished.iter().any(|finished| finished.id == id)
+        self.finished_game(id).is_some()
     }
 
-    fn finish(&mut self, id: &str, aborted: bool) -> FinishObservation {
+    fn finished_game(&self, id: &str) -> Option<&FinishedHomeGame> {
+        self.finished.iter().find(|finished| finished.id == id)
+    }
+
+    fn finish(&mut self, id: &str, rated: Option<bool>, aborted: bool) -> FinishObservation {
         if let Some(previous) = self.finished.iter_mut().find(|finished| finished.id == id) {
-            let learned_abort = aborted && !previous.aborted;
-            previous.aborted |= aborted;
-            return FinishObservation { first: false, learned_abort, aborted: previous.aborted };
+            let rated = if rated == Some(false) { rated } else { previous.rated.or(rated) };
+            let aborted = previous.aborted || aborted;
+            let metadata_changed = aborted != previous.aborted ||
+                (rated != previous.rated && (!aborted || rated == Some(false)));
+            previous.aborted = aborted;
+            previous.rated = rated;
+            return FinishObservation { first: false, metadata_changed, aborted, rated };
         }
         if self.finished.len() == 128 {
             self.finished.pop_front();
         }
-        self.finished.push_back(FinishedHomeGame { id: id.to_owned(), aborted });
+        self.finished.push_back(FinishedHomeGame { id: id.to_owned(), aborted, rated });
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.games.retain(|game| game.game_id != id);
         }
         self.previews.retain(|preview| preview.game.game_id != id);
-        FinishObservation { first: true, learned_abort: aborted, aborted }
+        FinishObservation { first: true, metadata_changed: false, aborted, rated }
     }
 
     fn replay(&self, now: Instant) -> Option<CachedHomeGames> {
@@ -323,6 +360,7 @@ impl HomeGameList {
             game.correspondence_age_ms = game.correspondence_seconds_left
                 .map(|_| now.saturating_duration_since(preview.received_at).as_millis() as u64);
             if let Some(listed) = games.iter_mut().find(|listed| listed.game_id == game.game_id) {
+                fill_home_preview_details(&mut game, listed);
                 *listed = game;
             } else {
                 games.push(game);
@@ -339,15 +377,60 @@ struct ChallengeList {
     snapshot: Option<Vec<ChallengeInfo>>,
     support: HashMap<String, BoardSupport>,
     resolved: HashSet<String>,
+    // Reuse the active read for ordinary loading. A second flag can drift, and
+    // snapshot messages can also come from a cancellation during the read.
+    read_resolutions: Option<HashSet<String>>,
+    // Timers can expire before the reply. Screen state also loses pending work on navigation.
+    retry_pending: bool,
+    // Reuse the stream's active IDs for late list reads. Screen-only removal
+    // misses replays, and polling for every start adds unrelated requests.
+    announced_games: HashSet<String>,
 }
 
 impl ChallengeList {
-    fn resolve(&mut self, id: &str) {
-        if let Some(snapshot) = self.snapshot.as_mut() {
-            snapshot.retain(|challenge| challenge.id != id);
+    fn loading_message(&self) -> Option<BackendMessage> {
+        if self.retry_pending {
+            Some(BackendMessage::ChallengeRetryPending { pending: true })
+        } else {
+            self.read_resolutions.as_ref().map(|_| BackendMessage::ChallengesLoading { loading: true })
         }
+    }
+
+    fn remove(&mut self, id: &str) -> bool {
         self.support.remove(id);
+        self.snapshot.as_mut().is_some_and(|snapshot| {
+            let previous = snapshot.len();
+            snapshot.retain(|challenge| challenge.id != id);
+            snapshot.len() != previous
+        })
+    }
+
+    fn resolve(&mut self, id: &str) {
+        self.remove(id);
         self.resolved.insert(id.to_owned());
+    }
+
+    fn observe_resolution(&mut self, id: &str) -> Option<Vec<ChallengeInfo>> {
+        let removed = self.remove(id);
+        if removed {
+            self.resolved.insert(id.to_owned());
+        } else if let Some(read_resolutions) = self.read_resolutions.as_mut() {
+            // Remember unseen IDs only while an older read can introduce them.
+            read_resolutions.insert(id.to_owned());
+        }
+        if removed { self.snapshot.clone() } else { None }
+    }
+
+    fn finish_read(&mut self, succeeded: bool) {
+        let read_resolutions = self.read_resolutions.take();
+        if succeeded {
+            self.resolved.extend(read_resolutions.into_iter().flatten());
+        }
+    }
+
+    fn observe_start(&mut self, id: &str) -> (bool, Option<Vec<ChallengeInfo>>) {
+        let first = self.announced_games.insert(id.to_owned());
+        (first, self.observe_resolution(id))
     }
 }
 
@@ -386,7 +469,18 @@ struct ReviewScope {
     // A boolean cannot verify a branch root. A second export can drift from
     // the replay already on screen, so publish that replay's positions once.
     archive_fens: Arc<OnceLock<Vec<String>>>,
+    // A process-wide cache could cross sign-ins. Re-reading can exhaust the
+    // export quota before Review can verify the exact response it already has.
+    retained_archive: Arc<OnceLock<GameExport>>,
     loaded_variations: bool,
+}
+
+// Keeping a closed ReviewScope would still authorize analysis or variation writes.
+// Fetching again may be blocked by the export cooldown.
+struct RetainedReviewArchive {
+    review_id: u32,
+    game_id: String,
+    export: GameExport,
 }
 
 // Keep the rating lookup and rejection tied to the sign-in that requested
@@ -394,12 +488,74 @@ struct ReviewScope {
 struct GameReviewRequest {
     game_id: String,
     request_id: Option<u32>,
-    requires_initial_fen: bool,
-    expected_initial_fen: Option<String>,
-    expected_line_hash: Option<String>,
+    proof: ReviewReplayProof,
     player_id: String,
     credential_rejected: Arc<AtomicBool>,
     archive_fens: Option<Arc<OnceLock<Vec<String>>>>,
+    retain_for_retry: Option<Arc<OnceLock<GameExport>>>,
+    retained_archive: Option<GameExport>,
+    local_archive_only: bool,
+}
+
+struct ReviewReplayProof {
+    requires_initial_fen: bool,
+    expected_initial_fen: Option<String>,
+    expected_line_hash: Option<String>,
+}
+
+struct VerifiedArchiveReplay {
+    replay: ExportReplay,
+    line_hash: String,
+    initial_fen_inferred: bool,
+    variant: Option<String>,
+}
+
+enum ReviewReplayError {
+    InvalidVariant,
+    MissingInitialFen,
+    InvalidInitialFen,
+    MissingMoves,
+    IllegalLine(anyhow::Error),
+    DifferentStart,
+    DifferentLine,
+}
+
+impl ReviewReplayProof {
+    fn terminal_initial_fen(&self) -> Option<&str> {
+        self.expected_initial_fen.as_deref().filter(|fen| {
+            !fen.is_empty() && self.expected_line_hash.as_ref().is_some_and(|hash| !hash.is_empty())
+        })
+    }
+
+    fn verify(&self, export: &GameExport) -> Result<VerifiedArchiveReplay, ReviewReplayError> {
+        let variant = match &export.variant {
+            ExportText::Missing => None,
+            ExportText::Value(key) => Some(key.as_str()),
+            ExportText::Invalid => return Err(ReviewReplayError::InvalidVariant),
+        };
+        let initial_fen = match &export.initial_fen {
+            ExportText::Missing if self.requires_initial_fen || variant == Some("fromPosition") => {
+                // The starting position alone can replay a shorter legal line. The
+                // terminal digest verifies it without asking the export to repeat it.
+                Some(self.terminal_initial_fen().ok_or(ReviewReplayError::MissingInitialFen)?)
+            }
+            ExportText::Missing => None,
+            ExportText::Value(fen) => Some(fen.as_str()),
+            ExportText::Invalid => return Err(ReviewReplayError::InvalidInitialFen),
+        };
+        let moves = export.moves.as_deref().ok_or(ReviewReplayError::MissingMoves)?;
+        let moves: Vec<&str> = moves.split_whitespace().collect();
+        let replay = replay_export(variant, initial_fen, &moves).map_err(ReviewReplayError::IllegalLine)?;
+        if self.expected_initial_fen.as_ref().is_some_and(|expected| replay.fens.first() != Some(expected)) {
+            return Err(ReviewReplayError::DifferentStart);
+        }
+        let line_hash = review_line_hash(&replay.fens[0], &replay.moves);
+        if self.expected_line_hash.as_ref().is_some_and(|expected| expected != &line_hash) {
+            return Err(ReviewReplayError::DifferentLine);
+        }
+        Ok(VerifiedArchiveReplay { replay, line_hash, initial_fen_inferred: initial_fen.is_none(),
+                                   variant: variant.map(str::to_owned) })
+    }
 }
 
 impl GameRequest {
@@ -547,11 +703,7 @@ impl CloudEvaluationRequest {
     }
 
     fn cooling_down(self, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
-        let message = match reason {
-            ReadWaitReason::RateLimited => CLOUD_RATE_LIMIT_MESSAGE,
-            ReadWaitReason::Unavailable => "Lichess cloud evaluations are temporarily unavailable.",
-        };
-        self.failed(message.into(), Some(remaining))
+        self.failed(reason.cloud_message().into(), Some(remaining))
     }
 }
 
@@ -867,6 +1019,7 @@ pub struct LichessBackend {
     game_export_retry_after: Arc<Mutex<Option<RetryWait>>>,
     review_export: Option<GameRequest>,
     review_scope: Option<ReviewScope>,
+    retained_review_archive: Option<RetainedReviewArchive>,
     opening_explorer: Option<tokio::task::JoinHandle<()>>,
     // Switching databases must retain the Explorer wait. Per-database waits
     // would allow more requests, while sharing with cloud would block evaluations.
@@ -898,7 +1051,7 @@ pub struct LichessBackend {
     // in-progress game), so without this, two tasks sending at the same instant
     // can interleave their header/payload writes and corrupt the framing --
     // reproduced live as a real "Message exceeds MAX_MESSAGE_LENGTH" crash.
-    // Every outgoing send in this file must go through send_locked() below.
+    // Every outgoing send in this file must use send_json_locked() below.
     write_lock: Arc<std::sync::Mutex<()>>,
 }
 
@@ -933,6 +1086,7 @@ impl LichessBackend {
             game_export_retry_after: Arc::new(Mutex::new(None)),
             review_export: None,
             review_scope: None,
+            retained_review_archive: None,
             opening_explorer: None,
             opening_cooldown: HeaderRetryCooldown::default(),
             cloud_evaluations: None,
@@ -1202,7 +1356,39 @@ impl LichessBackend {
         }
     }
 
-    async fn start_home_refresh(&mut self, replier: &BackendReplier<Self>, request_id: Option<u32>, games_only: bool) {
+    fn reattach_home(&self, replier: &BackendReplier<Self>, username: String) {
+        if let Some(account) = &self.account_stream {
+            let challenges = account.challenge_list.lock().expect("challenge list lock poisoned");
+            let games_wait = self.home_games_cooldown.remaining_with_reason();
+            // Keep game events ordered with the cache and sign-in. Replaying a scoped
+            // failure needs a request ID, and publishing after sign-in races Home's first read.
+            let list = games_wait.map(|_| account.home_games.list.lock().expect("home game list lock poisoned"));
+            let games = games_wait.zip(list.as_ref()).map(|((remaining, reason), list)| HomeGamesWait {
+                retry_after_ms: retry_wait_ms(remaining),
+                message: reason.home_games_message(),
+                cached_games: list.replay(Instant::now()),
+            });
+            let ratings = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining())
+                .map(|(remaining, reason)| HomeRatingsWait {
+                    retry_after_ms: retry_wait_ms(remaining),
+                    message: reason.home_ratings_message(),
+                    ratings: account.ratings.lock().expect("home ratings lock poisoned").clone(),
+                });
+            if games.is_some() || ratings.is_some() {
+                self.send(replier, &BackendMessage::HomeReadCooldowns { username: username.clone(), games, ratings });
+            }
+            if let Some(message) = challenges.loading_message() {
+                self.send(replier, &message);
+            }
+            self.send(replier, &BackendMessage::TokenVerified { username, request_id: None });
+        } else {
+            self.send(replier, &BackendMessage::TokenVerified { username, request_id: None });
+        }
+    }
+
+    async fn start_home_refresh(
+        &mut self, replier: &BackendReplier<Self>, request_id: Option<u32>, games_only: bool, replay_cached: bool,
+    ) {
         let (Some(client), Some(account)) = (self.client.clone(), self.account_stream.as_ref()) else {
             // A queued Home refresh must not replace the sign-in message after the account is cleared.
             return;
@@ -1212,26 +1398,56 @@ impl LichessBackend {
         // A game event replaces just the game-list read. Joining it with ratings
         // can abandon an unrelated read, and fetching ratings again wastes a request.
         stop_task(&mut self.home_games).await;
+        if let (true, Some(request_id)) = (replay_cached, request_id) {
+            if self.home_games_cooldown.remaining().is_none() && !credential_rejected.load(Ordering::Relaxed) {
+                let list = game_list.list.lock().expect("home game list lock poisoned");
+                if let Some(cached_games) = list.replay(Instant::now()) {
+                    self.send(replier, &BackendMessage::HomeGamesCached { request_id, cached_games });
+                }
+            }
+        }
         self.home_games = Some(tokio::spawn(refresh_home_games(
             client.clone(), replier.clone(), self.write_lock.clone(), self.home_games_cooldown.clone(),
             game_list, credential_rejected.clone(), request_id,
         )));
         if !games_only {
-            self.start_home_ratings(replier, request_id).await;
+            self.start_home_ratings(replier, request_id, replay_cached).await;
         }
     }
 
-    async fn start_home_ratings(&mut self, replier: &BackendReplier<Self>, request_id: Option<u32>) {
+    async fn start_home_ratings(&mut self, replier: &BackendReplier<Self>, request_id: Option<u32>, replay_cached: bool) {
         let (Some(client), Some(account)) = (self.client.clone(), self.account_stream.as_ref()) else {
             return;
         };
         let ratings = account.ratings.clone();
         let credential_rejected = account.credential_rejected.clone();
         stop_task(&mut self.home_ratings).await;
+        if let (true, Some(request_id)) = (replay_cached, request_id) {
+            if self.account_profile.pending_cooldown().is_none() && !credential_rejected.load(Ordering::Relaxed) {
+                let ratings = ratings.lock().expect("home ratings lock poisoned").clone();
+                self.send(replier, &BackendMessage::HomeRatingsCached { request_id, ratings });
+            }
+        }
         self.home_ratings = Some(tokio::spawn(refresh_home_ratings(
             client, replier.clone(), self.write_lock.clone(), self.account_profile.clone(),
             ratings, credential_rejected, request_id,
         )));
+    }
+
+    async fn send_cached_board(&self, replier: &BackendReplier<Self>, game_id: &str) -> bool {
+        let current = self.session.lock().await;
+        let Some(session) = current.as_ref().filter(|session| session.game_id == game_id) else {
+            return false;
+        };
+        // Keep snapshot publication in session order with the stream task.
+        send_board_update_locked(replier, &self.write_lock, session.board_state());
+        if let Some(players) = &session.player_statuses {
+            self.send(replier, &BackendMessage::PlayerStatuses {
+                game_id: game_id.to_owned(),
+                players: players.clone(),
+            });
+        }
+        true
     }
 
     async fn handle_resume_game(&mut self, replier: &BackendReplier<Self>, game_id: String) {
@@ -1243,31 +1459,17 @@ impl LichessBackend {
             home_games: account.home_games.clone(),
             credential_rejected: account.credential_rejected.clone(),
         };
-        {
-            let current = self.session.lock().await;
-            if let Some(session) = current.as_ref().filter(|session| session.game_id == game_id) {
-                // Keep snapshot publication in session order with the stream task.
-                self.send(replier, &session.board_state());
-                if let Some(players) = &session.player_statuses {
-                    self.send(replier, &BackendMessage::PlayerStatuses {
-                        game_id,
-                        players: players.clone(),
-                    });
-                }
-                return;
-            }
-        }
+        if self.send_cached_board(replier, &game_id).await { return; }
         if self.game_stream.as_ref().is_some_and(|stream| {
             stream.game_id == game_id && !stream.task.is_finished()
         }) {
             return;
         }
         self.stop_game_stream().await;
-        let task = spawn_game_stream(
-            client, game_id.clone(), replier.clone(), self.session.clone(), account, self.write_lock.clone(),
+        self.game_stream = Some(spawn_game_stream(
+            client, game_id, replier.clone(), self.session.clone(), account, self.write_lock.clone(),
             self.board_read_cooldowns.clone(),
-        );
-        self.game_stream = Some(GameStream { game_id, task });
+        ));
     }
 
     async fn start_game_history(
@@ -1395,9 +1597,9 @@ impl LichessBackend {
         replier: &BackendReplier<Self>,
         game_id: String,
         request_id: Option<u32>,
-        requires_initial_fen: bool,
-        expected_initial_fen: Option<String>,
-        expected_line_hash: Option<String>,
+        proof: ReviewReplayProof,
+        retry_from_request_id: Option<u32>,
+        local_archive_only: bool,
     ) {
         let (Some(client), Some(player_id), Some(account)) =
             (self.client.clone(), self.my_id.clone(), self.account_stream.as_ref())
@@ -1406,6 +1608,8 @@ impl LichessBackend {
                 Some(request_id) => BackendMessage::GameMovesFailed {
                     request_id, message: "Not signed in to Lichess".into(), retry_after_ms: None,
                     review_supported: None, pgn_fallback: None,
+                    missing_initial_fen: false,
+                    archive_retained: false,
                 },
                 None => BackendMessage::TokenInvalid { reason: "no token saved".into() },
             };
@@ -1415,13 +1619,34 @@ impl LichessBackend {
         let credential_rejected = account.credential_rejected.clone();
         stop_game_request(&mut self.review_export).await;
         stop_task(&mut self.opening_explorer).await;
+        let active = self.review_scope.take();
+        let closed = self.retained_review_archive.take();
+        let matches_retry = |review_id, archived_game: &str| {
+            retry_from_request_id == Some(review_id) && archived_game == game_id
+        };
+        let retained_archive = if request_id.is_some() && request_id != retry_from_request_id &&
+            proof.requires_initial_fen && proof.terminal_initial_fen().is_some() &&
+            !credential_rejected.load(Ordering::Relaxed)
+        {
+            active.filter(|scope| matches_retry(scope.review_id, &scope.game_id))
+                .and_then(|scope| Arc::into_inner(scope.retained_archive)?.into_inner())
+                .or_else(|| closed.filter(|archive| matches_retry(archive.review_id, &archive.game_id))
+                    .map(|archive| archive.export))
+        } else {
+            None
+        };
         // Scope writes to the backend's reviewed game. A front-end game ID can
         // outlive an account change, while a token-derived key breaks on re-login.
         self.review_scope = request_id.map(|review_id| ReviewScope {
-            review_id, game_id: game_id.clone(), archive_fens: Arc::new(OnceLock::new()), loaded_variations: false,
+            review_id, game_id: game_id.clone(), archive_fens: Arc::new(OnceLock::new()),
+            retained_archive: Arc::new(OnceLock::new()), loaded_variations: false,
         });
+        let retain_for_retry = self.review_scope.as_ref().filter(|_| {
+            proof.terminal_initial_fen().is_none() &&
+                self.game_stream.as_ref().is_some_and(|stream| stream.game_id == game_id)
+        }).map(|scope| scope.retained_archive.clone());
         let request = GameReviewRequest {
-            game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash, player_id, credential_rejected,
+            game_id, request_id, proof, player_id, credential_rejected, retain_for_retry, retained_archive, local_archive_only,
             archive_fens: self.review_scope.as_ref().map(|scope| scope.archive_fens.clone()),
         };
         let task = tokio::spawn(Self::fetch_game_review(
@@ -1438,124 +1663,139 @@ impl LichessBackend {
         retry_after: Arc<Mutex<Option<RetryWait>>>,
     ) {
         let GameReviewRequest {
-            game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
-            player_id, credential_rejected, archive_fens,
+            game_id, request_id, proof, player_id, credential_rejected, archive_fens,
+            retain_for_retry, retained_archive, local_archive_only,
         } = request;
         // Raw errors can overflow History, and truncating them can hide the recovery action.
-        let fail = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback| {
+        let send_failure = |message: &str, delay: Option<Duration>, review_supported, pgn_fallback, missing_initial_fen, archive_retained| {
             let message = message.into();
             let reply = match request_id {
                 Some(request_id) => BackendMessage::GameMovesFailed {
-                    request_id, message, retry_after_ms: delay.map(retry_wait_ms), review_supported, pgn_fallback,
+                    request_id, message, retry_after_ms: delay.map(retry_wait_ms), review_supported,
+                    pgn_fallback, missing_initial_fen, archive_retained,
                 },
                 None => BackendMessage::ErrorMsg { message },
             };
             send_locked(&replier, &write_lock, &reply);
         };
-        let export = match request_game_export(&retry_after, client.export_game(&game_id)).await {
-            Ok(export) => export,
-            Err(GameExportFailure::CoolingDown { remaining, reason }) => {
+        let fail = |message, delay, supported, fallback| send_failure(message, delay, supported, fallback, false, false);
+        let verified_retained = retained_archive.and_then(|export| {
+            proof.verify(&export).ok().map(|verified| (export, verified))
+        });
+        let (export, verified) = if let Some(retained) = verified_retained {
+            retained
+        } else if local_archive_only {
+            let wait = retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
+            if let Some((remaining, reason)) = wait {
                 fail(reason.export_message(), Some(remaining), None, None);
-                return;
+            } else {
+                fail("Could not verify the saved replay. Try again.", None, None, None);
             }
-            Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
-                report_account_rejection(&replier, &credential_rejected);
-                return;
-            }
-            Err(GameExportFailure::Request(error)) => {
-                log::warn!("could not open game for review: {error:#}");
-                fail("Could not open this game. Try again.", None, None, None);
-                return;
-            }
-        };
-        let variant = match &export.variant {
-            ExportText::Missing => None,
-            ExportText::Value(key) => Some(key.as_str()),
-            ExportText::Invalid => {
-                fail("Could not verify this game's variant. Try again or export its PGN.", None, None, Some(true));
-                return;
-            }
-        };
-        let initial_fen = match &export.initial_fen {
-            ExportText::Missing if requires_initial_fen || variant == Some("fromPosition") => {
-                fail("Lichess did not provide this game's starting position. Try again or export its PGN.", None, None, Some(true));
-                return;
-            }
-            ExportText::Missing => None,
-            ExportText::Value(fen) => Some(fen.as_str()),
-            ExportText::Invalid => {
-                fail("Could not read this game's starting position. Try again or export its PGN.", None, None, Some(true));
-                return;
-            }
-        };
-        let Some(moves) = export.moves.as_deref() else {
-            fail("Could not read this game's moves. Try again or export its PGN.", None, None, Some(true));
             return;
+        } else {
+            let export = match request_game_export(&retry_after, client.export_game(&game_id)).await {
+                Ok(export) => export,
+                Err(GameExportFailure::CoolingDown { remaining, reason }) => {
+                    fail(reason.export_message(), Some(remaining), None, None);
+                    return;
+                }
+                Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
+                    report_account_rejection(&replier, &credential_rejected);
+                    return;
+                }
+                Err(GameExportFailure::Request(error)) => {
+                    log::warn!("could not open game for review: {error:#}");
+                    fail("Could not open this game. Try again.", None, None, None);
+                    return;
+                }
+            };
+            let verified = match proof.verify(&export) {
+                Ok(verified) => verified,
+                Err(error) => {
+                    let (message, pgn_fallback) = match error {
+                        ReviewReplayError::InvalidVariant =>
+                            ("Could not verify this game's variant. Try again or export its PGN.", Some(true)),
+                        ReviewReplayError::MissingInitialFen => {
+                            let archive_retained = retain_for_retry.filter(|_| export.moves.is_some())
+                                .is_some_and(|cache| cache.set(export).is_ok());
+                            send_failure("Lichess did not provide this game's starting position. Try again or export its PGN.",
+                                None, None, Some(true), true, archive_retained);
+                            return;
+                        }
+                        ReviewReplayError::InvalidInitialFen =>
+                            ("Could not read this game's starting position. Try again or export its PGN.", Some(true)),
+                        ReviewReplayError::MissingMoves =>
+                            ("Could not read this game's moves. Try again or export its PGN.", Some(true)),
+                        ReviewReplayError::IllegalLine(error) => {
+                            log::warn!("could not replay game for review: {error:#}");
+                            ("Could not replay this game. Try again or export its PGN.", Some(true))
+                        }
+                        ReviewReplayError::DifferentStart =>
+                            ("The export's starting position differs from the Board. Try again or export its PGN.", Some(true)),
+                        ReviewReplayError::DifferentLine if export.is_in_progress() =>
+                            ("Lichess is still updating this game's replay. Try again shortly.", None),
+                        ReviewReplayError::DifferentLine =>
+                            ("The export's moves differ from the finished Board. Try again or export its PGN.", Some(true)),
+                    };
+                    fail(message, None, None, pgn_fallback);
+                    return;
+                }
+            };
+            (export, verified)
         };
+        let VerifiedArchiveReplay { replay, line_hash, initial_fen_inferred, variant } = verified;
         let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
+        let archive_in_progress = export.is_in_progress();
         let archive_opponent = export.review_opponent(&player_id);
         let archive_analysis = export.review_analysis(&player_id);
         let rating_diff = export.rating_diff(&player_id);
-        let archive_outcome = export.review_outcome(&player_id);
-        let exported_moves: Vec<&str> = moves.split_whitespace().collect();
-        let replay = match crate::game::replay::replay_export(
-            variant, initial_fen, &exported_moves,
-        ) {
-            Ok(replay) => replay,
-            Err(error) => {
-                log::warn!("could not replay game for review: {error:#}");
-                fail("Could not replay this game. Try again or export its PGN.", None, None, Some(true));
-                return;
-            }
-        };
-        if expected_initial_fen.as_ref().is_some_and(|expected| replay.fens.first() != Some(expected)) {
-            fail("The export's starting position differs from the Board. Try again or export its PGN.", None, None, Some(true));
-            return;
-        }
-        let line_hash = crate::game::replay::review_line_hash(&replay.fens[0], &replay.moves);
-        if expected_line_hash.is_some_and(|expected| expected != line_hash) {
-            fail("The export's moves differ from the finished Board. Try again or export its PGN.", None, None, Some(true));
-            return;
+        let mut archive_outcome = export.review_outcome(&player_id);
+        if let Some(outcome) = archive_outcome.as_mut() {
+            export.name_final_position_reason(outcome, &replay.fens);
         }
         let details = ReviewGameDetails {
-            variant: variant.map(str::to_owned),
-            speed: export.speed,
-            opening_name: export.opening.map(|opening| opening.name),
+            variant,
+            speed: export.speed.clone(),
+            opening_name: export.opening.as_ref().map(|opening| opening.name.clone()),
             created_at_ms: export.created_at,
         };
         let archive_details = (details.variant.is_some() || details.speed.is_some() ||
             details.opening_name.is_some() || details.created_at_ms.is_some()).then_some(details);
         // Widen before scaling. A 32-bit product wraps, and saturating would
         // display the wrong duration. The full result is exact in QML.
-        let mut clock_ms: Vec<Option<u64>> = export.clocks.into_iter().take(replay.moves.len())
+        let mut clock_ms: Vec<Option<u64>> = export.clocks.iter().copied().take(replay.moves.len())
             .map(|clock| clock.map(|cs| u64::from(cs) * 10)).collect();
         while clock_ms.last() == Some(&None) {
             clock_ms.pop();
         }
-        let analysis: Vec<MoveAnalysis> = export.analysis.into_iter().take(replay.moves.len())
+        let analysis: Vec<MoveAnalysis> = export.analysis.iter().take(replay.moves.len())
             .map(|entry| {
                 let (eval_cp, mate_in) = match entry.score {
                     Some(ArchivedScore::Centipawns(cp)) => (Some(cp), None),
                     Some(ArchivedScore::Mate(mate)) => (None, Some(mate)),
                     None => (None, None),
                 };
-                let (judgment, judgment_comment) = entry.judgment
-                    .map_or((None, None), |judgment| (Some(judgment.name), judgment.comment));
+                let (judgment, judgment_comment) = entry.judgment.as_ref()
+                    .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
                 MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment }
             })
             .collect();
         let mut reply = BackendMessage::GameMoves {
-            game_id: export.id, request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
+            game_id: export.id.clone(), request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
             line_hash,
-            initial_fen_inferred: initial_fen.is_none().then_some(true),
+            initial_fen_inferred: initial_fen_inferred.then_some(true),
+            archive_retained: initial_fen_inferred && retain_for_retry.is_some(),
             clock_ms, analysis, your_color, archive_opponent, archive_analysis, archive_details, archive_rated: export.rated,
-            rating_diff, archive_outcome,
+            rating_diff, archive_outcome, archive_in_progress,
             variation_storage: request_id.map(|_| true),
         };
         let Some(json) = encode_review_reply(&mut reply) else {
             fail("This game is too large for Review. Export its PGN instead.", None, Some(false), None);
             return;
         };
+        if let Some(cache) = retain_for_retry.filter(|_| initial_fen_inferred) {
+            let _ = cache.set(export);
+        }
         if let (Some(archive_fens), BackendMessage::GameMoves { fens, .. }) = (archive_fens, reply) {
             archive_fens.get_or_init(|| fens);
         }
@@ -1563,20 +1803,27 @@ impl LichessBackend {
     }
 
     fn handle_load_variations(&mut self, replier: &BackendReplier<Self>, review_id: u32) {
+        if let Some(reply) = self.load_variations_reply(review_id) {
+            self.send(replier, &reply);
+        }
+    }
+
+    // Replies are built apart from sending so the review-scope rules can be
+    // tested without an AppLoad socket.
+    fn load_variations_reply(&mut self, review_id: u32) -> Option<BackendMessage> {
         let config_dir = self.token_path.parent().unwrap_or_else(|| Path::new("."));
         let (Some(scope), Some(account_id)) = (&mut self.review_scope, &self.my_id) else {
-            return;
+            return None;
         };
         if scope.review_id != review_id {
-            return;
+            return None;
         }
         let Some(archive_fens) = scope.archive_fens.get() else {
-            self.send(replier, &BackendMessage::ReviewVariationsLoadFailed {
+            return Some(BackendMessage::ReviewVariationsLoadFailed {
                 review_id, message: "Open this game in Review before loading saved variations.".into(),
             });
-            return;
         };
-        let reply = match variations::load(config_dir, account_id, &scope.game_id, archive_fens) {
+        Some(match variations::load(config_dir, account_id, &scope.game_id, archive_fens) {
             Ok(variations) => {
                 scope.loaded_variations = true;
                 BackendMessage::ReviewVariations { review_id, variations }
@@ -1588,47 +1835,74 @@ impl LichessBackend {
                     review_id, message: "Could not load saved variations.".into(),
                 }
             }
-        };
-        self.send(replier, &reply);
+        })
     }
 
     fn handle_save_variations(
         &self, replier: &BackendReplier<Self>, review_id: u32, request_id: u32,
         variations: ReviewVariations,
     ) {
+        if let Some(reply) = self.save_variations_reply(review_id, request_id, variations) {
+            self.send(replier, &reply);
+        }
+    }
+
+    fn save_variations_reply(
+        &self, review_id: u32, request_id: u32, variations: ReviewVariations,
+    ) -> Option<BackendMessage> {
         let config_dir = self.token_path.parent().unwrap_or_else(|| Path::new("."));
         let (Some(scope), Some(account_id)) = (&self.review_scope, &self.my_id) else {
-            return;
+            return None;
         };
         if scope.review_id != review_id {
-            return;
+            return None;
         }
-        let reply = match scope.archive_fens.get().filter(|_| scope.loaded_variations) {
+        Some(match scope.archive_fens.get().filter(|_| scope.loaded_variations) {
             Some(archive_fens) => match variations::save(config_dir, account_id, &scope.game_id, archive_fens, variations) {
                 Ok(()) => BackendMessage::ReviewVariationsSaved { review_id, request_id },
                 Err(error) => {
                     log::warn!("could not save review variations: {error}");
-                    let message = if error.kind() == std::io::ErrorKind::FileTooLarge {
+                    let full = error.kind() == std::io::ErrorKind::FileTooLarge;
+                    let message = if full {
                         "Saved variations are full for this game."
                     } else {
                         "Could not save variations."
                     };
                     BackendMessage::ReviewVariationsSaveFailed {
-                        review_id, request_id, message: message.into(),
+                        review_id, request_id, message: message.into(), full,
                     }
                 }
             },
             None => BackendMessage::ReviewVariationsSaveFailed {
-                review_id, request_id, message: "Reload the review before saving variations.".into(),
+                review_id, request_id, message: "Reload the review before saving variations.".into(), full: false,
             },
-        };
-        self.send(replier, &reply);
+        })
     }
 
     fn has_ready_review(&self, review_id: u32) -> bool {
         self.review_scope.as_ref().is_some_and(|scope| {
             scope.review_id == review_id && scope.archive_fens.get().is_some()
         })
+    }
+
+    async fn cancel_game_review(&mut self, review_id: u32, retain_archive: bool) {
+        cancel_game_request(&mut self.review_export, review_id).await;
+        if self.review_scope.as_ref().is_some_and(|scope| scope.review_id == review_id) {
+            self.retained_review_archive = self.review_scope.take().filter(|scope| {
+                retain_archive && scope.archive_fens.get().is_some()
+            }).and_then(|scope| Some(RetainedReviewArchive {
+                review_id, game_id: scope.game_id,
+                export: Arc::into_inner(scope.retained_archive)?.into_inner()?,
+            }));
+            stop_task(&mut self.opening_explorer).await;
+        } else if !retain_archive && self.retained_review_archive.as_ref()
+            .is_some_and(|archive| archive.review_id == review_id)
+        {
+            self.retained_review_archive = None;
+        }
+        if self.cloud_evaluations.as_ref().is_some_and(|queue| queue.review_id == Some(review_id)) {
+            self.stop_cloud_evaluations().await;
+        }
     }
 
     async fn start_opening_explorer(
@@ -1920,6 +2194,7 @@ impl LichessBackend {
     async fn stop_account_activity(&mut self) {
         stop_task(&mut self.sign_in_connectivity).await;
         self.review_scope = None;
+        self.retained_review_archive = None;
         stop_task(&mut self.opening_explorer).await;
         stop_game_request(&mut self.pgn_export).await;
         stop_task(&mut self.home_games).await;
@@ -1971,6 +2246,8 @@ impl LichessBackend {
             fail("Time gift must be between 5 and 60 seconds");
             return;
         }
+        // Lichess streams neither a declined draw nor when this player last offered one.
+        let draw_answer = offer.filter(|_| request.action == GameAction::Draw).map(|offer| offer.accept);
         let offer = offer.filter(|offer| offer.offer_intent.is_some() || offer.expected_position_id.is_some());
         let scoped = expected_game_id.is_some() || request.request_id.is_some();
         let (game_id, mut canceled) = {
@@ -2043,16 +2320,23 @@ impl LichessBackend {
                 return;
             }
             game.cancel_game_action();
-            let reply = match result {
+            let (reply, board) = match result {
                 Ok(()) => {
-                    if request.action == GameAction::Berserk {
-                        game.mark_berserked();
-                    }
-                    BackendMessage::GameActionCompleted { game_id, request }
+                    let marked = match (request.action, draw_answer) {
+                        (GameAction::Berserk, _) => { game.mark_berserked(); true }
+                        (GameAction::Draw, Some(true)) => { game.mark_draw_offered(); true }
+                        (GameAction::Draw, Some(false)) => { game.mark_draw_declined(); true }
+                        _ => false,
+                    };
+                    // None of these reach the game stream before the next move.
+                    (BackendMessage::GameActionCompleted { game_id, request }, marked.then(|| game.board_update()))
                 }
-                Err(error) => error.reply(scoped.then_some(game_id.as_str()), request),
+                Err(error) => (error.reply(scoped.then_some(game_id.as_str()), request), None),
             };
             send_locked(&replier, &write_lock, &reply);
+            if let Some(board) = board {
+                send_locked(&replier, &write_lock, &board);
+            }
         }));
     }
 
@@ -2145,32 +2429,63 @@ impl LichessBackend {
             let refresh = async {
                 let mut retry_queued = false;
                 while wait_for_challenge_refresh(&list_cooldown, &mut refreshes, retry_queued).await {
+                    let ordinary = {
+                        let mut list = list.lock().expect("challenge list lock poisoned");
+                        // This read covers wakes before it starts. Draining after the
+                        // HTTP call or ignoring stream wakes could lose a newer event.
+                        let _ = refreshes.try_recv();
+                        list.read_resolutions = Some(HashSet::new());
+                        let ordinary = !list.retry_pending;
+                        if ordinary {
+                            send_locked(&replier, &write_lock, &BackendMessage::ChallengesLoading { loading: true });
+                        }
+                        ordinary
+                    };
                     let result = client.get_challenges().await;
+                    let mut list = list.lock().expect("challenge list lock poisoned");
+                    list.finish_read(result.is_ok());
                     // Report before mapping to a list failure. A generic error
                     // keeps a revoked session active, and treating 403 as global loses Board access.
                     if result.as_ref().err().is_some_and(is_unauthorized) {
                         report_account_rejection(&replier, &rejected);
                         break;
                     }
-                    let wait = result.as_ref().err().and_then(|error| list_cooldown.start_wait(error));
-                    retry_queued = wait.is_some();
-                    let reply = match wait {
-                        Some((delay, reason)) => challenge_list_wait(delay, reason),
-                        None => challenge_list_reply(result, &list),
+                    let stop = if let Some((remaining, reason)) = result.as_ref().err().and_then(|error| list_cooldown.start_wait(error)) {
+                        send_challenge_list_failure(&replier, &write_lock, &list, &challenge_list_wait(remaining, reason));
+                        set_challenge_retry_pending(&replier, &write_lock, &mut list, true);
+                        retry_queued = true;
+                        false
+                    } else {
+                        retry_queued = false;
+                        let reply = challenge_list_reply(result, &mut list, &games);
+                        let stop = match &reply {
+                            BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. } => {
+                                denied.store(true, Ordering::Relaxed);
+                                send_locked(&replier, &write_lock, &reply);
+                                true
+                            }
+                            BackendMessage::ChallengesLoadFailed { .. } => {
+                                send_challenge_list_failure(&replier, &write_lock, &list, &reply);
+                                false
+                            }
+                            _ => {
+                                send_locked(&replier, &write_lock, &reply);
+                                false
+                            }
+                        };
+                        set_challenge_retry_pending(&replier, &write_lock, &mut list, false);
+                        stop
                     };
-                    let missing_scope = matches!(reply, BackendMessage::ChallengesLoadFailed { retryable: Some(false), .. });
-                    if missing_scope {
-                        denied.store(true, Ordering::Relaxed);
+                    if ordinary {
+                        send_locked(&replier, &write_lock, &BackendMessage::ChallengesLoading { loading: false });
                     }
-                    send_locked(&replier, &write_lock, &reply);
-                    if missing_scope {
-                        break;
-                    }
+                    if stop { break; }
                 }
             };
             tokio::join!(
                 read_account_events(&client, &replier, &write_lock, &event_refresh, AccountEventScope {
-                    games: &games, board_session: &board_session, credential_rejected: &rejected, cooldown: &cooldown,
+                    games: &games, challenges: &list, board_session: &board_session,
+                    credential_rejected: &rejected, cooldown: &cooldown,
                 }),
                 refresh,
             );
@@ -2183,17 +2498,24 @@ impl LichessBackend {
         });
     }
 
-    fn queue_challenge_refresh(&self, replier: &BackendReplier<Self>) {
+    fn queue_challenge_refresh(&self, replier: &BackendReplier<Self>, replay_cached: bool) {
         if let Some(account) = &self.account_stream {
+            let mut list = account.challenge_list.lock().expect("challenge list lock poisoned");
+            if account.credential_rejected.load(Ordering::Relaxed) {
+                return;
+            }
             if account.challenge_read_denied.load(Ordering::Relaxed) {
                 self.send(replier, &challenge_read_denial());
             } else {
-                let list = account.challenge_list.lock().expect("challenge list lock poisoned");
                 if let Some((remaining, reason)) = self.challenge_list_cooldown.remaining_with_reason() {
-                    if let Some(challenges) = &list.snapshot {
-                        self.send(replier, &BackendMessage::PendingChallenges { challenges: challenges.clone() });
-                    }
-                    self.send(replier, &challenge_list_wait(remaining, reason));
+                    send_challenge_list_failure(replier, &self.write_lock, &list, &challenge_list_wait(remaining, reason));
+                    set_challenge_retry_pending(replier, &self.write_lock, &mut list, true);
+                } else if let Some(message) = list.loading_message() {
+                    send_cached_challenges(replier, &self.write_lock, &list);
+                    self.send(replier, &message);
+                    return;
+                } else if replay_cached {
+                    send_cached_challenges(replier, &self.write_lock, &list);
                 }
                 let _ = account.challenge_refresh.try_send(());
             }
@@ -2396,6 +2718,7 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
 
 struct AccountEventScope<'a> {
     games: &'a AccountGames,
+    challenges: &'a std::sync::Mutex<ChallengeList>,
     board_session: &'a Mutex<Option<GameSession>>,
     credential_rejected: &'a Arc<AtomicBool>,
     cooldown: &'a HeaderRetryCooldown,
@@ -2408,11 +2731,8 @@ async fn read_account_events(
     refresh_challenges: &mpsc::Sender<()>,
     scope: AccountEventScope<'_>,
 ) {
-    let AccountEventScope { games, board_session, credential_rejected, cooldown } = scope;
+    let AccountEventScope { games, challenges, board_session, credential_rejected, cooldown } = scope;
     let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(30));
-    // Reconnect replays ongoing games. A per-connection set repeats old
-    // starts, and remembering every finished game grows without bound.
-    let mut announced_games = HashSet::new();
     let mut reconnecting = false;
     loop {
         reconnecting |= cooldown.wait_until_ready().await;
@@ -2436,18 +2756,27 @@ async fn read_account_events(
                 if reconnecting {
                     reconnecting = false;
                     send_locked(replier, write_lock, &BackendMessage::AccountEventsResumed);
+                    // Home-only refresh misses other screens. Fetching here would stall game events.
+                    let _ = refresh_challenges.try_send(());
                 }
                 match parse_ndjson_line::<EventStreamMessage>(&line) {
                     Some(EventStreamMessage::GameStart { game }) => {
-                        let first_announcement = announced_games.insert(game.id.clone());
+                        let first_announcement = {
+                            let mut list = challenges.lock().expect("challenge list lock poisoned");
+                            let (first, changed) = list.observe_start(&game.id);
+                            if let Some(challenges) = changed {
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges });
+                            }
+                            first
+                        };
                         if !first_announcement && previewed_games.contains(&game.id) {
                             continue;
                         }
                         let board_supported = game_start_board_support(&game);
                         let mut list = games.list.lock().expect("home game list lock poisoned");
                         let home_game = ongoing_game_from_start(&game, board_supported)
-                            .filter(|preview| previewed_games.insert(game.id.clone())
-                                && list.record_preview(attachment_requested_at, Instant::now(), preview, !first_announcement))
+                            .filter(|_| previewed_games.insert(game.id.clone()))
+                            .and_then(|preview| list.record_preview(attachment_requested_at, Instant::now(), preview, !first_announcement))
                             .map(Box::new);
                         if !first_announcement {
                             if let Some(game) = home_game {
@@ -2473,19 +2802,26 @@ async fn read_account_events(
                             home_game,
                         });
                     }
-                    Some(EventStreamMessage::Challenge)
-                    | Some(EventStreamMessage::ChallengeCanceled)
-                    | Some(EventStreamMessage::ChallengeDeclined) => {
+                    Some(EventStreamMessage::Challenge) => {
+                        let _ = refresh_challenges.try_send(());
+                    }
+                    Some(EventStreamMessage::ChallengeCanceled { challenge })
+                    | Some(EventStreamMessage::ChallengeDeclined { challenge }) => {
+                        if let Some(challenge) = challenge.filter(|challenge| !challenge.id.trim().is_empty()) {
+                            let mut list = challenges.lock().expect("challenge list lock poisoned");
+                            if let Some(challenges) = list.observe_resolution(&challenge.id) {
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges });
+                            }
+                        }
                         let _ = refresh_challenges.try_send(());
                     }
                     Some(EventStreamMessage::GameFinish { game }) => {
-                        announced_games.remove(&game.id);
                         let mut board = board_session.lock().await;
-                        let board_rated = board.as_mut().filter(|session| session.game_id == game.id)
-                            .map(|session| {
-                                session.wait_for_final_position();
-                                session.rated
-                            });
+                        let mut session = board.as_mut().filter(|session| session.game_id == game.id);
+                        let board_rated = session.as_mut().map(|session| {
+                            session.wait_for_final_position();
+                            session.rated
+                        });
                         // Trusting only the event can contradict the Board. Defaulting missing mode to Casual loses legacy deltas.
                         let rated = if game.rated == Some(false) || board_rated == Some(false) {
                             Some(false)
@@ -2493,15 +2829,14 @@ async fn read_account_events(
                             game.rated.or(board_rated)
                         };
                         let aborted = game.status.as_ref().is_some_and(|status| status.name == "aborted");
-                        let finish = report_game_finish(replier, write_lock, &games.list, &game.id, rated, aborted);
+                        let finish = report_game_finish(replier, write_lock, &games.list, &game.id, rated, aborted, game.rating_diff);
+                        if let (Some(session), Some(rated)) = (session, finish.rated) {
+                            session.rated = rated;
+                        }
+                        // Record the finish first so a list read cannot see the ID disappear between stores.
+                        challenges.lock().expect("challenge list lock poisoned").announced_games.remove(&game.id);
                         if finish.first {
                             games.finish_observed.notify_one();
-                        }
-                        if let Some(rating_diff) = game.rating_diff.filter(|_| rated != Some(false) && !finish.aborted) {
-                            send_locked(replier, write_lock, &BackendMessage::RatingDiff {
-                                game_id: game.id,
-                                rating_diff,
-                            });
                         }
                     }
                     _ => {}
@@ -2522,15 +2857,22 @@ fn report_game_finish(
     game_id: &str,
     rated: Option<bool>,
     aborted: bool,
+    rating_diff: Option<i32>,
 ) -> FinishObservation {
-    // Serialize the first notice with Home snapshots. Sending after unlocking
-    // can reorder them, and publishing both stream notices can repeat the read.
+    // Serialize both messages with snapshots and finish corrections. Unlocking
+    // between them could send a delta after another stream establishes Casual.
     let mut list = game_list.lock().expect("home game list lock poisoned");
-    let finish = list.finish(game_id, aborted);
-    if finish.first || finish.learned_abort {
+    let finish = list.finish(game_id, rated, aborted);
+    if finish.first || finish.metadata_changed {
         send_locked(replier, write_lock, &BackendMessage::GameFinished {
-            game_id: game_id.to_owned(), rated, aborted: finish.aborted.then_some(true),
+            game_id: game_id.to_owned(),
+            rated: finish.rated,
+            aborted: finish.aborted.then_some(true),
+            metadata_only: (!finish.first).then_some(true),
         });
+    }
+    if let Some(rating_diff) = rating_diff.filter(|_| finish.rated != Some(false) && !finish.aborted) {
+        send_locked(replier, write_lock, &BackendMessage::RatingDiff { game_id: game_id.to_owned(), rating_diff });
     }
     finish
 }
@@ -2550,12 +2892,24 @@ fn report_account_rejection(replier: &BackendReplier<LichessBackend>, rejected: 
     });
 }
 
-/// Every outgoing send in this file funnels through here -- see write_lock's own
-/// comment on LichessBackend for why a plain, uncoordinated replier.send_message()
-/// call is unsafe once more than one task can be sending at once.
 fn send_locked(replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sync::Mutex<()>>, msg: &BackendMessage) {
+    debug_assert!(!matches!(msg, BackendMessage::BoardState { .. }), "use send_board_update_locked for BoardState");
     let json = serde_json::to_string(msg).expect("BackendMessage always serializes");
     send_json_locked(replier, lock, &json);
+}
+
+fn send_board_update_locked(
+    replier: &BackendReplier<LichessBackend>,
+    lock: &Arc<std::sync::Mutex<()>>,
+    msg: BackendMessage,
+) {
+    if !matches!(msg, BackendMessage::BoardState { .. }) {
+        send_locked(replier, lock, &msg);
+    } else if let Some(json) = encode_board_reply(msg) {
+        send_json_locked(replier, lock, &json);
+    } else {
+        log::warn!("BoardState exceeds AppLoad's frame limit after omitting history");
+    }
 }
 
 fn send_json_locked(replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sync::Mutex<()>>, json: &str) {
@@ -2568,9 +2922,38 @@ fn encode_bounded_reply(reply: &BackendMessage) -> Option<String> {
     (json.len() <= MAX_APPLOAD_REPLY_BYTES).then_some(json)
 }
 
+fn retain_finished_board(cache: &OnceLock<Box<str>>, reply: &BackendMessage) {
+    if matches!(reply, BackendMessage::BoardState { outcome: Some(_), position_history: Some(_), .. }) {
+        if let Some(json) = encode_bounded_reply(reply) {
+            let _ = cache.set(json.into_boxed_str());
+        }
+    }
+}
+
+fn encode_board_reply(mut reply: BackendMessage) -> Option<String> {
+    if let Some(json) = encode_bounded_reply(&reply) { return Some(json); }
+    let BackendMessage::BoardState {
+        position_history, move_history, capture_update, initial_in_check, omitted_history_initial_fen, ..
+    } = &mut reply else { return None; };
+    // AppLoad sends the header before its body. Retrying after a failed send
+    // leaves an orphan header, and a move-count cap cannot predict encoded bytes.
+    let initial_fen = position_history.take()?.into_vec().into_iter().next()?;
+    *omitted_history_initial_fen = Some(initial_fen.into_boxed_str());
+    *move_history = None;
+    *capture_update = None;
+    *initial_in_check = None;
+    encode_bounded_reply(&reply)
+}
+
 fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(reply) {
         return Some(json);
+    }
+    let BackendMessage::GameMoves { archive_retained, .. } = reply else { return None; };
+    if std::mem::take(archive_retained) {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
     }
     let BackendMessage::GameMoves { archive_opponent, .. } = reply else { return None; };
     if archive_opponent.take().is_some() {
@@ -2638,7 +3021,8 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
 
 fn challenge_list_reply(
     result: anyhow::Result<Vec<IncomingChallenge>>,
-    list: &std::sync::Mutex<ChallengeList>,
+    list: &mut ChallengeList,
+    games: &AccountGames,
 ) -> BackendMessage {
     use crate::protocol::ChallengeTimeControlKind;
     match result {
@@ -2681,16 +3065,20 @@ fn challenge_list_reply(
                     }
                 })
                 .collect();
-            let mut list = list.lock().expect("challenge list lock poisoned");
             list.resolved.retain(|id| challenges.iter().any(|challenge| challenge.id == *id));
-            challenges.retain(|challenge| !list.resolved.contains(&challenge.id));
-            known_support.retain(|id, _| !list.resolved.contains(id));
+            let games = games.list.lock().expect("home game list lock poisoned");
+            let pending = |id: &str| !list.resolved.contains(id) &&
+                !list.announced_games.contains(id) && !games.has_finished(id);
+            challenges.retain(|challenge| pending(&challenge.id));
+            known_support.retain(|id, _| pending(id));
             list.support = known_support;
             list.snapshot = Some(challenges.clone());
             BackendMessage::PendingChallenges { challenges }
         }
         Err(error) if is_challenge_read_denial(&error) => {
-            *list.lock().expect("challenge list lock poisoned") = ChallengeList::default();
+            list.snapshot = None;
+            list.support.clear();
+            list.resolved.clear();
             challenge_read_denial()
         }
         Err(e) => {
@@ -2710,6 +3098,102 @@ fn challenge_read_denial() -> BackendMessage {
         retryable: Some(false),
         retry_after_ms: None,
     }
+}
+
+#[cfg(test)]
+mod challenge_list_tests {
+    use super::{challenge_list_reply, AccountGames, BackendMessage, ChallengeList};
+
+    #[test]
+    fn unseen_resolutions_only_survive_during_a_read_that_can_replay_them() {
+        let mut list = ChallengeList::default();
+        assert_eq!(list.observe_resolution("outgoing"), None);
+        assert!(list.resolved.is_empty());
+        list.read_resolutions = Some(Default::default());
+        assert_eq!(list.observe_resolution("unknown1"), None);
+        list.finish_read(false);
+        assert!(list.resolved.is_empty());
+        list.read_resolutions = Some(Default::default());
+        assert_eq!(list.observe_resolution("invite01"), None);
+        list.finish_read(true);
+        let stale = serde_json::from_value(serde_json::json!([
+            {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"}},
+            {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
+        ])).map_err(anyhow::Error::from);
+        assert!(matches!(challenge_list_reply(stale, &mut list, &AccountGames::default()),
+            BackendMessage::PendingChallenges { challenges } if challenges.len() == 1 && challenges[0].id == "another1"));
+        assert_eq!(list.observe_resolution("another1"), Some(Vec::new()));
+        assert_eq!(list.observe_resolution("another1"), None);
+    }
+
+    #[test]
+    fn a_started_game_leaves_the_snapshot_and_stays_out_of_late_replies() {
+        let mut list = ChallengeList::default();
+        let games = AccountGames::default();
+        let response = || serde_json::from_value(serde_json::json!([
+            {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"},
+             "speed": "rapid", "variant": {"key": "standard", "name": "Standard"}},
+            {"id": "another1", "challenger": {"id": "other", "name": "Other"},
+             "speed": "rapid", "variant": {"key": "standard", "name": "Standard"}}
+        ])).map_err(anyhow::Error::from);
+
+        assert!(matches!(challenge_list_reply(response(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges } if challenges.len() == 2));
+        assert!(list.support.contains_key("invite01"));
+        let (first, updated) = list.observe_start("invite01");
+        assert!(first);
+        let updated = updated.unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].id, "another1");
+        assert!(!list.support.contains_key("invite01"));
+        assert_eq!(list.observe_start("invite01"), (false, None));
+
+        assert!(matches!(challenge_list_reply(response(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges } if challenges == updated));
+        let late = || serde_json::from_value(serde_json::json!([
+            {"id": "newgame1", "challenger": {"id": "visitor", "name": "Visitor"}}
+        ])).map_err(anyhow::Error::from);
+        assert_eq!(list.observe_start("newgame1"), (true, None));
+        assert!(matches!(challenge_list_reply(late(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges } if challenges.is_empty()));
+        games.list.lock().unwrap().finish("newgame1", None, false);
+        list.announced_games.remove("newgame1");
+        assert!(matches!(challenge_list_reply(late(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges } if challenges.is_empty()));
+    }
+}
+
+fn set_challenge_retry_pending(
+    replier: &BackendReplier<LichessBackend>,
+    write_lock: &Arc<std::sync::Mutex<()>>,
+    list: &mut ChallengeList,
+    pending: bool,
+) {
+    if list.retry_pending != pending {
+        list.retry_pending = pending;
+        send_locked(replier, write_lock, &BackendMessage::ChallengeRetryPending { pending });
+    }
+}
+
+fn send_cached_challenges(
+    replier: &BackendReplier<LichessBackend>,
+    write_lock: &Arc<std::sync::Mutex<()>>,
+    list: &ChallengeList,
+) {
+    // A screen copy misses reloads. A failure alone hides rows on a fresh Home.
+    if let Some(challenges) = &list.snapshot {
+        send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges: challenges.clone() });
+    }
+}
+
+fn send_challenge_list_failure(
+    replier: &BackendReplier<LichessBackend>,
+    write_lock: &Arc<std::sync::Mutex<()>>,
+    list: &ChallengeList,
+    failure: &BackendMessage,
+) {
+    send_cached_challenges(replier, write_lock, list);
+    send_locked(replier, write_lock, failure);
 }
 
 fn challenge_list_wait(remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
@@ -2752,6 +3236,27 @@ impl ReadWaitReason {
         match self {
             Self::RateLimited => OPENING_RATE_LIMIT_MESSAGE,
             Self::Unavailable => "Lichess opening statistics are temporarily unavailable.",
+        }
+    }
+
+    fn cloud_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => CLOUD_RATE_LIMIT_MESSAGE,
+            Self::Unavailable => "Lichess cloud evaluations are temporarily unavailable.",
+        }
+    }
+
+    fn home_games_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => "Lichess is limiting game-list requests. Trying again shortly.",
+            Self::Unavailable => "Lichess game-list updates are temporarily unavailable. Retrying automatically.",
+        }
+    }
+
+    fn home_ratings_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => "Lichess is limiting rating requests. Trying again shortly.",
+            Self::Unavailable => "Lichess ratings are temporarily unavailable. Retrying automatically.",
         }
     }
 }
@@ -2957,15 +3462,11 @@ async fn refresh_home_games(
     credential_rejected: Arc<AtomicBool>,
     request_id: Option<u32>,
 ) {
-    let send_wait = |remaining, reason| {
-        let message = match reason {
-            ReadWaitReason::RateLimited => "Lichess is limiting game-list requests. Trying again shortly.",
-            ReadWaitReason::Unavailable => "Lichess game-list updates are temporarily unavailable. Retrying automatically.",
-        };
+    let send_wait = |remaining, reason: ReadWaitReason| {
         let list = game_list.list.lock().expect("home game list lock poisoned");
         send_locked(&replier, &write_lock, &BackendMessage::HomeLoadFailed {
             request_id,
-            message: message.into(),
+            message: reason.home_games_message().into(),
             wifi_connected: None,
             retry_after_ms: Some(retry_wait_ms(remaining)),
             cached_games: list.replay(Instant::now()),
@@ -3029,12 +3530,8 @@ async fn refresh_home_ratings(
         }
         Err(AccountProfileError::CoolingDown(wait)) => {
             let ms = retry_wait_ms(wait.remaining_duration().unwrap_or_default());
-            let message = match wait.reason {
-                ReadWaitReason::RateLimited => "Lichess is limiting rating requests. Trying again shortly.",
-                ReadWaitReason::Unavailable => "Lichess ratings are temporarily unavailable. Retrying automatically.",
-            };
             (cache.lock().expect("home ratings lock poisoned").clone(),
-                Some(message.into()), Some(ms))
+                Some(wait.reason.home_ratings_message().into()), Some(ms))
         }
         Err(AccountProfileError::Read(error)) if is_unauthorized(&error) => {
             report_account_rejection(&replier, &credential_rejected);
@@ -3140,8 +3637,8 @@ mod game_board_support_tests {
             "gameId": id, "isMyTurn": true, "speed": "correspondence", "secondsLeft": 1200,
         })).unwrap());
 
-        assert!(list.finish("finished", false).first);
-        assert!(!list.finish("finished", false).first);
+        assert!(list.finish("finished", None, false).first);
+        assert!(!list.finish("finished", None, false).first);
         let active = game("active");
         let finished = game("finished");
         let rows = list.record(received_at, received_at, vec![finished.clone(), active.clone()]);
@@ -3151,7 +3648,7 @@ mod game_board_support_tests {
         assert_eq!(replay.games, rows);
         assert_eq!(replay.age_ms, 1234);
 
-        assert!(list.finish("active", false).first);
+        assert!(list.finish("active", None, false).first);
         assert!(list.replay(later).unwrap().games.is_empty());
         assert!(list.record(later, later, vec![finished, active]).is_empty());
         assert!(list.record(later, later, vec![]).is_empty());
@@ -3162,15 +3659,38 @@ mod game_board_support_tests {
     #[test]
     fn finish_cache_learns_abort_once_and_scopes_it_to_the_game() {
         let mut list = HomeGameList::default();
-        assert!(list.finish("previous", false).first);
-        let correction = list.finish("previous", true);
-        assert!(!correction.first && correction.learned_abort && correction.aborted);
-        let legacy = list.finish("previous", false);
-        assert!(!legacy.first && !legacy.learned_abort && legacy.aborted);
-        let repeated = list.finish("previous", true);
-        assert!(!repeated.first && !repeated.learned_abort && repeated.aborted);
-        let other = list.finish("another", false);
-        assert!(other.first && !other.learned_abort && !other.aborted);
+        assert!(list.finish("previous", None, false).first);
+        let correction = list.finish("previous", None, true);
+        assert!(!correction.first && correction.metadata_changed && correction.aborted);
+        let legacy = list.finish("previous", None, false);
+        assert!(!legacy.first && !legacy.metadata_changed && legacy.aborted);
+        let repeated = list.finish("previous", Some(true), true);
+        assert!(!repeated.first && !repeated.metadata_changed && repeated.aborted);
+        let other = list.finish("another", None, false);
+        assert!(other.first && !other.metadata_changed && !other.aborted);
+    }
+
+    #[test]
+    fn finish_cache_learns_rated_mode_once_and_preserves_a_casual_correction() {
+        let mut list = HomeGameList::default();
+        assert!(list.finish("game0001", None, false).first);
+        let rated = list.finish("game0001", Some(true), false);
+        assert!(!rated.first && rated.metadata_changed && !rated.aborted);
+        assert_eq!(rated.rated, Some(true));
+        for mode in [None, Some(true)] {
+            let repeated = list.finish("game0001", mode, false);
+            assert!(!repeated.first && !repeated.metadata_changed);
+            assert_eq!(repeated.rated, Some(true));
+        }
+        let casual = list.finish("game0001", Some(false), false);
+        assert!(!casual.first && casual.metadata_changed);
+        assert_eq!(casual.rated, Some(false));
+        for mode in [None, Some(true), Some(false)] {
+            let repeated = list.finish("game0001", mode, false);
+            assert!(!repeated.first && !repeated.metadata_changed);
+            assert_eq!(repeated.rated, Some(false));
+        }
+        assert_eq!(list.finish("another1", None, false).rated, None);
     }
 
     #[test]
@@ -3192,23 +3712,23 @@ mod game_board_support_tests {
         assert_eq!(first.opponent_rating, Some(1575));
         assert_eq!(second.board_supported, Some(false));
         assert!(second.board_unavailable_reason.is_some());
-        assert!(list.record_preview(now, now, &first, false));
-        assert!(list.record_preview(now, now + Duration::from_millis(1000), &second, false));
-        assert!(!list.record_preview(now, now + Duration::from_millis(1100), &first, true));
+        assert!(list.record_preview(now, now, first.clone(), false).is_some());
+        assert!(list.record_preview(now, now + Duration::from_millis(1000), second.clone(), false).is_some());
+        assert!(list.record_preview(now, now + Duration::from_millis(1100), first.clone(), true).is_none());
 
         let received_at = now + Duration::from_millis(1350);
         let replay = list.replay(received_at).unwrap();
         assert_eq!(replay.games[0].correspondence_age_ms, Some(1350));
         assert_eq!(replay.games[1].correspondence_age_ms, Some(350));
-        assert!(list.finish("first", false).first);
-        assert!(!list.record_preview(received_at, received_at, &first, true));
+        assert!(list.finish("first", None, false).first);
+        assert!(list.record_preview(received_at, received_at, first.clone(), true).is_none());
         let rows = list.record(now + Duration::from_millis(500), received_at, vec![first]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].game_id, "second");
         assert_eq!(rows[0].correspondence_age_ms, Some(350));
         let rows = list.record(received_at, received_at, vec![second.clone()]);
         assert_eq!(rows, vec![second.clone()]);
-        assert!(!list.record_preview(received_at, received_at, &second, true));
+        assert!(list.record_preview(received_at, received_at, second.clone(), true).is_none());
         assert_eq!(list.replay(received_at).unwrap().games, rows);
     }
 
@@ -3220,27 +3740,51 @@ mod game_board_support_tests {
         let mut list = HomeGameList::default();
         let now = Instant::now();
         let at = |ms| now + Duration::from_millis(ms);
-        let initial_games = vec![game("other", true), game("target", false)];
+        let mut listed = game("target", false);
+        listed.opponent_name = Some("Opponent".into());
+        listed.board_supported = Some(false);
+        listed.board_unavailable_reason = Some("Unavailable".into());
+        let initial_games = vec![game("other", true), listed.clone()];
         list.record(at(100), at(150), initial_games.clone());
         let ready = game("target", true);
-        assert!(!list.record_preview(at(90), at(200), &ready, true));
-        assert!(list.record_preview(at(300), at(800), &ready, true));
-        assert!(!list.record_preview(at(300), at(900), &game("target", false), true));
+        assert!(list.record_preview(at(90), at(200), ready.clone(), true).is_none());
+        let update = list.record_preview(at(300), at(800), ready.clone(), true).unwrap();
+        assert_eq!(update.opponent_name, listed.opponent_name);
+        assert_eq!(update.board_supported, listed.board_supported);
+        assert_eq!(update.board_unavailable_reason, listed.board_unavailable_reason);
+        assert!(update.is_my_turn);
+        assert_eq!(update.correspondence_seconds_left, Some(100));
+        assert!(list.record_preview(at(300), at(900), game("target", false), true).is_none());
 
-        let overlap = list.record(at(200), at(1000), initial_games.clone());
+        let mut overlapping_games = initial_games.clone();
+        overlapping_games[1].opponent_rating = Some(1625);
+        let overlap = list.record(at(200), at(1000), overlapping_games);
         assert_eq!(overlap[0], initial_games[0]);
         assert_eq!(overlap[1].game_id, "target");
         assert!(overlap[1].is_my_turn);
+        assert_eq!(overlap[1].opponent_rating, Some(1625));
+        assert_eq!(overlap[1].opponent_name, listed.opponent_name);
+        assert_eq!(overlap[1].board_unavailable_reason, listed.board_unavailable_reason);
         assert_eq!(overlap[1].correspondence_age_ms, Some(200));
         let cached = list.replay(at(2100)).unwrap();
         assert_eq!(cached.age_ms, 1100);
         assert_eq!(cached.games[1].correspondence_age_ms, Some(1300));
 
+        let mut next_event = game("target", false);
+        next_event.board_supported = Some(true);
+        let update = list.record_preview(at(2150), at(2180), next_event, true).unwrap();
+        assert!(!update.is_my_turn);
+        assert_eq!(update.opponent_rating, Some(1625));
+        assert_eq!(update.correspondence_seconds_left, None);
+        assert_eq!(update.correspondence_age_ms, None);
+        assert_eq!(update.board_supported, Some(true));
+        assert_eq!(update.board_unavailable_reason, None);
+
         let waiting = list.record(at(2200), at(2300), initial_games.clone());
         assert_eq!(waiting, initial_games);
-        assert!(!list.record_preview(at(300), at(2400), &ready, true));
-        assert!(list.finish("target", false).first);
-        assert!(!list.record_preview(at(2500), at(2600), &ready, true));
+        assert!(list.record_preview(at(300), at(2400), ready.clone(), true).is_none());
+        assert!(list.finish("target", None, false).first);
+        assert!(list.record_preview(at(2500), at(2600), ready, true).is_none());
         assert_eq!(list.replay(at(2700)).unwrap().games, vec![game("other", true)]);
     }
 
@@ -3382,7 +3926,7 @@ async fn submit_move(
         game_id, from, to, promotion,
     });
     match session.apply_accepted_move(&expected_moves, &uci) {
-        Ok(Some(board)) => send_locked(&replier, &write_lock, &board),
+        Ok(Some(board)) => send_board_update_locked(&replier, &write_lock, board),
         Ok(None) => session.cancel_move(),
         Err(error) => {
             session.cancel_move();
@@ -3565,20 +4109,23 @@ fn spawn_game_stream(
     account: BoardStreamAccount,
     write_lock: Arc<std::sync::Mutex<()>>,
     cooldowns: BoardReadCooldowns,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+) -> GameStream {
+    let attached_game_id = game_id.clone();
+    let finished_board = Arc::new(OnceLock::new());
+    let terminal_snapshot = Arc::clone(&finished_board);
+    let task = tokio::spawn(async move {
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
         let mut awaiting_final_position = false;
-        let finish = |rated, aborted| report_game_finish(&replier, &write_lock, &account.home_games.list, &game_id, Some(rated), aborted);
+        let finish = |rated, aborted| report_game_finish(&replier, &write_lock, &account.home_games.list, &game_id, Some(rated), aborted, None);
         // Waiting inline stalls moves. A detached lookup can retry after the Board closes.
         let mut player_status_requests = tokio::task::JoinSet::new();
         while !stream_finished {
             if let Some(wait) = cooldowns.stream.remaining_with_reason() {
-                announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id,
+                announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id,
                     Some(wait)).await;
                 cooldowns.stream.wait_until_ready().await;
-                announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id, None).await;
+                announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             }
             let mut received_for = Duration::ZERO;
             let response = client.stream_lines(&format!("/api/board/game/stream/{}", game_id)).await;
@@ -3591,11 +4138,16 @@ fn spawn_game_stream(
                     continue;
                 }
                 if let Some(message) = board_stream_rejection(error) {
-                    *session_handle.lock().await = None;
-                    send_locked(&replier, &write_lock, &BackendMessage::GameStreamFailed {
-                        game_id,
-                        message: message.into(),
-                    });
+                    let cached = session_handle.lock().await.take();
+                    let games = account.home_games.list.lock().expect("home game list lock poisoned");
+                    let reply = if let Some(finished) = games.finished_game(&game_id) {
+                        GameSession::refused_after_finish(
+                            game_id, cached.as_ref(), finished.rated, finished.aborted, &account.player_id,
+                        )
+                    } else {
+                        BackendMessage::GameStreamFailed { game_id, message: message.into() }
+                    };
+                    send_locked(&replier, &write_lock, &reply);
                     return;
                 }
             }
@@ -3644,8 +4196,20 @@ fn spawn_game_stream(
                                 // before EOF, which would otherwise trigger a retry.
                                 GameStreamMessage::Full(mut full) => {
                                     let is_over = full.state.is_terminal();
-                                    if is_over && finish(full.rated, full.state.status == "aborted").aborted {
-                                        full.state.status = "aborted".into();
+                                    if is_over {
+                                        // Reconcile before deriving either Board reply. Filtering
+                                        // just the delta or just the UI leaves conflicting mode.
+                                        let observed = finish(full.rated, full.state.status == "aborted");
+                                        full.rated = observed.rated.unwrap_or(full.rated);
+                                        if observed.aborted {
+                                            full.state.status = "aborted".into();
+                                        }
+                                    } else {
+                                        let games = account.home_games.list.lock().expect("home game list lock poisoned");
+                                        if let Some(finished) = games.finished_game(&game_id) {
+                                            awaiting_final_position = true;
+                                            full.rated &= finished.rated.unwrap_or(true);
+                                        }
                                     }
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, mut board_msg)) => {
@@ -3660,12 +4224,9 @@ fn spawn_game_stream(
                                                 }
                                             }
                                             s.opponent_departure = opponent_departure;
-                                            if !is_over {
-                                                awaiting_final_position |= account.home_games.has_finished(&game_id);
-                                                if awaiting_final_position {
-                                                    final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
-                                                    s.wait_for_final_position();
-                                                }
+                                            if !is_over && awaiting_final_position {
+                                                final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
+                                                s.wait_for_final_position();
                                             }
                                             if s.berserked || opponent_departure.is_some() || s.awaiting_final_position() {
                                                 board_msg = s.board_state();
@@ -3707,8 +4268,12 @@ fn spawn_game_stream(
                                     Some(s) if matches!(readiness, GameStreamReadiness::Ready(_)) && s.game_id == game_id => {
                                         let is_over = state.is_terminal();
                                         let awaiting_start = state.awaiting_start();
-                                        if is_over && finish(s.rated, state.status == "aborted").aborted {
-                                            state.status = "aborted".into();
+                                        if is_over {
+                                            let observed = finish(s.rated, state.status == "aborted");
+                                            s.rated = observed.rated.unwrap_or(s.rated);
+                                            if observed.aborted {
+                                                state.status = "aborted".into();
+                                            }
                                         }
                                         let fallback = is_over.then(|| outcome(&state.status, state.winner));
                                         let result = match s.apply_stream_update(state) {
@@ -3725,6 +4290,9 @@ fn spawn_game_stream(
                                             }
                                         };
                                         if is_over {
+                                            if matches!(&result, Some(BackendMessage::BoardState { position_history: None, .. })) {
+                                                retain_finished_board(&terminal_snapshot, &s.board_state());
+                                            }
                                             stream_finished = true;
                                             *guard = None;
                                         } else if result.is_none() {
@@ -3742,20 +4310,27 @@ fn spawn_game_stream(
                                         .filter(|s| s.game_id == game_id && s.is_stream_connected() && !s.awaiting_final_position())
                                         .map(|s| {
                                             s.opponent_departure = opponent_departure;
+                                            // Claims wait for the opponent's turn; that board carries them.
+                                            let claimable = s.claimable_departure();
                                             BackendMessage::OpponentGone {
                                                 game_id: game_id.clone(),
-                                                gone: gone.gone,
-                                                claim_win_in_seconds: gone.claim_win_in_seconds,
+                                                gone: claimable.is_some(),
+                                                claim_win_in_seconds: claimable.and_then(|gone| gone.claim_win_in_seconds),
                                             }
                                         })
                                 }
                                 GameStreamMessage::Chat => None,
                             };
                             if let Some(mut m) = board_msg {
-                                if let BackendMessage::BoardState { from_game_stream, .. } = &mut m {
-                                    *from_game_stream = Some(true);
+                                let terminal = matches!(&m, BackendMessage::BoardState { outcome: Some(_), .. });
+                                if terminal {
+                                    retain_finished_board(&terminal_snapshot, &m);
                                 }
-                                send_locked(&replier, &write_lock, &m);
+                                if let BackendMessage::BoardState { from_game_stream, terminal_snapshot_available, .. } = &mut m {
+                                    *from_game_stream = Some(true);
+                                    *terminal_snapshot_available = terminal_snapshot.get().is_some();
+                                }
+                                send_board_update_locked(&replier, &write_lock, m);
                             }
                             drop(guard);
                             if request_statuses {
@@ -3779,38 +4354,53 @@ fn spawn_game_stream(
             }
             let delay = reconnect.after_attempt(received_for);
             log::warn!("game stream {game_id} ended; retrying in {delay:?}");
-            announce_game_reconnect(&replier, &write_lock, &session_handle, &game_id, None).await;
+            announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             tokio::time::sleep(delay).await;
         }
-    })
+    });
+    GameStream { game_id: attached_game_id, task, finished_board }
 }
 
 async fn announce_game_reconnect(
     replier: &BackendReplier<LichessBackend>,
     write_lock: &Arc<std::sync::Mutex<()>>,
     session_handle: &Mutex<Option<GameSession>>,
+    account_games: &AccountGames,
     game_id: &str,
     wait: Option<(Duration, ReadWaitReason)>,
 ) {
     let mut guard = session_handle.lock().await;
+    let games = account_games.list.lock().expect("home game list lock poisoned");
+    let finish = games.finished_game(game_id).map(|game| GameStreamFinish {
+        aborted: game.aborted,
+        rated: game.rated,
+    });
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) {
         session.mark_stream_disconnected();
+        if let Some(finish) = finish {
+            if !session.awaiting_final_position() {
+                session.wait_for_final_position();
+            }
+            session.rated &= finish.rated.unwrap_or(true);
+        }
     }
     send_locked(replier, write_lock, &BackendMessage::GameStreamReconnecting {
         game_id: game_id.to_owned(),
         retry_after_ms: wait.map(|(delay, _)| retry_wait_ms(delay)),
         wait_reason: wait.map(|(_, reason)| reason),
+        finish,
     });
 }
 
 #[cfg(test)]
 mod stream_watchdog_tests {
     use super::{
-        game_for_request, next_stream_line, GameSession, GameStream, GameStreamReadiness,
-        LichessBackend, LineStream, StreamReconnectDelay, MOVE_RECONCILIATION_TIMEOUT,
+        encode_board_reply, game_for_request, next_stream_line, retain_finished_board,
+        BackendMessage, GameSession, GameStream, GameStreamReadiness, LichessBackend,
+        LineStream, StreamReconnectDelay, MAX_APPLOAD_REPLY_BYTES, MOVE_RECONCILIATION_TIMEOUT,
         STREAM_IDLE_TIMEOUT,
     };
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -3887,10 +4477,46 @@ mod stream_watchdog_tests {
             }
         });
         let mut backend = LichessBackend::new("unused-token".into());
-        backend.game_stream = Some(GameStream { game_id: "old".into(), task: old_stream });
+        backend.game_stream = Some(GameStream {
+            game_id: "old".into(), task: old_stream, finished_board: Arc::new(OnceLock::new()),
+        });
         backend.stop_game_stream().await;
         assert_eq!(Arc::strong_count(&owner), 1);
         assert!(backend.game_stream.is_none());
+    }
+
+    #[test]
+    fn terminal_board_retains_only_history_that_fits_the_socket() {
+        let full = serde_json::from_value(serde_json::json!({
+            "id": "finished", "rated": false, "initialFen": "startpos",
+            "variant": {"key": "standard", "name": "Standard"},
+            "white": {"id": "player"}, "black": {"id": "opponent"},
+            "state": {"moves": "e2e4", "wtime": 0, "btime": 0, "winc": 0, "binc": 0,
+                      "status": "resign", "winner": "white"}
+        })).unwrap();
+        let (_, mut reply) = GameSession::from_game_full(&full, "player").unwrap();
+        let cache = OnceLock::new();
+        retain_finished_board(&cache, &reply);
+        let complete: serde_json::Value = serde_json::from_str(cache.get().unwrap()).unwrap();
+        assert_eq!(complete["move_history"], serde_json::json!(["e4"]));
+        assert!(complete.get("from_game_stream").is_none());
+        assert!(complete.get("terminal_snapshot_available").is_none());
+
+        let BackendMessage::BoardState { position_history: Some(history), .. } = &mut reply else {
+            panic!("expected a terminal Board with full history");
+        };
+        history[1].push_str(&" ".repeat(MAX_APPLOAD_REPLY_BYTES));
+        let too_large = OnceLock::new();
+        retain_finished_board(&too_large, &reply);
+        assert!(too_large.get().is_none());
+        let compact: serde_json::Value = serde_json::from_str(&encode_board_reply(reply).unwrap()).unwrap();
+        assert_eq!(compact["omitted_history_initial_fen"], complete["position_history"][0]);
+        for key in ["fen", "terminal_line_hash", "outcome"] {
+            assert_eq!(compact[key], complete[key]);
+        }
+        for key in ["position_history", "move_history", "capture_history", "initial_in_check"] {
+            assert!(compact.get(key).is_none());
+        }
     }
 
     #[tokio::test]
@@ -3921,6 +4547,7 @@ impl AppLoadBackend for LichessBackend {
             // The new frontend starts its request sequence over.
             stop_task(&mut self.sign_in_connectivity).await;
             self.review_scope = None;
+            self.retained_review_archive = None;
             stop_task(&mut self.opening_explorer).await;
             stop_game_request(&mut self.pgn_export).await;
             self.stop_sign_in(None).await;
@@ -3961,6 +4588,23 @@ impl AppLoadBackend for LichessBackend {
             if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
                 self.send(replier, &game_action_wait(remaining, reason));
             }
+            let history_wait = self.history_retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
+            if let Some((remaining, reason)) = history_wait {
+                self.send(replier, &BackendMessage::GameHistoryCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), message: reason.history_message().into(),
+                });
+            }
+            // Replayed failures would need lookup IDs. A shared Review deadline would pause both providers.
+            if let Some((remaining, reason)) = self.cloud_cooldown.remaining_with_reason() {
+                self.send(replier, &BackendMessage::CloudEvaluationCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), message: reason.cloud_message().into(),
+                });
+            }
+            if let Some((remaining, reason)) = self.opening_cooldown.remaining_with_reason() {
+                self.send(replier, &BackendMessage::OpeningExplorerCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), message: reason.opening_message().into(),
+                });
+            }
             // Both export tasks have stopped, so the mutex cannot be held by a download.
             let export_wait = self.game_export_retry_after.lock().await.as_ref().and_then(RetryWait::remaining_duration);
             if let Some(remaining) = export_wait {
@@ -3977,7 +4621,7 @@ impl AppLoadBackend for LichessBackend {
                 // nothing to move it past the token prompt, since TokenVerified is the
                 // only message that navigates it to Home (see main.qml).
                 log::info!("NEW_COORDINATOR: already logged in as {username}, resending TokenVerified");
-                self.send(replier, &BackendMessage::TokenVerified { username, request_id: None });
+                self.reattach_home(replier, username);
             }
             return;
         }
@@ -4005,13 +4649,22 @@ impl AppLoadBackend for LichessBackend {
                 }
             }
             FrontendMessage::SaveToken { token, request_id } => self.start_token_sign_in(replier, token, request_id).await,
-            FrontendMessage::RequestHome { request_id, games_only } => {
-                self.start_home_refresh(replier, request_id, games_only).await;
+            FrontendMessage::RequestHome { request_id, games_only, replay_cached } => {
+                self.start_home_refresh(replier, request_id, games_only, replay_cached).await;
             }
-            FrontendMessage::RequestHomeRatings { request_id } => {
-                self.start_home_ratings(replier, Some(request_id)).await;
+            FrontendMessage::RequestHomeRatings { request_id, replay_cached } => {
+                self.start_home_ratings(replier, Some(request_id), replay_cached).await;
             }
             FrontendMessage::ResumeGame { game_id } => self.handle_resume_game(replier, game_id).await,
+            FrontendMessage::RequestBoardSnapshot { game_id } => {
+                if !self.send_cached_board(replier, &game_id).await {
+                    let finished = self.game_stream.as_ref().filter(|stream| stream.game_id == game_id)
+                        .and_then(|stream| stream.finished_board.get());
+                    if let Some(json) = finished {
+                        send_json_locked(replier, &self.write_lock, json);
+                    }
+                }
+            }
             FrontendMessage::LeaveGame { game_id } => {
                 if self.game_stream.as_ref().is_some_and(|stream| stream.game_id == game_id) {
                     self.stop_game_stream().await;
@@ -4098,7 +4751,7 @@ impl AppLoadBackend for LichessBackend {
                 })
                 .await;
             }
-            FrontendMessage::RequestChallenges => self.queue_challenge_refresh(replier),
+            FrontendMessage::RequestChallenges { replay_cached } => self.queue_challenge_refresh(replier, replay_cached),
             FrontendMessage::AcceptChallenge { id, request_id } => {
                 self.start_challenge_action(replier, ChallengeRequest {
                     challenge_id: id, request_id, action: ChallengeAction::Accept,
@@ -4164,20 +4817,16 @@ impl AppLoadBackend for LichessBackend {
             }
             FrontendMessage::RequestGameMoves {
                 game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
+                retry_from_request_id, local_archive_only,
             } => {
                 self.start_game_review_export(
-                    replier, game_id, request_id, requires_initial_fen, expected_initial_fen, expected_line_hash,
+                    replier, game_id, request_id, ReviewReplayProof {
+                        requires_initial_fen, expected_initial_fen, expected_line_hash,
+                    }, retry_from_request_id, local_archive_only,
                 ).await
             }
-            FrontendMessage::CancelGameReview { request_id } => {
-                cancel_game_request(&mut self.review_export, request_id).await;
-                if self.review_scope.as_ref().is_some_and(|scope| scope.review_id == request_id) {
-                    self.review_scope = None;
-                    stop_task(&mut self.opening_explorer).await;
-                }
-                if self.cloud_evaluations.as_ref().is_some_and(|queue| queue.review_id == Some(request_id)) {
-                    self.stop_cloud_evaluations().await;
-                }
+            FrontendMessage::CancelGameReview { request_id, retain_archive } => {
+                self.cancel_game_review(request_id, retain_archive).await;
             }
             FrontendMessage::RequestReviewVariations { review_id } => {
                 self.handle_load_variations(replier, review_id);
@@ -4627,10 +5276,12 @@ mod review_packet_tests {
             initial_in_check: false, clock_ms: vec![], analysis: vec![], your_color: None,
             line_hash: "b".repeat(64),
             initial_fen_inferred: Some(true),
+            archive_retained: false,
             archive_opponent: None,
             archive_analysis: None,
             archive_details: None,
             archive_rated: Some(false), rating_diff: None, archive_outcome: None,
+            archive_in_progress: false,
             variation_storage: Some(true),
         };
         let overhead = serde_json::to_string(&reply).unwrap().len();
@@ -4638,6 +5289,10 @@ mod review_packet_tests {
         fens[0] = "a".repeat(MAX_APPLOAD_REPLY_BYTES - overhead);
         let encoded = encode_review_reply(&mut reply).unwrap();
         assert_eq!(encoded.len(), MAX_APPLOAD_REPLY_BYTES);
+        let mut with_hint = reply.clone();
+        let BackendMessage::GameMoves { archive_retained, .. } = &mut with_hint else { unreachable!() };
+        *archive_retained = true;
+        assert_eq!(encode_review_reply(&mut with_hint).as_deref(), Some(encoded.as_str()));
         assert!(encoded.contains(r#""archive_rated":false"#));
         assert!(encoded.contains(r#""initial_fen_inferred":true"#));
         let BackendMessage::GameMoves { archive_outcome, your_color, .. } = &mut reply else { unreachable!() };
@@ -4678,6 +5333,7 @@ mod review_packet_tests {
             initial_in_check: false,
             line_hash: "b".repeat(64),
             initial_fen_inferred: None,
+            archive_retained: false,
             clock_ms: vec![Some(12_345)],
             analysis: vec![MoveAnalysis {
                 eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),
@@ -4689,6 +5345,7 @@ mod review_packet_tests {
             archive_analysis: None,
             archive_details: None,
             archive_rated: Some(true),
+            archive_in_progress: false,
             archive_outcome: Some(ReviewOutcome {
                 result: Some("loss"), termination: "Resignation".into(),
                 termination_unspecified: false, draw_compatible: None, unidentified_sides: None,
@@ -4913,8 +5570,8 @@ mod history_summary_tests {
             ("timeout", Missing, "draw", "Disconnection"),
             ("insufficientMaterialClaim", Missing, "draw", "Insufficient material"),
             ("outoftime", Won(Color::White), "win", "Time forfeit"),
-            ("timeout", Won(Color::Black), "loss", "Disconnection"),
-            ("noStart", Won(Color::Black), "loss", "First move deadline missed"),
+            ("timeout", Won(Color::Black), "loss", "White left the game"),
+            ("noStart", Won(Color::Black), "loss", "White didn't move"),
             ("aborted", Missing, "aborted", "Aborted"),
             ("draw", Won(Color::Black), "unknown", ""),
             ("stalemate", Won(Color::White), "unknown", ""),
@@ -5021,5 +5678,55 @@ mod history_summary_tests {
         let summary = history_game_to_summary(archived, "myuser").unwrap();
         assert_eq!(summary.result, "loss");
         assert_eq!(summary.termination, "Unknown");
+    }
+}
+
+#[cfg(test)]
+mod review_variation_reply_tests {
+    use super::*;
+    use crate::game::replay::{fen_string, play_san};
+    use crate::variations::{VariationNode, VariationPosition};
+
+    const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    fn backend_with_review(dir: &Path, loaded: bool) -> LichessBackend {
+        let mut backend = LichessBackend::new(dir.join("token"));
+        backend.my_id = Some("alice".into());
+        let archive_fens = Arc::new(OnceLock::new());
+        archive_fens.set(vec![START.to_string()]).unwrap();
+        backend.review_scope = Some(ReviewScope {
+            review_id: 7, game_id: "example".into(), archive_fens,
+            retained_archive: Arc::new(OnceLock::new()), loaded_variations: loaded,
+        });
+        backend
+    }
+
+    fn knight_shuffle(plies: usize) -> ReviewVariations {
+        let mut board = starting_position(START).unwrap();
+        let nodes = ["Nf3", "Nf6", "Ng1", "Ng8"].into_iter().cycle().take(plies).enumerate()
+            .map(|(index, san)| VariationNode {
+                parent: index.checked_sub(1).map(|parent| parent as u32),
+                san: play_san(&mut board, san).unwrap(),
+                fen: fen_string(&board),
+            })
+            .collect();
+        ReviewVariations { positions: vec![VariationPosition { ply: 0, fen: START.into(), nodes }] }
+    }
+
+    #[test]
+    fn only_a_full_ledger_marks_the_save_failure_as_full() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-review-reply-{}", std::process::id()));
+        let unloaded = backend_with_review(&dir, false).save_variations_reply(7, 1, knight_shuffle(4)).unwrap();
+        assert!(matches!(unloaded, BackendMessage::ReviewVariationsSaveFailed { full: false, .. }));
+        assert!(!serde_json::to_string(&unloaded).unwrap().contains("\"full\""));
+
+        let backend = backend_with_review(&dir, true);
+        assert!(matches!(backend.save_variations_reply(7, 2, knight_shuffle(4)).unwrap(),
+            BackendMessage::ReviewVariationsSaved { request_id: 2, .. }));
+        let full = backend.save_variations_reply(7, 3, knight_shuffle(1600)).unwrap();
+        assert!(matches!(full, BackendMessage::ReviewVariationsSaveFailed { request_id: 3, full: true, .. }));
+        assert!(serde_json::to_string(&full).unwrap().contains("\"full\":true"));
+        assert!(backend.save_variations_reply(8, 4, knight_shuffle(4)).is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

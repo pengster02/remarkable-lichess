@@ -84,13 +84,57 @@ QtObject {
     }
 
     function boardInitialFen(msg) {
-        var positions = msg.type === "BoardState" ? msg.position_history : null
-        return positions && typeof positions[0] === "string" && positions[0] ? positions[0] : null
+        if (msg.type !== "BoardState") return null
+        var positions = msg.position_history
+        if (positions != null) return typeof positions[0] === "string" && positions[0] ? positions[0] : null
+        return omittedBoardHistoryStart(msg)
+    }
+
+    function omittedBoardHistoryStart(msg) {
+        return typeof msg.omitted_history_initial_fen === "string" && msg.omitted_history_initial_fen
+            ? msg.omitted_history_initial_fen : null
     }
 
     function terminalBoardLineHash(msg) {
         return msg.type === "BoardState" && msg.outcome && typeof msg.terminal_line_hash === "string"
             ? msg.terminal_line_hash : null
+    }
+
+    function hasFullBoardHistory(msg) {
+        return Array.isArray(msg.position_history) && Array.isArray(msg.move_history) &&
+            !!boardInitialFen(msg) && msg.position_history.length === msg.move_history.length + 1 &&
+            msg.position_history[msg.move_history.length] === msg.fen
+    }
+
+    function extendsBoardHistory(positionId, fen, msg) {
+        if (msg.position_history != null || msg.move_history != null ||
+                !Number.isInteger(positionId) || !Number.isInteger(msg.position_id)) return false
+        if (msg.appended_move == null) return positionId === msg.position_id && fen === msg.fen
+        return typeof msg.appended_move === "string" && !!msg.appended_move &&
+            typeof msg.fen === "string" && !!msg.fen && msg.fen !== fen && msg.position_id > positionId &&
+            (msg.previous_position_id == null ? msg.position_id === positionId + 1 : msg.previous_position_id === positionId)
+    }
+
+    function boardHistoryAfter(previous, msg) {
+        if (hasFullBoardHistory(msg)) return {
+            game_id: msg.game_id, position_id: msg.position_id, fen: msg.fen,
+            position_history: msg.position_history, move_history: msg.move_history,
+            capture_history: msg.capture_history || null,
+            initial_in_check: typeof msg.initial_in_check === "boolean" ? msg.initial_in_check :
+                msg.move_history.length === 0 && msg.in_check === true
+        }
+        if (!previous || previous.game_id !== msg.game_id ||
+                !extendsBoardHistory(previous.position_id, previous.fen, msg)) return null
+        if (msg.appended_move == null) return previous
+        var captures = previous.capture_history
+        if (captures !== null && typeof msg.appended_capture === "string") {
+            captures = captures.concat([{ply: previous.move_history.length + 1, piece: msg.appended_capture}])
+        }
+        return Object.assign({}, previous, {
+            position_id: msg.position_id, fen: msg.fen,
+            position_history: previous.position_history.concat([msg.fen]),
+            move_history: previous.move_history.concat([msg.appended_move]), capture_history: captures
+        })
     }
 
     function resultForSide(result, side) {
@@ -311,6 +355,13 @@ QtObject {
 
     function moveRowIndex(fenIndex, initialFen) {
         return Math.floor((fenIndex - 1 + moveListStart(initialFen).blackOffset) / 2)
+    }
+
+    // The score-sheet name of the move reaching position fenIndex ("17… e5").
+    function plyLabel(fenIndex, initialFen, san) {
+        var start = moveListStart(initialFen)
+        var ply = fenIndex - 1 + start.blackOffset
+        return (start.number + Math.floor(ply / 2)) + (ply % 2 === 1 ? "… " : ". ") + san
     }
 
     function moveRows(moves, clocks, analysis, initialFen) {

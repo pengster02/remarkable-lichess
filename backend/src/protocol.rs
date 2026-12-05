@@ -82,6 +82,13 @@ pub enum ReadWaitReason {
     Unavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameStreamFinish {
+    pub aborted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rated: Option<bool>,
+}
+
 // One envelope carries the board identity without duplicating a field across
 // commands. Inferring it from the active session can target a different game.
 #[cfg(any(feature = "transport", test))]
@@ -105,10 +112,20 @@ pub enum FrontendMessage {
     // Still reachable behind "Enter a token instead" on the sign-in screen, for
     // networks where the phone can't reach this tablet (see LoginScreen.qml).
     SaveToken { token: String, request_id: Option<u32> },
-    RequestHome { request_id: Option<u32>, #[serde(default)] games_only: bool },
+    RequestHome {
+        request_id: Option<u32>,
+        #[serde(default)]
+        games_only: bool,
+        #[serde(default)]
+        replay_cached: bool,
+    },
     // A ratings retry leaves games alone. Retrying all of Home repeats unrelated
     // reads, and another flag on RequestHome can conflict with games_only.
-    RequestHomeRatings { request_id: u32 },
+    RequestHomeRatings {
+        request_id: u32,
+        #[serde(default)]
+        replay_cached: bool,
+    },
     // Attaches this specific game's stream if it isn't already being tracked --
     // replaces the old behavior of RequestHome always auto-attaching whichever
     // game happened to be `now_playing.first()`, which only worked because Home
@@ -116,6 +133,7 @@ pub enum FrontendMessage {
     // every ongoing game (see HomeState's ongoing_games), the frontend has to
     // say which one the user actually picked.
     ResumeGame { game_id: String },
+    RequestBoardSnapshot { game_id: String },
     LeaveGame { game_id: String },
     // `color` is "white"/"black"/"random" -- same enum Lichess's own
     // ChallengeColor.yaml uses for both /api/board/seek and /api/challenge/{username}.
@@ -149,7 +167,12 @@ pub enum FrontendMessage {
     AddTime { seconds: u32, request_id: Option<u32> },
     ClaimVictory { request_id: Option<u32> },
     ClaimDraw { request_id: Option<u32> },
-    RequestChallenges,
+    RequestChallenges {
+        // A fresh Home needs the account snapshot. Always replaying adds traffic on
+        // manual retry, and a frontend copy misses changes while detached.
+        #[serde(default)]
+        replay_cached: bool,
+    },
     AcceptChallenge { id: String, request_id: Option<u32> },
     DeclineChallenge { id: String, request_id: Option<u32> },
     RequestSettings,
@@ -220,16 +243,26 @@ pub enum FrontendMessage {
         // position was available.
         #[serde(default)]
         requires_initial_fen: bool,
-        // Compare only. Using the hint as the replay root would hide a conflict,
-        // while comparing guessed starts from SAN cannot disambiguate them.
+        // An explicit archive position must still agree. Recovering an omitted
+        // setup also requires verification against the terminal line digest.
         #[serde(default)]
         expected_initial_fen: Option<String>,
         // A digest also covers terminal deltas. Sending the whole line grows
         // the request, and final-FEN equality misses transpositions.
         #[serde(default)]
         expected_line_hash: Option<String>,
+        #[serde(default)]
+        retry_from_request_id: Option<u32>,
+        // Keeps a local check off the network if the UI's cooldown and the
+        // backend's deadline differ. Guessing from the retry ID would also block fresh fallback.
+        #[serde(default)]
+        local_archive_only: bool,
     },
-    CancelGameReview { request_id: u32 },
+    CancelGameReview {
+        request_id: u32,
+        #[serde(default)]
+        retain_archive: bool,
+    },
     RequestReviewVariations { review_id: u32 },
     SaveReviewVariations { review_id: u32, request_id: u32, variations: ReviewVariations },
     RequestCloudEvaluation { fen: String, request_id: Option<u32>, review_id: Option<u32> },
@@ -342,6 +375,21 @@ pub struct OngoingGameSummary {
 pub struct CachedHomeGames {
     pub games: Vec<OngoingGameSummary>,
     pub age_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HomeGamesWait {
+    pub retry_after_ms: u64,
+    pub message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_games: Option<CachedHomeGames>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct HomeRatingsWait {
+    pub retry_after_ms: u64,
+    pub message: &'static str,
+    pub ratings: Vec<RatingSummary>,
 }
 
 // Boxed inside BoardState so rich identity stays one typed value without making
@@ -685,6 +733,9 @@ pub enum BackendMessage {
         ongoing_games: Vec<OngoingGameSummary>,
         wifi_connected: Option<bool>,
     },
+    // A cache replay is scoped to the open read. HomeState would settle it,
+    // and an unscoped snapshot could replace a newer screen's data.
+    HomeGamesCached { request_id: u32, cached_games: CachedHomeGames },
     HomeRatings {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
@@ -693,6 +744,16 @@ pub enum BackendMessage {
         message: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
+    },
+    // Keep the profile read open. HomeRatings settles its retry, and an
+    // unscoped snapshot could replace a newer Home's ratings.
+    HomeRatingsCached { request_id: u32, ratings: Vec<RatingSummary> },
+    HomeReadCooldowns {
+        username: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        games: Option<HomeGamesWait>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ratings: Option<HomeRatingsWait>,
     },
     ConnectivityState {
         online: bool,
@@ -718,6 +779,8 @@ pub enum BackendMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
+    ChallengeRetryPending { pending: bool },
+    ChallengesLoading { loading: bool },
     SeekCreated {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
@@ -827,6 +890,10 @@ pub enum BackendMessage {
         rated: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         aborted: Option<bool>,
+        // Enrich the existing finish without replaying list or Board transitions.
+        // A separate packet splits finish routing; repeating the original event repeats reads.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        metadata_only: Option<bool>,
     },
     // Keep preview refreshes away from matchmaking. Reusing GameStarted can
     // open a board twice, and sending a full list repeats unchanged cards.
@@ -841,6 +908,8 @@ pub enum BackendMessage {
         review_requires_initial_fen: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         terminal_line_hash: Option<Box<str>>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        terminal_snapshot_available: bool,
         position_id: PositionId,
         game_stream_connected: bool,
         // A connected flag is also copied into cached and predicted positions.
@@ -894,6 +963,10 @@ pub enum BackendMessage {
         can_abort: bool,
         can_berserk: bool,
         can_offer_draw: bool,
+        // "threefold" while the draw action would claim a draw instead of
+        // offering one. A bool could not name a later kind of claim.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draw_claim: Option<&'static str>,
         can_offer_takeback: bool,
         can_give_time: bool,
         // Move/position history, delivered incrementally. On a full sync (game
@@ -913,12 +986,19 @@ pub enum BackendMessage {
         move_history: Option<Box<[String]>>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         position_history: Option<Box<[String]>>,
+        // Carry the exact start when the line cannot fit AppLoad. A flag loses
+        // Review's starting proof, and a one-position array can look like a full line.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_history_initial_fen: Option<Box<str>>,
         // Part of the full history snapshot. Later plies already carry SAN,
         // and re-sending this flag on every move or deriving it in QML is unnecessary.
         #[serde(skip_serializing_if = "Option::is_none", default)]
         initial_in_check: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         appended_move: Option<Box<str>>,
+        // IDs can skip on reconnect, while sending another full history can exceed the socket limit.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous_position_id: Option<PositionId>,
         // Sparse capture events come from replay. FEN counts cannot distinguish
         // captures from promotions, and per-ply trays duplicate earlier events.
         // Box the update together. Separate fields enlarge every message, and
@@ -933,6 +1013,9 @@ pub enum BackendMessage {
         your_player: Box<PlayerIdentity>,
         opponent_player: Box<PlayerIdentity>,
         game_description: Box<str>,
+        // Share the typed rated flag with later finish events. Parsing the old
+        // label depends on copy, and replacing it would break legacy readers.
+        game_details: Box<str>,
         first_move_time_ms: Option<Box<u64>>,
         // Only the current turn has a deadline. Both wire clocks would expose
         // the idle allowance, and parsing the description loses the live time.
@@ -956,7 +1039,10 @@ pub enum BackendMessage {
     // BoardState would mislabel the previous position and a stream error loses the result.
     FinalPositionUnavailable {
         game_id: String,
-        rated: bool,
+        // A finish can be known before either stream supplies the mode.
+        // Defaulting would invent it, and a new message would duplicate Review routing.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rated: Option<bool>,
         outcome: Box<GameOutcome>,
         // Use the same verdict as Review. A UI allowlist could drift, while
         // treating all failed positions as unsupported would hide valid reviews.
@@ -1030,6 +1116,9 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // Separate finish events can replay Home updates. A terminal failure would stop recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish: Option<GameStreamFinish>,
     },
     GameStreamFailed { game_id: String, message: String },
     ErrorMsg { message: String },
@@ -1066,6 +1155,9 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
+    // A fresh frontend has no History request ID. Putting the wait on
+    // TokenVerified would tie archive controls to authentication.
+    GameHistoryCooldown { retry_after_ms: u64, message: String },
     PgnExported { game_id: String, request_id: u32, path: String },
     PgnExportFailed {
         game_id: String,
@@ -1110,6 +1202,8 @@ pub enum BackendMessage {
         // custom setup evidence unable to invalidate the replay.
         #[serde(skip_serializing_if = "Option::is_none")]
         initial_fen_inferred: Option<bool>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        archive_retained: bool,
         clock_ms: Vec<Option<u64>>,
         analysis: Vec<MoveAnalysis>,
         // Participant IDs can establish a side without establishing an outcome.
@@ -1136,6 +1230,10 @@ pub enum BackendMessage {
         rating_diff: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         archive_outcome: Option<ReviewOutcome>,
+        // Missing outcomes also occur in old exports. Sending the raw status
+        // would make Review duplicate the archive's classification rules.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        archive_in_progress: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         variation_storage: Option<bool>,
     },
@@ -1150,11 +1248,28 @@ pub enum BackendMessage {
         // unsupported removes retry, while matching error text is brittle.
         #[serde(skip_serializing_if = "Option::is_none")]
         pgn_fallback: Option<bool>,
+        // A text match depends on copy, and a separate message would split
+        // the existing scoped retry and PGN fallback behavior.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        missing_initial_fen: bool,
+        // Missing setup alone does not prove an archive is available locally.
+        // A separate event could race the reply that opens the retry action.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        archive_retained: bool,
     },
     ReviewVariations { review_id: u32, variations: ReviewVariations },
     ReviewVariationsLoadFailed { review_id: u32, message: String },
     ReviewVariationsSaved { review_id: u32, request_id: u32 },
-    ReviewVariationsSaveFailed { review_id: u32, request_id: u32, message: String },
+    ReviewVariationsSaveFailed {
+        review_id: u32,
+        request_id: u32,
+        message: String,
+        // Retrying a full ledger resends a snapshot that cannot fit. Matching
+        // the message text would tie the frontend to its wording.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        full: bool,
+    },
+    CloudEvaluationCooldown { retry_after_ms: u64, message: String },
     CloudEvaluation {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
@@ -1174,6 +1289,7 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
+    OpeningExplorerCooldown { retry_after_ms: u64, message: String },
     OpeningExplorer {
         review_id: u32,
         request_id: u32,
@@ -1257,13 +1373,37 @@ mod tests {
 
     #[test]
     fn home_games_can_refresh_without_starting_another_rating_read() {
-        for (json, games_only) in [
-            (r#"{"type":"RequestHome","request_id":3}"#, false),
-            (r#"{"type":"RequestHome","request_id":3,"games_only":true}"#, true),
+        for (json, games_only, replay_cached) in [
+            (r#"{"type":"RequestHome","request_id":3}"#, false, false),
+            (r#"{"type":"RequestHome","request_id":3,"games_only":true}"#, true, false),
+            (r#"{"type":"RequestHome","request_id":3,"games_only":true,"replay_cached":true}"#, true, true),
         ] {
             assert_eq!(
                 serde_json::from_str::<FrontendMessage>(json).unwrap(),
-                FrontendMessage::RequestHome { request_id: Some(3), games_only },
+                FrontendMessage::RequestHome { request_id: Some(3), games_only, replay_cached },
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(r#"{"type":"RequestHomeRatings","request_id":4}"#).unwrap(),
+            FrontendMessage::RequestHomeRatings { request_id: 4, replay_cached: false },
+        );
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(
+                r#"{"type":"RequestHomeRatings","request_id":4,"replay_cached":true}"#,
+            ).unwrap(),
+            FrontendMessage::RequestHomeRatings { request_id: 4, replay_cached: true },
+        );
+    }
+
+    #[test]
+    fn a_home_challenge_request_can_opt_into_replaying_the_account_cache() {
+        for (json, replay_cached) in [
+            (r#"{"type":"RequestChallenges"}"#, false),
+            (r#"{"type":"RequestChallenges","replay_cached":true}"#, true),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<FrontendMessage>(json).unwrap(),
+                FrontendMessage::RequestChallenges { replay_cached },
             );
         }
     }
@@ -1393,6 +1533,9 @@ mod tests {
         ).unwrap();
         assert_eq!(legacy.message, FrontendMessage::ResumeGame { game_id: "g2".into() });
         assert_eq!(legacy.expected_game_id, None);
+        assert_eq!(serde_json::from_str::<FrontendMessage>(
+            r#"{"type":"RequestBoardSnapshot","game_id":"g2"}"#,
+        ).unwrap(), FrontendMessage::RequestBoardSnapshot { game_id: "g2".into() });
         assert_eq!(serde_json::from_str::<FrontendMessage>(
             r#"{"type":"LeaveGame","game_id":"g2"}"#,
         ).unwrap(), FrontendMessage::LeaveGame { game_id: "g2".into() });
@@ -1599,25 +1742,35 @@ mod tests {
                 game_id: "abcd1234".into(), request_id: None, requires_initial_fen: false,
                 expected_initial_fen: None,
                 expected_line_hash: None,
+                retry_from_request_id: None,
+                local_archive_only: false,
             }
         );
         assert_eq!(
             serde_json::from_value::<FrontendMessage>(serde_json::json!({
                 "type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 7, "requires_initial_fen": true,
                 "expected_initial_fen": "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17",
-                "expected_line_hash": "board-digest",
+                "expected_line_hash": "board-digest", "retry_from_request_id": 6, "local_archive_only": true,
             })).unwrap(),
             FrontendMessage::RequestGameMoves {
                 game_id: "abcd1234".into(), request_id: Some(7), requires_initial_fen: true,
                 expected_initial_fen: Some("4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17".into()),
                 expected_line_hash: Some("board-digest".into()),
+                retry_from_request_id: Some(6),
+                local_archive_only: true,
             }
         );
         assert_eq!(
             serde_json::from_str::<FrontendMessage>(
                 r#"{"type":"CancelGameReview","request_id":7}"#
             ).unwrap(),
-            FrontendMessage::CancelGameReview { request_id: 7 }
+            FrontendMessage::CancelGameReview { request_id: 7, retain_archive: false }
+        );
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(
+                r#"{"type":"CancelGameReview","request_id":7,"retain_archive":true}"#
+            ).unwrap(),
+            FrontendMessage::CancelGameReview { request_id: 7, retain_archive: true }
         );
         let json = serde_json::to_string(&BackendMessage::GameMoves {
             game_id: "abcd1234".into(),
@@ -1627,6 +1780,7 @@ mod tests {
             initial_in_check: false,
             line_hash: "archive-digest".into(),
             initial_fen_inferred: None,
+            archive_retained: false,
             clock_ms: vec![],
             analysis: vec![],
             your_color: Some("black"),
@@ -1646,6 +1800,7 @@ mod tests {
                 result: Some("loss"), termination: "Resignation".into(),
                 termination_unspecified: false, draw_compatible: None, unidentified_sides: None,
             }),
+            archive_in_progress: false,
             variation_storage: None,
         })
         .unwrap();
@@ -1658,6 +1813,7 @@ mod tests {
         assert!(!json.contains("initial_fen_inferred"));
         assert!(json.contains(r#""rating_diff":0"#));
         assert!(json.contains(r#""archive_rated":true"#));
+        assert!(!json.contains("archive_in_progress"));
         assert!(json.contains(r#""your_color":"black""#));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_opponent"],
                    serde_json::json!({"name": "Archive Owl", "rating": 1611}));
@@ -1674,6 +1830,8 @@ mod tests {
             retry_after_ms: None,
             review_supported: None,
             pgn_fallback: None,
+            missing_initial_fen: false,
+            archive_retained: false,
         }).unwrap();
         assert_eq!(failure, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 7, "message": "unavailable",
@@ -1684,6 +1842,8 @@ mod tests {
             retry_after_ms: Some(60000),
             review_supported: None,
             pgn_fallback: None,
+            missing_initial_fen: false,
+            archive_retained: false,
         }).unwrap();
         assert_eq!(limited, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 8, "message": "limited", "retry_after_ms": 60000,
@@ -1694,19 +1854,24 @@ mod tests {
             retry_after_ms: None,
             review_supported: Some(false),
             pgn_fallback: None,
+            missing_initial_fen: false,
+            archive_retained: false,
         }).unwrap();
         assert_eq!(unavailable, serde_json::json!({
             "type": "GameMovesFailed", "request_id": 9, "message": "too large", "review_supported": false,
         }));
         let fallback = serde_json::to_value(BackendMessage::GameMovesFailed {
             request_id: 10,
-            message: "Could not replay this game.".into(),
+            message: "Missing starting position.".into(),
             retry_after_ms: None,
             review_supported: None,
             pgn_fallback: Some(true),
+            missing_initial_fen: true,
+            archive_retained: true,
         }).unwrap();
         assert_eq!(fallback, serde_json::json!({
-            "type": "GameMovesFailed", "request_id": 10, "message": "Could not replay this game.", "pgn_fallback": true,
+            "type": "GameMovesFailed", "request_id": 10, "message": "Missing starting position.",
+            "pgn_fallback": true, "missing_initial_fen": true, "archive_retained": true,
         }));
     }
 
@@ -1740,6 +1905,7 @@ mod tests {
             initial_in_check: true,
             line_hash: "archive-digest".into(),
             initial_fen_inferred: Some(true),
+            archive_retained: true,
             variation_storage: None,
             clock_ms: vec![Some(4_294_967_300), None, Some(29_900)],
             analysis: vec![MoveAnalysis {
@@ -1755,10 +1921,12 @@ mod tests {
             archive_rated: None,
             rating_diff: None,
             archive_outcome: None,
+            archive_in_progress: true,
         })
         .unwrap();
         assert!(!json.contains("request_id"));
         assert!(!json.contains("archive_outcome"));
+        assert!(json.contains(r#""archive_in_progress":true"#));
         assert!(!json.contains("your_color"));
         assert!(!json.contains("archive_opponent"));
         assert!(!json.contains("archive_analysis"));
@@ -1766,6 +1934,7 @@ mod tests {
         assert!(!json.contains("archive_rated"));
         assert!(json.contains(r#""initial_in_check":true"#));
         assert!(json.contains(r#""initial_fen_inferred":true"#));
+        assert!(json.contains(r#""archive_retained":true"#));
         assert!(json.contains(r#""clock_ms":[4294967300,null,29900]"#));
         assert!(json.contains(r#""mate_in":3"#));
         assert!(json.contains(r#""judgment":"Blunder""#));
@@ -1793,14 +1962,16 @@ mod tests {
     #[test]
     fn reconnect_signal_is_scoped_to_the_game_stream() {
         let json = serde_json::to_string(&BackendMessage::GameStreamReconnecting {
-            game_id: "g1".into(), retry_after_ms: None, wait_reason: None,
+            game_id: "g1".into(), retry_after_ms: None, wait_reason: None, finish: None,
         }).unwrap();
         assert_eq!(json, r#"{"type":"GameStreamReconnecting","game_id":"g1"}"#);
         let json = serde_json::to_value(BackendMessage::GameStreamReconnecting {
             game_id: "g1".into(), retry_after_ms: Some(5_000_000_000), wait_reason: Some(ReadWaitReason::Unavailable),
+            finish: Some(GameStreamFinish { aborted: false, rated: None }),
         }).unwrap();
         assert_eq!(json["retry_after_ms"], 5_000_000_000u64);
         assert_eq!(json["wait_reason"], "unavailable");
+        assert_eq!(json["finish"], serde_json::json!({"aborted": false}));
     }
 
     #[test]
@@ -1890,6 +2061,7 @@ mod tests {
             rated: false,
             review_requires_initial_fen: None,
             terminal_line_hash: None,
+            terminal_snapshot_available: false,
             position_id: PositionId(4_294_967_294),
             game_stream_connected: false,
             from_game_stream: None,
@@ -1914,12 +2086,15 @@ mod tests {
             can_abort: true,
             can_berserk: false,
             can_offer_draw: false,
+            draw_claim: None,
             can_offer_takeback: false,
             can_give_time: true,
             move_history: Some(vec![].into_boxed_slice()),
             position_history: Some(vec!["startpos".into()].into_boxed_slice()),
+            omitted_history_initial_fen: None,
             initial_in_check: Some(false),
             appended_move: None,
+            previous_position_id: None,
             capture_update: Some(Box::new(CaptureHistoryUpdate::Full { capture_history: Box::default() })),
             captured_by_white: vec!["bP".into()].into_boxed_slice(),
             captured_by_black: vec![].into_boxed_slice(),
@@ -1938,6 +2113,7 @@ mod tests {
                 provisional: false,
             }),
             game_description: "Casual Rapid • 10 min + 0 sec/move".into(),
+            game_details: "Rapid • 10 min + 0 sec/move".into(),
             first_move_time_ms: None,
             correspondence_time_ms: None,
             main_clock_paused: false,
@@ -1948,6 +2124,7 @@ mod tests {
         assert!(json.contains(r#""type":"BoardState""#));
         assert!(json.contains(r#""game_id":"g1""#));
         assert!(json.contains(r#""rated":false"#));
+        assert!(json.contains(r#""game_details":"Rapid • 10 min + 0 sec/move""#));
         assert!(json.contains(r#""position_id":4294967294"#));
         assert!(json.contains(r#""game_stream_connected":false"#));
         assert!(json.contains(r#""captured_by_white":["bP"]"#));

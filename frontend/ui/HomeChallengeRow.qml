@@ -6,7 +6,11 @@ import QtQuick 2.5
 // time control mid-line. Lichess's mobile challenge tiles use the same order.
 Rectangle {
     id: challengeRow
-    required property var modelData
+    // Keyed by challenge ID (see HomeScreen's CardIds) so a press stays with
+    // its invitation while the list changes underneath it.
+    required property string cardId
+    required property int index
+    property var modelData: ({})
     property bool darkMode: false
     property string details: ""
     property bool canRespond: true
@@ -95,22 +99,24 @@ Rectangle {
         anchors.topMargin: theme.spacingSmall
         spacing: theme.spacingSmall
 
-        AppButton {
+        CardAction {
             objectName: "homeAcceptChallenge"
+            cardIndex: challengeRow.index
             width: (actions.width - actions.spacing) / 2
             compact: true
             text: challengeRow.accepting ? "Accepting…" : "Accept"
             highlighted: true
-            enabled: challengeRow.canRespond && challengeRow.canAccept
-            onClicked: challengeRow.acceptRequested(challengeRow.modelData.id)
+            enabled: !!challengeRow.modelData.id && challengeRow.canRespond && challengeRow.canAccept
+            onActivated: challengeRow.acceptRequested(challengeRow.cardId)
         }
-        AppButton {
+        CardAction {
             objectName: "homeDeclineChallenge"
+            cardIndex: challengeRow.index
             width: (actions.width - actions.spacing) / 2
             compact: true
             text: challengeRow.declining ? "Declining…" : "Decline"
-            enabled: challengeRow.canRespond
-            onClicked: challengeRow.declineRequested(challengeRow.modelData.id)
+            enabled: !!challengeRow.modelData.id && challengeRow.canRespond
+            onActivated: challengeRow.declineRequested(challengeRow.cardId)
         }
     }
 }

@@ -524,6 +524,35 @@ TestCase {
         })
         compare(board.fen, nextFen)
         compare(pager.contentY, manualOffset)
+        verify(waitForRendering(pager))
+        next = findChild(pager, "pageDownButton")
+        for (page = pager.currentPage; page < pager.pageCount; page++) {
+            mouseClick(next, next.width / 2, next.height / 2)
+            compare(pager.currentPage, page + 1)
+        }
+        var latestTop = rows[32].mapToItem(pager, 0, 0).y
+        verify(latestTop >= -0.5 && latestTop + rows[32].height <= pager.pageHeight + 0.5)
+        var latestOffset = pager.contentY
+        endpoint.reply(Object.assign({}, snapshot, {
+            fen: boards[1] + "66 34", turn: "white",
+            move_history: null, position_history: null, appended_move: "Nf6"
+        }))
+        compare(board.historyIndex, 66)
+        compare(pager.contentY, latestOffset)
+        nextFen = boards[2] + "67 34"
+        endpoint.reply(Object.assign({}, snapshot, {
+            fen: nextFen, turn: "black",
+            move_history: null, position_history: null, appended_move: "Ng1"
+        }))
+        tryVerify(function() {
+            rows = []
+            collectRows(pager)
+            if (rows.length !== 34) return false
+            var top = rows[33].mapToItem(pager, 0, 0).y
+            return top >= -0.5 && top + rows[33].height <= pager.pageHeight + 0.5
+        })
+        verify(findChild(rows[33], "whiteMoveCell").isCurrent)
+        compare(board.fen, nextFen)
         close = findChild(dialog, "historyCloseButton")
         mouseClick(close, close.width / 2, close.height / 2)
         tryCompare(loader, "item", null)
@@ -565,6 +594,68 @@ TestCase {
         var close = findChild(loader.item, "historyCloseButton")
         mouseClick(close, close.width / 2, close.height / 2)
         tryCompare(loader, "item", null)
+    }
+
+    function test_boardHistoryToolbarReturnsToTheCurrentPosition_data() {
+        return [
+            {tag: "narrow live", width: 620, height: 1100, label: "Return to live"},
+            {tag: "narrow takeback pending", width: 620, height: 1100, offer: true, label: "Return to live"},
+            {tag: "wide reconnecting", width: 954, height: 1696, reconnecting: true, label: "Return to live"},
+            {tag: "waiting for a final position", width: 620, height: 1100, waiting: true, label: "Last position"},
+            {tag: "finished game", width: 954, height: 1696, finished: true, label: "Final board"},
+            {tag: "short board with connection details", width: 620, height: 900, failed: true, label: "Last position"}
+        ]
+    }
+
+    function test_boardHistoryToolbarReturnsToTheCurrentPosition(data) {
+        width = data.width
+        height = data.height
+        app.openGame("history-return")
+        var snapshot = boardState("history-return")
+        snapshot.fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        snapshot.position_history.push(snapshot.fen)
+        snapshot.move_history.push("e4")
+        snapshot.turn = "black"
+        if (data.offer) snapshot.takeback_offered_by_you = true
+        if (data.finished) snapshot.outcome = {result: "draw", reason: "Agreement"}
+        endpoint.reply(snapshot)
+        var board = screen.item
+        if (data.finished) findChild(board, "viewFinalBoardButton").clicked()
+        var toolbar = findChild(board, "boardToolbar")
+        var actions = findChild(toolbar, "boardGameActionsButton")
+        var moves = findChild(toolbar, "boardMovesButton")
+        var current = findChild(toolbar, "boardReturnToLiveButton")
+        verify(!current.visible)
+        compare(actions.width, moves.width)
+        var heightBeforeHistory = toolbar.height
+        board.showHistoryPosition(0)
+        if (data.failed) {
+            endpoint.reply({type: "GameStreamFailed", game_id: snapshot.game_id,
+                message: "Updates stopped. " + "Long reference ".repeat(16)})
+            tryCompare(actions, "text", "Connection details")
+        } else if (data.waiting) {
+            endpoint.reply({type: "GameFinished", game_id: snapshot.game_id, rated: false})
+            verify(board.awaitingFinalPosition)
+        } else if (data.reconnecting) {
+            endpoint.reply({type: "GameStreamReconnecting", game_id: snapshot.game_id})
+            verify(board.streamReconnecting)
+        }
+
+        verify(current.visible && current.enabled && waitForRendering(current))
+        compare(current.text, data.label)
+        compare(toolbar.height, heightBeforeHistory)
+        verify(actions.visible && actions.enabled && moves.visible && moves.enabled)
+        for (var button of [actions, moves, current])
+            verify(!button.contentItem.truncated, button.text + " clipped at " + button.width + "px")
+        verify(actions.x + actions.width <= moves.x && moves.x + moves.width <= current.x)
+        verify(current.x + current.width <= toolbar.width + 0.5)
+        compare(board.fen, startFen)
+        var sent = endpoint.sentMessages.length
+        mouseClick(current, current.width / 2, current.height / 2)
+        verify(!board.viewingHistory && !current.visible)
+        compare(board.fen, snapshot.fen)
+        compare(endpoint.sentMessages.length, sent)
+        compare(actions.width, moves.width)
     }
 
     function test_liveMovesOpensTheCustomStartWithoutSubmittingAMove_data() {
@@ -628,6 +719,21 @@ TestCase {
         compare(board.fen, live)
         compare(board.historyIndex, 2)
         verify(!king.isCheckSquare && king.flashRefresh)
+        mouseClick(open, open.width / 2, open.height / 2)
+        verify(waitForRendering(loader.item))
+        var firstRow = findChild(loader.item, "liveMoveRow")
+        var firstBlack = findChild(firstRow, "blackMoveCell")
+        mouseClick(firstBlack, firstBlack.width / 2, firstBlack.height / 2)
+        tryCompare(loader, "item", null)
+        compare(board.fen, replyFen)
+        var status = findChild(findChild(board, "topPlayerBar"), "playerStatusText")
+        compare(status.text, "Viewing 2… g6")
+        verify(status.visible && !status.truncated)
+        var returnButton = findChild(board, "boardReturnToLiveButton")
+        verify(waitForRendering(returnButton))
+        mouseClick(returnButton, returnButton.width / 2, returnButton.height / 2)
+        compare(board.fen, live)
+        compare(status.text, data.side === "black" ? "Your move" : "Waiting for opponent")
         compare(endpoint.sentMessages.length, requests)
     }
 
@@ -1241,31 +1347,33 @@ TestCase {
         verify(judgment.visible)
         compare(judgment.text, e4Comment)
 
+        var afterC5 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+
         function loadBase(requestedFen) {
             endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
                             requested_fen: requestedFen, fen: afterE4,
-                            legal_moves: [{from: "e7", to: "e5"}]})
+                            legal_moves: [{from: "e7", to: "e5"}, {from: "c7", to: "c5"}]})
             compare(review.currentFen(), afterE4)
             verify(judgment.visible)
             compare(judgment.text, e4Comment)
         }
 
-        function playE5() {
-            verify(review.requestExplorationMove("e7", "e5"))
+        function playC5() {
+            verify(review.requestExplorationMove("c7", "c5"))
             verify(judgment.visible)
             endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
-                            from_fen: afterE4, fen: afterE5, san: "e5"})
-            compare(review.currentFen(), afterE5)
-            compare(review.variationMoves, ["e5"])
+                            from_fen: afterE4, fen: afterC5, san: "c5"})
+            compare(review.currentFen(), afterC5)
+            compare(review.variationMoves, ["c5"])
             verify(!judgment.visible)
         }
 
         review.beginExploration()
         loadBase(archiveE4)
-        playE5()
+        playC5()
         review.requestCloudEvaluation()
         var cloud = endpoint.sentMessages[endpoint.sentMessages.length - 1]
-        compare(cloud.fen, afterE5)
+        compare(cloud.fen, afterC5)
         endpoint.reply({type: "CloudEvaluation", request_id: cloud.request_id, requested_fen: cloud.fen,
                         evaluation: {depth: 24, knodes: 50, eval_cp: 10, best_line: ["Nf3"]}})
         compare(review.cloudBestMoves, ["Nf3"])
@@ -1274,10 +1382,10 @@ TestCase {
         review.undoExplorationMove()
         loadBase(afterE4)
         compare(review.cloudBestMoves, [])
-        playE5()
+        playC5()
         review.rebaseExploration()
         loadBase(archiveE4)
-        playE5()
+        playC5()
         review.stopExploration()
         compare(review.currentFen(), archiveE4)
         verify(judgment.visible)
@@ -1285,7 +1393,7 @@ TestCase {
 
         review.beginExploration()
         loadBase(archiveE4)
-        playE5()
+        playC5()
         var archiveRow = findChild(review, "archiveMoveRow")
         compare(archiveRow.whiteMove.judgment, "Inaccuracy")
         compare(archiveRow.blackMove.judgment, "Mistake")
@@ -1295,6 +1403,27 @@ TestCase {
         compare(review.variationMoves, [])
         verify(judgment.visible)
         compare(judgment.text, e5Comment)
+        compare(review.cloudBestMoves, [])
+
+        // Playing the game's own move follows the game, so its judgment stays visible.
+        review.goPrev()
+        loadBase(archiveE4)
+        verify(review.requestExplorationMove("e7", "e5"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                        from_fen: afterE4, fen: afterE5, san: "e5"})
+        compare(review.currentIndex, 2)
+        compare(review.variationMoves, [])
+        verify(judgment.visible)
+        compare(judgment.text, e5Comment)
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: afterE5, fen: afterE5, legal_moves: []})
+        review.requestCloudEvaluation()
+        cloud = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(cloud.fen, afterE5)
+        endpoint.reply({type: "CloudEvaluation", request_id: cloud.request_id, requested_fen: cloud.fen,
+                        evaluation: {depth: 24, knodes: 50, eval_cp: 10, best_line: ["Nf3"]}})
+        review.stopExploration()
+        compare(review.currentIndex, 2)
         compare(review.cloudBestMoves, ["Nf3"])
     }
 
@@ -1324,6 +1453,10 @@ TestCase {
         verify(review.requestExplorationMove("e2", "e4"))
         endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
                         from_fen: startFen, fen: afterE4, san: "e4", legal_moves: [{from: "e7", to: "e5"}]})
+        // The game's own move follows the game, which reloads the archived position.
+        compare(review.currentIndex, 1)
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: afterE4, fen: afterE4, legal_moves: [{from: "e7", to: "e5"}]})
         compare(review.flashSquares.slice().sort(), ["e2", "e4"])
         if (data.settleFirst) tryVerify(function() { return review.flashSquares.length === 0 })
 
@@ -1335,7 +1468,7 @@ TestCase {
         verify(findChild(e5, "refreshFlash").visible && e5.fastRefresh)
         tryVerify(function() { return review.flashSquares.length === 0 })
 
-        review.goNext()
+        review.undoExplorationMove()
         compare(review.currentFen(), afterE4)
         compare(review.variationMoves, [])
         compare(review.flashSquares.slice().sort(), data.highlights ? ["e2", "e4", "e5", "e7"] : ["e5", "e7"])
@@ -1500,10 +1633,11 @@ TestCase {
 
     function test_homeGamesAndRatingsAreScopedToTheCurrentVisit() {
         app.navigateTo("HomeScreen.qml")
-        var home = screen.item
         var previous = latestHomeRequest()
         verify(previous > 0)
-        home.refresh()
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
         var current = latestHomeRequest()
         verify(current > previous)
 
@@ -1545,6 +1679,176 @@ TestCase {
         verify(!home.loadedOnce)
     }
 
+    function test_ratingsCacheUsesThePendingRatingsRequest() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var gamesRequest = latestHomeRequest()
+        endpoint.reply({type: "HomeRatings", request_id: gamesRequest, ratings: []})
+        home.refreshRatings()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request, {type: "RequestHomeRatings", request_id: home.ratingsRequestId, replay_cached: true})
+        var cached = [{speed: "rapid", rating: 1520, provisional: true}]
+        endpoint.reply({type: "HomeRatingsCached", request_id: gamesRequest, ratings: cached})
+        compare(home.ratings.length, 0)
+
+        endpoint.reply({type: "HomeRatingsCached", request_id: request.request_id, ratings: cached})
+        compare(home.ratings, cached)
+        verify(home.ratingsLoadPending && home.gamesLoadPending && !app.connectivityKnown)
+        var status = findChild(home, "homeRatingsStatus")
+        compare(status.text, "Refreshing ratings…\nShowing the last loaded ratings.")
+        compare(findChild(home, "homeRating_rapid").text, "1520?")
+
+        var updated = [{speed: "rapid", rating: 1530}]
+        endpoint.reply({type: "HomeRatings", request_id: request.request_id, ratings: updated})
+        verify(!home.ratingsLoadPending && home.gamesLoadPending && !status.visible)
+        endpoint.reply({type: "HomeRatingsCached", request_id: request.request_id, ratings: cached})
+        compare(home.ratings, updated)
+    }
+
+    function test_refreshAllKeepsThePendingRatingsRequest() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var playing = [{game_id: "playing", is_my_turn: true}]
+        var original = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: original, ongoing_games: playing})
+        var refresh = findChild(home, "homeRefreshButton")
+        verify(refresh.visible && refresh.enabled)
+        var before = endpoint.sentMessages.length
+        refresh.clicked()
+        var newGames = latestHomeRequest()
+        verify(newGames > original)
+        compare(endpoint.sentMessages.slice(before), [
+            {type: "RequestHome", request_id: newGames, games_only: true},
+            {type: "RequestChallenges", replay_cached: true}
+        ])
+        home.refreshRatings()
+        compare(endpoint.sentMessages.length, before + 2)
+        compare(home.ratingsRequestId, original)
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: [{speed: "rapid", rating: 1510}]})
+        verify(!home.ratingsLoadPending && home.gamesLoadPending)
+        compare(home.ratings[0].rating, 1510)
+
+        endpoint.reply({type: "HomeState", request_id: newGames, ongoing_games: playing})
+        refresh.clicked()
+        compare(home.ratingsRequestId, latestHomeRequest())
+        verify(home.ratingsRequestId > newGames && home.ratingsLoadPending)
+        verify(endpoint.sentMessages[before + 2].games_only !== true)
+    }
+
+    function test_ratedFinishesQueueOneRatingsReadAfterTheCurrentRead() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var original = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: original, ongoing_games: []})
+        var count = endpoint.sentMessages.length
+        endpoint.reply({type: "GameFinished", game_id: "casual", rated: false})
+        endpoint.reply({type: "GameFinished", game_id: "aborted", rated: true, aborted: true})
+        endpoint.reply({type: "GameFinished", game_id: "unknown"})
+        verify(!home.ratingsRefreshQueued)
+
+        var finish = {type: "GameFinished", game_id: "rated01", rated: true}
+        endpoint.reply(finish)
+        endpoint.reply(finish)
+        endpoint.reply({type: "GameFinished", game_id: "rated02", rated: true})
+        verify(home.ratingsRefreshQueued && home.ratingsLoadPending)
+        compare(endpoint.sentMessages.length, count)
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: [{speed: "rapid", rating: 1500}]})
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        var request = home.ratingsRequestId
+        compare(endpoint.sentMessages[count], {type: "RequestHomeRatings", request_id: request})
+        verify(!home.ratingsRefreshQueued)
+        compare(latestHomeRequest(), original)
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [{speed: "rapid", rating: 1510}]})
+        endpoint.reply(finish)
+        verify(!home.ratingsRefreshQueued)
+        compare(home.ratings[0].rating, 1510)
+
+        endpoint.reply({type: "GameFinished", game_id: "rated03", rated: true})
+        tryCompare(endpoint.sentMessages, "length", count + 2)
+        compare(endpoint.sentMessages[count + 1], {type: "RequestHomeRatings", request_id: home.ratingsRequestId})
+    }
+
+    function test_ratingDeltaWithUnknownModeSharesTheRatedFinishRefresh() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var original = latestHomeRequest()
+        var ratings = [{speed: "rapid", rating: 1500}]
+        endpoint.reply({type: "HomeState", request_id: original, ongoing_games: []})
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: ratings})
+        var count = endpoint.sentMessages.length
+        var delta = {type: "RatingDiff", game_id: "legacy01", rating_diff: 8}
+        endpoint.reply({type: "GameFinished", game_id: delta.game_id})
+        endpoint.reply(delta)
+        verify(home.ratingsRefreshQueued)
+        compare(home.ratings, ratings)
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        var request = home.ratingsRequestId
+        compare(endpoint.sentMessages[count], {type: "RequestHomeRatings", request_id: request})
+        endpoint.reply({type: "GameFinished", game_id: delta.game_id, rated: true})
+        endpoint.reply(delta)
+        verify(!home.ratingsRefreshQueued)
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [{speed: "rapid", rating: 1508}]})
+        compare(home.ratings[0].rating, 1508)
+    }
+
+    function test_casualAndAbortedFinishesSuppressLateRatingDeltasAcrossNavigation() {
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "GameFinished", game_id: "casual01", rated: false})
+        endpoint.reply({type: "GameFinished", game_id: "aborted1", rated: true, aborted: true})
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "RatingDiff", game_id: "casual01", rating_diff: 8})
+        endpoint.reply({type: "RatingDiff", game_id: "aborted1", rating_diff: 8})
+        verify(!home.ratingsRefreshQueued)
+    }
+
+    function test_finishModeUpdateRefreshesRatingsWithoutReschedulingGames() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var original = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: original,
+                        ongoing_games: [{game_id: "finished1", is_my_turn: true}]})
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: [{speed: "rapid", rating: 1500}]})
+        endpoint.reply({type: "GameFinished", game_id: "finished1"})
+        tryVerify(function() { return latestHomeRequest() > original })
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: []})
+        verify(home.refreshGames(true))
+        var games = latestHomeRequest()
+        var count = endpoint.sentMessages.length
+        var correction = {type: "GameFinished", game_id: "finished1", rated: true, metadata_only: true}
+        endpoint.reply(correction)
+        endpoint.reply(correction)
+        verify(home.gamesLoadPending && !home.gamesRefreshQueued)
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        var ratings = home.ratingsRequestId
+        compare(endpoint.sentMessages[count], {type: "RequestHomeRatings", request_id: ratings})
+        endpoint.reply({type: "HomeRatings", request_id: ratings, ratings: [{speed: "rapid", rating: 1508}]})
+        endpoint.reply({type: "HomeState", request_id: games, ongoing_games: []})
+        compare(home.ratings[0].rating, 1508)
+        verify(!home.gamesRefreshQueued && !home.ratingsRefreshQueued)
+    }
+
+    function test_ratedFinishWaitsForTheScheduledRatingsRetry() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var original = latestHomeRequest()
+        var ratings = [{speed: "rapid", rating: 1500}]
+        endpoint.reply({type: "HomeState", request_id: original, ongoing_games: []})
+        endpoint.reply({type: "HomeRatings", request_id: original, ratings: ratings,
+                        message: "Ratings paused.", retry_after_ms: 5000000000})
+        var count = endpoint.sentMessages.length
+        endpoint.reply({type: "GameFinished", game_id: "rated04", rated: true})
+        verify(home.ratingsRefreshQueued && !home.ratingsLoadPending)
+        compare(home.ratings, ratings)
+        compare(endpoint.sentMessages.length, count)
+        findChild(home, "homeRatingsCooldown").retryAt = Date.now() + 25
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        compare(endpoint.sentMessages[count], {type: "RequestHomeRatings", request_id: home.ratingsRequestId})
+        verify(home.ratingsLoadPending && !home.ratingsRefreshQueued)
+        endpoint.reply({type: "HomeRatings", request_id: home.ratingsRequestId, ratings: ratings})
+        compare(endpoint.sentMessages.length, count + 1)
+    }
+
     function test_homeRatingsDoNotMoveTheResumeButton() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
@@ -1560,6 +1864,142 @@ TestCase {
         verify(waitForRendering(resume))
         compare(resume.mapToItem(home, 0, 0).y, before)
         compare(home.ratings[0].rating, 1500)
+    }
+
+    function test_homeWaitsRestoreBeforeTheFirstRequest_data() {
+        return [
+            {tag: "games", games: true, ratings: false},
+            {tag: "ratings", games: false, ratings: true},
+            {tag: "both", games: true, ratings: true}
+        ]
+    }
+
+    function test_homeWaitsRestoreBeforeTheFirstRequest(data) {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        var gameNotice = "Lichess game-list updates are temporarily unavailable. Retrying automatically."
+        var ratingsNotice = "Lichess is limiting rating requests. Trying again shortly."
+        var packet = {type: "HomeReadCooldowns", username: "player"}
+        if (data.games) packet.games = {message: gameNotice, retry_after_ms: 5000000000,
+                                       cached_games: {games: [], age_ms: 1400}}
+        if (data.ratings) packet.ratings = {message: ratingsNotice, retry_after_ms: 5000001000,
+                                           ratings: [{speed: "rapid", rating: 1582}]}
+        endpoint.reply(packet)
+        verify(!app.hasToken)
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        var home = screen.item
+        var gameTimer = findChild(home, "homeGamesCooldown")
+        var ratingTimer = findChild(home, "homeRatingsCooldown")
+        compare(home.loadError, data.games ? gameNotice : "")
+        compare(home.loadedOnce, data.games)
+        compare(home.gamesLoadPending, !data.games)
+        compare(home.ratingsNotice, data.ratings ? ratingsNotice : "")
+        compare(home.ratings.length, data.ratings ? 1 : 0)
+        compare(gameTimer.running, data.games)
+        compare(ratingTimer.running, data.ratings)
+        var requests = endpoint.sentMessages.filter(function(msg) {
+            return msg.type === "RequestHome" || msg.type === "RequestHomeRatings"
+        })
+        compare(requests.length, data.games && data.ratings ? 0 : 1)
+        if (!data.games) {
+            compare(requests[0].type, "RequestHome")
+            compare(requests[0].games_only, true)
+        } else if (!data.ratings) {
+            compare(requests[0].type, "RequestHomeRatings")
+        }
+        verify(endpoint.sentMessages.some(function(msg) {
+            return msg.type === "RequestChallenges" && msg.replay_cached === true
+        }))
+
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply(packet)
+        endpoint.reply({type: "TokenVerified", username: "other player"})
+        home = screen.item
+        verify(home.gamesLoadPending && !home.loadedOnce)
+        compare(home.loadError, "")
+        compare(home.ratings.length, 0)
+        verify(!findChild(home, "homeRatingsCooldown").running)
+    }
+
+    function test_homeWaitsKeepTheirClockAndApplyEventsWhileAway() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var request = latestHomeRequest()
+        var game = {game_id: "continuing", is_my_turn: true, correspondence_seconds_left: 180}
+        var finished = {game_id: "finished", is_my_turn: true}
+        var cachedRatings = [{speed: "rapid", rating: 1582}]
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 5000,
+                        message: "Games paused", cached_games: {games: [game, finished], age_ms: 17000}})
+        endpoint.reply({type: "HomeRatings", request_id: request, retry_after_ms: 6000,
+                        ratings: cachedRatings, message: "Ratings paused"})
+        var gamesDeadline = findChild(home, "homeGamesCooldown").retryAt
+        var ratingsDeadline = findChild(home, "homeRatingsCooldown").retryAt
+        var originalClock = home.correspondenceClocks.continuing
+        app.navigateTo("GameHistoryScreen.qml")
+        endpoint.reply({type: "GameFinished", game_id: "finished"})
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "finished"}})
+        var preview = {game_id: "new", is_my_turn: true, correspondence_seconds_left: 40}
+        endpoint.reply({type: "GameStarted", game_id: "new", home_game: preview})
+        app.navigateTo("HomeScreen.qml")
+        home = screen.item
+        compare(home.ongoingGames, [game, preview])
+        compare(home.correspondenceClocks.continuing, originalClock)
+        compare(home.correspondenceClocks.new.remainingMs, 40000)
+        compare(home.ratings, cachedRatings)
+        compare(findChild(home, "homeGamesCooldown").retryAt, gamesDeadline)
+        compare(findChild(home, "homeRatingsCooldown").retryAt, ratingsDeadline)
+        compare(home.loadError, "Games paused")
+        compare(home.ratingsNotice, "Ratings paused")
+        compare(latestHomeRequest(), request)
+
+        var count = endpoint.sentMessages.length
+        findChild(home, "homeGamesCooldown").retryAt = Date.now() + 50
+        tryCompare(endpoint.sentMessages, "length", count + 1)
+        var gamesRetry = endpoint.sentMessages[count]
+        compare(gamesRetry.type, "RequestHome")
+        compare(gamesRetry.games_only, true)
+        endpoint.reply({type: "HomeState", request_id: gamesRetry.request_id,
+                        ongoing_games: [game, preview]})
+        verify(!home.loadError && home.ratingsNotice === "Ratings paused")
+        findChild(home, "homeRatingsCooldown").retryAt = Date.now() + 50
+        tryCompare(endpoint.sentMessages, "length", count + 2)
+        var ratingsRetry = endpoint.sentMessages[count + 1]
+        compare(ratingsRetry.type, "RequestHomeRatings")
+        endpoint.reply({type: "HomeRatings", request_id: ratingsRetry.request_id, ratings: []})
+        compare(home.ratingsNotice, "")
+    }
+
+    function test_ratingsFailureOffersAnIndependentRetryWhileGamesLoad() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var games = latestHomeRequest()
+        var cached = [{speed: "rapid", rating: 1510}]
+        var failure = {type: "HomeRatings", request_id: games, ratings: cached,
+                       message: "Couldn't refresh ratings."}
+        endpoint.reply(failure)
+        var button = findChild(home, "homeRatingsRetryButton")
+        var status = findChild(home, "homeRatingsStatus")
+        verify(button.visible && button.enabled && home.gamesLoadPending)
+        var before = endpoint.sentMessages.length
+        button.clicked()
+        verify(button.visible && !button.enabled && home.ratingsLoadPending)
+        button.clicked()
+        var retry = home.ratingsRequestId
+        compare(endpoint.sentMessages.slice(before), [{type: "RequestHomeRatings", request_id: retry}])
+        compare(latestHomeRequest(), games)
+        compare(home.ratings, cached)
+        compare(status.text, failure.message + "\nShowing the last loaded ratings.")
+
+        endpoint.reply({type: "HomeRatings", request_id: games, ratings: []})
+        verify(!button.enabled && home.ratingsLoadPending)
+        endpoint.reply(Object.assign({}, failure, {request_id: retry}))
+        verify(button.visible && button.enabled)
+        button.clicked()
+        endpoint.reply({type: "HomeRatings", request_id: home.ratingsRequestId, ratings: []})
+        verify(!button.visible && !home.ratingsLoadPending)
+        verify(home.gamesLoadPending && !app.connectivityKnown)
     }
 
     function test_homeRatingsCooldownReplaysRowsAndRetriesOnlyRatings() {
@@ -1588,7 +2028,9 @@ TestCase {
         compare(findChild(home, "homeRating_correspondence").text, "1960")
         verify(app.online && resume.enabled && refresh.enabled)
         var status = findChild(home, "homeRatingsStatus")
+        var retryButton = findChild(home, "homeRatingsRetryButton")
         verify(status.visible)
+        verify(!retryButton.visible)
         verify(status.text.indexOf(maintenance) !== -1)
         verify(status.text.indexOf("Showing the last loaded ratings.") !== -1)
         compare(endpoint.sentMessages.length, before)
@@ -1597,6 +2039,7 @@ TestCase {
         verify(retry.request_id > request)
         compare(retry.type, "RequestHomeRatings")
         compare(home.homeRequestId, request)
+        verify(!retryButton.visible && home.ratingsLoadPending)
 
         endpoint.reply({type: "HomeRatings", request_id: request, ratings: []})
         compare(home.ratings, cached)
@@ -1870,6 +2313,43 @@ TestCase {
         compare(home.ratings[0].rating, 1500)
     }
 
+    function test_remountedHomeShowsOnlyTheMatchingGameCacheWhileLoading() {
+        app.navigateTo("HomeScreen.qml")
+        var previous = latestHomeRequest()
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        app.setLiveClockEnabled(false)
+        var home = screen.item
+        var current = latestHomeRequest()
+        verify(current > previous)
+        var request = endpoint.sentMessages.filter(function(msg) { return msg.request_id === current })[0]
+        compare(request, {type: "RequestHome", request_id: current, replay_cached: true})
+        var game = {game_id: "cached01", opponent_name: "Opponent", is_my_turn: true,
+                    correspondence_seconds_left: 80}
+        var packet = {type: "HomeGamesCached", request_id: previous, cached_games: {games: [game], age_ms: 21250}}
+        endpoint.reply(packet)
+        compare(home.ongoingGames.length, 0)
+
+        packet.request_id = current
+        endpoint.reply(packet)
+        verify(home.gamesLoadPending && !home.loadedOnce && !app.connectivityKnown)
+        compare(home.ongoingGames, [game])
+        compare(home.correspondenceTimeLeftMs(game.game_id), 59000)
+        verify(findChild(home, "homeResumeButton").enabled)
+        verify(findChild(home, "cachedHomeGamesStatus").visible)
+
+        var preview = {game_id: "other001", is_my_turn: true}
+        endpoint.reply({type: "HomeGameUpdated", game: preview})
+        endpoint.reply({type: "GameFinished", game_id: game.game_id})
+        compare(home.ongoingGames, [preview])
+        endpoint.reply({type: "HomeState", request_id: current, ongoing_games: [game, preview]})
+        verify(home.loadedOnce && !home.gamesLoadPending && app.online)
+        verify(!findChild(home, "cachedHomeGamesStatus").visible)
+        endpoint.reply(packet)
+        compare(home.ongoingGames, [preview])
+        app.setLiveClockEnabled(true)
+    }
+
     function test_remountedHomeRestoresCachedGamesDuringAnOutage() {
         app.navigateTo("HomeScreen.qml")
         var previous = latestHomeRequest()
@@ -1942,6 +2422,8 @@ TestCase {
         compare(home.ongoingGames, [oldGame, start])
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
         compare(home.correspondenceTimeLeftMs(start.game_id), 62000)
+        var previewClock = home.correspondenceClocks[start.game_id]
+        compare(previewClock, home.readState.gamesWait.clocks[start.game_id])
         var banner = findChild(home, "homeGamesLoadStatus")
         verify(banner.visible)
         compare(banner.text, maintenance + "\nShowing the last loaded games.")
@@ -1952,14 +2434,12 @@ TestCase {
         app.navigateTo("SettingsScreen.qml")
         app.navigateTo("HomeScreen.qml")
         home = screen.item
-        start.correspondence_age_ms = 1420
-        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 5000, message: maintenance,
-                        cached_games: {games: [oldGame, start], age_ms: 21930}})
+        compare(latestHomeRequest(), request)
         compare(home.ongoingGames, [oldGame, start])
         compare(findChild(home, "homeGamesLoadStatus").text, maintenance + "\nShowing the last loaded games.")
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
-        compare(home.correspondenceTimeLeftMs(start.game_id), 61000)
-        compare(home.nextCorrespondenceRefreshMs, 1580)
+        compare(home.correspondenceTimeLeftMs(start.game_id), 62000)
+        compare(home.correspondenceClocks[start.game_id], previewClock)
 
         endpoint.reply({type: "GameFinished", game_id: start.game_id})
         endpoint.reply({type: "GameStarted", game_id: start.game_id, home_game: start})
@@ -1990,6 +2470,7 @@ TestCase {
         endpoint.reply({type: "HomeGameUpdated", game: Object.assign({}, nowPlaying, {correspondence_seconds_left: 80})})
         compare(findChild(home, "homeResumeButton"), resume)
         compare(home.correspondenceTimeLeftMs(waiting.game_id), 80000)
+        compare(home.correspondenceClocks[waiting.game_id], home.readState.gamesWait.clocks[waiting.game_id])
         endpoint.reply({type: "HomeGameUpdated", game: waiting})
         verify(!home.ongoingGames[0].is_my_turn)
         compare(home.correspondenceTimeLeftMs(waiting.game_id), null)
@@ -2001,6 +2482,45 @@ TestCase {
         endpoint.reply({type: "GameFinished", game_id: waiting.game_id})
         endpoint.reply({type: "HomeGameUpdated", game: nowPlaying})
         compare(home.ongoingGames, [other])
+        app.setLiveClockEnabled(true)
+    }
+
+    function test_reconnectedHomeShowsTheNewTurnBeforeTheListReturns_data() {
+        return [{tag: "replay before refresh", pending: false, firstStart: false},
+                {tag: "replay during refresh", pending: true, firstStart: false},
+                {tag: "first start for a listed game", pending: true, firstStart: true}]
+    }
+
+    function test_reconnectedHomeShowsTheNewTurnBeforeTheListReturns(data) {
+        app.navigateTo("HomeScreen.qml")
+        app.setLiveClockEnabled(false)
+        var home = screen.item
+        var waiting = {game_id: "replay01", opponent_name: "Replay", opponent_rating: 1525,
+                       is_my_turn: false, board_supported: true}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [waiting]})
+        verify(!home.displayingGamesCache && !home.loadError && !home.gamesLoadPending)
+        verify(findChild(home, "homeGameSummary").text.indexOf("Their move") !== -1)
+        if (data.pending) verify(home.refreshGames(true))
+        endpoint.reply({type: "AccountEventsResumed"})
+        var count = endpoint.sentMessages.length
+        var nowPlaying = Object.assign({}, waiting, {is_my_turn: true, correspondence_seconds_left: 100})
+        endpoint.reply(data.firstStart
+            ? {type: "GameStarted", game_id: waiting.game_id, home_game: nowPlaying}
+            : {type: "HomeGameUpdated", game: nowPlaying})
+        verify(home.gamesRefreshQueued)
+        compare(home.gamesLoadPending, data.pending)
+        compare(endpoint.sentMessages.length, count)
+        verify(findChild(home, "homeGameSummary").text.indexOf("Your move") !== -1)
+        compare(home.correspondenceTimeLeftMs(waiting.game_id), 100000)
+
+        endpoint.reply({type: "HomeGameUpdated", game: waiting})
+        verify(findChild(home, "homeGameSummary").text.indexOf("Their move") !== -1)
+        compare(home.correspondenceTimeLeftMs(waiting.game_id), null)
+        tryVerify(function() { return home.gamesLoadPending })
+        endpoint.reply({type: "GameFinished", game_id: waiting.game_id})
+        endpoint.reply({type: "HomeGameUpdated", game: nowPlaying})
+        compare(home.ongoingGames, [])
+        compare(home.correspondenceTimeLeftMs(waiting.game_id), null)
         app.setLiveClockEnabled(true)
     }
 
@@ -2583,6 +3103,44 @@ TestCase {
         endpoint.reply({type: "GameHistory", request_id: resumed.request_id, games: [{game_id: "new"}]})
         compare(history.games.length, 1)
         compare(history.games[0].game_id, "new")
+    }
+
+    function test_historyCooldownRestoresBeforeOpeningHistory_data() {
+        return [
+            {tag: "rate limit", message: "Lichess limited game history requests."},
+            {tag: "maintenance", message: "Lichess game history is temporarily unavailable."}
+        ]
+    }
+
+    function test_historyCooldownRestoresBeforeOpeningHistory(data) {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        endpoint.reply({type: "GameHistoryCooldown", retry_after_ms: 5000000000, message: data.message})
+        verify(!app.hasToken)
+        var deadline = app.historyRetryAt
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        app.navigateTo("GameHistoryScreen.qml")
+        var history = screen.item
+        var retry = findChild(history, "retryGameHistoryButton")
+        verify(!history.loading && retry.visible && !retry.enabled)
+        compare(history.loadError, data.message)
+        compare(historyRequests().length, 0)
+        endpoint.reply({type: "GameHistoryCooldown", retry_after_ms: 10, message: "Older wait"})
+        history.requestFiltered()
+        compare(app.historyRetryAt, deadline)
+        compare(history.loadError, data.message)
+        compare(historyRequests().length, 0)
+
+        app.openPgnExport("archive1", true)
+        compare(pgnRequests().length, 1)
+        findChild(app, "pgnExportDialog").dismissed()
+        app.historyRetryAt = Date.now() + 50
+        tryCompare(retry, "enabled", true)
+        compare(historyRequests().length, 0)
+        retry.clicked()
+        compare(historyRequests().length, 1)
     }
 
     function test_historyRateLimitHoldsInitialRetryAcrossFilterChanges() {
@@ -3995,6 +4553,72 @@ TestCase {
         compare(resumed.type, "RequestOpeningExplorer")
         compare(resumed.review_id, reviewId)
         compare(resumed.database, "lichess")
+    }
+
+    function test_reviewLookupWaitsRestoreBeforeAuthentication_data() {
+        return [
+            {tag: "cloud first", cloudFirst: true,
+             cloud: "Lichess cloud evaluations are temporarily unavailable.",
+             opening: "Lichess limited opening statistics requests."},
+            {tag: "explorer first", cloudFirst: false,
+             cloud: "Lichess is limiting cloud evaluations.",
+             opening: "Lichess opening statistics are temporarily unavailable."}
+        ]
+    }
+
+    function test_reviewLookupWaitsRestoreBeforeAuthentication(data) {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        endpoint.reply({type: "CloudEvaluationCooldown", retry_after_ms: 5000000000, message: data.cloud})
+        endpoint.reply({type: "OpeningExplorerCooldown", retry_after_ms: 5000001000, message: data.opening})
+        verify(!app.hasToken)
+        var cloudDeadline = app.cloudEvaluationRetryAt
+        var openingDeadline = app.openingExplorerRetryAt
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        app.openGameReview("archive1", {game_id: "archive1"})
+        var reviewId = endpoint.sentMessages.slice(-1)[0].request_id
+        replyWithMoves(reviewId, "e4")
+        var review = screen.item
+        review.showReviewOptions = true
+        var cloudButton = findChild(review, "requestCloudEvaluationButton")
+        verify(cloudButton.visible && !cloudButton.enabled)
+        compare(review.cloudEvaluationLabel(), data.cloud)
+        var count = endpoint.sentMessages.length
+        review.requestCloudEvaluation()
+        findChild(review, "openOpeningExplorerButton").clicked()
+        var dialog = findChild(review, "openingExplorerDialog")
+        var retry = findChild(dialog, "openingExplorerRetry")
+        verify(dialog.visible && retry.visible && !retry.enabled)
+        compare(findChild(dialog, "openingExplorerStatus").text, data.opening)
+        compare(endpoint.sentMessages.length, count)
+
+        endpoint.reply({type: "CloudEvaluationCooldown", retry_after_ms: 10, message: "Old Cloud wait"})
+        endpoint.reply({type: "OpeningExplorerCooldown", retry_after_ms: 10, message: "Old Explorer wait"})
+        compare(app.cloudEvaluationRetryAt, cloudDeadline)
+        compare(app.openingExplorerRetryAt, openingDeadline)
+        compare(review.cloudEvaluationLabel(), data.cloud)
+        compare(findChild(dialog, "openingExplorerStatus").text, data.opening)
+
+        if (data.cloudFirst) {
+            app.cloudEvaluationRetryAt = Date.now() + 50
+            tryCompare(review, "canRequestCloudEvaluation", true)
+            verify(!retry.enabled)
+            compare(endpoint.sentMessages.length, count)
+            review.requestCloudEvaluation()
+        } else {
+            app.openingExplorerRetryAt = Date.now() + 50
+            tryCompare(retry, "enabled", true)
+            verify(!review.canRequestCloudEvaluation)
+            compare(endpoint.sentMessages.length, count)
+            retry.clicked()
+        }
+        var resumed = endpoint.sentMessages.slice(-1)[0]
+        compare(endpoint.sentMessages.length, count + 1)
+        compare(resumed.type, data.cloudFirst ? "RequestCloudEvaluation" : "RequestOpeningExplorer")
+        compare(resumed.review_id, reviewId)
+        compare(resumed.fen, startFen)
     }
 
     function test_openingExplorerLoadsOnDemandAndTriesAContinuation() {
@@ -5594,6 +6218,80 @@ TestCase {
         compare(summary.text, "Your move")
     }
 
+    function test_homeKeepsResumePressedWhenAnotherGameUpdates_data() {
+        return [{tag: "list reply", snapshot: true}, {tag: "reconnect event", snapshot: false}]
+    }
+
+    function test_homeKeepsResumePressedWhenAnotherGameUpdates(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = {game_id: "first", opponent_name: "First", is_my_turn: false}
+        var second = {game_id: "second", opponent_name: "Second", is_my_turn: false}
+        endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [first, second]})
+        if (data.snapshot) verify(home.refreshGames(true))
+        var resume = findChild(home, "homeResumeButton")
+        verify(waitForRendering(home))
+        var point = resume.mapToItem(home, resume.width / 2, resume.height / 2)
+        mousePress(home, point.x, point.y)
+        verify(resume.pressed)
+        var updated = Object.assign({}, second, {is_my_turn: true, correspondence_seconds_left: 200})
+        endpoint.reply(data.snapshot
+            ? {type: "HomeState", request_id: home.homeRequestId, ongoing_games: [first, updated]}
+            : {type: "HomeGameUpdated", game: updated})
+        verify(home.ongoingGames[1].is_my_turn)
+        verify(home.correspondenceTimeLeftMs(second.game_id) > 0)
+        compare(findChild(home, "homeResumeButton"), resume)
+        verify(resume.pressed)
+        mouseRelease(home, point.x, point.y)
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" }),
+                [{type: "ResumeGame", game_id: first.game_id}])
+    }
+
+    function test_homeDoesNotRetargetAPressedResumeAfterAListChange_data() {
+        return [{tag: "finished"}, {tag: "unavailable"}, {tag: "reordered"}]
+    }
+
+    function test_homeDoesNotRetargetAPressedResumeAfterAListChange(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = {game_id: "first", opponent_name: "First", is_my_turn: false}
+        var second = {game_id: "second", opponent_name: "Second", is_my_turn: false}
+        endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [first, second]})
+        verify(home.refreshGames(true))
+        var resume = findChild(home, "homeResumeButton")
+        var rows = resume.parent.parent
+        var secondRow = Array.prototype.find.call(rows.children, function(row) {
+            return row.modelData && row.modelData.game_id === second.game_id
+        })
+        var otherResume = findChild(secondRow, "homeResumeButton")
+        verify(waitForRendering(home))
+        var point = resume.mapToItem(home, resume.width / 2, resume.height / 2)
+        mousePress(home, point.x, point.y)
+        verify(resume.pressed)
+        if (data.tag === "finished") {
+            endpoint.reply({type: "GameFinished", game_id: first.game_id})
+        } else {
+            var games = data.tag === "unavailable"
+                ? [Object.assign({}, first, {board_supported: false}), second]
+                : [second, first]
+            endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: games})
+        }
+        if (data.tag === "unavailable") {
+            verify(!resume.visible && !resume.enabled)
+        } else {
+            tryVerify(function() {
+                var otherPoint = otherResume.mapToItem(home, otherResume.width / 2, otherResume.height / 2)
+                return otherPoint.y === point.y
+            })
+        }
+        mouseRelease(home, point.x, point.y)
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" }), [])
+        compare(screen.item, home)
+        mouseClick(otherResume, otherResume.width / 2, otherResume.height / 2)
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" }),
+                [{type: "ResumeGame", game_id: second.game_id}])
+    }
+
     function test_homeOffersResumeForPlayableGames_data() {
         return [
             {tag: "standard", variant: "standard", supported: true, suffix: ""},
@@ -5753,6 +6451,72 @@ TestCase {
         endpoint.reply({type: "ChallengeDeclined", challenge_id: "invited", request_id: request.request_id})
         compare(home.pendingChallenges.length, 0)
         compare(home.ongoingGames.length, 50)
+    }
+
+    function test_homeKeepsAChallengePressScopedToItsInvitation_data() {
+        return [{tag: "accept while another arrives", action: "Accept", change: "append", send: true},
+                {tag: "decline while another leaves", action: "Decline", change: "remove other", send: true},
+                {tag: "invitation canceled", action: "Accept", change: "cancel", send: false},
+                {tag: "invitation becomes unsupported", action: "Accept", change: "block", send: false},
+                {tag: "invitation reordered", action: "Decline", change: "reorder", send: false},
+                {tag: "invitation displaced by new content", action: "Accept", change: "layout", send: false}]
+    }
+
+    function test_homeKeepsAChallengePressScopedToItsInvitation(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = {id: "invite01", challenger: "First", board_supported: true}
+        var other = {id: "invite02", challenger: "Second", board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: data.change === "append" ? [first] : [first, other]})
+        var buttonName = "home" + data.action + "Challenge"
+        var button = findChild(home, buttonName)
+        verify(button && button.enabled && waitForRendering(home))
+        var point = button.mapToItem(home, button.width / 2, button.height / 2)
+        mousePress(home, point.x, point.y)
+        verify(button.pressed)
+        switch (data.change) {
+            case "append":
+                endpoint.reply({type: "PendingChallenges", challenges: [first, other]})
+                break
+            case "remove other":
+                endpoint.reply({type: "PendingChallenges", challenges: [first]})
+                break
+            case "cancel":
+                endpoint.reply({type: "PendingChallenges", challenges: [other]})
+                break
+            case "block":
+                endpoint.reply({type: "PendingChallenges", challenges: [
+                    Object.assign({}, first, {board_supported: false}), other
+                ]})
+                verify(!button.enabled)
+                break
+            case "reorder":
+                endpoint.reply({type: "PendingChallenges", challenges: [other, first]})
+                verify(button.pressed)
+                break
+            case "layout":
+                endpoint.reply({type: "ErrorMsg", message: "The connection was interrupted."})
+                tryVerify(function() {
+                    return !button.contains(button.mapFromItem(home, point.x, point.y))
+                })
+                verify(button.pressed)
+                break
+        }
+        if (data.send) {
+            compare(findChild(home, buttonName), button)
+            verify(button.pressed)
+        }
+        mouseRelease(home, point.x, point.y)
+        var actions = endpoint.sentMessages.filter(function(message) {
+            return message.type === "AcceptChallenge" || message.type === "DeclineChallenge"
+        })
+        compare(actions.length, data.send ? 1 : 0)
+        if (data.send) {
+            compare(actions[0].type, data.action + "Challenge")
+            compare(actions[0].id, first.id)
+        } else {
+            compare(home.pendingInvitation, null)
+        }
     }
 
     function test_homeShowsAndOpensAnOffscreenInvitation() {
@@ -7224,6 +7988,72 @@ TestCase {
         verify(!findChild(screen.item, "challengeListStatusCard").visible)
     }
 
+    function test_automaticChallengeRetryKeepsItsStatusAcrossHomeNavigation() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var cached = [{id: "invite01", challenger: "Clock Owl"}]
+        endpoint.reply({type: "PendingChallenges", challenges: cached})
+        endpoint.reply({type: "ChallengesLoadFailed", retry_after_ms: 4000, message: "Challenge updates paused."})
+        endpoint.reply({type: "ChallengeRetryPending", pending: true})
+        var status = findChild(home, "challengeListStatusCard")
+        compare(status.title, "Challenge updates paused")
+        app.challengeListRetryAt = Date.now() + 50
+        tryCompare(status, "title", "Refreshing challenges")
+        verify(status.visible)
+        compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded invitations.")
+        var before = endpoint.sentMessages.length
+        home.refreshChallenges()
+        compare(endpoint.sentMessages.length, before)
+
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        home = screen.item
+        status = findChild(home, "challengeListStatusCard")
+        compare(status.title, "Refreshing challenges")
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(status.visible && !findChild(status, "retryChallengesButton").visible)
+        endpoint.reply({type: "PendingChallenges", challenges: cached})
+        endpoint.reply({type: "ChallengeRetryPending", pending: false})
+        compare(home.pendingChallenges, cached)
+        verify(!status.visible)
+    }
+
+    function test_ordinaryChallengeReadKeepsLoadingAcrossSnapshotAndNavigation() {
+        app.navigateTo("HomeScreen.qml")
+        var cached = [{id: "invite01", challenger: "Clock Owl"}]
+        endpoint.reply({type: "PendingChallenges", challenges: cached})
+        endpoint.reply({type: "ChallengesLoadFailed", message: "Couldn't load challenges."})
+        var home = screen.item
+        var status = findChild(home, "challengeListStatusCard")
+        var retry = findChild(status, "retryChallengesButton")
+        verify(retry.visible)
+        retry.clicked()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "RequestChallenges"})
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        compare(status.title, "Refreshing challenges")
+        compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded invitations.")
+        verify(findChild(home, "homeDeclineChallenge").enabled)
+        var sent = endpoint.sentMessages.length
+        home.refreshChallenges()
+        compare(endpoint.sentMessages.length, sent)
+
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        home = screen.item
+        status = findChild(home, "challengeListStatusCard")
+        compare(status.title, "Refreshing challenges")
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(status.visible && !findChild(status, "retryChallengesButton").visible)
+        endpoint.reply({type: "ChallengesLoading", loading: false})
+        verify(!status.visible)
+
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "TokenVerified", username: "other-account"})
+        verify(!app.challengesLoading)
+        verify(!findChild(screen.item, "challengeListStatusCard").visible)
+    }
+
     function test_invitationCooldownRestoresBeforeHomeLoads_data() {
         return test_invitationCooldownPausesBothActionsAndSurvivesHomeRemount_data()
     }
@@ -7702,7 +8532,10 @@ TestCase {
             white_time_ms: 597000, black_time_ms: 598240, initial_clock_ms: 600000,
             last_move: ["d8", "h4"], legal_moves: [],
             move_history: ["f3", "e5", "g4", "Qh4#"],
-            position_history: [startFen, finalFen],
+            position_history: [startFen,
+                "rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR b KQkq - 0 1",
+                "rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2",
+                "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2", finalFen],
             outcome: {result: "black", reason: "Checkmate"}
         }
         endpoint.reply(finalBoard)
@@ -7878,6 +8711,578 @@ TestCase {
         compare(screen.item.game.opponent_name, data.loaded ? "Owl" : null)
     }
 
+    function test_coldRefusedFinishOpensReviewWithoutGuessingTheResult() {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "older",
+                        outcome: {result: "unknown", reason: "Result unavailable"}, review_supported: true})
+        verify(!board.gameOver)
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "finished",
+                        outcome: {result: "unknown", reason: "Result unavailable"}, review_supported: true})
+        verify(board.gameOver && board.finalPositionUnavailable && board.finishedGameSelected)
+        compare(board.resultRated, null)
+        compare(board.resultRatingDiff, null)
+        compare(board.resultPerspective, "")
+        compare(board.liveFen, "")
+        compare(findChild(board, "gameOverSummary").text, "Result unavailable")
+        verify(!findChild(board, "viewFinalBoardButton").visible)
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, "finished")
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                        moves: [], fens: [startFen], archive_rated: false, your_color: "white",
+                        archive_outcome: {result: "win", termination: "Resignation"}})
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, "win")
+        compare(screen.item.game.rated, false)
+    }
+
+    function test_boardDescriptionFollowsConfirmedMode_data() {
+        return [
+            {tag: "account finish", type: "GameFinished"},
+            {tag: "reconnect finish on narrow Board", type: "GameStreamReconnecting", narrow: true},
+            {tag: "late correction", type: "GameFinished", metadata_only: true}
+        ]
+    }
+
+    function test_boardDescriptionFollowsConfirmedMode(data) {
+        if (data.narrow) {
+            width = 620
+            height = 1100
+        }
+        app.openGame("finished")
+        var board = screen.item
+        var snapshot = Object.assign(boardState("finished"), {
+            rated: true, game_details: "Rapid • 10 min + 0 sec/move",
+            game_description: "Rated Rapid • 10 min + 0 sec/move",
+            game_stream_connected: true
+        })
+        endpoint.reply(snapshot)
+        var description = findChild(board, "gameDescriptionText")
+        compare(description.text, snapshot.game_description)
+        board.showGameActions = true
+        var menuDescription = findChild(board, "gameActionsDescription")
+        verify(menuDescription.visible)
+        compare(menuDescription.text, description.text)
+
+        endpoint.reply({type: "GameFinished", game_id: "other", rated: false})
+        compare(description.text, snapshot.game_description)
+        endpoint.reply({type: "GameFinished", game_id: "finished", aborted: true})
+        verify(!board.gameOver && board.awaitingFinalPosition)
+        compare(description.text, snapshot.game_description)
+        var correction = {type: data.type, game_id: "finished"}
+        if (data.type === "GameStreamReconnecting") correction.finish = {aborted: true, rated: false}
+        else {
+            correction.rated = false
+            correction.metadata_only = data.metadata_only === true
+        }
+        endpoint.reply(correction)
+        var casualDescription = "Casual Rapid • 10 min + 0 sec/move"
+        compare(description.text, casualDescription)
+        compare(menuDescription.text, casualDescription)
+        endpoint.reply(snapshot)
+        verify(!board.gameOver && board.awaitingFinalPosition)
+        compare(description.text, casualDescription)
+        compare(menuDescription.text, casualDescription)
+        var actions = findChild(board, "boardGameActionsButton")
+        var back = findChild(board, "boardBackButton")
+        tryVerify(function() {
+            return actions.mapToItem(board, 0, actions.height).y <= back.mapToItem(board, 0, 0).y
+        })
+
+        app.openGame("other")
+        compare(screen.item.gameDescription, "")
+        var other = Object.assign(boardState("other"), {
+            game_details: "Correspondence • 3 days/move",
+            game_description: "Rated Correspondence • 3 days/move"
+        })
+        endpoint.reply(other)
+        compare(findChild(screen.item, "gameDescriptionText").text, "Correspondence • 3 days/move")
+        verify(screen.item.moveInputAvailable)
+        delete other.game_details
+        endpoint.reply(other)
+        compare(findChild(screen.item, "gameDescriptionText").text, other.game_description)
+    }
+
+    function test_retainedBoardReviewDuringExportCooldown_data() {
+        return [
+            {tag: "manual verified", retained: true, complete: true},
+            {tag: "manual stale archive", retained: true, complete: true, stale: true},
+            {tag: "manual without terminal proof", retained: true},
+            {tag: "manual without retained archive", complete: true},
+            {tag: "automatic missing setup", retained: true, complete: true, automatic: true},
+            {tag: "automatic inferred setup", retained: true, complete: true, automatic: true, inferred: true},
+            {tag: "automatic legacy failure", complete: true, automatic: true}
+        ]
+    }
+
+    function test_retainedBoardReviewDuringExportCooldown(data) {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        findChild(board, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        verify(first.local_archive_only === undefined)
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var terminal = Object.assign(boardState("finished"), {
+            fen: customStart, position_history: [customStart], review_requires_initial_fen: true,
+            outcome: {result: "white", reason: "Resignation"}, terminal_line_hash: "terminal"
+        })
+        var firstReply = data.inferred
+            ? {type: "GameMoves", game_id: "finished", moves: [], fens: [startFen], initial_fen_inferred: true}
+            : {type: "GameMovesFailed", message: "Missing setup", pgn_fallback: true, missing_initial_fen: true}
+        firstReply.request_id = first.request_id
+        if (data.retained) firstReply.archive_retained = true
+        endpoint.reply({type: "PgnExportFailed", game_id: "another1", request_id: 100, retry_after_ms: 60000})
+        var deadline = app.gameExportRetryAt
+        if (data.automatic && data.complete) endpoint.reply(terminal)
+        endpoint.reply(firstReply)
+        if (!data.automatic && data.complete) endpoint.reply(terminal)
+        var button = findChild(board, data.complete ? "reviewFinishedGameButton" : "reviewWaitingGameButton")
+        var canRetry = data.retained === true && data.complete === true
+        verify(board.gameExportCoolingDown)
+        if (!data.automatic) {
+            compare(button.enabled, canRetry)
+            compare(button.text, canRetry ? "Retry review" : "Retry available shortly")
+            if (canRetry) button.clicked()
+        }
+        if (!canRetry) {
+            verify(!button.enabled)
+            compare(gameMoveRequests().length, 1)
+            compare(app.pendingReview, null)
+            return
+        }
+        compare(gameMoveRequests().length, 2)
+        var retry = gameMoveRequests()[1]
+        compare(retry.retry_from_request_id, first.request_id)
+        compare(retry.local_archive_only, true)
+        compare(retry.expected_initial_fen, customStart)
+        compare(retry.expected_line_hash, "terminal")
+        compare(app.gameExportRetryAt, deadline)
+        verify(board.openingReview)
+        if (data.stale) {
+            endpoint.reply({type: "GameMovesFailed", request_id: retry.request_id,
+                            retry_after_ms: 50000, message: "Lichess is limiting game exports."})
+            verify(!button.enabled)
+            compare(button.text, "Retry available shortly")
+            compare(app.gameExportRetryAt, deadline)
+            compare(app.pendingReview, null)
+            compare(screen.item, board)
+        } else {
+            endpoint.reply({type: "GameMoves", request_id: retry.request_id, game_id: "finished",
+                            moves: [], fens: [customStart], line_hash: "terminal"})
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "win")
+            compare(app.gameExportRetryAt, deadline)
+        }
+    }
+
+    function test_manualReviewRetryKeepsTheArchiveWhileWaitingForProof_data() {
+        return [
+            {tag: "missing starting position", mode: "missing", reuse: true},
+            {tag: "inferred replay is discarded", mode: "inferred", reuse: false},
+            {tag: "newer attempt replaces the first", mode: "superseded", reuse: true},
+            {tag: "proof still incomplete", mode: "unchanged", reuse: false},
+            {tag: "another failure", mode: "other error", reuse: false},
+            {tag: "changing Board", mode: "another game", reuse: false},
+            {tag: "export cancels the retry", mode: "export", reuse: false},
+            {tag: "sign-in changes", mode: "sign out", reuse: false},
+            {tag: "independent History open", mode: "history", reuse: false}
+        ]
+    }
+
+    function test_manualReviewRetryKeepsTheArchiveWhileWaitingForProof(data) {
+        app.openGame("finished")
+        var board = screen.item
+        var reconnect = {type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}}
+        endpoint.reply(reconnect)
+        findChild(board, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var snapshot = Object.assign(boardState("finished"), {
+            fen: customStart, position_history: [customStart], review_requires_initial_fen: true
+        })
+        var failure = {type: "GameMovesFailed", request_id: first.request_id, message: "Review unavailable",
+                       pgn_fallback: true, missing_initial_fen: data.mode !== "other error"}
+        if (data.mode === "inferred") {
+            endpoint.reply(snapshot)
+            endpoint.reply({type: "GameMoves", game_id: "finished", request_id: first.request_id,
+                            moves: [], fens: [startFen], initial_fen_inferred: true})
+        } else {
+            endpoint.reply(failure)
+        }
+        compare(app.pendingReview, null)
+        compare(screen.item, board)
+        compare(gameMoveRequests().length, 1)
+        verify(board.reviewOpenError.length > 0)
+        if (data.mode === "superseded") {
+            findChild(board, "reviewWaitingGameButton").clicked()
+            first = gameMoveRequests()[1]
+            compare(first.retry_from_request_id, undefined)
+            endpoint.reply(Object.assign({}, failure, {request_id: first.request_id}))
+        }
+
+        if (data.mode === "another game") {
+            app.openGame("different")
+            app.openGame("finished")
+        } else if (data.mode === "export") {
+            app.openPgnExport("finished", false)
+            findChild(app, "pgnExportDialog").dismissed()
+        } else if (data.mode === "sign out") {
+            endpoint.reply({type: "AuthenticationRequired"})
+            endpoint.reply({type: "TokenVerified", username: "replacement"})
+            app.openGame("finished")
+        } else if (data.mode === "history") {
+            app.navigateTo("GameHistoryScreen.qml")
+            choose("finished")
+            compare(gameMoveRequests().slice(-1)[0].retry_from_request_id, undefined)
+            verify(endpoint.sentMessages.some(function(packet) {
+                return packet.type === "CancelGameReview" && packet.request_id === first.request_id
+            }))
+            return
+        }
+        board = screen.item
+        if (data.mode === "unchanged") {
+            findChild(board, "reviewWaitingGameButton").clicked()
+        } else {
+            endpoint.reply(Object.assign({}, snapshot, {outcome: {result: "white", reason: "Resignation"},
+                                                        terminal_line_hash: "terminal"}))
+            findChild(board, "reviewFinishedGameButton").clicked()
+        }
+        var retry = gameMoveRequests().slice(-1)[0]
+        verify(retry.request_id > first.request_id)
+        compare(retry.expected_line_hash, data.mode === "unchanged" ? undefined : "terminal")
+        compare(retry.retry_from_request_id, data.reuse ? first.request_id : undefined)
+        if (data.mode === "another game" || data.mode === "export" || data.mode === "inferred") {
+            verify(endpoint.sentMessages.some(function(packet) {
+                return packet.type === "CancelGameReview" && packet.request_id === first.request_id
+            }))
+        }
+        if (data.reuse) {
+            endpoint.reply({type: "GameMoves", request_id: retry.request_id, game_id: "finished",
+                            moves: [], fens: [customStart], line_hash: "terminal"})
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "win")
+        }
+    }
+
+    function test_reviewRetriesWithNewTerminalSetup_data() {
+        return [
+            {tag: "empty Board", loaded: false},
+            {tag: "stale Board", loaded: true},
+            {tag: "archive inferred the start", inferred: true},
+            {tag: "second failure stays manual", repeatFailure: true}
+        ]
+    }
+
+    function test_reviewRetriesWithNewTerminalSetup(data) {
+        app.openGame("finished")
+        var board = screen.item
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var snapshot = Object.assign(boardState("finished"), {
+            fen: customStart, position_history: [customStart],
+            review_requires_initial_fen: true, awaiting_final_position: true
+        })
+        if (data.loaded) endpoint.reply(snapshot)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        findChild(board, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        compare(first.expected_initial_fen, data.loaded ? customStart : undefined)
+        compare(first.expected_line_hash, undefined)
+        compare(first.retry_from_request_id, undefined)
+        endpoint.reply(Object.assign({}, snapshot, {outcome: {result: "white", reason: "Resignation"},
+                                                    terminal_line_hash: "terminal"}))
+        var reply = data.inferred
+            ? {type: "GameMoves", game_id: "finished", moves: [], fens: [startFen], initial_fen_inferred: true}
+            : {type: "GameMovesFailed", message: "Missing setup", pgn_fallback: true, missing_initial_fen: true}
+        reply.request_id = first.request_id
+        endpoint.reply(Object.assign({}, reply, {game_id: "unrelated"}))
+        compare(gameMoveRequests().length, 1)
+        endpoint.reply(reply)
+        compare(screen.item, board)
+        verify(board.openingReview)
+        compare(board.reviewOpenError, "")
+        verify(!board.finishedPgnFallback)
+        compare(gameMoveRequests().length, 2)
+        var second = gameMoveRequests()[1]
+        verify(second.request_id > first.request_id)
+        compare(second.retry_from_request_id, first.request_id)
+        compare(second.game_id, "finished")
+        compare(second.requires_initial_fen, true)
+        compare(second.expected_initial_fen, customStart)
+        compare(second.expected_line_hash, "terminal")
+        endpoint.reply(reply)
+        compare(app.pendingReview.id, second.request_id)
+        if (data.repeatFailure) {
+            endpoint.reply(Object.assign({}, reply, {request_id: second.request_id}))
+            compare(gameMoveRequests().length, 2)
+            compare(app.pendingReview, null)
+            compare(board.reviewOpenError, reply.message)
+            verify(board.finishedPgnFallback)
+        } else {
+            endpoint.reply({type: "GameMoves", request_id: second.request_id, game_id: "finished",
+                            moves: [], fens: [customStart], line_hash: "terminal"})
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "win")
+        }
+    }
+
+    function test_reviewMissingSetupKeepsExistingFailureHandling_data() {
+        return [
+            {tag: "no new line", mode: "no proof"},
+            {tag: "terminal proof for another game", mode: "other game"},
+            {tag: "full proof already sent", mode: "already sent"},
+            {tag: "cooldown", mode: "cooldown"},
+            {tag: "unrelated error", mode: "unrelated error"},
+            {tag: "sign out", mode: "sign out"},
+            {tag: "different selection", mode: "selection"},
+            {tag: "history", mode: "history"}
+        ]
+    }
+
+    function test_reviewMissingSetupKeepsExistingFailureHandling(data) {
+        var terminal = Object.assign(boardState("finished"), {
+            review_requires_initial_fen: true, outcome: {result: "draw", reason: "Draw"},
+            terminal_line_hash: "terminal"
+        })
+        if (data.mode === "history") {
+            var id = choose("finished")
+            endpoint.reply({type: "GameMovesFailed", request_id: id, missing_initial_fen: true, message: "Missing setup"})
+            compare(gameMoveRequests().length, 1)
+            compare(screen.item.errorMessage, "Missing setup")
+            return
+        }
+        app.openGame("finished")
+        var board = screen.item
+        if (data.mode === "already sent") endpoint.reply(terminal)
+        else endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        var review = findChild(board, board.gameOver ? "reviewFinishedGameButton" : "reviewWaitingGameButton")
+        review.clicked()
+        var first = gameMoveRequests()[0]
+        if (data.mode === "other game") endpoint.reply(Object.assign({}, terminal, {game_id: "unrelated"}))
+        if (data.mode === "cooldown" || data.mode === "unrelated error") endpoint.reply(terminal)
+        if (data.mode === "sign out") endpoint.reply({type: "AuthenticationRequired"})
+        if (data.mode === "selection") app.openGame("different")
+        var reply = {type: "GameMovesFailed", request_id: first.request_id, message: "Open failed",
+                     pgn_fallback: true, missing_initial_fen: data.mode !== "unrelated error"}
+        if (data.mode === "cooldown") reply.retry_after_ms = 60000
+        endpoint.reply(reply)
+        compare(gameMoveRequests().length, 1)
+        compare(app.pendingReview, null)
+        if (data.mode === "sign out") verify(!app.hasToken)
+        else if (data.mode === "selection") compare(screen.item.reviewOpenError, "")
+        else {
+            compare(screen.item, board)
+            compare(board.reviewOpenError, reply.message)
+            verify(board.finishedPgnFallback)
+        }
+    }
+
+    function test_boardReviewWaitsForTheArchiveOrAVerifiedTerminalLine_data() {
+        return [
+            {tag: "archive still active while Board waits", proof: "none"},
+            {tag: "verified terminal line differs", proof: "different"},
+            {tag: "verified terminal line matches", proof: "matching"},
+            {tag: "known outcome without a final line", proof: "unavailable"}
+        ]
+    }
+
+    function test_boardReviewWaitsForTheArchiveOrAVerifiedTerminalLine(data) {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        var waiting = findChild(board, "reviewWaitingGameButton")
+        verify(waiting.visible && waiting.enabled)
+        waiting.clicked()
+        var first = gameMoveRequests().slice(-1)[0]
+        var archive = {type: "GameMoves", request_id: first.request_id, game_id: "finished",
+                       moves: [], fens: [startFen], line_hash: "old-line", archive_in_progress: true}
+        endpoint.reply(Object.assign({}, archive, {game_id: "other"}))
+        verify(app.pendingReview && screen.item === board)
+        var terminal = Object.assign(boardState("finished"), {
+            outcome: {result: "black", reason: "Resignation"}, terminal_line_hash: "final-line"
+        })
+        if (data.proof === "different" || data.proof === "matching") endpoint.reply(terminal)
+        if (data.proof === "unavailable") {
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: "finished",
+                            your_color: "white", outcome: terminal.outcome})
+        }
+        if (data.proof === "matching") archive.line_hash = "final-line"
+        endpoint.reply(archive)
+        var cancels = endpoint.sentMessages.filter(function(packet) { return packet.type === "CancelGameReview" })
+        if (data.proof === "matching") {
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "loss")
+            compare(cancels.length, 0)
+            return
+        }
+
+        compare(cancels, [{type: "CancelGameReview", request_id: first.request_id}])
+        compare(screen.item, board)
+        compare(app.pendingReview, null)
+        compare(app.selectedGameId, "finished")
+        verify(!endpoint.sentMessages.some(function(packet) { return packet.type === "LeaveGame" }))
+        compare(board.reviewOpenError, "Lichess is still updating this game's replay. Try again shortly.")
+        verify(!board.finishedPgnFallback)
+        if (data.proof === "none") endpoint.reply(terminal)
+        var retryButton = findChild(board, "reviewFinishedGameButton")
+        verify(retryButton.visible && retryButton.enabled)
+        compare(retryButton.text, "Retry review")
+        retryButton.clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        verify(retry.request_id > first.request_id)
+        compare(retry.expected_line_hash, data.proof === "unavailable" ? undefined : "final-line")
+        endpoint.reply(archive)
+        compare(app.pendingReview.id, retry.request_id)
+        endpoint.reply({type: "GameMoves", request_id: retry.request_id, game_id: "finished",
+                        moves: [], fens: [startFen], line_hash: "final-line",
+                        archive_outcome: {termination: "Resignation"}})
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, "loss")
+    }
+
+    function test_archiveStatusDoesNotBlockLegacyBoardOrIndependentHistoryReview() {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        findChild(board, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", request_id: first.request_id, game_id: "finished",
+                        moves: [], fens: [startFen], line_hash: "no-status"})
+        compare(screen.item.pgnGameId, "finished")
+
+        app.navigateTo("GameHistoryScreen.qml")
+        var history = choose("archived")
+        endpoint.reply({type: "GameMoves", request_id: history, game_id: "archived",
+                        moves: [], fens: [startFen], line_hash: "active", archive_in_progress: true})
+        compare(screen.item.pgnGameId, "archived")
+    }
+
+    function test_waitingBoardReviewUsesTheSelectedFinish() {
+        app.openGame("finished")
+        var board = screen.item
+        var review = findChild(board, "reviewWaitingGameButton")
+        var reconnect = {type: "GameStreamReconnecting", game_id: "finished"}
+        endpoint.reply(reconnect)
+        endpoint.reply(Object.assign({}, reconnect, {game_id: "other", finish: {aborted: true}}))
+        endpoint.reply({type: "GameFinished", game_id: "finished", rated: true, metadata_only: true})
+        verify(!review.visible)
+        endpoint.reply(Object.assign({}, reconnect, {finish: {aborted: true, rated: false}}))
+        verify(board.awaitingFinalPosition && !board.gameOver)
+        compare(board.liveFen, "")
+        compare(board.resultPerspective, "")
+        compare(gameMoveRequests().length, 0)
+        verify(review.visible && waitForRendering(review))
+        mouseClick(review, review.width / 2, review.height / 2)
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, "finished")
+        compare(request.expected_initial_fen, undefined)
+        compare(request.expected_line_hash, undefined)
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                        moves: [], fens: [startFen], archive_rated: false, rating_diff: 6,
+                        your_color: "black", archive_outcome: {result: "draw", termination: "Draw"}})
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, "aborted")
+        compare(screen.item.game.rated, false)
+        compare(screen.item.game.rating_diff, null)
+        compare(screen.item.game.your_color, "black")
+        app.openGame("other")
+        endpoint.reply(boardState("other"))
+        endpoint.reply(reconnect)
+        verify(!findChild(screen.item, "reviewWaitingGameButton").visible)
+        verify(screen.item.moveInputAvailable)
+    }
+
+    function test_waitingBoardReviewKeepsProofAndChecksTheFinalLine_data() {
+        return [
+            {tag: "final board before click", phase: "before"},
+            {tag: "final board during request", phase: "pending"},
+            {tag: "final board after archive", phase: "open"}
+        ]
+    }
+
+    function test_waitingBoardReviewKeepsProofAndChecksTheFinalLine(data) {
+        app.openGame("finished")
+        var board = screen.item
+        var snapshot = boardState("finished")
+        snapshot.review_requires_initial_fen = true
+        snapshot.game_stream_connected = true
+        var waitingReview = findChild(board, "reviewWaitingGameButton")
+        snapshot.rated = true
+        endpoint.reply(Object.assign({}, snapshot, {awaiting_final_position: true}))
+        verify(board.awaitingFinalPosition && !waitingReview.visible)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false, rated: false}})
+        verify(waitingReview.visible && !board.gameOver)
+        endpoint.reply(snapshot)
+        verify(waitingReview.visible && !board.streamReconnecting)
+        var terminal = Object.assign({}, snapshot, {outcome: {result: "black", reason: "Resignation"},
+                                                    terminal_line_hash: "terminal"})
+        if (data.phase === "before") {
+            endpoint.reply(terminal)
+            verify(!waitingReview.visible)
+        }
+        var review = data.phase === "before" ? findChild(board, "reviewFinishedGameButton") : waitingReview
+        review.clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(app.pendingReview.game.rated, false)
+        compare(request.game_id, "finished")
+        compare(request.requires_initial_fen, true)
+        compare(request.expected_initial_fen, startFen)
+        compare(request.expected_line_hash, data.phase === "before" ? "terminal" : undefined)
+        var replay = {type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                      moves: [], fens: [startFen], line_hash: "different",
+                      archive_rated: false, your_color: "white", archive_outcome: {result: "win"}}
+        if (data.phase === "pending") endpoint.reply(terminal)
+        endpoint.reply(replay)
+        if (data.phase === "open") {
+            compare(screen.item.pgnGameId, "finished")
+            compare(screen.item.game.result, "win")
+            endpoint.reply(terminal)
+        }
+        board = screen.item
+        verify(board.gameOver)
+        compare(board.reviewOpenError, "The export's moves differ from the finished Board. Try again or export its PGN.")
+        verify(findChild(board, "exportFinishedGameButton").visible)
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        compare(retry.expected_line_hash, "terminal")
+        endpoint.reply(Object.assign({}, replay, {request_id: retry.request_id, line_hash: "terminal"}))
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game.result, "win")
+    }
+
+    function test_waitingBoardReviewSharesExportCooldownAndKeepsPgnFallback() {
+        app.openGame("finished")
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        var review = findChild(board, "reviewWaitingGameButton")
+        review.clicked()
+        var first = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMovesFailed", request_id: first.request_id, retry_after_ms: 60000,
+                        message: "Lichess limited game export requests."})
+        verify(!review.enabled)
+        compare(review.text, "Retry available shortly")
+        endpoint.reply(boardState("finished"))
+        verify(!review.enabled && review.visible)
+        compare(board.reviewOpenError, "Lichess limited game export requests.")
+        app.gameExportRetryAt = Date.now() + 50
+        tryVerify(function() { return review.enabled })
+        review.clicked()
+        var retry = gameMoveRequests().slice(-1)[0]
+        verify(retry.request_id > first.request_id)
+        endpoint.reply({type: "GameMovesFailed", request_id: retry.request_id, review_supported: false,
+                        message: "This game is too large for Review. Export its PGN instead."})
+        verify(findChild(board, "exportWaitingGameButton").visible)
+        var terminal = boardState("finished")
+        terminal.outcome = {result: "black", reason: "Resignation"}
+        endpoint.reply(terminal)
+        verify(board.gameOver)
+        var exportButton = findChild(board, "exportFinishedGameButton")
+        verify(exportButton.visible)
+        exportButton.clicked()
+        compare(findChild(app, "pgnExportDialog").gameId, "finished")
+    }
+
     function test_finishedStreamRefusalKeepsExportCooldownAndLateResult_data() {
         return [
             {tag: "final snapshot", type: "BoardState"},
@@ -7954,6 +9359,14 @@ TestCase {
         return [
             {tag: "terminal snapshot before replay", loaded: false, type: "BoardState", inferred: true},
             {tag: "terminal snapshot after replay", loaded: true, type: "BoardState", inferred: true},
+            {tag: "retained inferred replay with terminal proof", loaded: true, type: "BoardState",
+                inferred: true, retained: true, digest: true, retains: true},
+            {tag: "retained inferred replay without a terminal line", loaded: true, type: "BoardState",
+                inferred: true, retained: true},
+            {tag: "retained inferred replay without a terminal result", loaded: true, type: "BoardState",
+                inferred: true, retained: true, digest: true, noOutcome: true},
+            {tag: "legacy inferred replay with terminal proof", loaded: true, type: "BoardState",
+                inferred: true, digest: true},
             {tag: "unavailable position before replay", loaded: false, type: "FinalPositionUnavailable", inferred: true},
             {tag: "unavailable position after replay", loaded: true, type: "FinalPositionUnavailable", inferred: true},
             {tag: "snapshot without a result after replay", loaded: true, type: "BoardState", inferred: true, noOutcome: true},
@@ -7961,7 +9374,8 @@ TestCase {
             {tag: "explicit start before late custom proof", loaded: true, type: "BoardState", inferred: false},
             {tag: "explicit start with unavailable Board position", loaded: true, type: "FinalPositionUnavailable", inferred: false},
             {tag: "explicit conflict before archive", loaded: false, type: "BoardState", conflict: true},
-            {tag: "explicit conflict after archive", loaded: true, type: "BoardState", conflict: true}
+            {tag: "explicit conflict after archive", loaded: true, type: "BoardState",
+                conflict: true, retained: true, digest: true}
         ]
     }
 
@@ -7976,6 +9390,7 @@ TestCase {
         var replay = {type: "GameMoves", game_id: "finished", request_id: request.request_id, moves: [],
                       fens: [data.inferred || data.conflict ? startFen : customStart], variation_storage: true}
         if (data.inferred) replay.initial_fen_inferred = true
+        if (data.retained) replay.archive_retained = true
         if (data.loaded) endpoint.reply(replay)
 
         var view = screen.item
@@ -7986,6 +9401,7 @@ TestCase {
         snapshot.review_requires_initial_fen = true
         snapshot.rated = false
         if (!data.noOutcome) snapshot.outcome = {result: "black", reason: "Resignation"}
+        if (data.digest) snapshot.terminal_line_hash = "terminal"
         endpoint.reply(Object.assign({}, snapshot, {game_id: "other001"}))
         compare(screen.item, view)
         endpoint.reply(snapshot)
@@ -7998,7 +9414,9 @@ TestCase {
             return
         }
 
-        compare(cancellations, [{type: "CancelGameReview", request_id: request.request_id}])
+        var cancel = {type: "CancelGameReview", request_id: request.request_id}
+        if (data.retains) cancel.retain_archive = true
+        compare(cancellations, [cancel])
         verify(String(screen.source).endsWith("BoardScreen.qml"))
         var board = screen.item
         verify(board.gameOver && !board.openingReview)
@@ -8010,16 +9428,252 @@ TestCase {
             verify(!endpoint.sentMessages.some(function(message) { return message.type === "RequestReviewVariations" }))
         var attaches = endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" })
         compare(attaches, [{type: "ResumeGame", game_id: "finished"}])
-        findChild(board, "reviewFinishedGameButton").clicked()
+        compare(board.retainedReviewAvailable, data.retains === true)
+        if (data.retains) endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+        var retryButton = findChild(board, "reviewFinishedGameButton")
+        verify(retryButton.enabled)
+        retryButton.clicked()
         var retry = gameMoveRequests().slice(-1)[0]
         verify(retry.request_id > request.request_id)
         compare(retry.requires_initial_fen, true)
         compare(retry.expected_initial_fen, data.type === "BoardState" ? customStart : undefined)
+        compare(retry.expected_line_hash, data.digest && !data.noOutcome ? "terminal" : undefined)
+        compare(retry.retry_from_request_id, data.retains ? request.request_id : undefined)
+        compare(retry.local_archive_only, data.retains ? true : undefined)
         endpoint.reply(replay)
         compare(screen.item, board)
         endpoint.reply(Object.assign({}, replay, {request_id: retry.request_id, initial_fen_inferred: false,
+                                                  line_hash: retry.expected_line_hash,
                                                   fens: [customStart]}))
         compare(screen.item.fens[0], customStart)
+    }
+
+    function test_reviewKeepsOnlyItsWaitingBoard_data() {
+        return [
+            {tag: "matching terminal replay", mode: "matching", inferred: true},
+            {tag: "terminal replay needs another start", mode: "restore", inferred: true},
+            {tag: "split proof returns attachment to Board", mode: "split", inferred: true},
+            {tag: "known final position unavailable", mode: "unavailable", inferred: true},
+            {tag: "permanent read failure", mode: "failed", inferred: true},
+            {tag: "back to History", mode: "back", inferred: true},
+            {tag: "switch boards", mode: "switch", inferred: true},
+            {tag: "sign out", mode: "signout", inferred: true},
+            {tag: "replace the account", mode: "replacement", inferred: true},
+            {tag: "explicit replay matches the terminal Board", mode: "matching"},
+            {tag: "explicit replay misses the final move", mode: "short"},
+            {tag: "explicit replay conflicts with the frozen start", mode: "split"},
+            {tag: "legacy replay without a game ID releases on entry", mode: "legacy"},
+            {tag: "already terminal Board releases on entry", mode: "settled", inferred: true},
+            {tag: "initial permanent refusal has no pending frame", mode: "refused", inferred: true}
+        ]
+    }
+
+    function test_reviewKeepsOnlyItsWaitingBoard(data) {
+        var gameId = "finished"
+        app.openGame(gameId)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: gameId, finish: {aborted: false, rated: false}})
+        var start = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var terminal = Object.assign(boardState(gameId), {
+            position_id: 10, rated: false, terminal_line_hash: "same",
+            outcome: {result: "white", reason: "Resignation"}
+        })
+        if (data.mode === "settled") endpoint.reply(terminal)
+        if (data.mode === "refused") endpoint.reply({type: "GameStreamFailed", game_id: gameId})
+        var waiting = data.mode !== "settled" && data.mode !== "refused"
+        findChild(screen.item, waiting ? "reviewWaitingGameButton" : "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests()[0]
+        var archive = {type: "GameMoves", request_id: request.request_id, moves: [],
+                       fens: [startFen], line_hash: data.mode === "short" ? "short" : "same",
+                       initial_fen_inferred: data.inferred === true, archive_retained: data.inferred === true}
+        if (data.mode !== "legacy") archive.game_id = gameId
+        endpoint.reply(archive)
+        var review = screen.item
+        compare(review.pgnGameId, gameId)
+        var attachment = function() {
+            return endpoint.sentMessages.filter(function(message) {
+                return message.type === "ResumeGame" || message.type === "LeaveGame"
+            })
+        }
+        var resumed = {type: "ResumeGame", game_id: gameId}
+        var left = {type: "LeaveGame", game_id: gameId}
+        if (!waiting || data.mode === "legacy") {
+            compare(attachment(), [resumed, left])
+            return
+        }
+        compare(attachment(), [resumed])
+        endpoint.reply(Object.assign({}, terminal, {game_id: "other001"}))
+        endpoint.reply({type: "GameStreamFailed", game_id: "other001"})
+        endpoint.reply({type: "GameStreamReconnecting", game_id: gameId, finish: {aborted: false, rated: false}})
+        compare(attachment(), [resumed])
+        compare(screen.item, review)
+
+        if (data.mode === "matching") {
+            endpoint.reply(terminal)
+            compare(screen.item, review)
+            compare(review.game.result, "win")
+        } else if (data.mode === "short") {
+            var lastFen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+            endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+            endpoint.reply(Object.assign({}, terminal, {fen: lastFen,
+                position_history: [startFen, lastFen], move_history: ["e4"]}))
+            var finished = screen.item
+            verify(String(screen.source).endsWith("BoardScreen.qml"))
+            compare(finished.moveHistory, ["e4"])
+            verify(finished.reviewOpenError.indexOf("moves differ") >= 0)
+            verify(!finished.retainedReviewAvailable)
+            verify(!findChild(finished, "reviewFinishedGameButton").enabled)
+            verify(findChild(finished, "exportFinishedGameButton").visible)
+        } else if (data.mode === "restore") {
+            endpoint.reply(Object.assign({}, terminal, {
+                fen: start, position_history: [start], review_requires_initial_fen: true
+            }))
+            verify(String(screen.source).endsWith("BoardScreen.qml"))
+            compare(screen.item.reviewInitialFen, start)
+            verify(screen.item.retainedReviewAvailable)
+        } else if (data.mode === "split") {
+            endpoint.reply(Object.assign(boardState(gameId), {
+                fen: start, position_history: [start], rated: false, position_id: 10,
+                awaiting_final_position: true, review_requires_initial_fen: true
+            }))
+            var board = screen.item
+            verify(board.awaitingFinalPosition && !board.moveInputAvailable)
+            compare(attachment(), [resumed])
+            endpoint.reply(Object.assign({}, terminal, {fen: start, position_history: null, move_history: null}))
+            verify(board.gameOver)
+            compare(board.retainedReviewAvailable, data.inferred === true)
+            compare(attachment(), [resumed])
+            app.navigateTo("HomeScreen.qml")
+        } else if (data.mode === "unavailable" || data.mode === "failed") {
+            endpoint.reply({type: data.mode === "unavailable" ? "FinalPositionUnavailable" : "GameStreamFailed",
+                            game_id: gameId})
+            compare(screen.item, review)
+            compare(attachment(), [resumed, left])
+            findChild(review, "reviewBackButton").clicked()
+        } else if (data.mode === "back") {
+            findChild(review, "reviewBackButton").clicked()
+        } else if (data.mode === "switch") {
+            app.openGame("other001")
+            endpoint.reply(terminal)
+            compare(attachment(), [resumed, left, {type: "ResumeGame", game_id: "other001"}])
+            compare(app.selectedGameId, "other001")
+            verify(!screen.item.gameOver)
+            return
+        } else if (data.mode === "signout") {
+            endpoint.reply({type: "AuthenticationRequired"})
+            endpoint.reply(terminal)
+            verify(String(screen.source).endsWith("LoginScreen.qml"))
+            compare(app.reviewBoardGameId, "")
+            compare(attachment(), [resumed])
+            return
+        } else if (data.mode === "replacement") {
+            endpoint.reply({type: "TokenVerified", username: "other-account"})
+            endpoint.reply(terminal)
+            verify(String(screen.source).endsWith("HomeScreen.qml"))
+            compare(app.username, "other-account")
+        }
+        compare(attachment(), [resumed, left])
+        compare(app.reviewBoardGameId, "")
+    }
+
+    function test_splitBoardProofKeepsTheFrozenHistory_data() {
+        return [
+            {tag: "terminal appends a move", retained: true, append: true},
+            {tag: "terminal leaves the position unchanged", retained: true},
+            {tag: "frozen history is too large to send", retained: true, append: true, omitted: true},
+            {tag: "legacy archive has no retained moves"},
+            {tag: "explicit archive conflicts", retained: true, explicit: true},
+            {tag: "selection changes before terminal proof", retained: true, abandon: true}
+        ]
+    }
+
+    function test_splitBoardProofKeepsTheFrozenHistory(data) {
+        if (data.append) {
+            width = 620
+            height = 1100
+        }
+        app.openGame("finished")
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false, rated: false}})
+        findChild(screen.item, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        endpoint.reply({type: "GameMoves", game_id: "finished", request_id: first.request_id,
+                        fens: [startFen], moves: [], line_hash: "inaccurate",
+                        initial_fen_inferred: !data.explicit, archive_retained: data.retained === true})
+        compare(screen.item.pgnGameId, "finished")
+        endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+
+        var initial = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var afterFirst = "4k3/4p3/8/8/4P3/8/8/4K3 b - - 0 17"
+        var finalFen = data.append ? "4k3/8/8/4p3/4P3/8/8/4K3 w - - 0 18" : afterFirst
+        var frozen = Object.assign(boardState("finished"), {
+            fen: afterFirst, position_id: 15, rated: false, last_move: ["e2", "e4"],
+            position_history: [initial, afterFirst], move_history: ["e4"],
+            awaiting_final_position: true, review_requires_initial_fen: true,
+            initial_clock_ms: 600000, game_details: "From Position"
+        })
+        if (data.omitted) {
+            delete frozen.position_history
+            delete frozen.move_history
+            frozen.omitted_history_initial_fen = initial
+        }
+        endpoint.reply(frozen)
+        var board = screen.item
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        verify(board.awaitingFinalPosition && !board.gameOver && !board.moveInputAvailable)
+        compare(board.liveFen, afterFirst)
+        compare(board.positionHistory, data.omitted ? [afterFirst] : [initial, afterFirst])
+        compare(board.moveHistory, data.omitted ? [] : ["e4"])
+        compare(board.reviewInitialFen, initial)
+        compare(board.reviewTerminalLineHash, "")
+        var waiting = findChild(board, "reviewWaitingGameButton")
+        verify(waiting.visible && !waiting.enabled)
+        verify(waitForRendering(waiting))
+        var pgn = findChild(board, "exportWaitingGameButton")
+        verify(pgn.visible && pgn.enabled && findChild(board, "boardSquare-e4").width > 0)
+        verify(waiting.width >= waiting.naturalWidth && pgn.width >= pgn.naturalWidth)
+        compare(waiting.mapToItem(board, 0, 0).y, pgn.mapToItem(board, 0, 0).y)
+        var cancel = {type: "CancelGameReview", request_id: first.request_id}
+        var retain = data.retained === true && !data.explicit
+        var expectedCancel = retain ? Object.assign({}, cancel, {retain_archive: true}) : cancel
+        var cancellations = function() {
+            return endpoint.sentMessages.filter(function(message) { return message.type === "CancelGameReview" })
+        }
+        compare(cancellations(), [expectedCancel])
+
+        var terminal = Object.assign(boardState("finished"), {
+            fen: finalFen, position_id: data.append ? 16 : 15, position_history: null, move_history: null,
+            rated: false, review_requires_initial_fen: true,
+            terminal_line_hash: "terminal", outcome: {result: "white", reason: "Resignation"}
+        })
+        if (data.append) terminal.appended_move = "e5"
+        if (data.abandon) {
+            app.openGame("other001")
+            endpoint.reply(terminal)
+            compare(app.selectedGameId, "other001")
+            compare(app.reviewRetryCandidate, null)
+            compare(cancellations(), [expectedCancel, cancel])
+            return
+        }
+        endpoint.reply(Object.assign({}, terminal, {game_id: "other001"}))
+        verify(board.awaitingFinalPosition)
+        compare(board.moveHistory, data.omitted ? [] : ["e4"])
+        endpoint.reply(terminal)
+        verify(board.gameOver && !board.awaitingFinalPosition && !board.moveInputAvailable)
+        compare(board.gameResult, "win")
+        compare(board.moveHistory, data.omitted ? [] : data.append ? ["e4", "e5"] : ["e4"])
+        compare(board.positionHistory, data.omitted ? [finalFen] :
+                data.append ? [initial, afterFirst, finalFen] : [initial, afterFirst])
+        compare(gameMoveRequests().length, 1)
+        var retry = findChild(board, "reviewFinishedGameButton")
+        verify(retry.visible)
+        compare(retry.enabled, retain)
+        if (!retain) return
+        retry.clicked()
+        var second = gameMoveRequests()[1]
+        compare(second.retry_from_request_id, first.request_id)
+        compare(second.local_archive_only, true)
+        compare(second.expected_initial_fen, initial)
+        compare(second.expected_line_hash, "terminal")
+        compare(cancellations(), [expectedCancel])
     }
 
     function test_reviewStartComparesOnlyAFullBoardHistory_data() {
@@ -8099,7 +9753,12 @@ TestCase {
         compare(cancels, [{type: "CancelGameReview", request_id: first.request_id}])
         verify(String(screen.source).endsWith("BoardScreen.qml"))
         board = screen.item
-        compare(board.finalPositionUnavailable, !!data.delta)
+        verify(!board.finalPositionUnavailable)
+        compare(board.liveFen, late.fen)
+        if (data.delta) {
+            compare(board.positionHistory, [late.fen])
+            compare(board.moveHistory, [])
+        }
         verify(findChild(board, "finishedReviewError").text.indexOf("moves differ") >= 0)
         verify(findChild(board, "exportFinishedGameButton").visible)
         findChild(board, "reviewFinishedGameButton").clicked()
@@ -8109,6 +9768,220 @@ TestCase {
         compare(screen.item, board)
         endpoint.reply(Object.assign({}, archive, {request_id: retry.request_id, line_hash: "terminal"}))
         compare(screen.item.archiveLineHash, "terminal")
+    }
+
+    function test_boardMoveHistoryWaitsForACompleteLine_data() {
+        return [
+            {tag: "terminal gap with cached repair", terminal: true, cached: true},
+            {tag: "terminal gap without a cached reply", terminal: true},
+            {tag: "terminal gap after an earlier live request", terminal: true, cached: true, priorGap: true},
+            {tag: "live gap with recovery"},
+            {tag: "cold compact snapshot skips a known unavailable repair", omitted: true},
+            {tag: "legacy gap recovers once a predecessor is available", legacyGap: true},
+            {tag: "legacy adjacent update still appends", legacyAdjacent: true},
+            {tag: "another Board replaces the incomplete line", switchGame: true}
+        ]
+    }
+
+    function test_boardMoveHistoryWaitsForACompleteLine(data) {
+        var gameId = "linked01"
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var d5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var capture = "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2"
+        var knight = "rnbqkb1r/ppp1pppp/5n2/3P4/8/8/PPPP1PPP/RNBQKBNR w KQkq - 1 3"
+        app.openGame(gameId)
+        var board = screen.item
+        var initial = Object.assign(boardState(gameId), {
+            position_id: 10, fen: e4, position_history: [startFen, e4], move_history: ["e4"], capture_history: []
+        })
+        if (data.omitted) {
+            endpoint.reply(Object.assign({}, initial, {position_history: null, move_history: null,
+                capture_history: null, omitted_history_initial_fen: startFen}))
+            verify(board.moveHistoryIncomplete && board.moveInputAvailable)
+            compare(board.reviewInitialFen, startFen)
+        } else {
+            endpoint.reply(initial)
+            board.showHistoryPosition(0)
+            verify(board.viewingHistory)
+        }
+        var snapshots = function() {
+            return endpoint.sentMessages.filter(function(message) { return message.type === "RequestBoardSnapshot" })
+        }
+        if (data.legacyAdjacent) {
+            endpoint.reply(Object.assign({}, initial, {position_id: 11, fen: d5,
+                position_history: null, move_history: null, appended_move: "d5"}))
+            compare(board.moveHistory, ["e4", "d5"])
+            verify(!board.moveHistoryIncomplete)
+            compare(snapshots(), [])
+            return
+        }
+        var missed = Object.assign({}, initial, {
+            position_id: 12, previous_position_id: 11, fen: capture, turn: "black",
+            position_history: null, move_history: null, capture_history: null,
+            appended_move: "exd5", appended_capture: "bP", captured_by_white: ["bP"],
+            legal_moves: [{from: "g8", to: "f6"}]
+        })
+        if (data.legacyGap) {
+            delete missed.previous_position_id
+            delete missed.appended_move
+        }
+        if (data.terminal) {
+            if (data.priorGap) {
+                endpoint.reply(missed)
+                compare(snapshots(), [{type: "RequestBoardSnapshot", game_id: gameId}])
+            }
+            missed.outcome = {result: "white", reason: "Resignation"}
+            missed.terminal_line_hash = "terminal"
+            missed.terminal_snapshot_available = data.cached === true
+        }
+        endpoint.reply(missed)
+        compare(board.liveFen, capture)
+        compare(board.fen, capture)
+        compare(board.positionHistory, [capture])
+        compare(board.moveHistory, [])
+        compare(board.captureHistory, null)
+        compare(board.capturedByWhite, ["bP"])
+        compare(board.reviewInitialFen, startFen)
+        verify(board.moveHistoryIncomplete && !board.viewingHistory && !board.reviewHistoryComplete)
+        compare(board.gameOver, data.terminal === true)
+        var snapshotCount = data.terminal ? (data.cached ? 1 : 0) + (data.priorGap ? 1 : 0) :
+            (data.legacyGap || data.omitted ? 0 : 1)
+        compare(snapshots().length, snapshotCount)
+
+        if (data.switchGame) {
+            app.openGame("other001")
+            endpoint.reply(Object.assign({}, initial, {game_id: "other001"}))
+            verify(!board.moveHistoryIncomplete && board.reviewHistoryComplete)
+            compare(board.moveHistory, ["e4"])
+            return
+        }
+        var positions = [startFen, e4, d5, capture]
+        var moves = ["e4", "d5", "exd5"]
+        if (data.terminal) {
+            compare(board.reviewTerminalLineHash, "terminal")
+            findChild(board, "viewFinalBoardButton").clicked()
+            verify(!board.showGameOverDialog)
+        } else {
+            verify(board.moveInputAvailable)
+            compare(board.legalMoves, [{from: "g8", to: "f6"}])
+            missed = Object.assign({}, missed, {position_id: 13, previous_position_id: 12, fen: knight,
+                turn: "white", appended_move: "Nf6", appended_capture: null})
+            endpoint.reply(missed)
+            endpoint.reply(missed)
+            compare(snapshots(), data.omitted ? [] : [{type: "RequestBoardSnapshot", game_id: gameId}])
+            compare(board.positionHistory, [knight])
+            positions.push(knight)
+            moves.push("Nf6")
+        }
+        var repaired = Object.assign({}, missed, {position_history: positions, move_history: moves,
+            appended_move: null, capture_history: [{ply: 3, piece: "bP"}]})
+        if (data.terminal) {
+            endpoint.reply(missed)
+            compare(snapshots().length, snapshotCount)
+            endpoint.reply(Object.assign({}, repaired, {terminal_line_hash: "other"}))
+            endpoint.reply(Object.assign({}, repaired, {outcome: {result: "black", reason: "Checkmate"}}))
+            verify(board.moveHistoryIncomplete && !board.showGameOverDialog)
+            compare(board.reviewTerminalLineHash, "terminal")
+            compare(board.gameResult, "win")
+        }
+        var dialogChanges = 0
+        if (data.terminal) board.showGameOverDialogChanged.connect(function() { dialogChanges += 1 })
+        endpoint.reply(repaired)
+        verify(!board.moveHistoryIncomplete && board.reviewHistoryComplete)
+        compare(board.moveHistory, moves)
+        compare(board.positionHistory, positions)
+        compare(board.captureHistory, [{ply: 3, piece: "bP"}])
+        if (data.terminal) {
+            verify(!board.showGameOverDialog)
+            compare(dialogChanges, 0)
+            compare(snapshots().length, snapshotCount)
+        }
+    }
+
+    function test_rejectedReviewRestoresAuthoritativeBoardHistory_data() {
+        return [
+            {tag: "prefix arrived on Board", before: true, verified: true},
+            {tag: "prefix arrived in Review", verified: true},
+            {tag: "intermediate move and terminal capture", intermediate: true, verified: true},
+            {tag: "terminal result at the same position", unchanged: true, verified: true},
+            {tag: "final full snapshot replaces the prefix", replacement: true, verified: true},
+            {tag: "legacy adjacent terminal delta", legacy: true, verified: true},
+            {tag: "missing intermediate position", gap: true},
+            {tag: "explicit wrong predecessor", wrong: true},
+            {tag: "full prefix for another game", other: true},
+            {tag: "terminal after incomplete history", incomplete: true}
+        ]
+    }
+
+    function test_rejectedReviewRestoresAuthoritativeBoardHistory(data) {
+        var gameId = "finished"
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var afterD5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var afterCapture = "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2"
+        var afterD4 = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+        var prefix = Object.assign(boardState(data.other ? "other001" : gameId), {
+            fen: afterE4, position_id: 24, awaiting_final_position: true,
+            position_history: [startFen, afterE4], move_history: data.incomplete ? [] : ["e4"],
+            capture_history: [], initial_in_check: false
+        })
+        app.openGame(gameId)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: gameId, finish: {aborted: false, rated: false}})
+        if (data.before) endpoint.reply(prefix)
+        findChild(screen.item, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        endpoint.reply({type: "GameMoves", request_id: first.request_id, game_id: gameId,
+                        moves: ["e4"], fens: [startFen, afterE4], line_hash: "old"})
+        var review = screen.item
+        compare(review.pgnGameId, gameId)
+        if (!data.before) endpoint.reply(prefix)
+        var delta = Object.assign(boardState(gameId), {
+            position_id: 25, previous_position_id: 24, fen: afterD5,
+            position_history: null, move_history: null, appended_move: "d5", awaiting_final_position: true
+        })
+        if (data.intermediate) endpoint.reply(delta)
+        compare(screen.item, review)
+        var finalFen = data.unchanged ? afterE4 : data.intermediate ? afterCapture : data.replacement ? afterD4 : afterE5
+        var finalId = data.unchanged ? 24 : (data.legacy || data.wrong ? 25 : 27)
+        var terminal = Object.assign({}, delta, {
+            position_id: finalId, fen: finalFen, awaiting_final_position: false,
+            terminal_line_hash: "terminal", outcome: {result: "white", reason: "Resignation"}
+        })
+        terminal.previous_position_id = data.intermediate ? 25 : data.wrong ? 21 : 24
+        terminal.appended_move = data.unchanged ? null : data.intermediate ? "exd5" : "e5"
+        if (data.legacy || data.gap || data.unchanged) delete terminal.previous_position_id
+        if (data.gap) terminal.terminal_snapshot_available = true
+        if (data.intermediate) terminal.appended_capture = "bP"
+        if (data.replacement) {
+            terminal.position_history = [startFen, afterD4]
+            terminal.move_history = ["d4"]
+            terminal.appended_move = null
+            terminal.capture_history = []
+        }
+        endpoint.reply(terminal)
+        var board = screen.item
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        verify(board.gameOver && !board.finalPositionUnavailable && !board.moveInputAvailable)
+        compare(board.liveFen, finalFen)
+        compare(board.reviewTerminalLineHash, "terminal")
+        compare(board.reviewInitialFen, data.verified ? startFen : "")
+        var positions = data.intermediate ? [startFen, afterE4, afterD5, afterCapture]
+            : data.unchanged ? [startFen, afterE4] : data.replacement ? [startFen, afterD4] : [startFen, afterE4, afterE5]
+        var moves = data.intermediate ? ["e4", "d5", "exd5"]
+            : data.unchanged ? ["e4"] : data.replacement ? ["d4"] : ["e4", "e5"]
+        compare(board.positionHistory, data.verified ? positions : [finalFen])
+        compare(board.moveHistory, data.verified ? moves : [])
+        if (data.intermediate) compare(board.captureHistory, [{ply: 3, piece: "bP"}])
+        if (data.gap) {
+            var attachment = endpoint.sentMessages.filter(function(message) {
+                return message.type === "LeaveGame" || message.type === "RequestBoardSnapshot"
+            })
+            compare(attachment, [{type: "RequestBoardSnapshot", game_id: gameId}])
+        }
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var retry = gameMoveRequests()[1]
+        compare(retry.expected_initial_fen, data.verified ? startFen : undefined)
+        compare(retry.expected_line_hash, "terminal")
     }
 
     function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {
@@ -8274,7 +10147,8 @@ TestCase {
     function test_casualBoardClearsBufferedAndLateRatingChanges_data() {
         return [{tag: "terminal snapshot", source: "snapshot"},
                 {tag: "unavailable position", source: "fallback"},
-                {tag: "account finish before mode-less snapshot", source: "finish"}]
+                {tag: "account finish before mode-less snapshot", source: "finish"},
+                {tag: "late casual mode", source: "late-finish"}]
     }
 
     function test_casualBoardClearsBufferedAndLateRatingChanges(data) {
@@ -8290,7 +10164,10 @@ TestCase {
         var snapshot = boardState("casual01")
         snapshot.outcome = result
         if (data.source === "finish") endpoint.reply({type: "GameFinished", game_id: "casual01", rated: false})
-        else snapshot.rated = false
+        else if (data.source === "late-finish") {
+            endpoint.reply({type: "GameFinished", game_id: "casual01"})
+            endpoint.reply({type: "GameFinished", game_id: "casual01", rated: false, metadata_only: true})
+        } else snapshot.rated = false
         if (data.source === "fallback") {
             endpoint.reply({type: "FinalPositionUnavailable", game_id: "casual01", rated: false,
                             your_color: "white", outcome: result, review_supported: true})

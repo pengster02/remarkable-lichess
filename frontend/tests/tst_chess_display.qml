@@ -99,6 +99,18 @@ TestCase {
         compare(display.archiveSummaryLabel(null), "")
     }
 
+    function test_plyLabelMatchesTheScoreSheet() {
+        var custom = "4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"
+        compare(display.plyLabel(1, custom, "e5"), "17… e5")
+        compare(display.plyLabel(2, custom, "a4"), "18. a4")
+        compare(display.plyLabel(3, custom, "Kd7"), "18… Kd7")
+        var standard = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        compare(display.plyLabel(1, standard, "e4"), "1. e4")
+        compare(display.plyLabel(3, standard, "Nf3"), "2. Nf3")
+        compare(display.plyLabel(4, standard, "Nc6"), "2… Nc6")
+        compare(display.plyLabel(2, "", "e5"), "1… e5")
+    }
+
     function test_resultFallbackNeverLeaksCamelCase() {
         compare(display.resultLabel("win"), "Win")
         compare(display.resultLabel("noStart"), "First move deadline missed")
@@ -111,6 +123,14 @@ TestCase {
         compare(display.archiveTerminationLabel("draw", "Time expired"), "Time expired")
         compare(display.archiveTerminationLabel("draw", "Insufficient material"), "Insufficient material")
         compare(display.archiveTerminationLabel("aborted", "Aborted"), "")
+    }
+
+    function test_backendFinalPositionReasonsShowAsSent() {
+        compare(display.archiveTerminationLabel("draw", "Threefold repetition"), "Threefold repetition")
+        compare(display.archiveTerminationLabel("draw", "Fifty moves without progress"), "Fifty moves without progress")
+        compare(display.archiveTerminationLabel("draw", "Draw by agreement"), "Draw by agreement")
+        compare(display.archiveTerminationLabel("loss", "White left the game"), "White left the game")
+        compare(display.archiveTerminationLabel("win", "Black didn't move"), "Black didn't move")
     }
 
     function test_opponentLabelRequiresASeatOrLegacyName() {

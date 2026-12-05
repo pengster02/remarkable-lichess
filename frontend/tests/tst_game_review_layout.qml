@@ -271,7 +271,7 @@ TestCase {
 
         click(findChild(review, "showVariationsButton"))
         var dialog = findChild(review, "variationDialog")
-        compare(findChild(dialog, "variationStartRow").subtitle, "Starting position")
+        compare(findChild(dialog, "variationStartRow").title, "Starting position")
         compare(findChild(dialog, "variationLine-2").title, "1. e4 e5 2. Nf3")
         compare(findChild(dialog, "variationLine-3").title, "1. e4 c5")
     }

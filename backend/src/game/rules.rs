@@ -1,8 +1,22 @@
 use crate::protocol::{HistoryCapture, LegalMove};
 use anyhow::{Context, Result};
 use shakmaty::{
-    fen::Fen, san::SanPlus, uci::UciMove, CastlingMode, Chess, Color, EnPassantMode, Move, Position,
+    fen::Fen, san::SanPlus, uci::UciMove, CastlingMode, Chess, Color, EnPassantMode, File, Move, Position,
+    PositionError,
 };
+
+/// UCI as Lichess expects it: a castle with the king on the e-file and the rook
+/// on a/h is king-two-squares (accepted for standard and fromPosition games);
+/// any other castle is king-takes-rook, because king-two-squares would read as
+/// an ordinary king step (scalachess Position.castle, isChess960).
+pub(crate) fn lichess_uci(m: Move) -> UciMove {
+    match m {
+        Move::Castle { king, rook } if king.file() != File::E || !matches!(rook.file(), File::A | File::H) => {
+            UciMove::from_chess960(m)
+        }
+        _ => UciMove::from_standard(m),
+    }
+}
 
 pub struct GameReplay {
     pub position: Chess,
@@ -31,7 +45,7 @@ pub fn legal_moves(pos: &Chess) -> Vec<LegalMove> {
             // raw Move carries. Reading the squares straight off the UciMove::Normal
             // fields skips the old to_string()-then-slice, which allocated a UCI
             // String plus three more for from/to/promotion on every legal move.
-            match UciMove::from_standard(*m) {
+            match lichess_uci(*m) {
                 UciMove::Normal { from, to, promotion } => LegalMove {
                     from: from.to_string(),
                     to: to.to_string(),
@@ -61,7 +75,22 @@ pub fn starting_position(initial_fen: &str) -> Result<Chess> {
         return Ok(Chess::default());
     }
     let fen: Fen = initial_fen.parse().context("parsing initial FEN")?;
-    fen.into_position(CastlingMode::Standard).context("building position from FEN")
+    // Lichess accepts custom setups that strict parsing refuses: Chess960-style
+    // castling rights, odds with extra pieces, and impossible checks.
+    let mode = CastlingMode::detect(fen.as_setup());
+    // Extra material only within scalachess validSide(strict): at most 16 pieces
+    // and 8 pawns per side. Beyond that a position can exceed the 270 moves that
+    // shakmaty 0.30's MoveList holds, and move generation would panic.
+    let board = &fen.as_setup().board;
+    let within_lichess_limits = Color::ALL.into_iter()
+        .all(|color| board.by_color(color).count() <= 16 && (board.by_color(color) & board.pawns()).count() <= 8);
+    let position = fen.into_position(mode);
+    let position = if within_lichess_limits {
+        position.or_else(PositionError::ignore_too_much_material)
+    } else {
+        position
+    };
+    position.or_else(PositionError::ignore_impossible_check).context("building position from FEN")
 }
 
 pub fn replay_uci_moves(initial_fen: &str, moves: &str) -> Result<Chess> {
@@ -158,6 +187,9 @@ fn analysis_status(position: &Chess) -> &'static str {
         "stalemate"
     } else if position.is_insufficient_material() {
         "insufficient_material"
+    } else if position.halfmoves() >= 100 {
+        // Lichess draws automatically here (scalachess autoDraw); mate still wins.
+        "fifty_moves"
     } else if position.is_check() {
         "check"
     } else {
@@ -367,5 +399,252 @@ mod tests {
         assert!(moves.is_empty());
         assert!(!in_check);
         assert_eq!(status, "stalemate");
+    }
+}
+
+#[cfg(test)]
+mod conformance_tests {
+    use super::*;
+    use shakmaty::{Role, Square};
+    use std::collections::HashSet;
+
+    fn uci(m: &LegalMove) -> String {
+        format!("{}{}{}", m.from, m.to, m.promotion.as_deref().unwrap_or(""))
+    }
+
+    // Perft through the app's own mapping: every LegalMove goes back in as UCI.
+    fn app_perft(pos: &Chess, depth: u32) -> u64 {
+        let moves = legal_moves(pos);
+        let mut seen = HashSet::new();
+        for m in &moves {
+            let text = uci(m);
+            assert!(seen.insert(text.clone()), "duplicate {text}");
+            let (from, to): (Square, Square) = (m.from.parse().unwrap(), m.to.parse().unwrap());
+            assert!(!pos.us().contains(to), "{text} lands on an own piece");
+            if pos.board().role_at(from) == Some(Role::King) && from.distance(to) == 2 {
+                assert!(matches!(resolve_uci_move(pos, &text), Ok(Move::Castle { .. })), "{text}");
+            }
+            assert!(m.promotion.as_deref().is_none_or(|p| matches!(p, "q" | "r" | "b" | "n")));
+        }
+        if depth <= 1 {
+            return moves.len() as u64;
+        }
+        moves.iter().map(|m| app_perft(&apply_uci_move(pos, &uci(m)).unwrap(), depth - 1)).sum()
+    }
+
+    #[test]
+    fn perft_through_legal_moves_and_uci_matches_reference_counts() {
+        for (fen, counts) in [
+            ("startpos", &[20, 400, 8902][..]),
+            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -", &[48, 2039]),
+            ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -", &[14, 191, 2812]),
+            ("r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ -", &[6, 264, 9467]),
+            ("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ -", &[44, 1486]),
+            ("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - -", &[46, 2079]),
+            ("8/8/8/5k2/3p4/8/4P3/4K3 w - -", &[6, 54, 343, 2810]),
+            ("2b5/kpPp4/1p1P4/1P6/6p1/4p1P1/4PpPK/5B2 w - -", &[1, 1]),
+            ("8/8/8/B2p3Q/2qPp1P1/b7/2P2PkP/4K2R b K -", &[26, 611]),
+            ("R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - -", &[218, 99]),
+        ] {
+            let pos = starting_position(fen).unwrap();
+            assert_eq!(analysis_position(fen).unwrap().1.len() as u64, counts[0], "{fen}");
+            for (depth, &nodes) in (1..).zip(counts) {
+                assert_eq!(app_perft(&pos, depth), nodes, "{fen} depth {depth}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_legal_move_round_trips_through_the_analysis_board() {
+        for fen in [
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1",
+            "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+            "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+            "8/8/8/4k3/3Pp3/8/8/4K3 b - d3 0 1",
+        ] {
+            let pos = starting_position(fen).unwrap();
+            for m in legal_moves(&pos) {
+                let advance = advance_uci_game(&pos, &uci(&m)).unwrap();
+                let (next, san, replies, in_check, _) =
+                    apply_analysis_move(fen, &m.from, &m.to, m.promotion.as_deref()).unwrap();
+                assert_eq!((next.as_str(), san.as_str()), (advance.fen.as_str(), advance.san.as_str()), "{fen} {m:?}");
+                assert_eq!((replies, in_check), (legal_moves(&advance.position), advance.position.is_check()));
+                assert!(analysis_position(&next).is_ok(), "{next}");
+            }
+        }
+    }
+
+    #[test]
+    fn uci_input_edge_cases() {
+        let castle = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1";
+        for (fen, uci, after) in [
+            (castle, "e1g1", Some("r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1")),
+            (castle, "e1h1", Some("r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1")),
+            (castle, "e1c1", Some("r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1")),
+            (castle, "e1a1", Some("r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1")),
+            (castle, "e1b1", None),
+            ("r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1", "e1g1", None),
+            ("r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1", "e1h1", None),
+            ("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", "e8h8", Some("r4rk1/8/8/8/8/8/8/R3K2R w KQ - 1 2")),
+            ("8/4P3/8/8/8/8/8/k3K3 w - - 0 1", "e7e8", None),
+            ("8/4P3/8/8/8/8/8/k3K3 w - - 0 1", "e7e8q", Some("4Q3/8/8/8/8/8/8/k3K3 b - - 0 1")),
+            ("8/4P3/8/8/8/8/8/k3K3 w - - 0 1", "e7e8k", None),
+            ("8/4P3/8/8/8/8/8/k3K3 w - - 0 1", "e7e8p", None),
+            ("startpos", "e2e4q", None),
+            ("startpos", "g1f3q", None),
+            ("startpos", "0000", None),
+            ("startpos", "E2E4", None),
+            ("startpos", "P@e4", None),
+            ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6", Some("4k3/8/3P4/8/8/8/8/4K3 b - - 0 1")),
+            ("4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1", "e5d6", None),
+        ] {
+            let pos = starting_position(fen).unwrap();
+            let got = apply_uci_move(&pos, uci).ok().map(|next| Fen::from_position(&next, EnPassantMode::Legal).to_string());
+            assert_eq!(got.as_deref(), after, "{fen} {uci}");
+        }
+        // Scalachess FenTest: a castling right whose path is blocked yields no castle.
+        for fen in ["4k3/8/8/8/8/8/8/4K1RR w K - 0 1", "4k3/8/8/8/8/8/8/RR2K3 w Q - 0 1"] {
+            assert!(legal_moves(&starting_position(fen).unwrap()).iter().all(|m| m.from != "e1" || !["g1", "c1"].contains(&m.to.as_str())));
+        }
+    }
+
+    #[test]
+    fn san_generation_matches_python_chess() {
+        for (fen, uci, san) in [
+            ("rnbk1b1r/ppp2pp1/5n1p/4p1B1/2P5/2N5/PP2PPPP/R3KBNR w KQ - 0 7", "e1a1", "O-O-O+"),
+            ("rnbk1b1r/ppp2pp1/5n1p/4p1B1/2P5/2N5/PP2PPPP/R3KBNR w KQ - 0 7", "e1c1", "O-O-O+"),
+            ("6bk/7b/8/3pP3/8/8/8/Q3K3 w - d6 0 2", "e5d6", "exd6#"),
+            ("N3k2N/8/8/3N4/N4N1N/2R5/1R6/4K3 w - - 0 1", "e1f1", "Kf1"),
+            ("N3k2N/8/8/3N4/N4N1N/2R5/1R6/4K3 w - - 0 1", "c3c2", "Rcc2"),
+            ("N3k2N/8/8/3N4/N4N1N/2R5/1R6/4K3 w - - 0 1", "b2c2", "Rbc2"),
+            ("N3k2N/8/8/3N4/N4N1N/2R5/1R6/4K3 w - - 0 1", "a4b6", "N4b6"),
+            ("N3k2N/8/8/3N4/N4N1N/2R5/1R6/4K3 w - - 0 1", "h8g6", "N8g6"),
+            ("N3k2N/8/8/3N4/N4N1N/2R5/1R6/4K3 w - - 0 1", "h4g6", "Nh4g6"),
+            ("8/2KN1p2/5p2/3N1B1k/5PNp/7P/7P/8 w - - 0 1", "d5f6", "N5xf6#"),
+            ("8/8/8/R2nkn2/8/8/2K5/8 b - - 0 1", "f5e3", "Ne3+"),
+            ("7k/1p2Npbp/8/2P5/1P1r4/3b2QP/3q1pPK/2RB4 b - - 1 29", "f2f1q", "f1=Q"),
+            ("7k/1p2Npbp/8/2P5/1P1r4/3b2QP/3q1pPK/2RB4 b - - 1 29", "f2f1n", "f1=N+"),
+        ] {
+            assert_eq!(advance_uci_game(&starting_position(fen).unwrap(), uci).unwrap().san, san, "{fen} {uci}");
+        }
+        for (fen, moves, after) in [
+            ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 1 1", "e1g1 e8c8", "2kr3r/8/8/8/8/8/8/R4RK1 w - - 3 2"),
+            ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 1 1", "e1c1 e8g8", "r4rk1/8/8/8/8/8/8/2KR3R w - - 3 2"),
+            ("8/6P1/2p5/1Pqk4/6P1/2P1RKP1/4P1P1/8 w - - 0 1", "g7g8q", "6Q1/8/2p5/1Pqk4/6P1/2P1RKP1/4P1P1/8 b - - 0 1"),
+            ("8/8/8/3R1P2/8/2k2K2/3p4/r7 b - - 0 82", "d2d1q", "8/8/8/3R1P2/8/2k2K2/8/r2q4 w - - 0 83"),
+            ("2r1k2r/2qbbpp1/p2pp3/1p3PP1/Pn2P3/1PN1B3/1P3QB1/1K1R3R b k - 0 22", "h8h1",
+             "2r1k3/2qbbpp1/p2pp3/1p3PP1/Pn2P3/1PN1B3/1P3QB1/1K1R3r w - - 0 23"),
+            ("6k1/pb3pp1/1p2p2p/1Bn1P3/8/5N2/PP1q1PPP/6K1 w - - 0 24", "f3d2", "6k1/pb3pp1/1p2p2p/1Bn1P3/8/8/PP1N1PPP/6K1 b - - 0 24"),
+            // chessops chess.test.ts "king captures unmoved rook".
+            ("8/8/8/B2p3Q/2qPp1P1/b7/2P2PkP/4K2R b K - 0 1", "g2h1", "8/8/8/B2p3Q/2qPp1P1/b7/2P2P1P/4K2k w - - 0 2"),
+        ] {
+            assert_eq!(replay_uci_game(fen, moves).unwrap().position_history.last().unwrap(), after, "{fen} {moves}");
+        }
+    }
+
+    #[test]
+    fn fen_input_is_normalized_like_lichess() {
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        for (input, normalized) in [
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR  w  KQkq  -  0  1", start),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR_w_KQkq_-_0_1", start),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -", start),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w HAha - 0 1", start),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w qkQK - 0 0", start),
+            ("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"),
+            ("rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3",
+             "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"),
+            ("8/8/8/4k3/3Pp3/8/8/4K3 b - d3 0 1", "8/8/8/4k3/3Pp3/8/8/4K3 b - d3 0 1"),
+        ] {
+            assert_eq!(analysis_position(input).unwrap().0, normalized, "{input}");
+        }
+        // Rejected by chessops/scalachess too.
+        for input in [
+            "4k3/4Q3/8/8/8/8/8/4K3 w - - 0 1",
+            "4k2P/8/8/8/8/8/8/4K3 w - - 0 1",
+            "4k3/8/8/8/8/8/8/8 w - - 0 1",
+            "4k3/8/8/8/8/8/8/3KK3 w - - 0 1",
+            "8/8/8/8/8/8/8/8 w - - 0 1",
+            "4k3/8/8/8/8/8/4K3 w - - 0 1",
+            "4k3/8/8/8/8/8/8/4K2X w - - 0 1",
+            "4k3/8/8/8/8/8/8/4K3 x - - 0 1",
+        ] {
+            assert!(analysis_position(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn analysis_status_follows_reference_end_rules() {
+        for (fen, status, in_check) in [
+            ("k1K1B1B1/8/8/8/8/8/8/8 w - - 7 32", "insufficient_material", false),
+            ("kbK1B1B1/8/8/8/8/8/8/8 w - - 7 32", "playing", false),
+            ("8/3k4/8/8/2N5/8/3K4/8 b - - 0 1", "insufficient_material", false),
+            ("8/4rk2/8/8/8/8/3K4/8 w - - 0 1", "playing", false),
+            ("8/4bk2/8/8/8/8/3KB3/8 w - - 0 1", "playing", false),
+            ("8/5k2/8/8/8/4B3/3K1B2/8 w - - 0 1", "insufficient_material", false),
+            ("5K2/8/8/1B6/8/k7/6b1/8 w - - 0 39", "insufficient_material", false),
+            ("3b4/8/8/6b1/8/8/R7/K1k5 w - - 0 1", "playing", false),
+            ("4k3/8/8/8/8/8/2NN4/4K3 w - - 0 1", "playing", false),
+            // Insufficient material ends the game even in check; stalemate is reported first.
+            ("8/8/8/8/8/5N2/7k/4K3 b - - 0 1", "insufficient_material", true),
+            ("k7/2K5/1B6/8/8/8/8/8 b - - 0 1", "stalemate", false),
+        ] {
+            let (_, _, check, got) = analysis_position(fen).unwrap();
+            assert_eq!((got.as_str(), check), (status, in_check), "{fen}");
+        }
+    }
+
+    // Lichess fromPosition positions that scalachess
+    // and chessops accept but `starting_position` rejects. Counts: tricky.perft,
+    // chess960.perft, or hand-counted (odds: 16 pawn + 2 knight moves; king f1:
+    // 16 + Ra1x4 + Rh1g1 + Ke1/Kg1 + two castles; double check: Kd8/Kf8/Ke7).
+    #[test]
+    fn lichess_from_position_starts_load_with_reference_move_counts() {
+        for (fen, count) in [
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1", 18),
+            ("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4K1R w KQkq - 0 1", 25),
+            ("r2r3k/p7/3p4/8/8/P6P/8/R3K2R b KQq - 0 4", 14),
+            ("bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w KQkq - 2 9", 21),
+            ("bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 2 9", 21),
+            ("r1k1r2q/p1ppp1pp/8/8/8/8/P1PPP1PP/R1K1R2Q w KQkq - 0 1", 23),
+            ("2r5/8/8/8/8/8/6PP/k2KR3 w K - 0 1", 17),
+            ("4k3/8/3N1N2/8/8/8/8/4K3 b - - 0 1", 3),
+            ("8/8/8/1k6/3Pp3/8/8/4KQ2 b - d3 0 1", 6),
+        ] {
+            let moves = analysis_position(fen).map(|(_, moves, ..)| moves);
+            assert_eq!(moves.as_ref().map(Vec::len).ok(), Some(count), "{fen}: {:?}", moves.err());
+        }
+        // A non-standard castle must be king-takes-rook: f1g1 is an ordinary
+        // king step on Lichess (scalachess Position.castle, isChess960).
+        let moves = analysis_position("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4K1R w KQkq - 0 1").unwrap().1;
+        let from_f1: Vec<_> = moves.iter().filter(|m| m.from == "f1").map(|m| m.to.as_str()).collect();
+        assert_eq!(from_f1.len(), 4);
+        for to in ["e1", "g1", "h1", "a1"] {
+            assert!(from_f1.contains(&to), "{from_f1:?}");
+        }
+    }
+
+    // Lichess ends the game at halfmove 100
+    // (scalachess Variant.autoDraw/fiftyMoves); mate on that move still wins.
+    #[test]
+    fn explore_status_reports_the_fifty_move_rule() {
+        for (fen, status) in [
+            ("4k3/8/8/8/8/8/8/R3K3 w Q - 99 80", "playing"),
+            ("4k3/8/8/8/8/8/8/R3K3 w Q - 100 80", "fifty_moves"),
+            ("7k/6Q1/5K2/8/8/8/8/8 b - - 100 90", "checkmate"),
+        ] {
+            assert_eq!(analysis_position(fen).unwrap().3, status, "{fen}");
+        }
+        let (.., status) = apply_analysis_move("4k3/8/8/8/8/8/8/R3K3 w Q - 99 80", "a1", "a2", None).unwrap();
+        assert_eq!(status, "fifty_moves");
+    }
+
+    // shakmaty 0.30's MoveList holds 270 moves; this setup has 271 and more than
+    // 16 pieces a side, so it must be refused rather than panic.
+    #[test]
+    fn oversized_material_is_refused_without_panicking() {
+        assert!(analysis_position("kBQQQQQQ/BR5Q/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/BQQQQQQK w - - 0 1").is_err());
     }
 }

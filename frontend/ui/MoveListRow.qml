@@ -55,7 +55,8 @@ Item {
             height: columns.height
             darkMode: moveRow.darkMode
             moveData: moveRow.whiteMove
-            placeholder: moveRow.blackMove ? "…" : ""
+            // A Black-first sheet starts "17. … e5", as on lichess.
+            placeholder: !moveRow.whiteMove && moveRow.blackMove ? "…" : ""
             currentIndex: moveRow.currentIndex
             selectionEnabled: moveRow.selectionEnabled
             onSelected: (fenIndex) => moveRow.moveSelected(fenIndex)
