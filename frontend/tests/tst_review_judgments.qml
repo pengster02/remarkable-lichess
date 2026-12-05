@@ -1,0 +1,554 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui/ReviewMemory.js" as ReviewMemory
+
+// Review's judged moves: Review options' jump rows and the panel's "Next ›"
+// (lila's roundTraining/nodeFinder), and the board overlay that marks a
+// judged move (lila's autoShape): its badge, Lichess's best-move arrow and
+// the cloud line's first move. Driven through main.qml like
+// tst_game_review_layout.qml.
+TestCase {
+    id: testCase
+    name: "ReviewJudgments"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    property var app
+    property var endpoint
+    property var screen
+
+    // 1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6
+    // 8. c3 O-O 9. h3 Nb8 (the screenshot harness's sample game).
+    readonly property var sans: ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6", "Ba4", "Nf6", "O-O", "Be7",
+                                 "Re1", "b5", "Bb3", "d6", "c3", "O-O", "h3", "Nb8"]
+    readonly property var fens: [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
+        "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+        "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+        "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4",
+        "r1bqkbnr/1ppp1ppp/p1n5/4p3/B3P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 1 4",
+        "r1bqkb1r/1ppp1ppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 2 5",
+        "r1bqkb1r/1ppp1ppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 3 5",
+        "r1bqk2r/1pppbppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 4 6",
+        "r1bqk2r/1pppbppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQR1K1 b kq - 5 6",
+        "r1bqk2r/2ppbppp/p1n2n2/1p2p3/B3P3/5N2/PPPP1PPP/RNBQR1K1 w kq - 0 7",
+        "r1bqk2r/2ppbppp/p1n2n2/1p2p3/4P3/1B3N2/PPPP1PPP/RNBQR1K1 b kq - 1 7",
+        "r1bqk2r/2p1bppp/p1np1n2/1p2p3/4P3/1B3N2/PPPP1PPP/RNBQR1K1 w kq - 0 8",
+        "r1bqk2r/2p1bppp/p1np1n2/1p2p3/4P3/1BP2N2/PP1P1PPP/RNBQR1K1 b kq - 0 8",
+        "r1bq1rk1/2p1bppp/p1np1n2/1p2p3/4P3/1BP2N2/PP1P1PPP/RNBQR1K1 w - - 1 9",
+        "r1bq1rk1/2p1bppp/p1np1n2/1p2p3/4P3/1BP2N1P/PP1P1PP1/RNBQR1K1 b - - 0 9",
+        "rnbq1rk1/2p1bppp/p2p1n2/1p2p3/4P3/1BP2N1P/PP1P1PP1/RNBQR1K1 w - - 1 10"
+    ]
+
+    // White: 2. Nf3?! and 9. h3?!. Black: 8… O-O?! and 9… Nb8?.
+    function sampleAnalysis() {
+        var entries = sans.map(function(_, ply) { return {eval_cp: 20 + ply} })
+        entries[2] = {eval_cp: -10, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. Nc3 was best.",
+                      best: "b1c3"}
+        entries[15] = {eval_cp: 60, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. d5 was best.",
+                       best: "d6d5"}
+        entries[16] = {eval_cp: 10, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. d4 was best.",
+                       best: "d2d4"}
+        entries[17] = {eval_cp: 120, judgment: "Mistake", judgment_comment: "Mistake. Bb7 was best.",
+                       best: "c8b7"}
+        return entries
+    }
+
+    function init() {
+        ReviewMemory.reset()
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        app = createTemporaryObject(component, this)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        app.navigateTo("GameHistoryScreen.qml")
+    }
+
+    function cleanup() {
+        ReviewMemory.reset()
+    }
+
+    function openReview(game, packet) {
+        screen.item.selectGameForReview(game)
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply(Object.assign({type: "GameMoves", request_id: requestId}, packet))
+        var review = screen.item
+        verify(waitForRendering(review))
+        return review
+    }
+
+    function openSample(side, extra) {
+        var game = Object.assign({game_id: "judged", opponent_name: "Owl", result: "win",
+                                  your_analysis: {accuracy: 88, inaccuracies: 2, mistakes: 0, blunders: 0, acpl: 25}},
+                                 extra || {})
+        if (side !== undefined) game.your_color = side
+        return openReview(game, {moves: sans, fens: fens, analysis: sampleAnalysis()})
+    }
+
+    // Kings only, sides alternating from `firstSide`: enough to count moves
+    // by side without a real line.
+    function sideFens(plies, firstSide) {
+        var out = []
+        for (var i = 0; i <= plies; i++) {
+            var black = (i % 2 === 0) === (firstSide === "black")
+            out.push("4k3/8/8/8/8/8/8/4K3 " + (black ? "b" : "w") + " - - 0 " + (1 + Math.floor(i / 2)))
+        }
+        return out
+    }
+
+    function click(item) {
+        verify(item && item.visible && item.enabled)
+        verify(waitForRendering(item))
+        mouseClick(item, item.width / 2, item.height / 2)
+    }
+
+    function openMenu(review) {
+        click(findChild(review, "reviewMenuButton"))
+        verify(review.showReviewOptions)
+        verify(waitForRendering(review))
+    }
+
+    function backToHistory() {
+        findChild(app, "topBarBackButton").clicked()
+        verify(screen.item.hasOwnProperty("selectGameForReview"))
+    }
+
+    function row(review, judgment) {
+        return findChild(review, "reviewNext" + judgment)
+    }
+
+    function squareRect(review, square) {
+        var item = findChild(review, "boardSquare-" + square)
+        var arrows = findChild(review, "reviewBoardArrows")
+        var corner = item.mapToItem(arrows, 0, 0)
+        return {x: corner.x, y: corner.y, width: item.width, height: item.height}
+    }
+
+    function near(a, b) {
+        return Math.abs(a - b) <= 1
+    }
+
+    // --- Review options: jump rows -----------------------------------------
+
+    function test_jumpRowsCountOnlyYourMovesAndDisableAtZero() {
+        var review = openSample("white")
+        openMenu(review)
+        var inaccuracy = row(review, "Inaccuracy")
+        var mistake = row(review, "Mistake")
+        var blunder = row(review, "Blunder")
+        // White's 2. Nf3?! and 9. h3?! count; Black's 8… O-O?! and 9… Nb8? do not.
+        compare(inaccuracy.title, "Next inaccuracy ?! (2)")
+        compare(mistake.title, "Next mistake ? (0)")
+        compare(blunder.title, "Next blunder ?? (0)")
+        verify(inaccuracy.enabled)
+        verify(!mistake.enabled && !blunder.enabled)
+        // Whole-row targets at the touch minimum, in reading order.
+        for (var item of [inaccuracy, mistake, blunder]) verify(item.height >= 96 && item.width >= 600)
+        verify(inaccuracy.mapToItem(review, 0, 0).y < mistake.mapToItem(review, 0, 0).y)
+        verify(mistake.mapToItem(review, 0, 0).y < blunder.mapToItem(review, 0, 0).y)
+        // Accuracy and average loss stay as a caption at the 30 px floor.
+        var caption = findChild(review, "reviewPlayerAnalysis")
+        compare(caption.text, "Your accuracy: 88% · Average centipawn loss 25")
+        verify(caption.font.pixelSize >= 30)
+
+        // A row at zero ignores a tap; the dialog stays open.
+        mouseClick(mistake, mistake.width / 2, mistake.height / 2)
+        verify(review.showReviewOptions)
+        compare(review.currentIndex, 0)
+    }
+
+    function test_jumpRowsFollowYourSide() {
+        var review = openSample("black")
+        openMenu(review)
+        compare(row(review, "Inaccuracy").title, "Next inaccuracy ?! (1)")
+        compare(row(review, "Mistake").title, "Next mistake ? (1)")
+        compare(row(review, "Blunder").title, "Next blunder ?? (0)")
+        verify(row(review, "Mistake").enabled)
+    }
+
+    // A game from a custom position with Black to move counts each ply for
+    // the side that played it, not by parity from White.
+    function test_jumpRowsReadTheMoverFromThePosition() {
+        var analysis = [{judgment: "Blunder"}, {judgment: "Blunder"}, {judgment: "Mistake"}, {}]
+        var review = openReview({game_id: "custom", opponent_name: "Owl", your_color: "black"},
+                                {moves: ["Kd7", "Kd2", "Ke7", "Ke2"], fens: sideFens(4, "black"),
+                                 analysis: analysis})
+        openMenu(review)
+        compare(row(review, "Blunder").title, "Next blunder ?? (1)")
+        compare(row(review, "Mistake").title, "Next mistake ? (1)")
+        click(row(review, "Blunder"))
+        compare(review.currentIndex, 1)
+    }
+
+    function test_withoutASideOrPerMoveAnalysisTheCaptionKeepsTheCounts() {
+        var review = openSample(null)
+        openMenu(review)
+        verify(!row(review, "Inaccuracy"))
+        compare(findChild(review, "reviewPlayerAnalysis").text,
+                "Your accuracy: 88% · 2 inaccuracies, 0 mistakes, 0 blunders · Average centipawn loss 25")
+
+        backToHistory()
+        var unanalysed = openReview({game_id: "plain", opponent_name: "Owl", your_color: "white",
+                                     your_analysis: {accuracy: 90, mistakes: 1}},
+                                    {moves: sans, fens: fens})
+        openMenu(unanalysed)
+        verify(!row(unanalysed, "Mistake"))
+        compare(findChild(unanalysed, "reviewPlayerAnalysis").text, "Your accuracy: 90% · 1 mistake")
+    }
+
+    // lila's nextGlyphSymbol: after the shown move, wrapping round.
+    function test_jumpsGoToTheNextMoveAndWrapRound() {
+        var review = openSample("white")
+        openMenu(review)
+        click(row(review, "Inaccuracy"))
+        verify(!review.showReviewOptions)
+        compare(review.currentIndex, 3)
+        compare(findChild(review, "reviewPositionStatus").text, "2. Nf3")
+        openMenu(review)
+        click(row(review, "Inaccuracy"))
+        compare(review.currentIndex, 17)
+        openMenu(review)
+        click(row(review, "Inaccuracy"))
+        compare(review.currentIndex, 3)
+        // From between the two, the later one comes first.
+        review.currentIndex = 10
+        openMenu(review)
+        click(row(review, "Inaccuracy"))
+        compare(review.currentIndex, 17)
+    }
+
+    function test_aLoneJudgedMoveIsReachedFromItself() {
+        var review = openSample("black")
+        review.currentIndex = 18
+        openMenu(review)
+        click(row(review, "Mistake"))
+        verify(!review.showReviewOptions)
+        compare(review.currentIndex, 18)
+    }
+
+    function test_aJumpFromExploreReturnsToTheGame() {
+        var review = openSample("white")
+        review.currentIndex = 5
+        review.beginExploration()
+        verify(review.exploreMode)
+        review.showReviewOptions = true
+        verify(waitForRendering(review))
+        click(row(review, "Inaccuracy"))
+        verify(!review.exploreMode)
+        compare(review.currentIndex, 17)
+    }
+
+    // The score sheet turns to the page holding the move it jumped to.
+    function test_aJumpRevealsTheMoveOnTheScoreSheet() {
+        var plies = 80
+        var moves = []
+        var analysis = []
+        for (var i = 0; i < plies; i++) {
+            moves.push(["Kd2", "Kd7", "Ke1", "Ke8"][i % 4])
+            analysis.push(i === 74 ? {judgment: "Blunder", judgment_comment: "Blunder. Kf2 was best."} : {})
+        }
+        var review = openReview({game_id: "long", opponent_name: "Owl", your_color: "white"},
+                                {moves: moves, fens: sideFens(plies, "white"), analysis: analysis})
+        var pager = findChild(review, "reviewMoveList")
+        verify(pager.pageCount > 2)
+        compare(pager.currentPage, 1)
+        openMenu(review)
+        click(row(review, "Blunder"))
+        verify(!review.showReviewOptions)
+        compare(review.currentIndex, 75)
+        var target = null
+        tryVerify(function() {
+            var rows = []
+            function collect(item) {
+                if (item.objectName === "archiveMoveRow") rows.push(item)
+                for (var c = 0; c < item.children.length; c++) collect(item.children[c])
+            }
+            collect(pager)
+            target = rows[Math.floor(74 / 2)]
+            return pager.shows(target.y, target.height)
+        })
+        verify(pager.currentPage > 1)
+        compare(target.whiteMove.fenIndex, 75)
+    }
+
+    // --- The panel's "Next ›" ----------------------------------------------
+
+    function test_nextFollowsTheShownJudgmentBySide() {
+        var review = openSample("white")
+        var next = findChild(review, "reviewNextJudgmentButton")
+        verify(!next.visible)
+        review.currentIndex = 3
+        verify(next.visible && next.enabled)
+        compare(next.text, "Next ›")
+        verify(next.height >= 96 && next.width >= 96)
+        // It sits on the judgment's line, beside the cloud slot.
+        var judgment = findChild(review, "reviewMoveJudgment")
+        var cloud = findChild(review, "cloudEvaluationShortcut")
+        verify(next.mapToItem(review, 0, 0).x >= judgment.mapToItem(review, 0, 0).x + judgment.width)
+        verify(next.mapToItem(review, 0, 0).x + next.width <= cloud.mapToItem(review, 0, 0).x)
+        click(next)
+        compare(review.currentIndex, 17)
+        click(next)
+        compare(review.currentIndex, 3)
+        // Black's lone mistake has nowhere else to go.
+        review.currentIndex = 18
+        verify(next.visible && !next.enabled)
+        // Black's 8… O-O?! continues with Black's inaccuracies only.
+        review.currentIndex = 16
+        verify(next.visible && !next.enabled)
+        review.currentIndex = 4
+        verify(!next.visible)
+        review.currentIndex = 3
+        review.beginExploration()
+        verify(!next.visible)
+    }
+
+    // The judgment keeps its single line beside "Next ›", so the score sheet
+    // stays put while stepping on and off judged moves.
+    function test_nextKeepsTheJudgmentOnOneLine() {
+        var review = openSample("white")
+        var pager = findChild(review, "reviewMoveList")
+        var judgment = findChild(review, "reviewMoveJudgment")
+        review.currentIndex = 1
+        var sheetTop = pager.mapToItem(review, 0, 0).y
+        for (var index of [3, 4, 16, 17, 18]) {
+            review.currentIndex = index
+            verify(waitForRendering(review))
+            compare(pager.mapToItem(review, 0, 0).y, sheetTop)
+            if (judgment.visible) compare(judgment.lineCount, 1)
+        }
+    }
+
+    // --- Board overlay -------------------------------------------------------
+
+    function test_judgedMoveGetsItsBadgeAndBestMoveArrow_data() {
+        return [
+            {tag: "9… Nb8? (Black's mistake)", index: 18, square: "b8", glyph: "?",
+             arrow: {from: "c8", to: "b7"}, ink: "#8f5200"},
+            {tag: "9. h3?! (White's inaccuracy)", index: 17, square: "h3", glyph: "?!",
+             arrow: {from: "d2", to: "d4"}, ink: "#2a6487"},
+            {tag: "8… O-O?! (castling lands on g8)", index: 16, square: "g8", glyph: "?!",
+             arrow: {from: "d6", to: "d5"}, ink: "#2a6487"}
+        ]
+    }
+
+    function test_judgedMoveGetsItsBadgeAndBestMoveArrow(data) {
+        var review = openSample("white")
+        var arrows = findChild(review, "reviewBoardArrows")
+        var badge = findChild(review, "reviewJudgmentBadge")
+        review.currentIndex = data.index
+        verify(waitForRendering(review))
+        compare(review.overlayArrows, [data.arrow])
+        compare(arrows.arrows, [data.arrow])
+        verify(badge.visible)
+        compare(badge.square, data.square)
+        var glyph = findChild(badge, "reviewJudgmentBadgeGlyph")
+        compare(glyph.text, data.glyph)
+        verify(glyph.font.bold)
+        verify(glyph.font.pixelSize >= 30)
+        verify(Qt.colorEqual(glyph.color, data.ink))
+        verify(badge.border.width > 0)
+
+        // The badge sits in the destination's top-right corner, on the board.
+        var square = squareRect(review, data.square)
+        var center = {x: badge.x + badge.width / 2, y: badge.y + badge.height / 2}
+        verify(center.x > square.x + square.width / 2 && center.x <= square.x + square.width,
+               "badge centre x " + center.x + " in the right half of " + data.square)
+        verify(center.y >= square.y && center.y < square.y + square.height / 2,
+               "badge centre y " + center.y + " in the top half of " + data.square)
+        verify(badge.x >= 0 && badge.y >= 0)
+        verify(badge.x + badge.width <= arrows.width && badge.y + badge.height <= arrows.height)
+
+        // The arrow runs between the two squares' centres.
+        var from = squareRect(review, data.arrow.from)
+        var to = squareRect(review, data.arrow.to)
+        var start = arrows.squareCenter(data.arrow.from)
+        var end = arrows.squareCenter(data.arrow.to)
+        verify(near(start.x, from.x + from.width / 2) && near(start.y, from.y + from.height / 2))
+        verify(near(end.x, to.x + to.width / 2) && near(end.y, to.y + to.height / 2))
+    }
+
+    function test_unjudgedMovesAndTheStartHaveNoOverlay() {
+        var review = openSample("white")
+        var badge = findChild(review, "reviewJudgmentBadge")
+        for (var index of [0, 1, 4, 15]) {
+            review.currentIndex = index
+            compare(review.overlayArrows, [])
+            verify(!badge.visible)
+        }
+    }
+
+    // The window as shown, sampled at a point on the board overlay. The
+    // whole window is grabbed: grabImage(item) crops at the item's own x and
+    // y, which for the nested canvas are not its place in the window.
+    function boardPixel(review, x, y) {
+        var arrows = findChild(review, "reviewBoardArrows")
+        var scene = arrows.mapToItem(null, x, y)
+        return grabImage(testCase).pixel(Math.round(scene.x), Math.round(scene.y))
+    }
+
+    function shaftMiddle(review, from, to) {
+        var arrows = findChild(review, "reviewBoardArrows")
+        var start = arrows.squareCenter(from)
+        var end = arrows.squareCenter(to)
+        return {x: (start.x + end.x) / 2, y: (start.y + end.y) / 2}
+    }
+
+    // Once the step's clearing pulse is over and the canvas has painted (a
+    // frame after the step that asked for it), `point` shows `ink`.
+    function verifyPainted(review, point, ink, label) {
+        tryVerify(function() { return review.flashSquares.length === 0 })
+        tryVerify(function() { return Qt.colorEqual(boardPixel(review, point.x, point.y), ink) }, 5000,
+                  label + " " + ink)
+    }
+
+    // Drawn, not just listed: the shaft's middle is solid ink with a paper
+    // halo, and a square away from the arrow keeps its own shade.
+    function test_arrowIsPaintedInSolidInk() {
+        var review = openSample("white")
+        review.currentIndex = 17
+        var mid = shaftMiddle(review, "d2", "d4")
+        verifyPainted(review, mid, "#191817", "shaft core")
+        var halo = boardPixel(review, mid.x + 7, mid.y)
+        verify(Qt.colorEqual(halo, "#fffdf7"), "shaft halo " + halo)
+        var bare = squareRect(review, "a5")
+        var shade = boardPixel(review, bare.x + bare.width / 2, bare.y + bare.height / 2)
+        verify(Qt.colorEqual(shade, findChild(review, "boardSquare-a5").color), "a5 " + shade)
+    }
+
+    // Flipped, the badge follows its square to the other corner of the board
+    // and stays in that square's top-right.
+    function test_badgeFollowsAFlippedBoard() {
+        var review = openSample("white")
+        review.currentIndex = 17
+        review.manualFlip = true
+        verify(waitForRendering(review))
+        var badge = findChild(review, "reviewJudgmentBadge")
+        var square = squareRect(review, "h3")
+        compare(badge.square, "h3")
+        verify(badge.x + badge.width / 2 > square.x + square.width / 2)
+        verify(badge.y + badge.height / 2 < square.y + square.height / 2)
+        verify(square.x < findChild(review, "reviewBoardArrows").width / 2, "h-file on the left when flipped")
+    }
+
+    // A step clears the old marks with the board's own pulse; a step that
+    // leaves the overlay alone adds no squares.
+    function test_stepsPulseTheSquaresTheOverlayLeaves() {
+        var review = openSample("white")
+        review.currentIndex = 18
+        tryVerify(function() { return review.flashSquares.length === 0 })
+        review.currentIndex = 15
+        // c8 and b7 keep their pieces; only the Bb7 arrow left them.
+        verify(review.flashSquares.indexOf("c8") >= 0)
+        verify(review.flashSquares.indexOf("b7") >= 0)
+        verify(review.flashSquares.indexOf("b8") >= 0)
+        tryVerify(function() { return review.flashSquares.length === 0 })
+        review.currentIndex = 14
+        compare(review.flashSquares.slice().sort(), ["c2", "c3", "d6", "d7"])
+    }
+
+    function test_overlayStaysOffACandidateLine() {
+        var review = openSample("white")
+        review.currentIndex = 18
+        review.beginExploration()
+        var badge = findChild(review, "reviewJudgmentBadge")
+        // At the game's position the judgment still shows.
+        verify(badge.visible)
+        compare(review.overlayArrows, [{from: "c8", to: "b7"}])
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: fens[18], fen: fens[18], legal_moves: [{from: "d2", to: "d4"}]})
+        verify(review.requestExplorationMove("d2", "d4"))
+        var afterD4 = "rnbq1rk1/2p1bppp/p2p1n2/1p2p3/3PP3/1BP2N1P/PP3PP1/RNBQR1K1 b - - 0 10"
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                        from_fen: fens[18], fen: afterD4, san: "d4", legal_moves: []})
+        compare(review.variationMoves, ["d4"])
+        verify(!badge.visible)
+        compare(review.overlayArrows, [])
+    }
+
+    // --- Cloud line ----------------------------------------------------------
+
+    function cloudReply(review, evaluation) {
+        review.requestCloudEvaluation()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "RequestCloudEvaluation")
+        endpoint.reply({type: "CloudEvaluation", request_id: request.request_id, requested_fen: request.fen,
+                        evaluation: Object.assign({depth: 30, knodes: 9000, eval_cp: 40,
+                                                   best_line: ["d4", "Nbd7"]}, evaluation)})
+    }
+
+    function test_cloudFirstMoveIsDrawnForItsPosition() {
+        var review = openSample("white")
+        var arrows = findChild(review, "reviewBoardArrows")
+        review.currentIndex = 18
+        cloudReply(review, {best_move: "d2d4"})
+        var cloud = {from: "d2", to: "d4", innerInk: "#315f7c"}
+        compare(review.overlayArrows, [{from: "c8", to: "b7"}, cloud])
+        compare(arrows.arrows, review.overlayArrows)
+        verifyPainted(review, shaftMiddle(review, "d2", "d4"), "#315f7c", "cloud arrow core")
+        // Each position keeps its own cloud state, and its arrow.
+        review.currentIndex = 15
+        compare(review.overlayArrows, [])
+        review.currentIndex = 18
+        compare(review.overlayArrows, [{from: "c8", to: "b7"}, cloud])
+    }
+
+    function test_cloudLineWithoutAUsableFirstMoveDrawsNothing_data() {
+        return [{tag: "no first move", evaluation: {}},
+                {tag: "malformed", evaluation: {best_move: "d2d9"}},
+                {tag: "not a string", evaluation: {best_move: 42}}]
+    }
+
+    function test_cloudLineWithoutAUsableFirstMoveDrawsNothing(data) {
+        var review = openSample("white")
+        review.currentIndex = 4
+        cloudReply(review, data.evaluation)
+        verify(review.currentCloudEvaluation() !== null)
+        compare(review.overlayArrows, [])
+    }
+
+    // --- Show arrows -----------------------------------------------------------
+
+    function test_showArrowsHidesBothArrowsAndIsRememberedForTheSession() {
+        var review = openSample("white")
+        review.currentIndex = 18
+        cloudReply(review, {best_move: "d2d4"})
+        compare(review.overlayArrows.length, 2)
+        openMenu(review)
+        var toggle = findChild(review, "reviewShowArrowsToggle")
+        verify(toggle.visible && toggle.value)
+        verify(toggle.height >= 96)
+        compare(toggle.label, "Show arrows")
+        click(toggle)
+        verify(!review.showArrows && !toggle.value)
+        compare(review.overlayArrows, [])
+        compare(findChild(review, "reviewBoardArrows").arrows, [])
+        // The badge is the move's annotation, not an arrow: it stays.
+        verify(findChild(review, "reviewJudgmentBadge").visible)
+
+        // The next review opens with arrows still off.
+        backToHistory()
+        var next = openSample("white")
+        verify(next !== review)
+        verify(!next.showArrows)
+        next.currentIndex = 18
+        compare(next.overlayArrows, [])
+        next.showArrows = true
+        compare(next.overlayArrows, [{from: "c8", to: "b7"}])
+        compare(ReviewMemory.showArrows(), true)
+    }
+
+    function test_arrowsAreOnByDefault() {
+        var review = openSample("white")
+        verify(review.showArrows)
+        openMenu(review)
+        verify(findChild(review, "reviewShowArrowsToggle").value)
+    }
+}

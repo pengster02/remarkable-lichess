@@ -1520,92 +1520,15 @@ Rectangle {
                     onCanceled: pressSquare = ""
                 }
 
-                Canvas {
+                // "Draw on board" marks, drawn by the board overlay that
+                // Review shares (BoardArrows.qml).
+                BoardArrows {
                     id: annotationCanvas
                     anchors.fill: parent
-                    property var annotations: boardScreen.boardAnnotations
-                    property var displayOrder: boardScreen.fr
-                    property color outerInk: theme.background
-                    property color innerInk: theme.text
-
-                    onAnnotationsChanged: requestPaint()
-                    onDisplayOrderChanged: requestPaint()
-                    onOuterInkChanged: requestPaint()
-                    onInnerInkChanged: requestPaint()
-
-                    function squareCenter(squareName) {
-                        var fileIndex = displayOrder.files.indexOf(squareName.charAt(0))
-                        var rankIndex = displayOrder.ranks.indexOf(squareName.charAt(1))
-                        if (fileIndex < 0 || rankIndex < 0) return null
-                        return {
-                            x: (fileIndex + 0.5) * width / 8,
-                            y: (rankIndex + 0.5) * height / 8
-                        }
-                    }
-
-                    function strokeLine(context, start, end, color, lineWidth) {
-                        context.beginPath()
-                        context.moveTo(start.x, start.y)
-                        context.lineTo(end.x, end.y)
-                        context.strokeStyle = color
-                        context.lineWidth = lineWidth
-                        context.lineCap = "round"
-                        context.lineJoin = "round"
-                        context.stroke()
-                    }
-
-                    function drawArrow(context, start, end, color, lineWidth) {
-                        var angle = Math.atan2(end.y - start.y, end.x - start.x)
-                        var squareSize = width / 8
-                        var tip = {
-                            x: end.x - Math.cos(angle) * squareSize * 0.18,
-                            y: end.y - Math.sin(angle) * squareSize * 0.18
-                        }
-                        var lineEnd = {
-                            x: tip.x - Math.cos(angle) * squareSize * 0.14,
-                            y: tip.y - Math.sin(angle) * squareSize * 0.14
-                        }
-                        strokeLine(context, start, lineEnd, color, lineWidth)
-                        context.beginPath()
-                        context.moveTo(tip.x, tip.y)
-                        context.lineTo(
-                            tip.x - Math.cos(angle - Math.PI / 5) * squareSize * 0.32,
-                            tip.y - Math.sin(angle - Math.PI / 5) * squareSize * 0.32
-                        )
-                        context.lineTo(
-                            tip.x - Math.cos(angle + Math.PI / 5) * squareSize * 0.32,
-                            tip.y - Math.sin(angle + Math.PI / 5) * squareSize * 0.32
-                        )
-                        context.closePath()
-                        context.fillStyle = color
-                        context.fill()
-                    }
-
-                    function drawRing(context, center, color, lineWidth) {
-                        context.beginPath()
-                        context.arc(center.x, center.y, width / 8 * 0.34, 0, Math.PI * 2)
-                        context.strokeStyle = color
-                        context.lineWidth = lineWidth
-                        context.stroke()
-                    }
-
-                    onPaint: {
-                        var context = getContext("2d")
-                        context.clearRect(0, 0, width, height)
-                        for (var i = 0; i < annotations.length; i++) {
-                            var annotation = annotations[i]
-                            var start = squareCenter(annotation.from)
-                            var end = squareCenter(annotation.to)
-                            if (start === null || end === null) continue
-                            if (annotation.from === annotation.to) {
-                                drawRing(context, start, outerInk, Math.max(14, width * 0.018))
-                                drawRing(context, start, innerInk, Math.max(7, width * 0.009))
-                            } else {
-                                drawArrow(context, start, end, outerInk, Math.max(18, width * 0.022))
-                                drawArrow(context, start, end, innerInk, Math.max(9, width * 0.011))
-                            }
-                        }
-                    }
+                    arrows: boardScreen.boardAnnotations
+                    displayOrder: boardScreen.fr
+                    outerInk: theme.background
+                    innerInk: theme.text
                 }
             }
         }

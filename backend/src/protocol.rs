@@ -570,9 +570,13 @@ pub struct MoveAnalysis {
     // "Inaccuracy"/"Mistake"/"Blunder", or None for an unremarkable move.
     pub judgment: Option<String>,
     // e.g. "Blunder. Nxg6 was best." -- Lichess's own ready-made caption,
-    // shown as-is rather than reconstructed from separate best-move/variation
-    // fields this app doesn't otherwise model.
+    // shown as-is rather than reconstructed from the best move and variation.
     pub judgment_comment: Option<String>,
+    // Lichess's best move from the position before this ply ("d5e4",
+    // "e7e8q"), checked legal there; castling is the king's own move. Review
+    // draws it as the judged move's arrow. Omitted when absent or illegal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -640,6 +644,10 @@ pub struct CloudEvaluationLine {
     pub depth: u32,
     pub knodes: u64,
     pub best_line: Vec<String>,
+    // The line's first move as from-to UCI (castling as the king's move), so
+    // Review can draw it: SAN alone does not say which piece moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_move: Option<String>,
 }
 
 // A typed database selects a fixed API route. A free-form path can leave the
@@ -1590,12 +1598,14 @@ mod tests {
                 depth: 31,
                 knodes: 123456,
                 best_line: vec!["e4".into(), "e5".into()],
+                best_move: Some("e2e4".into()),
             },
         })
         .unwrap();
         assert!(cloud_json.contains(r#""type":"CloudEvaluation""#));
         assert!(cloud_json.contains(r#""request_id":8"#));
         assert!(cloud_json.contains(r#""best_line":["e4","e5"]"#));
+        assert!(cloud_json.contains(r#""best_move":"e2e4""#));
     }
 
     #[test]
@@ -2124,6 +2134,13 @@ mod tests {
                 mate_in: Some(3),
                 judgment: Some("Blunder".into()),
                 judgment_comment: Some("Blunder. Nxg6 was best.".into()),
+                best: Some("h4g6".into()),
+            }, MoveAnalysis {
+                eval_cp: Some(20),
+                mate_in: None,
+                judgment: None,
+                judgment_comment: None,
+                best: None,
             }],
             your_color: None,
             archive_opponent: None,
@@ -2149,6 +2166,9 @@ mod tests {
         assert!(json.contains(r#""clock_ms":[4294967300,null,29900]"#));
         assert!(json.contains(r#""mate_in":3"#));
         assert!(json.contains(r#""judgment":"Blunder""#));
+        // Only the ply with a best move carries one.
+        assert!(json.contains(r#""best":"h4g6""#));
+        assert_eq!(json.matches(r#""best":"#).count(), 1);
     }
 
     #[test]

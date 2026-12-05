@@ -1,5 +1,6 @@
 import QtQuick 2.9
 import "VariationTree.js" as VariationTree
+import "ReviewMemory.js" as ReviewMemory
 
 // Read-only replay of a finished game's move list, opened from
 // GameHistoryScreen.
@@ -41,6 +42,7 @@ Rectangle {
     // visible without borrowing the next move's time.
     property var clockMs: []
     property var analysis: []
+    onAnalysisChanged: gameReviewScreen.refreshOverlay()
     // The HistoryGameSummary the user actually tapped (see main.qml's
     // selectGameForReview) -- GameMoves itself only carries moves/fens, so
     // this is what lets the header below show who was played and how it
@@ -63,8 +65,24 @@ Rectangle {
     // Commit pieces and markers together. Separate bindings can lag during a transition,
     // and a full-board clear spends a refresh on unchanged squares.
     property var boardAppearance: ({fen: "", previousFen: "", pieces: {}, previousPieces: {},
-                                    lastMove: {}, checkedKing: ""})
-    onFensChanged: gameReviewScreen.boardAppearance = gameReviewScreen.buildBoardAppearance()
+                                    lastMove: {}, moveSquares: [], checkedKing: ""})
+    // Board overlay (lila's autoShape): the judged move's badge and, with
+    // Show arrows, its best alternative and the cloud line's first move.
+    // Committed only when its content changes, so the canvas never repaints
+    // an unchanged overlay; a board step's clearing pulse covers its squares.
+    property var overlayArrows: []
+    property var overlayBadge: null
+    property var overlaySquareList: []
+    // Review options' Show arrows, kept for the app session (ReviewMemory.js).
+    property bool showArrows: ReviewMemory.showArrows()
+    onShowArrowsChanged: {
+        ReviewMemory.setShowArrows(gameReviewScreen.showArrows)
+        gameReviewScreen.refreshOverlay()
+    }
+    onFensChanged: {
+        gameReviewScreen.boardAppearance = gameReviewScreen.buildBoardAppearance()
+        gameReviewScreen.refreshOverlay()
+    }
     onInitialInCheckChanged: gameReviewScreen.refreshBoard()
     onMovesChanged: gameReviewScreen.refreshBoard()
     onCurrentIndexChanged: {
@@ -267,20 +285,154 @@ Rectangle {
         var previousFen = gameReviewScreen.previousFen()
         var pieces = gameReviewScreen.pieceMapFor(fen)
         var previousPieces = gameReviewScreen.pieceMapFor(previousFen)
+        var moveSquares = chessDisplay.moveEndpoints(previousFen, previousPieces, pieces)
         return {
             fen: fen,
             previousFen: previousFen,
             pieces: pieces,
             previousPieces: previousPieces,
-            lastMove: gameReviewScreen.squareLookup(chessDisplay.moveEndpoints(previousFen, previousPieces, pieces)),
+            lastMove: gameReviewScreen.squareLookup(moveSquares),
+            moveSquares: moveSquares,
             checkedKing: gameReviewScreen.checkedKingSquare(fen, pieces)
         }
+    }
+
+    // A UCI move ("d5e4", "e7e8q") as an arrow's squares, or null.
+    function uciArrow(uci) {
+        return typeof uci === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)
+            ? {from: uci.slice(0, 2), to: uci.slice(2, 4)} : null
+    }
+
+    // lila's placement: on the judged move, its glyph on the move's
+    // destination and an arrow for Lichess's best move from the position
+    // before it; for a cloud evaluation of the shown position, its first move.
+    // The cloud state is read by FEN, not through cloudFen, whose binding may
+    // not have caught up with a step yet.
+    function buildOverlay(appearance) {
+        var arrows = []
+        var badge = null
+        var entry = gameReviewScreen.variationMoves.length === 0
+            ? gameReviewScreen.analysisAt(gameReviewScreen.currentIndex - 1) : null
+        var glyph = entry ? chessDisplay.judgmentSuffix(entry.judgment) : ""
+        var squares = appearance.moveSquares || []
+        if (glyph && squares.length === 2) badge = {square: squares[1], glyph: glyph, judgment: entry.judgment}
+        if (gameReviewScreen.showArrows) {
+            var best = glyph ? gameReviewScreen.uciArrow(entry.best) : null
+            if (best) arrows.push(best)
+            var cloudState = appearance.fen ? gameReviewScreen.cloudEvaluationByFen[appearance.fen] : null
+            var cloudMove = cloudState && cloudState.phase === "ready"
+                ? gameReviewScreen.uciArrow(cloudState.evaluation.best_move) : null
+            if (cloudMove) {
+                cloudMove.innerInk = String(theme.reviewCloudArrow)
+                arrows.push(cloudMove)
+            }
+        }
+        return {arrows: arrows, badge: badge}
+    }
+
+    // Commits an overlay and returns the squares its change touches (the
+    // old marks and the new), or none when it is unchanged.
+    function applyOverlay(overlay) {
+        var changed = false
+        if (JSON.stringify(overlay.arrows) !== JSON.stringify(gameReviewScreen.overlayArrows)) {
+            gameReviewScreen.overlayArrows = overlay.arrows
+            changed = true
+        }
+        if (JSON.stringify(overlay.badge) !== JSON.stringify(gameReviewScreen.overlayBadge)) {
+            gameReviewScreen.overlayBadge = overlay.badge
+            changed = true
+        }
+        if (!changed) return []
+        var previous = gameReviewScreen.overlaySquareList
+        gameReviewScreen.overlaySquareList = gameReviewScreen.overlaySquares(overlay.arrows, overlay.badge)
+        return previous.concat(gameReviewScreen.overlaySquareList)
+    }
+
+    // Outside a board step (analysis or a cloud result arriving, the arrows
+    // toggle): new ink on paper needs no clearing pulse, and the toggle's
+    // dialog flashes the board as it closes.
+    function refreshOverlay() {
+        gameReviewScreen.applyOverlay(gameReviewScreen.buildOverlay(gameReviewScreen.boardAppearance))
+    }
+
+    // Display-grid cell of a square: column left to right, row top to bottom.
+    function gridCell(square) {
+        var col = gameReviewScreen.fr.files.indexOf(square.charAt(0))
+        var row = gameReviewScreen.fr.ranks.indexOf(square.charAt(1))
+        return col < 0 || row < 0 ? null : {col: col, row: row}
+    }
+
+    // Squares an overlay draws on: along each arrow, wide enough for its
+    // halo and head, plus every square under the badge disc.
+    function overlaySquares(arrows, badge) {
+        var found = {}
+        var files = gameReviewScreen.fr.files
+        var ranks = gameReviewScreen.fr.ranks
+        function add(col, row) {
+            if (col >= 0 && col < 8 && row >= 0 && row < 8) found[files[col] + ranks[row]] = true
+        }
+        for (var i = 0; i < arrows.length; i++) {
+            var from = gameReviewScreen.gridCell(arrows[i].from)
+            var to = gameReviewScreen.gridCell(arrows[i].to)
+            if (!from || !to) continue
+            var dx = to.col - from.col
+            var dy = to.row - from.row
+            var length = Math.sqrt(dx * dx + dy * dy)
+            var nx = length > 0 ? -dy / length : 0
+            var ny = length > 0 ? dx / length : 0
+            var steps = Math.max(1, Math.ceil(length * 8))
+            for (var step = 0; step <= steps; step++) {
+                for (var side = -1; side <= 1; side++) {
+                    add(Math.floor(from.col + 0.5 + dx * step / steps + nx * side * 0.22),
+                        Math.floor(from.row + 0.5 + dy * step / steps + ny * side * 0.22))
+                }
+            }
+        }
+        if (badge) {
+            var cell = gameReviewScreen.gridCell(badge.square)
+            var disc = gameReviewScreen.badgeRect(badge.square)
+            var unit = grid.width / 8
+            if (cell) add(cell.col, cell.row)
+            if (disc && unit > 0) {
+                for (var col = Math.floor(disc.x / unit); col <= Math.floor((disc.x + disc.width - 1) / unit); col++) {
+                    for (var row = Math.floor(disc.y / unit); row <= Math.floor((disc.y + disc.height - 1) / unit); row++)
+                        add(col, row)
+                }
+            }
+        }
+        return Object.keys(found)
+    }
+
+    // The badge disc in board pixels: its centre reviewBadgeInset of a disc
+    // inside the square's top-right corner, kept on the board.
+    readonly property int badgeDiameter: Math.max(theme.reviewBadgeMinSize,
+        Math.round(grid.width / 8 * theme.reviewBadgeSquareShare))
+    function badgeRect(square) {
+        var cell = gameReviewScreen.gridCell(square)
+        if (!cell || grid.width <= 0) return null
+        var unit = grid.width / 8
+        var size = gameReviewScreen.badgeDiameter
+        var centerX = (cell.col + 1) * unit - size * theme.reviewBadgeInset
+        var centerY = cell.row * unit + size * theme.reviewBadgeInset
+        return {
+            x: Math.max(0, Math.min(grid.width - size, Math.round(centerX - size / 2))),
+            y: Math.max(0, Math.min(grid.height - size, Math.round(centerY - size / 2))),
+            width: size,
+            height: size
+        }
+    }
+
+    function badgeInk(judgment) {
+        if (judgment === "Blunder") return theme.reviewBadgeBlunder
+        if (judgment === "Mistake") return theme.reviewBadgeMistake
+        return theme.reviewBadgeInaccuracy
     }
 
     function refreshBoard() {
         var previous = gameReviewScreen.boardAppearance
         var current = gameReviewScreen.buildBoardAppearance()
         gameReviewScreen.boardAppearance = current
+        var overlayDirty = gameReviewScreen.applyOverlay(gameReviewScreen.buildOverlay(current))
         if (previous.fen.length === 0 || current.fen.length === 0) return
 
         var dirty = gameReviewScreen.changedSquares(previous.pieces, current.pieces)
@@ -292,6 +444,8 @@ Rectangle {
             gameReviewScreen.appendUniqueSquares(dirty,
                 [previous.checkedKing, current.checkedKing].filter(function(square) { return square.length > 0 }))
         }
+        // The step that moves the overlay clears its old marks with the pieces.
+        gameReviewScreen.appendUniqueSquares(dirty, overlayDirty)
         if (dirty.length === 0) return
         // Keep earlier squares active if a second transition arrives before the pulse ends.
         gameReviewScreen.appendUniqueSquares(dirty, gameReviewScreen.flashSquares)
@@ -323,6 +477,8 @@ Rectangle {
     // rank/file labels every redraw, each call allocating two fresh arrays --
     // same "compute once, index many" reasoning as the piece maps above.
     property var fr: gameReviewScreen.filesRanks()
+    onFrChanged: gameReviewScreen.overlaySquareList =
+        gameReviewScreen.overlaySquares(gameReviewScreen.overlayArrows, gameReviewScreen.overlayBadge)
 
     function sideToMove() {
         return chessDisplay.sideToMove(gameReviewScreen.currentFen())
@@ -620,6 +776,80 @@ Rectangle {
         return plyIndex >= 0 && plyIndex < gameReviewScreen.analysis.length ? gameReviewScreen.analysis[plyIndex] : null
     }
 
+    // Lichess's judgments, lightest first, with their score-sheet glyphs.
+    readonly property var judgmentKinds: [
+        {judgment: "Inaccuracy", noun: "inaccuracy", glyph: "?!"},
+        {judgment: "Mistake", noun: "mistake", glyph: "?"},
+        {judgment: "Blunder", noun: "blunder", glyph: "??"}
+    ]
+
+    // The side that played ply `plyIndex`, read from the position it was
+    // played in, so a game from a custom position counts the right moves.
+    function moverAt(plyIndex) {
+        var fen = gameReviewScreen.fens[plyIndex]
+        return fen ? chessDisplay.sideToMove(fen) : ""
+    }
+
+    function isJudgedPly(plyIndex, judgment, side) {
+        var entry = gameReviewScreen.analysisAt(plyIndex)
+        return entry !== null && plyIndex < gameReviewScreen.moves.length &&
+            entry.judgment === judgment && gameReviewScreen.moverAt(plyIndex) === side
+    }
+
+    function judgmentCount(judgment, side) {
+        var count = 0
+        for (var ply = 0; ply < gameReviewScreen.moves.length; ply++) {
+            if (gameReviewScreen.isJudgedPly(ply, judgment, side)) count++
+        }
+        return count
+    }
+
+    // lila's nodeFinder.nextGlyphSymbol: the next game move by `side` with
+    // this judgment after the position `fromIndex`, wrapping round. The shown
+    // move itself comes last, so a lone match is still reached. -1 if none.
+    function nextJudgedIndex(judgment, side, fromIndex) {
+        var positions = gameReviewScreen.fens.length
+        for (var step = 1; step <= positions; step++) {
+            var index = (fromIndex + step) % positions
+            if (index > 0 && gameReviewScreen.isJudgedPly(index - 1, judgment, side)) return index
+        }
+        return -1
+    }
+
+    // Closes Review options and shows that move; the score sheet turns to
+    // its line (moveReveal). A jump from Explore returns to the game.
+    function jumpToJudgment(judgment, side) {
+        var target = gameReviewScreen.nextJudgedIndex(judgment, side, gameReviewScreen.currentIndex)
+        if (target < 0) return false
+        gameReviewScreen.showReviewOptions = false
+        if (gameReviewScreen.exploreMode) gameReviewScreen.stopExploration()
+        gameReviewScreen.currentIndex = target
+        return true
+    }
+
+    readonly property string yourSide: gameReviewScreen.game
+        ? chessDisplay.verifiedSide(gameReviewScreen.game.your_color) || "" : ""
+    // Review options' jump rows: your own judged moves by kind. Only with a
+    // known side and per-move analysis; otherwise the caption keeps counts.
+    readonly property var yourJudgmentRows: {
+        var side = gameReviewScreen.yourSide
+        if (!side || gameReviewScreen.analysis.length === 0) return []
+        return gameReviewScreen.judgmentKinds.map(function(kind) {
+            return {judgment: kind.judgment, noun: kind.noun, glyph: kind.glyph,
+                    count: gameReviewScreen.judgmentCount(kind.judgment, side)}
+        })
+    }
+    // The judged game move on the board, for the panel's "Next ›".
+    readonly property var shownJudgment: {
+        if (gameReviewScreen.exploreMode) return null
+        var ply = gameReviewScreen.currentIndex - 1
+        var entry = gameReviewScreen.analysisAt(ply)
+        if (!entry || !chessDisplay.judgmentSuffix(entry.judgment) || ply >= gameReviewScreen.moves.length) return null
+        var side = gameReviewScreen.moverAt(ply)
+        return {judgment: entry.judgment, side: side,
+                count: gameReviewScreen.judgmentCount(entry.judgment, side)}
+    }
+
     function judgmentColor(judgment) {
         if (judgment === "Blunder") return theme.judgmentBlunder
         if (judgment === "Mistake") return theme.judgmentMistake
@@ -757,6 +987,7 @@ Rectangle {
         if (!state || state.phase !== "pending" || state.requestId !== msg.request_id) return
         if (msg.type === "CloudEvaluation") {
             gameReviewScreen.setCloudState(msg.requested_fen, {phase: "ready", evaluation: msg.evaluation})
+            gameReviewScreen.refreshOverlay()
         } else if (msg.type === "CloudEvaluationUnavailable") {
             gameReviewScreen.setCloudState(msg.requested_fen, {phase: "unavailable"})
         } else {
@@ -1037,6 +1268,51 @@ Rectangle {
                 onCanceled: pressSquare = ""
             }
 
+            // Static marks over the squares, repainted only when the
+            // overlay changes. No input: taps reach the board beneath.
+            BoardArrows {
+                id: reviewArrows
+                objectName: "reviewBoardArrows"
+                anchors.fill: grid
+                arrows: gameReviewScreen.overlayArrows
+                displayOrder: gameReviewScreen.fr
+                outerInk: theme.reviewArrowHalo
+                innerInk: theme.reviewBestArrow
+            }
+
+            // The judged move's glyph in its destination's top-right corner,
+            // where no coordinate sits: a paper disc with an ink ring.
+            Rectangle {
+                id: judgmentBadge
+                objectName: "reviewJudgmentBadge"
+                readonly property var place: gameReviewScreen.overlayBadge
+                    ? gameReviewScreen.badgeRect(gameReviewScreen.overlayBadge.square) : null
+                readonly property string square: gameReviewScreen.overlayBadge
+                    ? gameReviewScreen.overlayBadge.square : ""
+                visible: place !== null
+                x: place ? place.x : 0
+                y: place ? place.y : 0
+                width: gameReviewScreen.badgeDiameter
+                height: width
+                radius: width / 2
+                color: theme.reviewBadgePaper
+                border.width: theme.reviewBadgeRingWidth
+                border.color: theme.reviewBadgeRing
+
+                Text {
+                    objectName: "reviewJudgmentBadgeGlyph"
+                    anchors.fill: parent
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    text: gameReviewScreen.overlayBadge ? gameReviewScreen.overlayBadge.glyph : ""
+                    font.family: theme.fontFamily
+                    font.pixelSize: Math.max(theme.fontCaption, Math.round(parent.width * 0.58))
+                    font.bold: true
+                    color: gameReviewScreen.badgeInk(gameReviewScreen.overlayBadge
+                        ? gameReviewScreen.overlayBadge.judgment : "")
+                }
+            }
+
             }
         }
 
@@ -1219,7 +1495,7 @@ Rectangle {
             Column {
                 id: panelCopy
                 anchors.left: parent.left
-                anchors.right: cloudActions.left
+                anchors.right: nextJudgmentButton.visible ? nextJudgmentButton.left : cloudActions.left
                 anchors.rightMargin: theme.spacingSmall
 
                 Item {
@@ -1365,6 +1641,25 @@ Rectangle {
                 }
             }
 
+            // lila's jump to the next move of this kind by the same side,
+            // beside the judgment it continues. Disabled when this is the
+            // side's only one.
+            BoardToolButton {
+                id: nextJudgmentButton
+                objectName: "reviewNextJudgmentButton"
+                anchors.right: cloudActions.left
+                anchors.rightMargin: theme.spacingXs
+                anchors.top: cloudActions.top
+                width: theme.reviewNextJudgmentWidth
+                visible: gameReviewScreen.shownJudgment !== null
+                enabled: visible && gameReviewScreen.shownJudgment.count > 1
+                text: "Next ›"
+                Accessible.name: gameReviewScreen.shownJudgment
+                    ? "Next " + gameReviewScreen.shownJudgment.judgment.toLowerCase() : "Next"
+                onClicked: gameReviewScreen.jumpToJudgment(gameReviewScreen.shownJudgment.judgment,
+                                                           gameReviewScreen.shownJudgment.side)
+            }
+
             // One slot for the cloud: ask for this position's evaluation, then
             // show its score and first move and open the full best line.
             Item {
@@ -1499,16 +1794,38 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     color: theme.text
                 }
+                // Accuracy and average loss stay a caption; the counts become
+                // rows that jump to your next such move (lila's summary).
                 Text {
                     objectName: "reviewPlayerAnalysis"
                     width: parent.width
                     visible: text.length > 0
-                    text: chessDisplay.playerAnalysisLabel(gameReviewScreen.game && gameReviewScreen.game.your_analysis, true)
+                    text: chessDisplay.playerAnalysisLabel(gameReviewScreen.game && gameReviewScreen.game.your_analysis,
+                                                           true, gameReviewScreen.yourJudgmentRows.length > 0)
                     textFormat: Text.PlainText
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     wrapMode: Text.WordWrap
                     color: theme.textMuted
+                }
+                Repeater {
+                    model: gameReviewScreen.yourJudgmentRows
+                    ListRow {
+                        required property var modelData
+                        objectName: "reviewNext" + modelData.judgment
+                        darkMode: gameReviewScreen.darkMode
+                        title: "Next " + modelData.noun + " " + modelData.glyph + " (" + modelData.count + ")"
+                        enabled: modelData.count > 0
+                        onClicked: gameReviewScreen.jumpToJudgment(modelData.judgment, gameReviewScreen.yourSide)
+                    }
+                }
+                SettingsToggle {
+                    objectName: "reviewShowArrowsToggle"
+                    darkMode: gameReviewScreen.darkMode
+                    label: "Show arrows"
+                    description: "Best move and cloud line on the board"
+                    value: gameReviewScreen.showArrows
+                    onToggled: gameReviewScreen.showArrows = !gameReviewScreen.showArrows
                 }
                 AppButton {
                     objectName: "openOpeningExplorerButton"
