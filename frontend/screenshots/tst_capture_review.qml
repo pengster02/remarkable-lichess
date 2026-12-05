@@ -51,10 +51,14 @@ TestCase {
         var evals = [18, 25, 20, 31, 24, 28, 26, 30, 22, 27, 25, 60, 55, 58, 52, 50, 48, 120,
                      115, 118, 70, 78, 74, 80, 76, 190, 185, 196]
         var entries = evals.map(function(cp) { return {eval_cp: cp} })
-        entries[11] = {eval_cp: 60, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. d6 was best."}
-        entries[17] = {eval_cp: 120, judgment: "Mistake", judgment_comment: "Mistake. Bb7 was best."}
-        entries[20] = {eval_cp: 70, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. Nbd2 was best."}
-        entries[25] = {eval_cp: 190, judgment: "Blunder", judgment_comment: "Blunder. b4 was best."}
+        entries[11] = {eval_cp: 60, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. d6 was best.",
+                       best: "d7d6"}
+        entries[17] = {eval_cp: 120, judgment: "Mistake", judgment_comment: "Mistake. Bb7 was best.",
+                       best: "c8b7"}
+        entries[20] = {eval_cp: 70, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. Nbd2 was best.",
+                       best: "b1d2"}
+        entries[25] = {eval_cp: 190, judgment: "Blunder", judgment_comment: "Blunder. b4 was best.",
+                       best: "b5b4"}
         return entries
     }
 
@@ -81,12 +85,12 @@ TestCase {
         return review
     }
 
-    function loadCloud(review, bestLine) {
+    function loadCloud(review, bestLine, bestMove) {
         review.requestCloudEvaluation()
         var cloud = lastRequest("RequestCloudEvaluation")
         endpoint.reply({type: "CloudEvaluation", request_id: cloud.request_id, requested_fen: cloud.fen,
                         evaluation: {depth: 38, knodes: 42100, eval_cp: 112, mate_in: null,
-                                     best_line: bestLine}})
+                                     best_line: bestLine, best_move: bestMove}})
     }
 
     function explorePosition(review, fen, legal) {
@@ -131,14 +135,14 @@ TestCase {
     function test_04_cloud() {
         boot(false)
         var review = openReview({index: 26})
-        loadCloud(review, ["Bxf6", "Bxf6", "Nd5", "Bd8", "a3", "c5", "axb4", "cxb4"])
+        loadCloud(review, ["Bxf6", "Bxf6", "Nd5", "Bd8", "a3", "c5", "axb4", "cxb4"], "g5f6")
         shot("04-cloud")
     }
 
     function test_05_cloud_line() {
         boot(false)
         var review = openReview({index: 26})
-        loadCloud(review, ["Bxf6", "Bxf6", "Nd5", "Bd8", "a3", "c5", "axb4", "cxb4", "Qd3", "Nb6"])
+        loadCloud(review, ["Bxf6", "Bxf6", "Nd5", "Bd8", "a3", "c5", "axb4", "cxb4", "Qd3", "Nb6"], "g5f6")
         review.showCloudLine = true
         shot("05-cloud-line")
     }
@@ -204,7 +208,7 @@ TestCase {
     function test_12_dark_cloud() {
         boot(true)
         var review = openReview({index: 26})
-        loadCloud(review, ["Bxf6", "Bxf6", "Nd5", "Bd8", "a3", "c5"])
+        loadCloud(review, ["Bxf6", "Bxf6", "Nd5", "Bd8", "a3", "c5"], "g5f6")
         shot("12-dark-cloud")
     }
 
@@ -275,6 +279,36 @@ TestCase {
                         moves: moves, fens: fens, clock_ms: [], analysis: analysis})
         screen.item.currentIndex = 7
         shot("17-long-custom")
+    }
+
+    // Your own inaccuracy (11. c4?!): the badge on c4, Lichess's Nbd2 as the
+    // arrow, and "Next ›" disabled as it is your only one.
+    function test_19_judged_arrow() {
+        boot(false)
+        openReview({index: 21})
+        shot("19-judged-arrow")
+    }
+
+    // The opponent's mistake (9… Nb8?) with Bb7 as the best-move arrow, and
+    // the cloud line's first move (10. d4) in the engine blue beside it.
+    function test_20_dark_judged_arrow() {
+        boot(true)
+        var review = openReview({index: 18})
+        loadCloud(review, ["d4", "Nbd7", "c4", "c6"], "d2d4")
+        shot("20-dark-judged-arrow")
+    }
+
+    // Review options with every jump row live: a game where you made one of
+    // each, shown from the board's own position after a jump.
+    function test_21_menu_jump_rows() {
+        boot(false)
+        var review = openReview({index: 18})
+        var entries = analysis()
+        entries[14] = {eval_cp: 52, judgment: "Mistake", judgment_comment: "Mistake. d4 was best.", best: "d2d4"}
+        entries[24] = {eval_cp: 76, judgment: "Blunder", judgment_comment: "Blunder. Bg5 was best.", best: "c1g5"}
+        review.analysis = entries
+        review.showReviewOptions = true
+        shot("21-menu-jump-rows")
     }
 
     function test_18_paper_pro() {
