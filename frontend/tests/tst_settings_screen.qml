@@ -125,6 +125,41 @@ TestCase {
         return found
     }
 
+    // A selected choice reads three ways at once: the heavy outline, a bold
+    // label and a filled radio. An unselected one shows none of them.
+    function verifySelectionMarks(tile) {
+        var label = findChild(tile, "settingsChoiceLabel")
+        compare(tile.border.width, tile.selected ? theme.settingsSelectedBorder : 1)
+        compare(label.font.bold, tile.selected)
+        verify(label.font.pixelSize >= theme.fontSmall)
+        compare(findChild(tile, "settingsChoiceRadioDot").visible, tile.selected)
+    }
+
+    function previewSquares(screen) {
+        return squaresIn(findChild(findChild(screen, "appearanceBoardPreview"), "previewSquares"))
+    }
+
+    // The preview's squares are large enough that BoardSquare's own 0.28 rule
+    // draws every in-square coordinate at fontSmall or more. Its 22 px floor
+    // is below fontSmall, so a label this large cannot come from the floor.
+    function verifyPreviewCoordinatesReadable(screen) {
+        var squares = previewSquares(screen)
+        compare(squares.length, 64)
+        var labels = 0
+        for (var i = 0; i < squares.length; ++i) {
+            verify(squares[i].width >= 107, "preview squares are only " + squares[i].width + " px")
+            var texts = [findChild(squares[i], "rankLabel"), findChild(squares[i], "fileLabel")]
+            for (var t = 0; t < texts.length; ++t) {
+                if (!texts[t].visible) continue
+                labels++
+                verify(texts[t].font.pixelSize >= theme.fontSmall,
+                       squares[i].squareName + " coordinate is " + texts[t].font.pixelSize + " px")
+            }
+        }
+        // a8-a1 and a1-h1: the a1 corner carries both.
+        compare(labels, 16)
+    }
+
     // Every page shows whole controls and whole sections: nothing is cut at the
     // page edge, and every control is reachable on some page.
     function verifyPagesKeepControlsWhole(screen) {
@@ -238,7 +273,7 @@ TestCase {
             verify(tile.height >= theme.touchTarget && tile.width >= theme.touchTarget)
             verify(!findChild(tile, "settingsChoiceLabel").truncated, option.id + " label is truncated")
             compare(tile.selected, option.id === settings.boardTheme)
-            compare(tile.border.width, tile.selected ? theme.settingsSelectedBorder : 1)
+            verifySelectionMarks(tile)
             var style = createTemporaryObject(styleComponent, testCase, {boardTheme: option.id})
             var squares = squaresIn(findChild(tile, "settingsChoiceSample"))
             compare(squares.length, 4)
@@ -258,10 +293,10 @@ TestCase {
             var pieceTile = findChild(settings, "pieceSetOption-" + pieces.id)
             verify(pieceTile !== null, pieces.id)
             compare(pieceTile.radius, theme.compactControlRadius)
-            verify(pieceTile.height >= theme.touchTarget)
+            verify(pieceTile.height >= theme.touchTarget && pieceTile.width >= theme.touchTarget)
             verify(!findChild(pieceTile, "settingsChoiceLabel").truncated, pieces.id + " label is truncated")
             compare(pieceTile.selected, pieces.id === settings.pieceSet)
-            compare(pieceTile.border.width, pieceTile.selected ? theme.settingsSelectedBorder : 1)
+            verifySelectionMarks(pieceTile)
             var samples = squaresIn(findChild(pieceTile, "settingsChoiceSample"))
             verify(samples.length >= 3)
             for (var k = 0; k < samples.length; ++k) {
@@ -301,6 +336,37 @@ TestCase {
         compare(sentMessages.length, 0)
     }
 
+    // The notice shortens every page, so the page-filling Appearance card
+    // breaks and the plan gains a page. The section that opens the reader's
+    // page stays first on it (at most the gap above it shows), and dismissing
+    // the notice returns the reader to the exact page they had.
+    function test_saveNoticeKeepsEachPageOnItsSection() {
+        var pager = findChild(settings, "settingsFlickable")
+        var gap = findChild(settings, "settingsColumn").spacing
+        var names = ["appearanceSection", "displaySection", "gameplaySection", "accountGroup"]
+        var stops = pager.effectivePageStops.slice()
+        function opensPage(section) {
+            var offset = section.y - pager.contentY
+            return offset >= -0.5 && offset <= gap + 0.5
+        }
+        for (var p = 0; p < stops.length; ++p) {
+            pager.moveTo(stops[p])
+            var position = pager.contentY
+            var first = null
+            for (var i = 0; i < names.length && !first; ++i) {
+                var section = findChild(settings, names[i])
+                if (opensPage(section)) first = section
+            }
+            verify(first !== null, "page " + (p + 1) + " does not open on a section")
+
+            settings.saveError = "failed to save settings: Storage unavailable"
+            verify(opensPage(first), first.objectName + " is not first on its page with the notice")
+            settings.saveError = ""
+            compare(pager.contentY, position, first.objectName + " page after dismissing")
+        }
+        pager.moveTo(0)
+    }
+
     function test_saveFailureShowsTheRestoredSetting() {
         // The notice shortens the pages. The row that failed to save returns to
         // its saved value, so it must stay on screen to show that.
@@ -319,9 +385,16 @@ TestCase {
         var preview = findChild(settings, "appearanceBoardPreview")
         var appearance = findChild(settings, "appearanceSection")
         verify(preview !== null)
-        // Large enough to judge a palette; the old preview was capped at 400 px.
-        verify(preview.width >= 480, "preview is only " + preview.width + " px")
+        // The live board's real size, not a thumbnail: at least 107 px squares
+        // (856 px), where the coordinates reach fontSmall by the square rule.
+        // Earlier previews were capped at 400 px, then about 520 px.
+        verify(preview.width >= 856, "preview is only " + preview.width + " px")
         verify(preview.width <= appearance.width)
+        // It may run past the card's side padding, but never over its border.
+        var left = preview.mapToItem(appearance, 0, 0).x
+        verify(left >= appearance.border.width, "preview starts at x " + left)
+        verify(left + preview.width <= appearance.width - appearance.border.width,
+               "preview ends at x " + (left + preview.width))
         compare(preview.height, preview.width)
 
         var squares = squaresIn(findChild(preview, "previewSquares"))
@@ -343,6 +416,7 @@ TestCase {
         settings.highlightLastMove = true
         compare(labelled(), 15)
         compare(marked(), 2)
+        verifyPreviewCoordinatesReadable(settings)
         // Selection marks use BoardSquare's Fast waveform, which would redraw
         // the static preview in low fidelity.
         verify(squares.every(function(square) { return !square.fastRefresh }))
@@ -399,13 +473,69 @@ TestCase {
         var pager = findChild(screen, "settingsFlickable")
         tryVerify(function() { return pager.pagingNeeded && pager.pageCount > 1 })
         verifyPagesKeepControlsWhole(screen)
-        var grid = findChild(screen, "appearancePreviewGrid")
-        compare(grid.wide, data.width >= 954)
-        if (grid.wide) {
-            // Page one holds the whole appearance section beside its preview.
+        var wide = data.width >= 954
+        // Wide canvases set each picker as one row of tiles under the preview.
+        // The compact one splits the palettes two by two and lists the pieces.
+        compare(findChild(screen, "boardThemeControl").columns, wide ? optionList.boardOptions.length : 2)
+        compare(findChild(screen, "pieceSetControl").columns, wide ? optionList.pieceOptions.length : 1)
+        if (wide) {
+            // Page one holds the whole appearance section with its live-size
+            // preview, so every choice shares a page with the board it changes.
             var appearance = findChild(screen, "appearanceSection")
             verify(appearance.y + appearance.height <= pager.pageHeight)
+            verifyPreviewCoordinatesReadable(screen)
+            // Page two opens on the next section, not in the gap above it.
+            pager.moveTo(0)
+            pager.pageDown()
+            compare(pager.contentY, findChild(screen, "displaySection").y)
+            pager.moveTo(0)
         }
+    }
+
+    Component {
+        id: paperProMoveCanvas
+        Item {
+            width: 954
+            height: 1696
+        }
+    }
+
+    // Settings promises what you see is what you get. On the Paper Pro Move
+    // the preview draws the live board's squares (within a few pixels) and
+    // its coordinates at fontSmall or more.
+    function test_previewMatchesTheLiveBoardOnThePaperProMove() {
+        var canvas = createTemporaryObject(paperProMoveCanvas, testCase)
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var app = createTemporaryObject(component, canvas)
+        var endpoint = findChild(app, "testAppLoadEndpoint")
+        var loader = findChild(app, "screenLoader")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.openGame("preview")
+        var start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        endpoint.reply({
+            type: "BoardState", game_id: "preview", fen: start, turn: "white", your_color: "white",
+            white_time_ms: 300000, black_time_ms: 300000, initial_clock_ms: 300000,
+            legal_moves: [], position_history: [start], move_history: [], last_move: null,
+            game_description: "Rated Rapid 5+3",
+            your_player: {id: "player", name: "Player", rating: 1800},
+            opponent_player: {id: "rival", name: "Rival", rating: 1810}
+        })
+        var liveSquare = findChild(loader.item, "boardSquare-a8")
+        verify(liveSquare !== null)
+        tryVerify(function() { return liveSquare.width > 0 })
+        var live = liveSquare.width
+
+        app.navigateTo("SettingsScreen.qml")
+        var screen = loader.item
+        var pager = findChild(screen, "settingsFlickable")
+        tryVerify(function() { return pager.pageCount > 1 })
+        var squares = previewSquares(screen)
+        verify(Math.abs(squares[0].width - live) <= 4,
+               "preview squares are " + squares[0].width + " px, live squares " + live + " px")
+        verifyPreviewCoordinatesReadable(screen)
+        var appearance = findChild(screen, "appearanceSection")
+        verify(appearance.y + appearance.height <= pager.pageHeight, "Appearance runs past page one")
     }
 
     function test_compactSettingsKeepEverySectionReachable() {

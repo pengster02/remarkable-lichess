@@ -289,4 +289,17 @@ QtObject {
     // side, as many as fit at this width. At 400 px a line still gives each
     // move a 167 px cell, room for "exd8=Q+" at body size.
     readonly property int liveMoveStripLineMinWidth: 400
+
+    // --- settings3 ---
+    // Smallest square the Settings board preview keeps where the card is wide
+    // enough: BoardSquare's 0.28 rule puts its in-square coordinates at 30 px
+    // (fontSmall) there without the 22 px floor. An 856 px board; the live
+    // board on the Paper Pro Move draws 110 px squares (880 px).
+    readonly property int settingsPreviewMinSquare: 107
+    // Inner padding of an Appearance choice tile.
+    readonly property int settingsChoicePadding: 16
+    // Sample height in every Appearance choice tile, in a row or a list: the
+    // height a 96 px list tile leaves. The board preview shows the chosen
+    // palette and pieces at full size, so the samples only compare them.
+    readonly property int settingsChoiceSample: touchTarget - settingsChoicePadding * 2
 }

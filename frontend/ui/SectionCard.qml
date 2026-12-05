@@ -15,6 +15,7 @@ Rectangle {
     property bool framed: true
     default property alias content: contentColumn.children
     readonly property real contentTop: innerColumn.y + contentColumn.y
+    readonly property real contentSpacing: contentColumn.spacing
     readonly property real horizontalPadding: !sectionCard.framed ? 0
         : (sectionCard.compact ? theme.cardPaddingCompact : theme.spacingSmall)
     readonly property real verticalPadding: !sectionCard.framed ? 0
