@@ -26,6 +26,14 @@ Rectangle {
     // Custom stays open while its values are edited, even when they match a
     // preset; otherwise reaching 10+0 with the steppers would close the editor.
     property bool customClock: false
+    // Days per move instead of a clock (correspondence). The link request
+    // takes a clock only, so Link or QR code keeps the clock choice.
+    property bool correspondence: false
+    readonly property bool correspondenceAvailable: mode !== "open"
+    readonly property bool correspondenceActive: correspondence && correspondenceAvailable
+    // Days of a correspondence seek being posted, 0 otherwise. It is posted
+    // once and stays open on Lichess, so it never waits here for an opponent.
+    property int postingSeekDays: 0
     property int computerLevel: 3
     // The returned link remains usable after leaving this screen.
     property var openChallengeUrls: null
@@ -46,7 +54,8 @@ Rectangle {
     // status panel. The form can change underneath, and it is hidden anyway.
     property string matchSummary: ""
     property bool seekEnded: false
-    readonly property bool connectingMatch: pendingAction === "seek" || pendingAction === "challenge"
+    readonly property bool connectingMatch: (pendingAction === "seek" && postingSeekDays === 0) ||
+        pendingAction === "challenge"
     readonly property bool trackingDirectChallenge: pendingAction === "challenge" || waitingChallengeGameId.length > 0
     readonly property bool creatingMatch: pendingAction === "open" || pendingAction === "computer"
     readonly property bool canCancelMatch: matchRequestId > 0 && (connectingMatch || waiting)
@@ -102,6 +111,8 @@ Rectangle {
         18, 19, 20, 25, 30, 35, 40, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]
     readonly property var incrementSteps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
         18, 19, 20, 25, 30, 35, 40, 45, 60, 90, 120, 150, 180]
+    // The API's `days` choices for seeks and challenges alike.
+    readonly property var daySteps: [1, 2, 3, 5, 7, 10, 14]
     readonly property var modeOptions: [
         {id: "seek", label: "Quick pairing"},
         {id: "challenge", label: "Challenge a friend"},
@@ -112,6 +123,7 @@ Rectangle {
     readonly property Item incrementField: incrementStepper.field
     readonly property var clockMinutes: wholeNumber(minutesStepper.text)
     readonly property var clockIncrement: wholeNumber(incrementStepper.text)
+    readonly property var clockDays: wholeNumber(daysStepper.text)
     readonly property bool keyboardActive: minutesField.activeFocus ||
         incrementField.activeFocus || usernameField.activeFocus
     // The account's ratings by speed, [{speed, rating, provisional}], as Home
@@ -122,7 +134,7 @@ Rectangle {
     readonly property bool speedRatingApplies: mode !== "computer" && !!speedRatings && speedRatings.length > 0
     readonly property var selectedSpeedRating: {
         if (!speedRatingApplies) return null
-        var key = speedKey(clockMinutes, clockIncrement)
+        var key = correspondenceActive ? "correspondence" : speedKey(clockMinutes, clockIncrement)
         for (var i = 0; key && i < speedRatings.length; ++i) {
             var entry = speedRatings[i]
             if (entry && entry.speed === key && typeof entry.rating === "number") return entry
@@ -148,6 +160,8 @@ Rectangle {
     onCustomClockChanged: rememberChoices()
     onClockMinutesChanged: rememberChoices()
     onClockIncrementChanged: rememberChoices()
+    onCorrespondenceChanged: rememberChoices()
+    onClockDaysChanged: rememberChoices()
 
     function isClockValue(value) {
         return typeof value === "number" && value === Math.floor(value) && value >= 0 && value <= 180
@@ -166,6 +180,8 @@ Rectangle {
                 incrementStepper.text = String(saved.increment)
             }
             customClock = saved.customClock === true
+            correspondence = saved.correspondence === true
+            if (daySteps.indexOf(saved.days) !== -1) daysStepper.text = String(saved.days)
             if (typeof saved.rated === "boolean") rated = saved.rated
             if (["white", "black", "random"].indexOf(saved.color) !== -1) selectedColor = saved.color
             if (saved.computerLevel >= 1 && saved.computerLevel <= 8 &&
@@ -186,6 +202,8 @@ Rectangle {
             minutes: isNaN(clockMinutes) ? previous.minutes : clockMinutes,
             increment: isNaN(clockIncrement) ? previous.increment : clockIncrement,
             customClock: customClock,
+            correspondence: correspondence,
+            days: daySteps.indexOf(clockDays) !== -1 ? clockDays : previous.days,
             rated: rated,
             color: selectedColor,
             computerLevel: computerLevel,
@@ -238,11 +256,27 @@ Rectangle {
         return minutes + "+" + increment + (speed ? " " + speed : "")
     }
 
+    function daysDescription(days) {
+        return (days === 1 ? "1 day" : days + " days") + " per move"
+    }
+
+    // What the chosen time control sends: the clock, or days per move with
+    // the clock left out, as the API asks for correspondence.
+    function timeControlFields() {
+        return correspondenceActive ? {days: clockDays} : {minutes: clockMinutes, increment: clockIncrement}
+    }
+
+    function timeControlDescription() {
+        return correspondenceActive ? daysDescription(clockDays) : clockDescription(clockMinutes, clockIncrement)
+    }
+
     function colorDescription(color) {
         return color === "white" ? "White" : color === "black" ? "Black" : "Random color"
     }
 
     function timeControlError(limits) {
+        if (correspondenceActive)
+            return daySteps.indexOf(clockDays) === -1 ? "Choose 1, 2, 3, 5, 7, 10 or 14 days per move." : ""
         var minutes = clockMinutes
         var increment = clockIncrement
         if (isNaN(minutes)) return "Minutes must be a whole number."
@@ -259,8 +293,10 @@ Rectangle {
     // what needs fixing: the clock, the opponent or the level.
     function validateTimeControl(limits) {
         var message = timeControlError(limits)
-        // The typed values when Custom is open, otherwise the tiles.
-        if (message) showSetupError(message, timeGrid.customActive ? customClockEditor : timeGrid, true)
+        // The typed values when Custom is open, the days stepper for
+        // correspondence, otherwise the tiles.
+        if (message) showSetupError(message, timeGrid.correspondenceActive ? correspondenceEditor
+                                    : timeGrid.customActive ? customClockEditor : timeGrid, true)
         else formError = ""
         return message.length === 0
     }
@@ -286,13 +322,20 @@ Rectangle {
 
     function choosePreset(minutes, increment) {
         dismissKeyboard()
+        correspondence = false
         customClock = false
         minutesStepper.text = String(minutes)
         incrementStepper.text = String(increment)
     }
 
     function chooseCustomClock() {
+        correspondence = false
         customClock = true
+    }
+
+    function chooseCorrespondence() {
+        dismissKeyboard()
+        correspondence = true
     }
 
     function submitSeek() {
@@ -300,6 +343,10 @@ Rectangle {
         // A submitted action shows its own form, so a rejection lands next to its retry.
         mode = "seek"
         if (!validateTimeControl(seekClockLimits)) return
+        if (correspondenceActive) {
+            postCorrespondenceSeek()
+            return
+        }
         var minutes = clockMinutes
         var increment = clockIncrement
         seekPreferences = {
@@ -328,8 +375,22 @@ Rectangle {
         })
     }
 
+    // Sent once; CorrespondenceSeekPosted takes it to Home. No color: the
+    // API offers it to real-time seeks only, and Lichess picks.
+    function postCorrespondenceSeek() {
+        dismissKeyboard()
+        matchRequestId = nextRequestId()
+        seekMatchBeforeAckId = ""
+        seekEnded = false
+        postingSeekDays = clockDays
+        formError = ""
+        pendingAction = "seek"
+        backendSender({type: "CreateSeek", request_id: matchRequestId, days: postingSeekDays, rated: rated})
+    }
+
     function clearWaiting() {
         matchSettlement.stop()
+        postingSeekDays = 0
         waiting = false
         waitingChallengeGameId = ""
         directGameStartIds = []
@@ -432,20 +493,19 @@ Rectangle {
         }
         dismissKeyboard()
         matchRequestId = nextRequestId()
-        matchSummary = username + " · " + clockDescription(clockMinutes, clockIncrement) + " · " +
+        matchSummary = username + " · " + timeControlDescription() + " · " +
             (rated ? "Rated" : "Casual") + " · " + colorDescription(selectedColor)
         waitingLabel = "Sending challenge…"
         formError = ""
         pendingAction = "challenge"
-        backendSender({
+        backendSender(Object.assign({
             type: "CreateChallenge",
             request_id: matchRequestId,
-            username: username,
-            minutes: clockMinutes,
-            increment: clockIncrement,
+            username: username
+        }, timeControlFields(), {
             rated: rated,
             color: selectedColor
-        })
+        }))
     }
 
     function submitOpenChallenge() {
@@ -477,14 +537,13 @@ Rectangle {
         dismissKeyboard()
         matchRequestId = nextRequestId()
         pendingAction = "computer"
-        backendSender({
+        backendSender(Object.assign({
             type: "ChallengeAi",
             request_id: matchRequestId,
-            level: level,
-            minutes: clockMinutes,
-            increment: clockIncrement,
+            level: level
+        }, timeControlFields(), {
             color: selectedColor
-        })
+        }))
     }
 
     // Small uppercase group headings. Card chrome around every group nested
@@ -558,7 +617,8 @@ Rectangle {
             id: findOpponentButton
             width: parent.width
             objectName: "findOpponentButton"
-            text: seekScreen.seekEnded ? "Search again" : "Find an opponent"
+            text: seekScreen.postingSeekDays > 0 ? "Posting seek…"
+                : seekScreen.seekEnded ? "Search again" : "Find an opponent"
             highlighted: true
             visible: seekScreen.primaryAction === "seek"
             enabled: seekScreen.canSubmit
@@ -725,9 +785,12 @@ Rectangle {
                 minutes: seekScreen.clockMinutes
                 increment: seekScreen.clockIncrement
                 customSelected: seekScreen.customClock
+                correspondenceAvailable: seekScreen.correspondenceAvailable
+                correspondenceSelected: seekScreen.correspondence
                 speedLabel: seekScreen.speedName
                 onPresetChosen: (minutes, increment) => seekScreen.choosePreset(minutes, increment)
                 onCustomChosen: seekScreen.chooseCustomClock()
+                onCorrespondenceChosen: seekScreen.chooseCorrespondence()
             }
 
             Row {
@@ -765,6 +828,29 @@ Rectangle {
                 }
             }
 
+            // Correspondence replaces both clock steppers with one: days per
+            // move, stepped through the API's choices without a keyboard.
+            Row {
+                id: correspondenceEditor
+                objectName: "correspondenceEditor"
+                width: parent.width
+                spacing: theme.spacingSmall
+                visible: timeGrid.correspondenceActive
+
+                ClockStepper {
+                    id: daysStepper
+                    width: (parent.width - parent.spacing) / 2
+                    darkMode: seekScreen.darkMode
+                    label: "Days per move"
+                    fieldName: "daysField"
+                    steps: seekScreen.daySteps
+                    maximum: 14
+                    typingAllowed: false
+                    text: "3"
+                    onTextChanged: seekScreen.formError = ""
+                }
+            }
+
             KeyboardDismissButton {
                 objectName: "timeKeyboardDoneButton"
                 width: parent.width
@@ -773,10 +859,11 @@ Rectangle {
             }
 
             // Lichess's own pools start at Bullet; say why this grid does not.
+            // Days per move have no such floor.
             Text {
                 objectName: "seekSpeedNote"
                 width: parent.width
-                visible: seekScreen.mode === "seek"
+                visible: seekScreen.mode === "seek" && !seekScreen.correspondenceActive
                 text: "Matchmaking from the tablet is Rapid or slower."
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
@@ -815,7 +902,10 @@ Rectangle {
             id: preferencesRow
             objectName: "gamePreferences"
             readonly property bool showRated: seekScreen.mode !== "computer"
-            readonly property bool showColor: seekScreen.mode !== "open"
+            // The seek API takes a color for real-time seeks only. A note
+            // holds the control's place, so the missing choice is explained.
+            readonly property bool colorByLichess: seekScreen.mode === "seek" && seekScreen.correspondenceActive
+            readonly property bool showColor: seekScreen.mode !== "open" && !colorByLichess
             width: parent.width
             spacing: theme.spacingSmall
             visible: seekScreen.showingSetup && !seekScreen.showingShare
@@ -824,7 +914,8 @@ Rectangle {
                 id: gameTypeControl
                 objectName: "gameTypeControl"
                 visible: preferencesRow.showRated
-                width: preferencesRow.showColor ? (parent.width - parent.spacing) * 2 / 5 : parent.width
+                width: preferencesRow.showColor || preferencesRow.colorByLichess
+                    ? (parent.width - parent.spacing) * 2 / 5 : parent.width
                 darkMode: seekScreen.darkMode
                 options: [
                     {id: "casual", label: "Casual"},
@@ -846,6 +937,20 @@ Rectangle {
                 ]
                 value: seekScreen.selectedColor
                 onSelected: (value) => seekScreen.selectedColor = value
+            }
+
+            Text {
+                objectName: "seekColorNote"
+                visible: preferencesRow.colorByLichess
+                width: (parent.width - parent.spacing) * 3 / 5
+                height: gameTypeControl.height
+                verticalAlignment: Text.AlignVCenter
+                text: "Lichess picks your color."
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontSmall
+                color: theme.textMuted
             }
         }
 
@@ -968,6 +1073,14 @@ Rectangle {
             seekScreen.seekEnded = false
             seekScreen.showSetupError(msg.retry_after_ms > 0 ? "" : msg.message || "Lichess could not find an opponent.",
                                       findOpponentButton, true)
+        } else if (msg.type === "CorrespondenceSeekPosted") {
+            if (seekScreen.postingSeekDays === 0 || msg.request_id !== seekScreen.matchRequestId) return
+            var days = seekScreen.daySteps.indexOf(msg.days) !== -1 ? msg.days : seekScreen.postingSeekDays
+            seekScreen.pendingAction = ""
+            seekScreen.clearWaiting()
+            // Home says the seek is out there until someone joins.
+            SeekMemory.rememberPostedSeek({id: msg.seek_id, days: days})
+            seekScreen.navigateTo("HomeScreen.qml")
         } else if (msg.type === "SeekEnded") {
             if (!seekScreen.waiting || msg.request_id !== seekScreen.matchRequestId) return
             seekScreen.waitingLabel = "Checking for a match…"

@@ -1109,7 +1109,8 @@ Rectangle {
             } else if (msg.type === "OpeningExplorerCooldown") {
                 openingCooldown.record(msg)
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
-                       msg.type === "SeekEnded" || msg.type === "ChallengeCreated" ||
+                       msg.type === "SeekEnded" || msg.type === "CorrespondenceSeekPosted" ||
+                       msg.type === "ChallengeCreated" ||
                        msg.type === "ChallengeCreateFailed" ||
                        msg.type === "ComputerGameCreated" ||
                        msg.type === "MatchCreationFailed" ||

@@ -11,6 +11,10 @@ Column {
     property string fieldName: ""
     property var steps: []
     property int maximum: 180
+    // Days per move are a few fixed values with nothing in between, so that
+    // stepper only steps: typing would open the keyboard to offer values
+    // Lichess rejects.
+    property bool typingAllowed: true
     property alias text: input.text
     property alias field: input
     readonly property var value: wholeNumber(input.text)
@@ -89,6 +93,8 @@ Column {
             font.pixelSize: theme.fontLarge
             font.bold: true
             inputMethodHints: Qt.ImhDigitsOnly
+            readOnly: !stepper.typingAllowed
+            activeFocusOnPress: stepper.typingAllowed
             onTextEdited: stepper.userEdited()
         }
 

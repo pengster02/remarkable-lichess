@@ -12,12 +12,17 @@ Rectangle {
     property string title: ""
     property alias text: bodyText.text
     property alias bodyColor: bodyText.color
+    // One optional action beside the copy, such as Dismiss for a notice that
+    // lasts until read. Without it the notice is information only.
+    property string actionText: ""
+    signal actionClicked()
     readonly property real padding: theme.spacingSmall
 
     Theme { id: theme; darkMode: notice.darkMode }
 
     width: parent ? parent.width : implicitWidth
-    height: Math.max(theme.listRowHeight, copy.height + notice.padding * 2)
+    height: Math.max(theme.listRowHeight, copy.height + notice.padding * 2,
+                     action.visible ? action.height + notice.padding * 2 : 0)
     radius: theme.cardRadius
     color: theme.background
     border.width: notice.error ? 2 : 1
@@ -40,8 +45,8 @@ Rectangle {
         id: copy
         anchors.left: parent.left
         anchors.leftMargin: notice.padding + theme.sectionRailWidth
-        anchors.right: parent.right
-        anchors.rightMargin: notice.padding
+        anchors.right: action.visible ? action.left : parent.right
+        anchors.rightMargin: action.visible ? theme.spacingSmall : notice.padding
         anchors.verticalCenter: parent.verticalCenter
         spacing: theme.spacingXs / 2
 
@@ -66,5 +71,18 @@ Rectangle {
             font.pixelSize: notice.title.length > 0 ? theme.fontLabel : theme.fontBody
             color: theme.text
         }
+    }
+
+    AppButton {
+        id: action
+        objectName: notice.objectName ? notice.objectName + "Action" : ""
+        anchors.right: parent.right
+        anchors.rightMargin: notice.padding
+        anchors.verticalCenter: parent.verticalCenter
+        darkMode: notice.darkMode
+        compact: true
+        visible: notice.actionText.length > 0
+        text: notice.actionText
+        onClicked: notice.actionClicked()
     }
 }

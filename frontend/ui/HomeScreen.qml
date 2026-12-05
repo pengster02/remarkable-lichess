@@ -646,6 +646,11 @@ Rectangle {
                         onClicked: homeScreen.queueGamesRefresh()
                     }
                 }
+                // A correspondence seek from New game waits on Lichess, not on a screen.
+                PostedSeeksNotice {
+                    objectName: "postedSeeksNotice"
+                    darkMode: homeScreen.darkMode
+                }
                 // Hold the rows' place while the first list loads. A bare line of
                 // text looked like an empty account and let the rows jump in.
                 HomeNotice {

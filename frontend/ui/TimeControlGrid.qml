@@ -5,6 +5,8 @@ import QtQuick.Templates 2.5 as T
 // quick-game matrix): the clock reads large, its speed underneath, and a final
 // Custom tile opens the typed path. Presets keep the on-screen keyboard away
 // for the common choices; typed-only entry made every game start with it.
+// Where the action takes correspondence, a Days tile follows on a row of its
+// own: its "Correspondence" caption does not fit a clock tile's width.
 // Selection is a heavy outline rather than a fill, so a change redraws two
 // borders instead of ghosting two solid blocks on e-ink.
 Item {
@@ -21,25 +23,31 @@ Item {
     property bool customSelected: false
     // Label for a clock's speed category, e.g. "Rapid".
     property var speedLabel: function(minutes, increment) { return "" }
+    // Days per move instead of a clock, for actions that accept it.
+    property bool correspondenceAvailable: false
+    property bool correspondenceSelected: false
     signal presetChosen(int minutes, int increment)
     signal customChosen()
+    signal correspondenceChosen()
 
+    readonly property bool correspondenceActive: correspondenceAvailable && correspondenceSelected
     readonly property int selectedIndex: {
-        if (customSelected) return -1
+        if (customSelected || correspondenceActive) return -1
         for (var i = 0; i < presets.length; ++i) {
             if (presets[i].minutes === minutes && presets[i].increment === increment) return i
         }
         return -1
     }
-    readonly property bool customActive: selectedIndex < 0
-    readonly property int rows: Math.ceil((presets.length + 1) / Math.max(1, columns))
+    readonly property bool customActive: !correspondenceActive && selectedIndex < 0
+    readonly property int rows: Math.ceil((presets.length + 1) / Math.max(1, columns)) + (correspondenceAvailable ? 1 : 0)
     // Whole pixels: fractional tiles blur their borders and can clip the last column.
     readonly property int tileWidth: Math.floor((width - (columns - 1) * tiles.spacing) / Math.max(1, columns))
     readonly property int tileHeight: theme.touchTarget + theme.spacingXs
+    // The Days tile spans a whole row, edge to edge with the clock tiles.
+    readonly property int rowWidth: columns * tileWidth + (columns - 1) * tiles.spacing
     // Narrow tiles step the clock down a size; fitting below that keeps a
     // wider device font from clipping "Custom" or "30+20".
     readonly property int clockFontSize: tileWidth >= theme.touchTarget * 2.2 ? theme.fontLarge : theme.fontBody
-    readonly property int textWidth: tileWidth - theme.spacingXs * 2
 
     function clockText(preset) {
         return preset.minutes + "+" + preset.increment
@@ -50,89 +58,109 @@ Item {
 
     Theme { id: theme; darkMode: grid.darkMode }
 
-    Grid {
+    // A Flow, not a Grid: a Grid column takes its widest tile's width, so
+    // the full-row Days tile would widen the first column of every row.
+    // Whole-pixel tiles fill exactly `columns` to a row.
+    Flow {
         id: tiles
         width: parent.width
-        columns: grid.columns
         spacing: theme.spacingXs
 
         Repeater {
             model: grid.presets.length + 1
+            delegate: tileDelegate
+        }
 
-            T.AbstractButton {
-                id: tile
-                required property int index
-                readonly property bool custom: index === grid.presets.length
-                readonly property var preset: custom ? null : grid.presets[index]
-                readonly property bool selected: custom ? grid.customActive : grid.selectedIndex === index
-                readonly property string clock: custom ? "Custom" : grid.clockText(preset)
-                readonly property string caption: custom
-                    ? (selected ? grid.speedLabel(grid.minutes, grid.increment) || "min + sec" : "min + sec")
-                    : grid.speedLabel(preset.minutes, preset.increment)
+        // The clock tiles are rebuilt whenever the presets change. The Days
+        // tile is one lasting tile that only hides where days do not apply.
+        Repeater {
+            model: ["days"]
+            delegate: tileDelegate
+        }
+    }
 
-                objectName: custom ? "timeControlCustom" : "timeControl_" + clock
-                width: grid.tileWidth
-                height: grid.tileHeight
-                focusPolicy: Qt.NoFocus
-                checkable: false
-                checked: selected
-                Accessible.name: custom ? "Custom time control" : clock + " " + caption
-                onClicked: {
-                    if (custom) grid.customChosen()
-                    else grid.presetChosen(preset.minutes, preset.increment)
-                }
+    Component {
+        id: tileDelegate
 
-                background: Rectangle {
-                    radius: theme.compactControlRadius
-                    // Pressed inverts like AppButton; at rest only the border
-                    // weight and text weight carry the selection.
-                    color: tile.pressed ? theme.text
-                        : tile.selected ? theme.background : theme.buttonBackground
-                    border.width: tile.selected ? 5 : 1
-                    border.color: tile.selected ? theme.text : theme.buttonBorder
-                }
+        T.AbstractButton {
+            id: tile
+            required property int index
+            required property var modelData
+            readonly property bool days: modelData === "days"
+            readonly property bool custom: !days && index === grid.presets.length
+            readonly property var preset: custom || days ? null : grid.presets[index]
+            readonly property bool selected: days ? grid.correspondenceActive
+                : custom ? grid.customActive : grid.selectedIndex === index
+            readonly property string clock: days ? "Days" : custom ? "Custom" : grid.clockText(preset)
+            readonly property string caption: days ? "Correspondence"
+                : custom ? (selected ? grid.speedLabel(grid.minutes, grid.increment) || "min + sec" : "min + sec")
+                : grid.speedLabel(preset.minutes, preset.increment)
 
-                padding: 0
-                contentItem: Item {
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 0
+            objectName: days ? "timeControlDays" : custom ? "timeControlCustom" : "timeControl_" + clock
+            visible: !days || grid.correspondenceAvailable
+            width: days ? grid.rowWidth : grid.tileWidth
+            height: grid.tileHeight
+            focusPolicy: Qt.NoFocus
+            checkable: false
+            checked: selected
+            Accessible.name: days ? "Correspondence, days per move"
+                : custom ? "Custom time control" : clock + " " + caption
+            onClicked: {
+                if (days) grid.correspondenceChosen()
+                else if (custom) grid.customChosen()
+                else grid.presetChosen(preset.minutes, preset.increment)
+            }
 
-                        Text {
-                            width: grid.textWidth
-                            text: tile.clock
-                            textFormat: Text.PlainText
-                            horizontalAlignment: Text.AlignHCenter
-                            fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: theme.fontLabel
-                            elide: Text.ElideRight
-                            font.family: theme.fontFamily
-                            font.pixelSize: grid.clockFontSize
-                            font.bold: true
-                            color: tile.pressed ? theme.background : theme.text
-                        }
+            background: Rectangle {
+                radius: theme.compactControlRadius
+                // Pressed inverts like AppButton; at rest only the border
+                // weight and text weight carry the selection.
+                color: tile.pressed ? theme.text
+                    : tile.selected ? theme.background : theme.buttonBackground
+                border.width: tile.selected ? 5 : 1
+                border.color: tile.selected ? theme.text : theme.buttonBorder
+            }
 
-                        Text {
-                            width: grid.textWidth
-                            text: tile.caption
-                            textFormat: Text.PlainText
-                            horizontalAlignment: Text.AlignHCenter
-                            fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: theme.fontEyebrow
-                            elide: Text.ElideRight
-                            font.family: theme.fontFamily
-                            font.pixelSize: theme.fontSmall
-                            font.bold: tile.selected
-                            color: tile.pressed ? theme.background
-                                : tile.selected ? theme.text : theme.textMuted
-                        }
+            padding: 0
+            contentItem: Item {
+                Column {
+                    anchors.centerIn: parent
+                    spacing: 0
+
+                    Text {
+                        width: tile.width - theme.spacingXs * 2
+                        text: tile.clock
+                        textFormat: Text.PlainText
+                        horizontalAlignment: Text.AlignHCenter
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: theme.fontLabel
+                        elide: Text.ElideRight
+                        font.family: theme.fontFamily
+                        font.pixelSize: grid.clockFontSize
+                        font.bold: true
+                        color: tile.pressed ? theme.background : theme.text
+                    }
+
+                    Text {
+                        width: tile.width - theme.spacingXs * 2
+                        text: tile.caption
+                        textFormat: Text.PlainText
+                        horizontalAlignment: Text.AlignHCenter
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: theme.fontEyebrow
+                        elide: Text.ElideRight
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontSmall
+                        font.bold: tile.selected
+                        color: tile.pressed ? theme.background
+                            : tile.selected ? theme.text : theme.textMuted
                     }
                 }
+            }
 
-                EinkRefreshArea {
-                    anchors.fill: parent
-                    displayMethod: tile.pressed ? EinkRefreshArea.Fast : EinkRefreshArea.UI
-                }
+            EinkRefreshArea {
+                anchors.fill: parent
+                displayMethod: tile.pressed ? EinkRefreshArea.Fast : EinkRefreshArea.UI
             }
         }
     }
