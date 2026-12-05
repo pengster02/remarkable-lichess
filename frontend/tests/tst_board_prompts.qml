@@ -16,12 +16,14 @@ TestCase {
 
     property var endpoint
     property var board
+    property var appRoot
 
     function init() {
         var component = Qt.createComponent("../ui/main.qml")
         compare(component.status, Component.Ready, component.errorString())
         var app = createTemporaryObject(component, this)
         verify(app)
+        appRoot = app
         endpoint = findChild(app, "testAppLoadEndpoint")
         endpoint.reply({type: "TokenVerified", username: "Player"})
         app.openGame("selected")
@@ -38,6 +40,230 @@ TestCase {
 
     function sentMoves() {
         return endpoint.sentMessages.filter(function(message) { return message.type === "MakeMove" })
+    }
+
+    // A real tap at the item's centre, so anything stacked above it (a tap
+    // guard, a page cover) gets the event first. The first tap waits for the
+    // item's frame; tapAgain() re-taps an item whose frame is already out.
+    function clickItem(item) {
+        verify(item && item.visible && waitForRendering(item))
+        tapAgain(item)
+    }
+
+    function tapAgain(item) {
+        verify(item && item.visible && item.width > 0 && item.height > 0)
+        mouseClick(item, item.width / 2, item.height / 2)
+    }
+
+    function test_confirmationNamesTheMoveInSan_data() {
+        return [
+            {tag: "knight", from: "g1", to: "f3", san: "Nf3", title: "Confirm Nf3"},
+            {tag: "bishop", from: "f1", to: "b5", san: "Bb5", title: "Confirm Bb5"},
+            {tag: "legacy snapshot without SAN", from: "g1", to: "f3", title: "Confirm g1–f3"}
+        ]
+    }
+
+    function test_confirmationNamesTheMoveInSan(row) {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.legal_moves = [{from: row.from, to: row.to, promotion: null}]
+        if (row.san) snapshot.legal_moves[0].san = row.san
+        endpoint.reply(snapshot)
+        board.moveConfirmation = true
+        board.onSquareTapped(row.from)
+        board.onSquareTapped(row.to)
+        var loader = findChild(board, "moveConfirmationLoader")
+        verify(loader.item !== null)
+        compare(findChild(loader.item, "dialogTitle").text, row.title)
+        clickItem(findChild(loader.item, "confirmMoveButton"))
+        compare(sentMoves().length, 1)
+        compare(sentMoves()[0].from + sentMoves()[0].to, row.from + row.to)
+        verify(!sentMoves()[0].hasOwnProperty("label"))
+        // The status line names the submitted move the same way.
+        compare(board.topStatusText(), "Submitting " + (row.san || row.from + "–" + row.to))
+    }
+
+    function test_promotionPickerAndConfirmationNameTheMove_data() {
+        return [
+            {tag: "push", fen: "7k/P7/8/8/8/8/8/4K3 w - - 0 1", to: "a8",
+                moves: {q: "a8=Q+", n: "a8=N"}, title: "Promote a8", confirm: "Confirm a8=N"},
+            {tag: "capture", fen: "1r5k/P7/8/8/8/8/8/4K3 w - - 0 1", to: "b8",
+                moves: {q: "axb8=Q+", n: "axb8=N"}, title: "Promote axb8", confirm: "Confirm axb8=N"},
+            {tag: "legacy snapshot without SAN", fen: "7k/P7/8/8/8/8/8/4K3 w - - 0 1", to: "a8",
+                moves: {q: "", n: ""}, title: "Promote a7–a8", confirm: "Confirm a7–a8=N"}
+        ]
+    }
+
+    function test_promotionPickerAndConfirmationNameTheMove(row) {
+        var snapshot = state([row.fen], [], "white")
+        snapshot.legal_moves = []
+        for (var piece of ["q", "n"]) {
+            var move = {from: "a7", to: row.to, promotion: piece}
+            if (row.moves[piece]) move.san = row.moves[piece]
+            snapshot.legal_moves.push(move)
+        }
+        endpoint.reply(snapshot)
+        board.moveConfirmation = true
+        board.onSquareTapped("a7")
+        board.onSquareTapped(row.to)
+        var picker = findChild(board, "promotionLoader").item
+        verify(picker !== null)
+        compare(findChild(picker, "dialogTitle").text, row.title)
+        clickItem(findChild(picker, "promotionOption-n"))
+        var confirmation = findChild(board, "moveConfirmationLoader").item
+        compare(findChild(confirmation, "dialogTitle").text, row.confirm)
+    }
+
+    function test_premovePromotionNamesItsSquares() {
+        var fen = "7k/P7/8/8/8/8/8/4K3 b - - 0 1"
+        endpoint.reply(state([fen], [], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        var picker = findChild(board, "promotionLoader").item
+        compare(findChild(picker, "dialogTitle").text, "Promote a7–a8")
+    }
+
+    function test_offerOnTheStatusLineAnswersInOneTapOnceArmed_data() {
+        return [
+            {tag: "accept draw", flag: "draw_offered_by_opponent", button: "offerAcceptButton",
+                action: "Draw", intent: "accept", accept: true},
+            {tag: "decline draw", flag: "draw_offered_by_opponent", button: "offerDeclineButton",
+                action: "Draw", intent: "decline", accept: false},
+            {tag: "accept takeback", flag: "takeback_offered_by_opponent", button: "offerAcceptButton",
+                action: "Takeback", intent: "accept", accept: true},
+            {tag: "decline takeback", flag: "takeback_offered_by_opponent", button: "offerDeclineButton",
+                action: "Takeback", intent: "decline", accept: false}
+        ]
+    }
+
+    function test_offerOnTheStatusLineAnswersInOneTapOnceArmed(row) {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.position_id = 42
+        endpoint.reply(snapshot)
+        snapshot[row.flag] = true
+        endpoint.reply(snapshot)
+        var button = findChild(board, row.button)
+        var guard = findChild(board, "offerTapGuard")
+        verify(!guard.armed)
+        // A tap as the offer appears is swallowed: nothing sent, no change.
+        var count = endpoint.sentMessages.length
+        clickItem(button)
+        compare(endpoint.sentMessages.length, count)
+        tryVerify(function() { return guard.armed }, 3000)
+        tapAgain(button)
+        compare(endpoint.sentMessages.length, count + 1)
+        var request = endpoint.sentMessages[count]
+        compare(request.type, row.action + "Action")
+        compare(request.offer_intent, row.intent)
+        compare(request.accept, row.accept)
+        compare(request.expected_position_id, 42)
+        compare(board.pendingGameAction, row.action)
+        // One request at a time: the pair waits for the reply.
+        verify(!button.enabled && !findChild(board, "offerDeclineButton").enabled)
+        tapAgain(button)
+        compare(endpoint.sentMessages.length, count + 1)
+        endpoint.reply({type: "GameActionCompleted", game_id: "selected", action: row.action,
+                        request_id: request.request_id})
+        delete snapshot[row.flag]
+        snapshot.white_time_ms = 299000
+        endpoint.reply(snapshot)
+        verify(!findChild(board, "offerResponse").visible)
+        compare(board.topStatusText(), "Your move")
+    }
+
+    function test_offerResponseHidesWhileOffersCannotBeAnswered() {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.draw_offered_by_opponent = true
+        endpoint.reply(snapshot)
+        var response = findChild(board, "offerResponse")
+        verify(response.visible)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
+        verify(!response.visible)
+        snapshot.game_stream_connected = true
+        endpoint.reply(snapshot)
+        verify(response.visible)
+        // A new offer kind re-arms the guard.
+        var guard = findChild(board, "offerTapGuard")
+        tryVerify(function() { return guard.armed }, 3000)
+        delete snapshot.draw_offered_by_opponent
+        snapshot.takeback_offered_by_opponent = true
+        endpoint.reply(snapshot)
+        compare(board.incomingOffer, "takeback")
+        verify(!guard.armed)
+        endpoint.reply({type: "GameOver", game_id: "selected", result: "draw", reason: "Agreement"})
+        verify(!response.visible)
+    }
+
+    function test_actionsDialogKeepsItsOfferEntries() {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.draw_offered_by_opponent = true
+        endpoint.reply(snapshot)
+        verify(findChild(board, "offerResponse").visible)
+        board.showGameActions = true
+        verify(findChild(board, "acceptDrawAction").visible)
+        verify(findChild(board, "declineDrawButton").visible)
+    }
+
+    function test_resultButtonsIgnoreTapsForAMoment_data() {
+        return [
+            {tag: "new game", button: "gameOverNewGameButton", screen: "SeekScreen.qml"},
+            {tag: "home", button: "gameOverHomeButton", screen: "HomeScreen.qml"},
+            {tag: "review", button: "reviewFinishedGameButton", request: "RequestGameMoves"},
+            {tag: "show board", button: "viewFinalBoardButton"}
+        ]
+    }
+
+    function test_resultButtonsIgnoreTapsForAMoment(row) {
+        endpoint.reply(state([start, afterE4, afterE5], ["e4", "e5"], "white"))
+        endpoint.reply({type: "GameOver", game_id: "selected", result: "white", reason: "Resignation"})
+        verify(!board.resultActionsArmed)
+        var loader = findChild(board, "gameOverLoader")
+        var button = findChild(loader.item, row.button)
+        var count = endpoint.sentMessages.length
+        clickItem(button)
+        // A late board tap neither leaves the board nor closes the result.
+        compare(findChild(appRoot, "screenLoader").item, board)
+        verify(board.showGameOverDialog)
+        compare(endpoint.sentMessages.length, count)
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        tapAgain(button)
+        if (row.screen) {
+            tryVerify(function() {
+                return findChild(appRoot, "screenLoader").source.toString().indexOf(row.screen) >= 0
+            })
+        } else if (row.request) {
+            verify(endpoint.sentMessages.slice(count).some(function(message) {
+                return message.type === row.request
+            }))
+        } else {
+            verify(!board.showGameOverDialog)
+        }
+    }
+
+    function test_refreshScreenFlashesOnceAndLeavesTheGameAlone() {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.legal_moves = [{from: "g1", to: "f3", promotion: null, san: "Nf3"}]
+        endpoint.reply(snapshot)
+        board.onSquareTapped("g1")
+        board.showGameActions = true
+        var count = endpoint.sentMessages.length
+        clickItem(findChild(board, "refreshScreenButton"))
+        verify(!board.showGameActions)
+        verify(board.screenRefreshing)
+        var cover = findChild(board, "screenRefreshCover")
+        verify(cover && cover.visible)
+        compare(cover.width, board.width)
+        compare(cover.height, board.height)
+        // Opposite polarity to the page, so the flash clears residue.
+        verify(String(cover.color) !== String(board.color))
+        tryVerify(function() { return !cover.visible }, 3000)
+        // The repaint itself still runs under the full-screen area.
+        verify(board.screenRefreshing)
+        tryVerify(function() { return !board.screenRefreshing }, 3000)
+        verify(!findChild(board, "screenRefreshCover"))
+        compare(endpoint.sentMessages.length, count)
+        compare(board.fen, afterE5)
+        compare(board.selectedSquare, "g1")
     }
 
     function test_takebackClosesAStagedMoveButClockFramesKeepIt() {

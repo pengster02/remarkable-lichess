@@ -154,4 +154,24 @@ QtObject {
     // Chevron strokes in the review navigation strip.
     readonly property int navIconSize: 30
     readonly property int navIconStroke: 5
+
+    // --- live2 ---
+    // Status band under the top player card. Always tall enough for a 96 px
+    // Accept/Decline pair, so an incoming offer never moves or shrinks the
+    // board; growing it on demand would repaint every square twice per offer.
+    readonly property int liveStatusBandHeight: touchTarget + spacingXs
+    readonly property int liveOfferButtonWidth: 220
+    // Tallest promotion tile: with the band above, a four-piece picker still
+    // docks under the board (its glyph stays larger than a board piece).
+    readonly property int livePromotionTileMax: 144
+    // Result and offer buttons ignore taps this long after they appear, so a
+    // tap aimed at the board cannot land on them (lichess mobile uses 1 s).
+    readonly property int liveDecisionArmDelay: 1000
+    // Manual full refresh: an inverted cover this long, then the Content
+    // waveform stays on the whole screen while the page repaints.
+    readonly property int liveScreenRefreshFlash: 150
+    readonly property int liveScreenRefreshSettle: 600
+    // Low-time clock ring, inset inside the clock chip (a non-color cue).
+    readonly property int liveLowTimeRingInset: 6
+    readonly property int liveLowTimeRingWidth: 3
 }

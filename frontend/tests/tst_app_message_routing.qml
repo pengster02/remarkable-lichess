@@ -3026,6 +3026,8 @@ TestCase {
         verify(exportButton && waitForRendering(exportButton))
         compare(pgnRequests().length, 0)
         compare(gameMoveRequests().length, 0)
+        // Result buttons take taps once their arming delay has passed.
+        tryVerify(function() { return board.resultActionsArmed })
         mouseClick(exportButton, exportButton.width / 2, exportButton.height / 2)
 
         var dialog = findChild(app, "pgnExportDialog")
@@ -5675,10 +5677,15 @@ TestCase {
         snapshot.position_history = [startFen, snapshot.fen]
         snapshot.move_history = ["e4"]
         endpoint.reply(snapshot)
-        compare(board.topStatusText(), "Waiting for opponent")
+        // The move clears the gift notice; the open offer names its
+        // Accept/Decline pair on the status line until it is answered.
+        compare(board.topStatusText(), "Draw offered")
 
         endpoint.reply({type: "ErrorMsg", message: "Temporary board error"})
         compare(board.topStatusText(), "Temporary board error")
+        endpoint.reply(snapshot)
+        compare(board.topStatusText(), "Draw offered")
+        delete snapshot.draw_offered_by_opponent
         endpoint.reply(snapshot)
         compare(board.topStatusText(), "Waiting for opponent")
     }
@@ -8629,7 +8636,7 @@ TestCase {
             compare(status.text, "You lost · Checkmate · -5 rating")
             compare(notice.text, "Final position unavailable · showing last loaded position")
             verify(view.visible)
-            compare(view.text, "View last position")
+            compare(view.text, "Show last position")
             view.clicked()
             compare(board.fen, startFen)
             var boardNotice = findChild(board, "gameDescriptionText")
@@ -8700,6 +8707,8 @@ TestCase {
         compare(gameMoveRequests().length, 0)
         var review = findChild(board, "reviewFinishedGameButton")
         verify(review.visible && waitForRendering(review))
+        // Result buttons take taps once their arming delay has passed.
+        tryVerify(function() { return board.resultActionsArmed })
         mouseClick(review, review.width / 2, review.height / 2)
         var request = gameMoveRequests().slice(-1)[0]
         compare(request.game_id, "finished")

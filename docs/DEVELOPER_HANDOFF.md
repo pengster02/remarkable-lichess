@@ -231,6 +231,12 @@ Minimum emulator smoke test:
 - Accepting or claiming a draw and gifting clock time also use
   `ConfirmAction`. Critical confirmations use the shared dark full-fill state;
   do not add screen-local warning colors.
+  The exception is the opponent's open draw or takeback offer, which is also
+  answered on the top card's status line: Accept and Decline take one tap each.
+  Those buttons and the result card's ignore taps for
+  `Theme.liveDecisionArmDelay` after they appear (`TapGuard` in `BoardScreen`).
+- Confirmation and promotion prompts name the move in SAN from
+  `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one
   action per board at a time and returns a matching `GameActionCompleted` or
   `GameActionFailed` while the board remains active. A resumed snapshot carries

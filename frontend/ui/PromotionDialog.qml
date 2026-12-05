@@ -6,9 +6,12 @@ AppDialog {
     property var options: []
     property var pieceCodeFor: function() { return "" }
     property string pieceSet: "cburnett"
+    // The move being completed, without its piece ("a8", "bxa8", "a7–a8").
+    property string moveLabel: ""
     signal chosen(string piece)
 
-    title: "Choose promotion"
+    // Verb first, naming the move: "Promote bxa8". The piece is the choice.
+    title: promotionDialog.moveLabel.length > 0 ? "Promote " + promotionDialog.moveLabel : "Choose promotion"
     dismissOnBackground: false
 
     Theme { id: theme; darkMode: promotionDialog.darkMode }
@@ -23,10 +26,11 @@ AppDialog {
 
             Rectangle {
                 required property string modelData
+                objectName: "promotionOption-" + modelData
                 width: (promotionOptionsRow.width - promotionOptionsRow.spacing *
                     Math.max(0, promotionDialog.options.length - 1)) /
                     Math.max(1, promotionDialog.options.length)
-                height: Math.max(theme.touchTarget, Math.min(width, 160))
+                height: Math.max(theme.touchTarget, Math.min(width, theme.livePromotionTileMax))
                 color: promotionMouseArea.pressed ? theme.text : theme.cardBackground
                 border.width: 1
                 border.color: theme.text
