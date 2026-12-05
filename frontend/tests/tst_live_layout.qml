@@ -75,6 +75,21 @@ TestCase {
         return found
     }
 
+    function namedDescendants(item, name) {
+        var found = []
+        for (var i = 0; item && i < item.children.length; i++) {
+            var child = item.children[i]
+            if (child.objectName === name) found.push(child)
+            found = found.concat(namedDescendants(child, name))
+        }
+        return found
+    }
+
+    // The recent-moves strip's score-sheet lines that are showing, in order.
+    function shownLines(strip) {
+        return namedDescendants(strip, "recentMoveLine").filter(function(line) { return line.visible })
+    }
+
     function test_boardSpansTheExitSafeWidth() {
         open()
         var topBar = findChild(board, "topPlayerBar")
@@ -598,5 +613,157 @@ TestCase {
         endpoint.reply({type: "OpponentGone", game_id: "layout", gone: false})
         compare(findChild(top, "playerStatusText").text, "Waiting for opponent")
         verify(!top.presenceAlert)
+    }
+
+    readonly property string afterNf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    readonly property string afterNc6: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    readonly property string afterBb5: "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+
+    function boardGeometry() {
+        return [rectIn(findChild(board, "boardSquare-a8"), board), rectIn(findChild(board, "boardSquare-h1"), board),
+                rectIn(findChild(board, "boardToolbar"), board)]
+    }
+
+    // The room under Actions and Moves follows the game, like lichess
+    // mobile's move strip: the score-sheet lines up to the displayed move,
+    // which is outlined, so the last move reads without opening Moves.
+    function test_recentMovesFollowTheGameUnderTheToolbar() {
+        open({fen: start, position_history: [start], move_history: [], last_move: null})
+        var strip = findChild(board, "recentMovesStrip")
+        var toolbar = findChild(board, "boardToolbar")
+        verify(!strip.visible)
+        var geometry = boardGeometry()
+
+        endpoint.reply(snapshot())
+        verify(strip.visible && waitForRendering(strip))
+        // Appearing moves neither the board nor the toolbar.
+        compare(boardGeometry(), geometry)
+        var stripRect = rectIn(strip, board)
+        verify(stripRect.y >= rectIn(toolbar, board).y + toolbar.height)
+        verify(stripRect.y + stripRect.h <= board.height - theme.pageBottomMargin)
+        compare([stripRect.x, stripRect.w], [rectIn(toolbar, board).x, toolbar.width])
+        var lines = shownLines(strip)
+        compare(lines.length, 1)
+        compare([lines[0].moveNumber, lines[0].whiteMove.san, lines[0].blackMove.san], [1, "e4", "e5"])
+        var e4 = findChild(lines[0], "whiteMoveCell")
+        var e5 = findChild(lines[0], "blackMoveCell")
+        verify(e5.isCurrent && !e4.isCurrent)
+        compare(e5.border.width, theme.currentMoveBorder)
+        for (var cell of [e4, e5])
+            verify(cell.width >= theme.touchTarget && cell.height >= theme.touchTarget, cell.objectName)
+        var texts = visibleTexts(strip)
+        verify(texts.length >= 3)
+        for (var text of texts) verify(text.fontInfo.pixelSize >= theme.fontSmall, text.text)
+        // Repaints settle as UI; only a pressed move flashes Fast.
+        var area = findChild(strip, "recentMovesRefreshArea")
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        compare([area.width, area.height], [strip.width, strip.height])
+
+        // Two lines fit this width; the newest move is the outlined one.
+        endpoint.reply(snapshot({fen: afterBb5, turn: "black", last_move: ["f1", "b5"],
+                                 position_history: [start, afterE4, afterE5, afterNf3, afterNc6, afterBb5],
+                                 move_history: ["e4", "e5", "Nf3", "Nc6", "Bb5"]}))
+        verify(waitForRendering(strip))
+        compare(boardGeometry(), geometry)
+        lines = shownLines(strip)
+        compare(lines.map(function(line) { return line.moveNumber }), [2, 3])
+        verify(rectIn(lines[1], board).x >= rectIn(lines[0], board).x + lines[0].width)
+        var bb5 = findChild(lines[1], "whiteMoveCell")
+        compare(bb5.moveData.san, "Bb5")
+        verify(bb5.isCurrent)
+        verify(!findChild(lines[1], "blackMoveCell").hasMove)
+
+        // A tapped move shows its position, as in Moves, and stays outlined.
+        var nf3 = findChild(lines[0], "whiteMoveCell")
+        compare(nf3.moveData.san, "Nf3")
+        verify(waitForRendering(nf3))
+        mouseClick(nf3, nf3.width / 2, nf3.height / 2)
+        verify(board.viewingHistory)
+        compare(board.fen, afterNf3)
+        compare(findChild(findChild(board, "topPlayerBar"), "playerStatusText").text, "Viewing 2. Nf3")
+        compare(boardGeometry().slice(0, 2), geometry.slice(0, 2))
+        lines = shownLines(strip)
+        compare(lines.map(function(line) { return line.moveNumber }), [1, 2])
+        verify(findChild(lines[1], "whiteMoveCell").isCurrent)
+        board.returnToLive()
+        lines = shownLines(strip)
+        compare(lines.map(function(line) { return line.moveNumber }), [2, 3])
+        verify(findChild(lines[1], "whiteMoveCell").isCurrent)
+    }
+
+    // The strip only uses room the board leaves; a canvas without that room
+    // drops it rather than shrinking or moving the board. Lines follow the
+    // width: one on a narrow canvas, two on the Paper Pro Move.
+    function test_recentMovesOnlyUseRoomTheBoardLeaves_data() {
+        return [
+            {tag: "954x1696", width: 954, height: 1696, lines: 2},
+            {tag: "620x1400", width: 620, height: 1400, lines: 1},
+            {tag: "954x1600", width: 954, height: 1600, lines: 0},
+            {tag: "620x1100", width: 620, height: 1100, lines: 0},
+            {tag: "954x900", width: 954, height: 900, lines: 0},
+            // A height-limited board already takes the room.
+            {tag: "1620x2160", width: 1620, height: 2160, lines: 0}
+        ]
+    }
+
+    function test_recentMovesOnlyUseRoomTheBoardLeaves(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        open({fen: start, position_history: [start], move_history: [], last_move: null})
+        var strip = findChild(board, "recentMovesStrip")
+        var toolbar = findChild(board, "boardToolbar")
+        var geometry = boardGeometry()
+        endpoint.reply(snapshot({fen: afterBb5, turn: "black", last_move: ["f1", "b5"],
+                                 position_history: [start, afterE4, afterE5, afterNf3, afterNc6, afterBb5],
+                                 move_history: ["e4", "e5", "Nf3", "Nc6", "Bb5"]}))
+        compare(boardGeometry(), geometry)
+        compare(strip.visible, data.lines > 0)
+        var toolbarBottom = rectIn(toolbar, board).y + toolbar.height
+        verify(toolbarBottom <= board.height)
+        if (data.lines > 0) {
+            verify(waitForRendering(strip))
+            verify(rectIn(strip, board).y + strip.height <= board.height - theme.pageBottomMargin)
+            var lines = shownLines(strip)
+            compare(lines.length, data.lines)
+            for (var line of lines) {
+                for (var text of visibleTexts(line)) verify(!text.truncated, text.text)
+                verify(findChild(line, "whiteMoveCell").width >= theme.touchTarget)
+            }
+        } else {
+            verify(toolbarBottom + theme.spacingXs + strip.height > board.height - theme.pageBottomMargin)
+        }
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // Docked prompts cover the strip with the rest of their dock, so its moves
+    // neither show through nor take taps while a decision is open.
+    function verifyDockCovers(dock, loader, stripRect) {
+        verify(loader.item !== null && waitForRendering(loader.item))
+        var cover = rectIn(findChild(loader.item, "dialogScrim"), board)
+        verify(cover.y <= stripRect.y && cover.y + cover.h >= stripRect.y + stripRect.h)
+        verify(cover.x <= stripRect.x && cover.x + cover.w >= stripRect.x + stripRect.w)
+        // The dock's tap catcher sits over the whole screen, above the strip.
+        verify(dock.visible && dock.z > findChild(board, "recentMovesStrip").z)
+        compare([rectIn(dock, board).y, dock.height], [0, board.height])
+    }
+
+    function test_dockedPromptsCoverTheRecentMoves() {
+        app.setMoveConfirmation(true)
+        open()
+        var strip = findChild(board, "recentMovesStrip")
+        verify(strip.visible)
+        var stripRect = rectIn(strip, board)
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        verifyDockCovers(findChild(board, "boardPromptDock"), findChild(board, "moveConfirmationLoader"), stripRect)
+        board.cancelPendingMove()
+
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        verifyDockCovers(findChild(board, "boardResultDock"), findChild(board, "gameOverLoader"), stripRect)
+        // Show board hands the room back to the final moves.
+        board.showGameOverDialog = false
+        verify(strip.visible)
+        compare(rectIn(strip, board), stripRect)
     }
 }

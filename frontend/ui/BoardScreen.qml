@@ -472,6 +472,18 @@ Rectangle {
         return chessDisplay.moveRows(boardScreen.moveHistory, [], [], boardScreen.positionHistory[0])
     }
 
+    // The last `count` score-sheet lines up to the displayed move: the latest
+    // move while live, the viewed one while browsing, so the strip under the
+    // toolbar always holds the move the board shows.
+    function recentMoveRows(count) {
+        var rows = boardScreen.moveRows()
+        if (rows.length <= count) return rows
+        var shown = boardScreen.historyIndex < 0 ? boardScreen.moveHistory.length : boardScreen.historyIndex
+        var shownRow = shown > 0 ? chessDisplay.moveRowIndex(shown, boardScreen.positionHistory[0]) : 0
+        var last = Math.min(rows.length - 1, Math.max(shownRow, count - 1))
+        return rows.slice(last - count + 1, last + 1)
+    }
+
     function sameHistory(incoming, current) {
         return incoming.length === current.length && incoming.every(function (entry, index) {
             return entry === current[index]
@@ -1655,6 +1667,64 @@ Rectangle {
         font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.errorText
+    }
+
+    // Recent moves, like lichess mobile's move strip, so the game can be
+    // followed without opening Moves: score-sheet lines side by side with the
+    // displayed move outlined, and a tap on a move shows that position, as in
+    // Moves. It takes only the room the board leaves under the toolbar, so it
+    // never moves or shrinks the board, and steps aside when a short screen,
+    // the stopped-updates notice or the waiting Review leaves too little.
+    // Docked prompts cover it with the rest of their dock.
+    Item {
+        id: recentMoves
+        objectName: "recentMovesStrip"
+        anchors.top: streamFailureNotice.visible ? streamFailureNotice.bottom : boardToolbar.bottom
+        anchors.topMargin: theme.spacingXs
+        anchors.left: boardToolbar.left
+        anchors.right: boardToolbar.right
+        height: theme.touchTarget
+        readonly property real floor: waitingReviewAction.visible
+            ? waitingReviewAction.y - theme.spacingXs : boardScreen.height - theme.pageBottomMargin
+        readonly property bool fits: recentMoves.y + recentMoves.height <= recentMoves.floor
+        readonly property int lineCount: Math.max(1, Math.floor((recentMoves.width + theme.spacingXs) /
+            (theme.liveMoveStripLineMinWidth + theme.spacingXs)))
+        readonly property real lineWidth: (recentMoves.width - (recentMoves.lineCount - 1) * theme.spacingXs) /
+            recentMoves.lineCount
+        readonly property var lines: boardScreen.recentMoveRows(recentMoves.lineCount)
+        visible: !boardScreen.awaitingBoard && recentMoves.lines.length > 0 && recentMoves.fits
+
+        // Settled content refreshes as UI; a move cell turns Fast only while pressed.
+        EinkRefreshArea {
+            objectName: "recentMovesRefreshArea"
+            anchors.fill: parent
+            displayMethod: EinkRefreshArea.UI
+        }
+
+        Row {
+            anchors.fill: parent
+            spacing: theme.spacingXs
+
+            Repeater {
+                // Fixed slots: a new move rebinds the lines' text instead of
+                // rebuilding their cells and refresh areas on every ply.
+                model: recentMoves.lineCount
+
+                MoveListRow {
+                    required property int index
+                    readonly property var line: recentMoves.lines[index] || null
+                    objectName: "recentMoveLine"
+                    visible: line !== null
+                    width: recentMoves.lineWidth
+                    darkMode: boardScreen.darkMode
+                    moveNumber: line ? line.number : 0
+                    whiteMove: line ? line.white : null
+                    blackMove: line ? line.black : null
+                    currentIndex: boardScreen.historyIndex
+                    onMoveSelected: (fenIndex) => boardScreen.showHistoryPosition(fenIndex)
+                }
+            }
+        }
     }
 
     // Overlay composition. Menus and lists (Actions, Moves, connection details)

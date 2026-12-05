@@ -283,4 +283,10 @@ QtObject {
     // Low-time clock ring, inset inside the clock chip (a non-color cue).
     readonly property int liveLowTimeRingInset: 6
     readonly property int liveLowTimeRingWidth: 3
+
+    // --- live3 ---
+    // Recent-moves strip under the live toolbar: score-sheet lines side by
+    // side, as many as fit at this width. At 400 px a line still gives each
+    // move a 167 px cell, room for "exd8=Q+" at body size.
+    readonly property int liveMoveStripLineMinWidth: 400
 }
