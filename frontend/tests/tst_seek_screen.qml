@@ -1,6 +1,7 @@
 import QtQuick 2.5
 import QtTest 1.2
 import "../ui"
+import "../ui/SeekMemory.js" as SeekMemory
 
 TestCase {
     id: testCase
@@ -46,12 +47,36 @@ TestCase {
         findChild(seek, "incrementField").text = "0"
         findChild(seek, "usernameField").text = ""
         seek.dismissKeyboard()
+        // Resetting the form above writes it to the session memory; forget
+        // it so a screen created by a test starts from the defaults.
+        SeekMemory.reset()
     }
 
     function inPage(item) {
         var pager = findChild(seek, "seekFlickable")
         var y = item.mapToItem(pager, 0, 0).y
         return item.visible && y >= -0.5 && y + item.height <= pager.visiblePageHeight + 0.5
+    }
+
+    // Where Back ends the screen, or the screen's own bottom without it.
+    function screenBottom(screen) {
+        var back = findChild(screen, "matchBackButton")
+        return back && back.visible ? back.y : screen.height
+    }
+
+    // A docked action shows whole below the page and its feedback.
+    function docked(item, screen) {
+        screen = screen || seek
+        var pager = findChild(screen, "seekFlickable")
+        var error = findChild(screen, "seekErrorText")
+        var top = item.mapToItem(screen, 0, 0).y
+        return item.visible && top >= pager.y + pager.height - 0.5 &&
+            (!error.visible || top >= error.y + error.height - 0.5) &&
+            top + item.height <= screenBottom(screen) + 0.5
+    }
+
+    function inView(item) {
+        return seek.inSetupPager(item) ? inPage(item) : docked(item)
     }
 
     function primaryButton(mode) {
@@ -132,7 +157,7 @@ TestCase {
             verify(findChild(seek, "openChallengeQr").width >= 400)
             return
         }
-        verify(inPage(primaryButton(data.mode)))
+        verify(docked(primaryButton(data.mode)))
         verify(inPage(findChild(seek, "timeControlGrid")))
         if (data.custom) verify(inPage(findChild(seek, "customClockEditor")))
     }
@@ -157,8 +182,13 @@ TestCase {
                 verify(starts.some(function(y) { return Math.abs(y - stops[page]) < 1 }),
                        "page " + (page + 1) + " starts at " + stops[page])
             }
-            while (pager.currentPage < pager.pageCount) pager.pageDown()
-            verify(inPage(findChild(seek, "computerGameButton")))
+            // The action is docked, so every page of the form can send it.
+            var start = findChild(seek, "computerGameButton")
+            verify(docked(start), "page 1")
+            while (pager.currentPage < pager.pageCount) {
+                pager.pageDown()
+                verify(docked(start), "page " + pager.currentPage)
+            }
             seek.selectMode("challenge")
             compare(pager.contentY, 0)
         } finally {
@@ -393,11 +423,9 @@ TestCase {
         var button = findChild(seek, data.button)
         var error = findChild(seek, "seekErrorText")
         var increment = findChild(seek, "incrementField")
+        // Docked actions never page; the error must leave them whole too.
         function revealButton() {
-            var top = button.mapToItem(pager, 0, 0).y + pager.contentY
-            pager.showPageContaining(top, button.height)
-            pager.reveal(top, button.height)
-            tryVerify(function() { return inPage(button) })
+            tryVerify(function() { return docked(button) })
         }
         seek.selectMode(data.mode)
         findChild(seek, "minutesField").text = String(data.minutes)
@@ -439,9 +467,10 @@ TestCase {
         verify(error.y + error.height <= back.y)
         compare(pager.contentY, offset)
         verify(waitForRendering(seek))
-        // The message reads as feedback on the action right above it.
-        verify(inPage(send))
-        verify(error.y - send.mapToItem(seek, 0, send.height).y <= 96)
+        // The message reads as feedback on the action right below it.
+        verify(docked(send))
+        var gap = send.mapToItem(seek, 0, 0).y - (error.y + error.height)
+        verify(gap >= 0 && gap <= 96, "gap " + gap)
 
         var username = findChild(seek, "usernameField")
         username.forceActiveFocus()
@@ -493,9 +522,9 @@ TestCase {
     function test_waitingPanelSummarizesTheRequest_data() {
         return [
             {tag: "seek", direct: false, title: "Quick pairing",
-             summary: "15+10 Rapid · Rated · Black", status: "Waiting for an opponent..."},
+             summary: "15+10 Rapid · Rated · Black", status: "Waiting for an opponent…"},
             {tag: "challenge", direct: true, title: "Challenge",
-             summary: "Friend_1 · 15+10 Rapid · Rated · Black", status: "Challenge sent, waiting for a reply..."}
+             summary: "Friend_1 · 15+10 Rapid · Rated · Black", status: "Challenge sent, waiting for a reply…"}
         ]
     }
 
@@ -572,5 +601,243 @@ TestCase {
         compare(sentMessages[0].type, "ChallengeAi")
         compare(sentMessages[0].level, 8)
         compare(sentMessages[0].color, "black")
+    }
+
+    // The game-starting action keeps one place: every mode, the custom clock
+    // editor, an error, and an ended search leave it where it was.
+    function test_primaryActionHasOnePlace() {
+        verify(waitForRendering(seek))
+        var pager = findChild(seek, "seekFlickable")
+        var place = findChild(seek, "findOpponentButton").mapToItem(seek, 0, 0).y
+        var modes = ["seek", "challenge", "open", "computer"]
+        for (var i = 0; i < modes.length; ++i) {
+            seek.selectMode(modes[i])
+            var button = primaryButton(modes[i])
+            verify(docked(button), modes[i])
+            compare(button.mapToItem(seek, 0, 0).y, place, modes[i])
+            compare(button.width, pager.width, modes[i])
+            verify(button.highlighted, modes[i])
+            findChild(seek, "timeControlCustom").clicked()
+            verify(findChild(seek, "customClockEditor").visible, modes[i])
+            compare(button.mapToItem(seek, 0, 0).y, place, modes[i] + " with custom clock")
+            seek.customClock = false
+        }
+
+        seek.selectMode("challenge")
+        seek.submitChallenge()
+        verify(findChild(seek, "seekErrorText").visible)
+        verify(docked(primaryButton("challenge")))
+        compare(primaryButton("challenge").mapToItem(seek, 0, 0).y, place, "with an error")
+
+        seek.selectMode("seek")
+        seek.seekEnded = true
+        var again = findChild(seek, "findOpponentButton")
+        compare(again.text, "Search again")
+        verify(docked(again))
+        compare(again.mapToItem(seek, 0, 0).y, place, "search again")
+        // Status actions stay with their status, away from the docked spot.
+        verify(inPage(findChild(seek, "editSeekSetupButton")))
+    }
+
+    // A status or a link replaces the action, so no empty dock holds space.
+    function test_dockEmptiesForStatusAndLink() {
+        var dock = findChild(seek, "seekActionDock")
+        verify(dock.visible)
+        seek.submitSeek()
+        verify(!dock.visible)
+        verify(inPage(findChild(seek, "cancelMatchButton")))
+        seek.cancelWaiting()
+        verify(dock.visible)
+
+        seek.selectMode("open")
+        seek.submitOpenChallenge()
+        verify(dock.visible)
+        compare(findChild(seek, "openChallengeButton").text, "Creating link…")
+        seek.handleMessage({type: "OpenChallengeCreated", request_id: seek.matchRequestId,
+                            game_id: "link", url: "https://lichess.org/link",
+                            url_white: "https://lichess.org/link?color=white",
+                            url_black: "https://lichess.org/link?color=black"})
+        verify(!dock.visible)
+        seek.handleMessage({type: "GameStarted", game_id: "link", board_supported: false})
+        var error = findChild(seek, "seekErrorText")
+        verify(error.visible)
+        var pager = findChild(seek, "seekFlickable")
+        verify(error.y >= pager.y + pager.height)
+        verify(error.y + error.height <= screenBottom(seek))
+    }
+
+    // setupRetryInView() reads the pager's visible page. A group that the
+    // page's bottom edge would cut is hidden from its top, so an item inside
+    // it is not in view even though it ends above pageHeight.
+    function test_retryCutByThePageEdgeIsRevealed() {
+        var pager = findChild(seek, "seekFlickable")
+        var grid = findChild(seek, "timeControlGrid")
+        var column = findChild(seek, "timeControlSection").parent
+        findChild(seek, "timeControlCustom").clicked()
+        // Settle the form once; below, only the canvas height changes.
+        verify(waitForRendering(seek))
+        try {
+            var cut = false
+            for (var height = 1500; height >= 700 && !cut; height -= 10) {
+                screenArea.height = height
+                pager.moveTo(0)
+                var bottom = grid.mapToItem(column, 0, 0).y + grid.height
+                cut =pager.pageCount > 1 && bottom <= pager.pageHeight && bottom > pager.visiblePageHeight
+            }
+            verify(cut, "no canvas cuts the time-control group below its tiles")
+            verify(waitForRendering(seek))
+            verify(!inPage(grid))
+            verify(!seek.setupRetryInView(grid))
+            verify(seek.setupRetryInView(findChild(seek, "findOpponentButton")))
+
+            seek.showSetupError("Choose a clock again.", grid, true)
+            tryVerify(function() { return inPage(grid) })
+            verify(seek.setupRetryInView(grid))
+            verify(docked(findChild(seek, "findOpponentButton")))
+        } finally {
+            screenArea.height = 1600
+        }
+    }
+
+    Component {
+        id: nextVisit
+        SeekScreen {
+            backendSender: function(message) { testCase.sentMessages.push(message) }
+            nextRequestId: function() { return ++testCase.requestSequence }
+            navigateTo: function() {}
+        }
+    }
+
+    // The Loader creates a new screen on every visit, as this does.
+    function openAgain() {
+        var screen = createTemporaryObject(nextVisit, screenArea)
+        verify(screen)
+        verify(waitForRendering(screen))
+        return screen
+    }
+
+    // Positioners lay out before the next frame; tap what is drawn.
+    function tap(item, xFraction) {
+        verify(item && item.visible)
+        waitForRendering(item, 200)
+        mouseClick(item, item.width * (xFraction === undefined ? 0.5 : xFraction), item.height / 2)
+    }
+
+    function test_nextVisitOpensTheLastSetup_data() {
+        return [
+            {tag: "computer", mode: "computer", clock: "5+3", level: 6, color: "black",
+             button: "computerGameButton", type: "ChallengeAi"},
+            {tag: "challenge", mode: "challenge", clock: "3+2", rated: true, color: "white",
+             username: "Friend_1", button: "challengePlayerButton", type: "CreateChallenge"},
+            {tag: "link", mode: "open", clock: "15+10", rated: true,
+             button: "openChallengeButton", type: "CreateOpenChallenge"},
+            {tag: "quick pairing with a custom clock", mode: "seek", custom: [12, 8], color: "black",
+             button: "findOpponentButton", type: "CreateSeek"}
+        ]
+    }
+
+    function test_nextVisitOpensTheLastSetup(data) {
+        verify(waitForRendering(seek))
+        tap(findChild(seek, "seekMode_" + data.mode))
+        if (data.clock) tap(findChild(seek, "timeControl_" + data.clock))
+        if (data.custom) {
+            tap(findChild(seek, "timeControlCustom"))
+            findChild(seek, "minutesField").text = String(data.custom[0])
+            findChild(seek, "incrementField").text = String(data.custom[1])
+        }
+        if (data.level) tap(findChild(seek, "computerLevelControl"), (data.level - 0.5) / 8)
+        if (data.rated) tap(findChild(seek, "gameTypeControl"), 3 / 4)
+        if (data.color) seek.selectedColor = data.color
+        if (data.username) findChild(seek, "usernameField").text = data.username
+
+        var next = openAgain()
+        compare(next.mode, data.mode)
+        verify(findChild(next, "seekMode_" + data.mode).current)
+        var editor = findChild(next, "customClockEditor")
+        if (data.clock) {
+            verify(findChild(next, "timeControl_" + data.clock).selected)
+            verify(!editor.visible)
+        } else {
+            verify(findChild(next, "timeControlCustom").selected)
+            verify(editor.visible)
+            compare(findChild(next, "minutesField").text, String(data.custom[0]))
+            compare(findChild(next, "incrementField").text, String(data.custom[1]))
+        }
+        compare(next.rated, data.rated === true)
+        compare(next.selectedColor, data.color || "random")
+        compare(next.computerLevel, data.level || 3)
+        compare(findChild(next, "usernameField").text, data.username || "")
+
+        // The restored setup is what the next visit sends.
+        sentMessages = []
+        var action = findChild(next, data.button)
+        verify(docked(action, next))
+        action.clicked()
+        compare(next.formError, "")
+        compare(sentMessages.length, 1)
+        var sent = sentMessages[0]
+        compare(sent.type, data.type)
+        var clock = data.clock ? data.clock.split("+").map(Number) : data.custom
+        compare(sent.minutes, clock[0])
+        compare(sent.increment, clock[1])
+        if (data.type !== "ChallengeAi") compare(sent.rated, data.rated === true)
+        if (data.type !== "CreateOpenChallenge") compare(sent.color, data.color || "random")
+        if (data.level) compare(sent.level, data.level)
+        if (data.username) compare(sent.username, data.username)
+        next.cancelWaiting()
+    }
+
+    function test_freshSessionOpensTheDefaults() {
+        seek.selectMode("computer")
+        findChild(seek, "timeControl_3+0").clicked()
+        seek.selectedColor = "white"
+        SeekMemory.reset()
+
+        var next = openAgain()
+        compare(next.mode, "seek")
+        verify(findChild(next, "timeControl_10+0").selected)
+        verify(!findChild(next, "customClockEditor").visible)
+        compare(next.rated, false)
+        compare(next.selectedColor, "random")
+        compare(next.computerLevel, 3)
+        compare(findChild(next, "usernameField").text, "")
+    }
+
+    function test_unusableMemoryKeepsTheDefaults() {
+        SeekMemory.remember({mode: "bullet", minutes: 999, increment: 2, customClock: "yes",
+                             rated: "true", color: "green", computerLevel: 9, username: 42})
+        var next = openAgain()
+        compare(next.mode, "seek")
+        verify(findChild(next, "timeControl_10+0").selected)
+        compare(next.customClock, false)
+        compare(next.rated, false)
+        compare(next.selectedColor, "random")
+        compare(next.computerLevel, 3)
+        compare(findChild(next, "usernameField").text, "")
+    }
+
+    // Leaving mid-entry keeps the last whole clock rather than the typo.
+    function test_halfTypedClockKeepsTheLastWholeValue() {
+        findChild(seek, "timeControlCustom").clicked()
+        findChild(seek, "minutesField").text = "12"
+        findChild(seek, "incrementField").text = "8"
+        findChild(seek, "minutesField").text = "1x"
+        var next = openAgain()
+        verify(findChild(next, "timeControlCustom").selected)
+        compare(findChild(next, "minutesField").text, "12")
+        compare(findChild(next, "incrementField").text, "8")
+    }
+
+    // Errors and requests belong to the visit that made them.
+    function test_nextVisitForgetsTheLastRequest() {
+        seek.selectMode("challenge")
+        seek.submitChallenge()
+        verify(seek.formError.length > 0)
+        var next = openAgain()
+        compare(next.mode, "challenge")
+        compare(next.formError, "")
+        compare(next.pendingAction, "")
+        verify(next.showingSetup)
+        verify(!findChild(next, "seekErrorText").visible)
     }
 }

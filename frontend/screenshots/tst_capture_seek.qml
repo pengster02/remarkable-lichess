@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import QtTest 1.2
+import "../ui/SeekMemory.js" as SeekMemory
 
 // New-game screen states for scripts/ui-screenshots.sh. Drives the real
 // main.qml through the stub AppLoad endpoint like tst_capture.qml, and
@@ -19,6 +20,8 @@ TestCase {
     property string outDir: "ui-screenshots"
 
     function boot(dark) {
+        // Each capture is a fresh app session, so New game opens on its defaults.
+        SeekMemory.reset()
         var component = Qt.createComponent("../ui/main.qml")
         compare(component.status, Component.Ready, component.errorString())
         app = createTemporaryObject(component, testCase)
@@ -275,5 +278,19 @@ TestCase {
         field.forceActiveFocus()
         field.text = "25"
         shot("seek-23-typing-custom-dark")
+    }
+
+    // Leaving and reopening New game keeps the last setup.
+    function test_24_reopened() {
+        boot(false)
+        showMode("computer")
+        findChild(seek, "timeControl_5+3").clicked()
+        seek.computerLevel = 6
+        seek.selectedColor = "black"
+        app.navigateTo("HomeScreen.qml")
+        app.navigateTo("SeekScreen.qml")
+        seek = screen.item
+        verify(waitForRendering(seek))
+        shot("seek-24-reopened")
     }
 }
