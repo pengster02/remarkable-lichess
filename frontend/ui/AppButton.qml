@@ -28,6 +28,10 @@ T.Button {
     // iconAfterLabel puts it after the label instead ("Next ›").
     property bool iconOnly: false
     property bool iconAfterLabel: false
+    // Lines the label may wrap onto before it elides. Keep 1 for ordinary
+    // actions; 2 lets a long state label ("Retry available shortly") stay
+    // whole in a narrow button instead of losing its end.
+    property int maximumLabelLines: 1
     readonly property bool hasIcon: control.icon.name.length > 0 &&
         control.display !== T.AbstractButton.TextOnly
     readonly property bool showsLabel: !control.hasIcon ||
@@ -117,6 +121,8 @@ T.Button {
         horizontalAlignment: control.textAlignment
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+        wrapMode: control.maximumLabelLines > 1 ? Text.WordWrap : Text.NoWrap
+        maximumLineCount: control.maximumLabelLines
 
         Loader {
             objectName: "buttonIcon"

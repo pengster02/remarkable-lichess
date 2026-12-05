@@ -2240,6 +2240,14 @@ Rectangle {
                     : boardScreen.openingReview ? "Opening game…"
                     : boardScreen.reviewBlockedByCooldown ? "Retry available shortly"
                     : boardScreen.reviewOpenError ? "Retry review" : finishedAction.reviewText
+                // The cooldown label needs about 441 px on one line; a card
+                // cell is 255-390 px, so it takes two lines instead. The
+                // label is centred, so dropping the vertical padding leaves
+                // one-line labels where they were and gives two lines the
+                // 96 px they need.
+                maximumLabelLines: 2
+                topPadding: 0
+                bottomPadding: 0
                 enabled: !boardScreen.finishedReviewSupported || (!boardScreen.openingReview && !boardScreen.reviewBlockedByCooldown)
                 onClicked: boardScreen.openFinishedGame()
             }
