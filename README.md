@@ -65,11 +65,12 @@ open seek, a direct challenge by username, a shareable open challenge link, or
 a game against Stockfish levels 1–8.
 For an open challenge, scan the QR code with your phone or share the link.
 Choose White or Black if you want the link to claim a specific side. New game
-remembers your last setup for the rest of the session.
+shows your rating for the chosen speed and remembers your last setup for the
+rest of the session.
 
 | Home | New game | Challenges and computer |
 | --- | --- | --- |
-| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time control, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
+| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time control, your rating for that speed, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
 
 ### Live play
 
@@ -81,11 +82,13 @@ refreshes on its own so the rest of the screen stays still; a draw or takeback
 offer appears there with one-tap Accept and Decline. The rated/casual, speed,
 starting minutes, and increment description stays in the top bar. Move
 prompts name the move in SAN ("Confirm Rxe4"). Below the board, a fixed
-two-control strip: **Actions** and **Moves**.
+two-control strip, **Actions** and **Moves**, and under it the latest moves of
+the score sheet; tap one to look at that position. **Actions → Refresh screen**
+clears ghosting across the whole window.
 
 | Your move | Piece selected | Game actions |
 | --- | --- | --- |
-| <img src="docs/images/live-board.png" width="250" alt="A rated rapid game with the opponent's last move outlined"> | <img src="docs/images/live-play.png" width="250" alt="A knight selected with dots on its legal squares"> | <img src="docs/images/live-actions.png" width="250" alt="Game actions: offer draw or takeback, give time, flip, draw on board, refresh screen, and resign"> |
+| <img src="docs/images/live-board.png" width="250" alt="A rated rapid game with the opponent's last move outlined and the latest moves under the toolbar"> | <img src="docs/images/live-play.png" width="250" alt="A knight selected with dots on its legal squares"> | <img src="docs/images/live-actions.png" width="250" alt="Game actions: offer draw or takeback, give time, flip, draw on board, refresh screen, and resign"> |
 
 | Move list | Confirming a resignation | Game over |
 | --- | --- | --- |

@@ -234,7 +234,18 @@ Minimum emulator smoke test:
   96 px minimum); group two or more inside a `SectionCard`, or use
   `SectionCard { framed: false }` with `ListRow { flat: true }`.
 - `AppDialog` asks `EinkFlash.js` for one Content refresh of the covered area
-  when an overlay larger than a third of the screen opens or closes.
+  when an overlay larger than a third of the screen opens or closes. A full
+  manual refresh goes through `main.qml`'s `refreshWindow()` (a
+  `ScreenRefresh` over the whole window, top bar included); screens receive it
+  the way they receive `navigateTo` and fall back to their own area when
+  created standalone in tests.
+- Account-wide data that several screens show lives on the `main.qml` root and
+  is bound into screens that declare the property, e.g. `speedRatings`
+  (filled only from the newest ratings request, cleared on sign-out) for
+  New game's "Your Rapid rating" line.
+- The live board's recent-moves strip under Actions/Moves takes no part in
+  board sizing: it hides when the canvas leaves no room, and docked prompts
+  (confirmation, promotion, result) cover it.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after

@@ -125,9 +125,14 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
     two 5 px move-row slivers show at a page edge. Fixed: the sheet pages by
     whole lines, the last page starts on a line and may be short, and a
     section heading stays with its first line.
-- **Still open from section 3:** the live screen repeats the time control under
-  the top-bar title, and leaves about 190 px empty under Actions and Moves;
-  "Refresh screen" refreshes only the board screen's area, not the top bar.
+- **Wave 3 closed the remaining items:** the live screen names its time
+  control once (top bar), uses the space under Actions and Moves for the
+  latest score-sheet moves, and "Refresh screen" now covers the whole window
+  including the top bar. New game shows your rating for the chosen speed, and
+  the top bar stays hidden during the startup sign-in check.
+- **Latest audit run** (after wave 3, same baseline): 30 resolved, 21 new, all
+  by design (16 preview-board coordinates, 5 result-card `TapGuard` captures
+  taken inside its one-second arm window).
 
 ## 3. Screen-by-screen critique
 
