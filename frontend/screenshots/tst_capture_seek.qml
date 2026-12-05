@@ -293,4 +293,34 @@ TestCase {
         verify(waitForRendering(seek))
         shot("seek-24-reopened")
     }
+
+    // The account's rating for the chosen speed, from Home's ratings read.
+    function sampleRatings(request) {
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [
+            {speed: "blitz", rating: 1405}, {speed: "rapid", rating: 1520},
+            {speed: "classical", rating: 1650, provisional: true}]})
+    }
+
+    function homeRatingsRequest() {
+        var requests = endpoint.sentMessages.filter(function(message) {
+            return message.type === "RequestHome" && !message.games_only
+        })
+        return requests[requests.length - 1].request_id
+    }
+
+    function test_25_rating() {
+        boot(false)
+        sampleRatings(homeRatingsRequest())
+        seek.rated = true
+        shot("seek-25-rating")
+    }
+
+    function test_26_rating_provisional_dark() {
+        boot(true)
+        sampleRatings(homeRatingsRequest())
+        showMode("challenge")
+        findChild(seek, "usernameField").text = "MagnusFan"
+        findChild(seek, "timeControl_30+0").clicked()
+        shot("seek-26-rating-provisional-dark")
+    }
 }

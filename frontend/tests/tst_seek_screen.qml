@@ -29,8 +29,17 @@ TestCase {
         }
     }
 
+    Theme { id: theme }
+
+    readonly property var sampleRatings: [
+        {speed: "bullet", rating: 1310}, {speed: "blitz", rating: 1405},
+        {speed: "rapid", rating: 1520}, {speed: "classical", rating: 1650, provisional: true},
+        {speed: "correspondence", rating: 1700}
+    ]
+
     function init() {
         sentMessages = []
+        seek.speedRatings = []
         seek.pendingAction = ""
         seek.formError = ""
         seek.rated = false
@@ -120,7 +129,11 @@ TestCase {
             {tag: "computer", mode: "computer"},
             {tag: "challenge with custom clock", mode: "challenge", custom: true},
             {tag: "computer with custom clock", mode: "computer", custom: true},
-            {tag: "link with its QR code", mode: "open", share: true}
+            {tag: "link with its QR code", mode: "open", share: true},
+            {tag: "quick pairing with a rating", mode: "seek", rating: true},
+            {tag: "challenge with custom clock and a rating", mode: "challenge", custom: true, rating: true},
+            {tag: "link with a rating", mode: "open", rating: true},
+            {tag: "computer with custom clock and ratings known", mode: "computer", custom: true, rating: true}
         ]
     }
 
@@ -140,6 +153,7 @@ TestCase {
         mouseClick(tab, tab.width / 2, tab.height / 2)
         compare(seek.mode, data.mode)
         if (data.custom) findChild(seek, "timeControlCustom").clicked()
+        if (data.rating) seek.speedRatings = sampleRatings
         if (data.share) {
             seek.submitOpenChallenge()
             // A real link is ~33 modules; the QR keeps whole-pixel modules.
@@ -160,6 +174,112 @@ TestCase {
         verify(docked(primaryButton(data.mode)))
         verify(inPage(findChild(seek, "timeControlGrid")))
         if (data.custom) verify(inPage(findChild(seek, "customClockEditor")))
+        var rating = findChild(seek, "seekSpeedRating")
+        compare(rating.visible, data.rating === true && data.mode !== "computer")
+        if (rating.visible) verify(inPage(rating))
+    }
+
+    function chooseClock(minutes, increment) {
+        findChild(seek, "timeControlCustom").clicked()
+        findChild(seek, "minutesField").text = String(minutes)
+        findChild(seek, "incrementField").text = String(increment)
+    }
+
+    // Positioners lay out before the next frame; settle the form first.
+    function placeOf(name) {
+        var section = findChild(seek, "timeControlSection")
+        section.forceLayout()
+        section.parent.forceLayout()
+        return findChild(seek, name).mapToItem(seek, 0, 0).y
+    }
+
+    // Lichess's own setup shows your rating at the chosen speed; New game
+    // does too, as one quiet line in the time-control group.
+    function test_showsYourRatingForTheChosenSpeed() {
+        var line = findChild(seek, "seekSpeedRating")
+        var slot = findChild(seek, "seekSpeedRatingSlot")
+        verify(!line.visible && !slot.visible)
+        seek.speedRatings = sampleRatings
+        verify(waitForRendering(seek))
+        verify(inPage(line))
+        compare(line.text, "Your Rapid rating: 1520")
+        compare(line.lineCount, 1)
+        verify(!line.truncated)
+        verify(line.font.pixelSize >= 30)
+        compare(line.font.family, theme.fontFamily)
+        verify(Qt.colorEqual(line.color, theme.textMuted))
+        verify(slot.parent === findChild(seek, "timeControlSection"))
+        var grid = findChild(seek, "timeControlGrid")
+        verify(placeOf("seekSpeedRating") >= grid.mapToItem(seek, 0, 0).y + grid.height)
+        verify(placeOf("seekSpeedRating") + line.height <= placeOf("gamePreferences"))
+
+        // A provisional rating reads with "?", as on Home.
+        findChild(seek, "timeControl_30+0").clicked()
+        compare(line.text, "Your Classical rating: 1650?")
+        seek.selectMode("challenge")
+        findChild(seek, "timeControl_3+2").clicked()
+        compare(line.text, "Your Blitz rating: 1405")
+        // Matchmaking and opponents see the rating in casual games too.
+        seek.rated = true
+        compare(line.text, "Your Blitz rating: 1405")
+        seek.rated = false
+        verify(line.visible)
+        seek.selectMode("open")
+        compare(line.text, "Your Blitz rating: 1405")
+        // Computer games are unrated.
+        seek.selectMode("computer")
+        verify(!line.visible && !slot.visible)
+    }
+
+    function test_ratingFollowsLichessSpeedBands_data() {
+        // minutes × 60 + 40 × increment: below 180 s Bullet, below 480 s
+        // Blitz, below 1500 s Rapid, otherwise Classical.
+        return [
+            {tag: "0+1", clock: [0, 1], text: "Your Bullet rating: 1310"},
+            {tag: "2+0", clock: [2, 0], text: "Your Bullet rating: 1310"},
+            {tag: "1+2", clock: [1, 2], text: "Your Bullet rating: 1310"},
+            {tag: "3+0", clock: [3, 0], text: "Your Blitz rating: 1405"},
+            {tag: "0+5", clock: [0, 5], text: "Your Blitz rating: 1405"},
+            {tag: "7+1", clock: [7, 1], text: "Your Blitz rating: 1405"},
+            {tag: "8+0", clock: [8, 0], text: "Your Rapid rating: 1520"},
+            {tag: "7+2", clock: [7, 2], text: "Your Rapid rating: 1520"},
+            {tag: "24+1", clock: [24, 1], text: "Your Rapid rating: 1520"},
+            {tag: "25+0", clock: [25, 0], text: "Your Classical rating: 1650?"},
+            {tag: "20+15", clock: [20, 15], text: "Your Classical rating: 1650?"},
+            {tag: "180+60", clock: [180, 60], text: "Your Classical rating: 1650?"},
+            {tag: "half-typed", clock: ["1x", 0], text: ""},
+            {tag: "no time at all", clock: [0, 0], text: ""}
+        ]
+    }
+
+    function test_ratingFollowsLichessSpeedBands(data) {
+        seek.speedRatings = sampleRatings
+        seek.selectMode("challenge")
+        chooseClock(data.clock[0], data.clock[1])
+        var line = findChild(seek, "seekSpeedRating")
+        compare(line.text, data.text)
+        compare(line.visible, data.text.length > 0)
+    }
+
+    // A speed without a rating hides the line but keeps its place, so
+    // picking another tile never moves the controls below the tiles.
+    function test_ratingLineHoldsItsPlace() {
+        seek.speedRatings = [{speed: "rapid", rating: 1520}]
+        var line = findChild(seek, "seekSpeedRating")
+        var slot = findChild(seek, "seekSpeedRatingSlot")
+        var place = placeOf("gamePreferences")
+        verify(line.visible)
+        findChild(seek, "timeControl_30+0").clicked()
+        verify(!line.visible)
+        verify(slot.visible)
+        compare(placeOf("gamePreferences"), place)
+        findChild(seek, "timeControl_10+5").clicked()
+        verify(line.visible)
+        compare(placeOf("gamePreferences"), place)
+        // An account with no ratings at all keeps no empty line.
+        seek.speedRatings = []
+        verify(!slot.visible)
+        verify(placeOf("gamePreferences") < place)
     }
 
     // Smaller canvases still page, but only between groups: a page never

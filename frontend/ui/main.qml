@@ -21,6 +21,14 @@ Rectangle {
     // is being verified. Alternatives: a timer-delayed login, or a blank Loader.
     property string authenticationState: "checking"
     property string username: ""
+    // The account's ratings by speed ([{speed, rating, provisional}]) for New
+    // game. Home asks for them, but a reply can land after Home is gone, so
+    // the root keeps the newest. Only the newest read that asks for ratings
+    // (a full RequestHome or a RequestHomeRatings) may set them, as on Home:
+    // an older reply would replace newer ratings.
+    property var speedRatings: []
+    property int speedRatingsRequestId: 0
+    property bool speedRatingsReadOpen: false
     property bool settingsReceived: false
     property int pendingSettingsSaveId: 0
     property bool settingsSavesScoped: false
@@ -634,12 +642,35 @@ Rectangle {
         root.reviewAnalysis = []
     }
 
+    // Home's ratings reads all leave through sendToBackend, so they are
+    // noted there: a reply that lands after Home is gone is still scoped.
+    function trackSpeedRatingsRequest(message) {
+        if (message.type !== "RequestHomeRatings" && (message.type !== "RequestHome" || message.games_only)) return
+        root.speedRatingsRequestId = message.request_id || 0
+        root.speedRatingsReadOpen = true
+    }
+
+    // A cache replay only stands in while its read is open, as on Home.
+    function applySpeedRatings(msg) {
+        if (!root.hasToken || root.speedRatingsRequestId <= 0 || msg.request_id !== root.speedRatingsRequestId) return
+        if (msg.type === "HomeRatingsCached" && !root.speedRatingsReadOpen) return
+        if (msg.type === "HomeRatings") root.speedRatingsReadOpen = false
+        root.speedRatings = msg.ratings || []
+    }
+
+    function forgetSpeedRatings() {
+        root.speedRatings = []
+        root.speedRatingsRequestId = 0
+        root.speedRatingsReadOpen = false
+    }
+
     function requireAuthentication() {
         pgnExport.reset()
         homeReadState.reset()
         // New game remembers its last setup, including a challenged username;
         // the next account to sign in starts from the defaults.
         SeekMemory.reset()
+        root.forgetSpeedRatings()
         root.hasToken = false
         root.authenticationState = "required"
         root.username = ""
@@ -894,6 +925,7 @@ Rectangle {
                     root.pendingInvitation = null
                     root.reviewVariationDrafts = {}
                     pgnExport.reset()
+                    root.forgetSpeedRatings()
                 }
                 if (!root.hasToken) {
                     // A replayed sign-in does not check the network. Keeping the
@@ -907,6 +939,8 @@ Rectangle {
                 root.authenticationState = "authenticated"
                 root.username = msg.username || ""
                 homeReadState.restoreStartup(root.username)
+                // Home shows a restored ratings wait without asking again.
+                if (homeReadState.ratingsWait) root.speedRatings = homeReadState.ratingsWait.ratings || []
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
                 screenLoader.source = "HomeScreen.qml"
@@ -954,6 +988,7 @@ Rectangle {
             } else if (msg.type === "HomeState" || msg.type === "HomeLoadFailed" ||
                        msg.type === "HomeRatings" || msg.type === "HomeGamesCached" ||
                        msg.type === "HomeRatingsCached") {
+                if (msg.type === "HomeRatings" || msg.type === "HomeRatingsCached") root.applySpeedRatings(msg)
                 var home = screenLoader.item
                 if (!root.hasToken || !home || !home.acceptsHomeReply || !home.acceptsHomeReply(msg)) return
                 if (msg.type === "HomeState" || (msg.type === "HomeLoadFailed" && !msg.retry_after_ms)) {
@@ -1227,6 +1262,7 @@ Rectangle {
     }
 
     function sendToBackend(obj) {
+        root.trackSpeedRatingsRequest(obj)
         endpoint.sendMessage(1, JSON.stringify(obj))
     }
 
@@ -1489,6 +1525,9 @@ Rectangle {
                 item.matchCreationCoolingDown = Qt.binding(function() { return matchCreationCooldown.running })
                 item.matchCreationUnavailable = Qt.binding(function() { return matchCreationCooldown.unavailable })
             }
+            if (item.hasOwnProperty("speedRatings")) {
+                item.speedRatings = Qt.binding(function() { return root.speedRatings })
+            }
             if (item.hasOwnProperty("openGame")) {
                 item.openGame = root.openGame
             }
@@ -1536,9 +1575,11 @@ Rectangle {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        // Startup supplies its own feedback. A placeholder repeats it and an
-        // empty bar would leave a gap until connectivity is known.
-        visible: root.connectivityKnown || root.authenticationState !== "checking"
+        // Held back until the saved sign-in has a result (Home or sign-in).
+        // Startup carries its own status and ways on, even after a failed
+        // check; a probe reporting the connection mid-check (token-only
+        // sign-in) would only add a partial refresh over it.
+        visible: root.authenticationState !== "checking"
         height: visible ? theme.topBarHeight : 0
         z: 1000
         darkMode: root.darkMode

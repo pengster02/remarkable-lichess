@@ -261,7 +261,8 @@ TestCase {
     }
 
     // In token-only mode the backend reports connectivity while the saved
-    // sign-in is still being checked, so the top bar appears over startup.
+    // sign-in is still being checked; the top bar waits for the check's
+    // result, so startup looks as it does in login-00.
     function test_26_startup_top_bar() {
         boot(false)
         endpoint.reply({type: "SignInOptions", qr_available: false})

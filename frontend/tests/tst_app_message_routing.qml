@@ -1684,6 +1684,70 @@ TestCase {
         verify(!home.loadedOnce)
     }
 
+    // New game shows the account's rating for the chosen speed. Home asks
+    // for ratings, and the reply can land while New game is open; as on
+    // Home, only the newest read that asks for ratings may set them.
+    function test_ratingsReachNewGame() {
+        app.navigateTo("HomeScreen.qml")
+        var first = latestHomeRequest()
+        endpoint.reply({type: "HomeRatings", request_id: first, ratings: [{speed: "rapid", rating: 1500}]})
+        app.navigateTo("SeekScreen.qml")
+        var line = findChild(screen.item, "seekSpeedRating")
+        verify(line.visible)
+        compare(line.text, "Your Rapid rating: 1500")
+
+        // A newer read is still open when New game opens. A games-only
+        // refresh after it leaves ratings to that read.
+        app.navigateTo("HomeScreen.qml")
+        var second = latestHomeRequest()
+        verify(second > first)
+        verify(screen.item.refreshGames(true))
+        verify(latestHomeRequest() > second)
+        app.navigateTo("SeekScreen.qml")
+        line = findChild(screen.item, "seekSpeedRating")
+        compare(line.text, "Your Rapid rating: 1500")
+        endpoint.reply({type: "HomeRatingsCached", request_id: second,
+                        ratings: [{speed: "rapid", rating: 1505, provisional: true}]})
+        compare(line.text, "Your Rapid rating: 1505?")
+        endpoint.reply({type: "HomeRatings", request_id: second, ratings: [{speed: "rapid", rating: 1512}]})
+        compare(line.text, "Your Rapid rating: 1512")
+        verify(String(screen.source).endsWith("SeekScreen.qml"))
+        // Replies to an older read, or a replay after the read settled, change nothing.
+        endpoint.reply({type: "HomeRatings", request_id: first, ratings: [{speed: "rapid", rating: 900}]})
+        endpoint.reply({type: "HomeRatingsCached", request_id: second, ratings: [{speed: "rapid", rating: 901}]})
+        compare(line.text, "Your Rapid rating: 1512")
+
+        // The next account starts without these.
+        endpoint.reply({type: "AuthenticationRequired"})
+        compare(app.speedRatings, [])
+        endpoint.reply({type: "HomeRatings", request_id: second, ratings: [{speed: "rapid", rating: 1512}]})
+        compare(app.speedRatings, [])
+        endpoint.reply({type: "TokenVerified", username: "other player"})
+        var third = latestHomeRequest()
+        verify(third > second)
+        app.navigateTo("SeekScreen.qml")
+        line = findChild(screen.item, "seekSpeedRating")
+        verify(!line.visible)
+        endpoint.reply({type: "HomeRatings", request_id: second, ratings: [{speed: "rapid", rating: 1512}]})
+        verify(!line.visible)
+        endpoint.reply({type: "HomeRatings", request_id: third, ratings: [{speed: "rapid", rating: 1610}]})
+        verify(line.visible)
+        compare(line.text, "Your Rapid rating: 1610")
+    }
+
+    // A ratings wait restored at startup is what Home shows without asking
+    // again; New game shows the same ratings.
+    function test_restoredRatingsWaitReachesNewGame() {
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "HomeReadCooldowns", username: "player",
+                        ratings: {message: "Lichess is limiting rating requests. Trying again shortly.",
+                                  retry_after_ms: 5000000000, ratings: [{speed: "rapid", rating: 1582}]}})
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        compare(screen.item.ratings.length, 1)
+        app.navigateTo("SeekScreen.qml")
+        compare(findChild(screen.item, "seekSpeedRating").text, "Your Rapid rating: 1582")
+    }
+
     function test_ratingsCacheUsesThePendingRatingsRequest() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item

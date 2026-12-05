@@ -272,6 +272,77 @@ TestCase {
         verify(!findChild(app, "topBarBackButton").visible)
     }
 
+    function test_startupCheckHoldsTheBarBack_data() {
+        return [
+            {tag: "token-only, signed in", qr: false, result: "home"},
+            {tag: "token-only, sign-in needed", qr: false, result: "sign-in"},
+            {tag: "token-only, check failed", qr: false, result: "failed"},
+            {tag: "token-only, sign-in wait", qr: false, result: "wait"},
+            {tag: "QR, signed in", qr: true, result: "home"},
+            {tag: "QR, check failed", qr: true, result: "failed"}
+        ]
+    }
+
+    function verifyBarHeldBack(bar, markY) {
+        verify(String(screen.source).endsWith("StartupScreen.qml"))
+        verify(!bar.visible)
+        compare(bar.height, 0)
+        compare(screen.y, 0)
+        compare(findChild(screen.item, "startupMark").mapToItem(app, 0, 0).y, markY)
+    }
+
+    // Startup shows its own status until the saved sign-in has a result,
+    // whatever the sign-in mode. In token-only mode the backend reports the
+    // connection mid-check; that report waits for the bar instead of
+    // popping it in over Startup, and the bar comes with Home or sign-in.
+    function test_startupCheckHoldsTheBarBack(data) {
+        openApp()
+        var bar = findChild(app, "connectivityBar")
+        var mark = findChild(screen.item, "startupMark")
+        verify(waitForRendering(mark))
+        var markY = mark.mapToItem(app, 0, 0).y
+        verifyBarHeldBack(bar, markY)
+
+        if (!data.qr) endpoint.reply({type: "SignInOptions", qr_available: false})
+        endpoint.reply({type: "ConnectivityState", online: false, wifi_connected: true,
+                        message: "Can't reach Lichess"})
+        verifyBarHeldBack(bar, markY)
+
+        if (data.result === "home") {
+            endpoint.reply({type: "TokenVerified", username: "beezy93"})
+            verify(String(screen.source).endsWith("HomeScreen.qml"))
+        } else if (data.result === "sign-in") {
+            endpoint.reply({type: "AuthenticationRequired"})
+        } else {
+            // A failed check is still Startup's to explain, with its own
+            // ways on; it has nothing to go back to.
+            var failure = {type: "AuthenticationCheckFailed", message: "Lichess is limiting sign-in requests."}
+            if (data.result === "wait") failure.retry_after_ms = 600000
+            endpoint.reply(failure)
+            verifyBarHeldBack(bar, markY)
+            verify(findChild(screen.item, "retryAuthenticationButton").visible)
+            compare(findChild(screen.item, "startupWaitHint").visible, data.result === "wait")
+            var again = findChild(screen.item, "differentSignInButton")
+            verify(waitForRendering(again))
+            mouseClick(again, again.width / 2, again.height / 2)
+        }
+
+        verify(bar.visible)
+        compare(bar.height, theme.topBarHeight)
+        compare(screen.y, bar.height)
+        compare(findChild(app, "topBarTitle").text, "Lichess")
+        verify(!findChild(app, "topBarBackButton").visible)
+        if (data.result === "home") {
+            compare(findChild(app, "topBarAccount").text, "beezy93")
+        } else {
+            verify(String(screen.source).endsWith("LoginScreen.qml"))
+            // The probe that came in during the check is shown now.
+            var label = findChild(app, "connectivityLabel")
+            verify(label.visible)
+            compare(label.text, "Offline — Lichess unreachable")
+        }
+    }
+
     function test_offlineWarningKeepsBackOnScreensThatHaveOne() {
         signIn()
         var home = screen.item

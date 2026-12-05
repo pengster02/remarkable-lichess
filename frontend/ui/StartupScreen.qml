@@ -24,9 +24,10 @@ Rectangle {
     readonly property bool checkFailed: checkError.length > 0
     readonly property string statusMessage: checkError || "Checking your saved sign-in…"
 
-    // The Loader sits under the top bar once that bar shows, which can
-    // happen mid-check. Placing the column against the whole canvas keeps
-    // the mark and name where they are when it does.
+    // main.qml holds its top bar back until the check has a result, so this
+    // screen has the whole canvas. Placing the column against the canvas,
+    // not the Loader, still keeps the mark and name where they are if a bar
+    // ever shows above it.
     readonly property real canvasTop: parent ? parent.y : 0
     readonly property real canvasHeight: height + canvasTop
 
