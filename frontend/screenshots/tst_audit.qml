@@ -502,8 +502,14 @@ TestCase {
         })
         runState("Live game", "game-over", false, function() {
             signIn()
-            openLive()
+            var board = openLive()
             endpoint.reply({type: "GameOver", game_id: "live1", result: "white", reason: "Checkmate"})
+            // The result card ignores taps for its first second (TapGuard, so a
+            // pen aimed at the board cannot land on Review or Home); that
+            // window is covered by tst_board_prompts. Audit the card the
+            // player can actually tap once it has armed.
+            if (board.hasOwnProperty("resultActionsArmed"))
+                tryVerify(function() { return board.resultActionsArmed }, 3000, "result actions arm")
             settle()
         })
     }
