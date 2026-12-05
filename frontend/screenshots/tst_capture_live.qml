@@ -393,4 +393,40 @@ TestCase {
         tryVerify(function() { return resign.armed })
         shot("35-resign-armed")
     }
+
+    // The opponent's newest chat line on the status line, until your next
+    // move (gap 9 in docs/ui-gap-research.md).
+    function test_37_chat_line() {
+        boot(false)
+        var board = openLive(snapshot())
+        endpoint.reply({type: "ChatLine", game_id: "live1", username: "MagnusFan", text: "Good luck!"})
+        compare(findChild(board, "chatLineText").text, "MagnusFan: Good luck!")
+        shot("37-chat-line")
+    }
+
+    // The start presets in Actions, before your second move: "Hello" sent.
+    function test_38_chat_start_presets() {
+        boot(false)
+        var board = openLive(snapshot(2))
+        endpoint.reply({type: "ChatLine", game_id: "live1", username: "MagnusFan", text: "Hi, have fun!"})
+        board.showGameActions = true
+        var hello = findChild(board, "chatPreset:Hello")
+        verify(hello && hello.visible)
+        hello.clicked()
+        endpoint.reply({type: "ChatSent", game_id: "live1", text: "Hello"})
+        shot("38-chat-start-presets")
+    }
+
+    // The end presets in the status band beside the result: "Good game" sent.
+    function test_39_chat_end_presets() {
+        boot(false)
+        var board = openLive(snapshot())
+        endpoint.reply({type: "GameOver", game_id: "live1", result: "black", reason: "Time forfeit"})
+        endpoint.reply({type: "RatingDiff", game_id: "live1", rating_diff: -7})
+        var goodGame = findChild(board, "chatPreset:Good game")
+        verify(goodGame && goodGame.visible)
+        goodGame.clicked()
+        endpoint.reply({type: "ChatSent", game_id: "live1", text: "Good game"})
+        shot("39-chat-end-presets")
+    }
 }
