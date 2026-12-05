@@ -19,11 +19,6 @@ QtObject {
             : (Math.floor((remainingMs % unit) / 1000) + 1) * 1000
     }
 
-    function boardLeft(availableWidth, boardWidth, coordinateInset) {
-        // Center when the gutter fits. Fixed symmetric gutters shrink narrow boards, and left alignment wastes wide space.
-        return Math.max(coordinateInset, (availableWidth - boardWidth) / 2)
-    }
-
     function sideToMove(fen) {
         return fen.split(" ")[1] === "b" ? "black" : "white"
     }

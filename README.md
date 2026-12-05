@@ -395,7 +395,7 @@ frontend/
     MoveRequestGate.qml    Move submission gating
     ...                    Shared controls and dialogs
   tests/                   QML interaction tests
-  assets/                  Piece sets and the chess glyph font
+  assets/                  Piece sets
 
 scripts/
   connect-lichess.sh   Save a token and start the emulator
@@ -457,10 +457,6 @@ reMarkable.
   *cburnett* by Colin M.L. Burnett, *merida* by Armando Hernandez Marroquin, and
   *chessnut* by Alexis Luengas. Per-set license terms are in each directory
   under `frontend/assets/pieces/`.
-- **ChessGlyphs.ttf** — a subset of [DejaVu Sans](https://dejavu-fonts.github.io/)
-  containing only the chess piece glyphs, bundled so the app doesn't depend on
-  the Unicode chess block being present in device firmware. See
-  [`frontend/assets/LICENSE-ChessGlyphs.txt`](frontend/assets/LICENSE-ChessGlyphs.txt).
 - **[shakmaty](https://github.com/niklasf/shakmaty)** — chess rules in Rust.
 
 No license has been chosen for this repository's own code yet.
