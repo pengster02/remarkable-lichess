@@ -34,6 +34,7 @@
         <file>ui/LoginStep.qml</file>
         <file>ui/LoginNotice.qml</file>
         <file>ui/LoginText.js</file>
+        <file>ui/QrEncode.js</file>
         <file>ui/HomeScreen.qml</file>
         <file>ui/HomeSectionHeader.qml</file>
         <file>ui/HomeGameRow.qml</file>

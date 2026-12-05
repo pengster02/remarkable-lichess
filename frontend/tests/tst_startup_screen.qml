@@ -3,6 +3,7 @@ import QtTest 1.2
 import "../ui"
 
 TestCase {
+    id: testCase
     name: "StartupScreen"
     when: windowShown
     // Shown, so the visibility assertions below are real rather than the
@@ -14,19 +15,33 @@ TestCase {
     property var sent: []
     property int signInRequests: 0
 
-    StartupScreen {
-        id: startup
+    // Stands in for main.qml's Loader, which sits under the top bar once the
+    // bar shows.
+    Item {
+        id: host
         width: 960
         height: 1696
-        backendSender: function(msg) { sent.push(msg) }
-        showSignIn: function() { signInRequests += 1 }
+
+        StartupScreen {
+            id: startup
+            backendSender: function(msg) { sent.push(msg) }
+            showSignIn: function() { signInRequests += 1 }
+        }
     }
 
     function init() {
+        host.y = 0
+        host.height = 1696
+        startup.darkMode = false
         startup.checkError = ""
         startup.signInCoolingDown = false
         sent = []
         signInRequests = 0
+    }
+
+    function canvasTop(name) {
+        var item = findChild(startup, name)
+        return item.mapToItem(testCase, 0, 0).y
     }
 
     function test_explainsSavedSignInCheckWithoutRequestingAToken() {
@@ -34,15 +49,53 @@ TestCase {
         var status = findChild(startup, "startupStatus")
         verify(title !== null)
         verify(status !== null)
-        verify(title.text.indexOf("board") !== -1)
-        verify(startup.statusMessage.indexOf("saved Lichess sign-in") !== -1)
+        // The identity, then one status line.
+        compare(title.text, "Lichess")
+        verify(startup.statusMessage.indexOf("saved sign-in") !== -1)
         verify(startup.statusMessage.toLowerCase().indexOf("token") === -1)
         // What is drawn is the same message, only with the hyphen made
         // unbreakable so it can't wrap as "sign-" / "in…".
         compare(status.text.replace(/⁠/g, ""), startup.statusMessage)
         verify(status.text.indexOf("sign-⁠in") !== -1)
+        compare(status.lineCount, 1)
+        // Quiet while nothing is wrong.
+        verify(!Qt.colorEqual(status.color, title.color))
         verify(!findChild(startup, "retryAuthenticationButton").visible)
         verify(!findChild(startup, "differentSignInButton").visible)
+    }
+
+    function test_identityIsCenteredOnTheCanvas() {
+        var mark = findChild(startup, "startupMark")
+        var status = findChild(startup, "startupStatus")
+        var top = canvasTop("startupMark")
+        var bottom = canvasTop("startupStatus") + status.height
+        // Mark, name and status line sit around the middle, a little high.
+        verify(top > 1696 * 0.25 && bottom < 1696 * 0.6, top + " to " + bottom)
+        verify(Math.abs((top + bottom) / 2 - 1696 / 2) < 1696 * 0.1)
+        compare(mark.mapToItem(testCase, 0, 0).x + mark.width / 2, startup.width / 2)
+    }
+
+    function test_identityHoldsStillWhenTheTopBarAppears() {
+        var mark = canvasTop("startupMark")
+        var title = canvasTop("startupTitle")
+        var status = canvasTop("startupStatus")
+        // main.qml shows its top bar once connectivity is known, which can
+        // happen while the check is still running.
+        host.y = theme.topBarHeight
+        host.height = 1696 - theme.topBarHeight
+        compare(canvasTop("startupMark"), mark)
+        compare(canvasTop("startupTitle"), title)
+        compare(canvasTop("startupStatus"), status)
+    }
+
+    function test_drawsOnPaperInBothThemes() {
+        startup.darkMode = true
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess is unavailable"})
+        verify(Qt.colorEqual(startup.color, theme.background))
+        verify(Qt.colorEqual(findChild(startup, "startupTitle").color, theme.text))
+        var retry = findChild(startup, "retryAuthenticationButton")
+        verify(!retry.darkMode)
+        verify(!findChild(startup, "differentSignInButton").darkMode)
     }
 
     function test_failedCheckOffersRetryAndAnotherSignIn() {
@@ -51,22 +104,30 @@ TestCase {
         var column = findChild(startup, "startupColumn")
         var restingTop = column.y
         var restingTitle = title.y
+        var restingStatus = status.y
         startup.handleMessage({type: "AuthenticationCheckFailed",
                                message: "Could not verify your saved Lichess sign-in. Check your connection and try again."})
+        // The column places the buttons it just showed when it is polished.
+        waitForItemPolished(column)
         verify(startup.checkFailed)
         compare(startup.statusMessage, startup.checkError)
-        verify(title.text.indexOf("failed") !== -1)
+        compare(status.text.replace(/⁠/g, ""), startup.checkError)
         // The failure reads at full contrast, not in the quiet progress tone.
-        verify(Qt.colorEqual(status.color, findChild(startup, "startupTitle").color))
-        // Mark and heading keep their place; only what's below them changes.
+        verify(Qt.colorEqual(status.color, title.color))
+        // Mark, name and status line keep their place; only what's below
+        // them changes.
         compare(column.y, restingTop)
         compare(title.y, restingTitle)
+        compare(status.y, restingStatus)
+        compare(title.text, "Lichess")
 
         var retry = findChild(startup, "retryAuthenticationButton")
         var other = findChild(startup, "differentSignInButton")
         verify(retry.visible && retry.enabled && other.visible)
         verify(retry.height >= theme.touchTarget && other.height >= theme.touchTarget)
         compare(retry.width, other.width)
+        verify(retry.mapToItem(testCase, 0, 0).y > status.mapToItem(testCase, 0, 0).y + status.height)
+        verify(other.mapToItem(testCase, 0, other.height).y <= 1696 - theme.pageBottomMargin)
 
         other.clicked()
         compare(signInRequests, 1)
@@ -76,7 +137,8 @@ TestCase {
         compare(sent.length, 1)
         compare(sent[0].type, "RetryAuthentication")
         verify(!startup.checkFailed)
-        verify(title.text.indexOf("board") !== -1)
+        verify(startup.statusMessage.indexOf("saved sign-in") !== -1)
+        verify(!retry.visible)
     }
 
     function test_waitKeepsRetryLockedAndSaysWhy() {
@@ -85,7 +147,7 @@ TestCase {
         var retry = findChild(startup, "retryAuthenticationButton")
         verify(retry.visible && !retry.enabled)
         verify(findChild(startup, "startupWaitHint").visible)
-        verify(findChild(startup, "startupTitle").text.indexOf("wait") !== -1)
+        compare(startup.statusMessage, "Lichess is limiting sign-in requests.")
         retry.clicked()
         compare(sent.length, 0)
         verify(startup.checkFailed)

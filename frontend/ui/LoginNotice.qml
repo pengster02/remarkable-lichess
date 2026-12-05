@@ -5,20 +5,29 @@ import "LoginText.js" as LoginText
 // thick leading rule carry the alert instead of a tinted fill, which e-ink
 // renders as a flat block that ghosts when the message clears.
 // Hidden while empty, so callers bind only `text`.
+//
+// Two tones: "error" (red) for something to fix -- a rejected token, a
+// network failure -- and "wait" (ink) for a pause Lichess asked for, which
+// nobody did wrong and which a red frame would misstate.
 Rectangle {
     id: notice
     property bool darkMode: false
     // The message as given; the label only adds unbreakable hyphens.
     property string text: ""
+    property string tone: "error"
+    // An optional quieter line under the message, e.g. when a wait ends.
+    property string detail: ""
+    readonly property bool waiting: tone === "wait"
+    readonly property color accent: waiting ? theme.text : theme.errorText
     readonly property int padding: theme.spacingSmall
 
     width: parent ? parent.width : implicitWidth
-    height: label.height + notice.padding * 2
+    height: copy.height + notice.padding * 2
     visible: text.length > 0
     radius: theme.controlRadius
     color: "transparent"
     border.width: 2
-    border.color: theme.errorText
+    border.color: waiting ? theme.cardBorder : notice.accent
 
     Theme { id: theme; darkMode: notice.darkMode }
 
@@ -31,19 +40,36 @@ Rectangle {
         anchors.bottomMargin: theme.spacingXs
         width: theme.sectionRailWidth
         radius: width / 2
-        color: theme.errorText
+        color: notice.waiting ? theme.sectionRail : notice.accent
     }
 
-    Text {
-        id: label
-        objectName: "loginNoticeLabel"
-        text: LoginText.keepHyphenated(notice.text)
+    Column {
+        id: copy
         x: theme.spacingXs + theme.sectionRailWidth + theme.spacingSmall
         y: notice.padding
         width: notice.width - x - notice.padding
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-        font.pixelSize: theme.fontLabel
-        color: theme.errorText
+        spacing: theme.spacingXs / 2
+
+        Text {
+            id: label
+            objectName: "loginNoticeLabel"
+            width: parent.width
+            text: LoginText.keepHyphenated(notice.text)
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            font.pixelSize: theme.fontLabel
+            color: notice.accent
+        }
+
+        Text {
+            objectName: "loginNoticeDetail"
+            visible: text.length > 0
+            width: parent.width
+            text: LoginText.keepHyphenated(notice.detail)
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
     }
 }

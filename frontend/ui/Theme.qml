@@ -225,4 +225,18 @@ QtObject {
     readonly property int homeMiniBoardSize: 160
     // Space between the thumbnail and the row's text.
     readonly property int homeMiniBoardGap: 22
+
+    // --- login2 ---
+    // The reMarkable on-screen keyboard covers about the bottom third of the
+    // 1696 px canvas. Token entry keeps its field and Sign in above that line.
+    readonly property int loginKeyboardHeight: 566
+    // Whole-pixel QR modules. 8 px (~0.9 mm at 229 PPI) scans from across a
+    // desk; 4 px (~0.45 mm) still scans with the phone held close, and is the
+    // least a code shrinks to make room.
+    readonly property int loginQrModuleMax: 8
+    readonly property int loginQrModuleMin: 4
+    // Startup mark, and where the identity block starts as a share of the
+    // full canvas, so it holds still whether or not the top bar is showing.
+    readonly property int loginStartupMarkSize: 160
+    readonly property real loginStartupTop: 0.34
 }

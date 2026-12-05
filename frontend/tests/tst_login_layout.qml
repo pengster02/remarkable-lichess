@@ -19,12 +19,18 @@ TestCase {
         id: theme
     }
 
-    LoginScreen {
-        id: login
+    // Stands in for main.qml's Loader under the top bar. LoginScreen fills its
+    // parent, so a size set on the screen itself would be ignored.
+    Item {
+        y: theme.topBarHeight
         width: 954
         height: 1696 - theme.topBarHeight
-        backendSender: function(msg) { sent.push(msg) }
-        nextRequestId: function() { return ++sequence }
+
+        LoginScreen {
+            id: login
+            backendSender: function(msg) { sent.push(msg) }
+            nextRequestId: function() { return ++sequence }
+        }
     }
 
     // A real sign-in URL encodes to 73 modules (version 14, level M).
@@ -154,5 +160,91 @@ TestCase {
         login.errorMessage = "Create a Lichess token with Board play (board:play) permission."
         verify(findChild(login, "tokenErrorText").visible)
         verifyOnePageWithTouchTargets("token error")
+    }
+
+    function rectOf(name) {
+        var item = findChild(login, name)
+        var origin = item.mapToItem(login, 0, 0)
+        return {x: origin.x, y: origin.y, width: item.width, height: item.height,
+                right: origin.x + item.width, bottom: origin.y + item.height}
+    }
+
+    // The token code shares the top of the page with the steps it belongs
+    // to: beside them, inside the margins, and at a size phones read.
+    function test_tokenCodeSitsBesideItsSteps() {
+        login.showManualEntry()
+        verify(waitForRendering(login))
+        var qr = findChild(login, "tokenQrCode")
+        var plate = rectOf("tokenQrPlate")
+        var steps = rectOf("tokenSteps")
+        var link = rectOf("tokenLinkText")
+        // 6 px modules with the page header above: a ~40 mm code.
+        verify(qr.moduleSize >= 6, "module " + qr.moduleSize)
+        compare(plate.width, qr.totalModules * qr.moduleSize)
+        compare(plate.x, Math.floor(plate.x))
+        compare(plate.y, Math.floor(plate.y))
+        compare(plate.right, login.width - theme.pageSideMargin)
+        verify(steps.x >= theme.pageSideMargin && steps.right < plate.x)
+        // The steps never make the row taller than the code.
+        verify(steps.height <= plate.height, steps.height + " > " + plate.height)
+        compare(steps.y, plate.y)
+        // The typed link and the field follow below the code.
+        verify(link.y >= plate.bottom && link.bottom <= rectOf("tokenField").y)
+        verify(findChild(login, "tokenLinkText").visible)
+        verifyOnePageWithTouchTargets("token code")
+    }
+
+    // Opening the keyboard must not move anything: the field, Done typing
+    // (beside the field) and Sign in stay put and above the keyboard in
+    // every state the form can be in, and the code gives way, never below
+    // 4 px modules.
+    // A saved sign-in's notice and an attempt's error never show together:
+    // every attempt clears the saved one first.
+    function test_tokenStatesKeepSignInAboveTheKeyboard_data() {
+        return [
+            {tag: "empty"},
+            {tag: "missing permission", error: "Create a Lichess token with Board play (board:play) permission."},
+            {tag: "rejected", error: "Lichess rejected this sign-in. Check the token and its permissions."},
+            {tag: "network", error: "Could not verify your sign-in. Check your connection and try again."},
+            {tag: "rate limited", wait: true},
+            {tag: "saved sign-in rejected", saved: "Lichess rejected the current sign-in. Sign in again."}
+        ]
+    }
+
+    function test_tokenStatesKeepSignInAboveTheKeyboard(data) {
+        login.showManualEntry()
+        if (data.saved) login.savedSignInError = data.saved
+        if (data.wait) {
+            login.signInCoolingDown = true
+            login.signInCooldownMessage = "Lichess limited sign-in requests."
+        }
+        if (data.error) login.errorMessage = data.error
+        verify(waitForRendering(login))
+        var fieldTop = rectOf("tokenField").y
+        var saveTop = rectOf("saveTokenButton").y
+
+        var field = findChild(login, "tokenField")
+        field.forceActiveFocus()
+        verifyOnePageWithTouchTargets(data.tag)
+        var done = rectOf("tokenKeyboardDoneButton")
+        var save = rectOf("saveTokenButton")
+        verify(findChild(login, "tokenKeyboardDoneButton").visible)
+        compare(rectOf("tokenField").y, fieldTop)
+        compare(save.y, saveTop)
+        compare(done.y, fieldTop)
+        compare(done.right, login.width - theme.pageSideMargin)
+        verify(rectOf("tokenField").right < done.x)
+        var keyboardTop = 1696 - theme.loginKeyboardHeight - theme.topBarHeight
+        verify(save.bottom <= keyboardTop, "Sign in ends at " + save.bottom + ", keyboard at " + keyboardTop)
+        verify(save.bottom + theme.topBarHeight <= 1696 * 2 / 3)
+        var qr = findChild(login, "tokenQrCode")
+        verify(qr.moduleSize >= theme.loginQrModuleMin)
+        // The steps beside the code never make that row taller than it.
+        verify(rectOf("tokenSteps").height <= qr.height, data.tag + ": steps taller than the code")
+        login.dismissKeyboard()
+        login.signInCoolingDown = false
+        login.signInCooldownMessage = ""
+        login.errorMessage = ""
+        login.savedSignInError = ""
     }
 }
