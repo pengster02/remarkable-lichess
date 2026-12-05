@@ -295,7 +295,7 @@ TestCase {
             {tag: "percent only", fields: {your_analysis: {accuracy: 90}}, text: "Accuracy 90%"},
             {tag: "no displayable data", fields: {your_analysis: {accuracy: 101, acpl: 12}}, text: ""},
             {tag: "accuracy unknown", fields: {your_analysis: {accuracy: null, blunders: 1, mistakes: 0}},
-                text: "Accuracy n/a · 1 blunders, 0 mistakes"}
+                text: "Accuracy n/a · 1 blunder, 0 mistakes"}
         ]
     }
 

@@ -1,6 +1,7 @@
 import QtQuick 2.5
 import net.asivery.AppLoad 1.0
 import "VariationTree.js" as VariationTree
+import "SeekMemory.js" as SeekMemory
 
 Rectangle {
     id: root
@@ -636,6 +637,9 @@ Rectangle {
     function requireAuthentication() {
         pgnExport.reset()
         homeReadState.reset()
+        // New game remembers its last setup, including a challenged username;
+        // the next account to sign in starts from the defaults.
+        SeekMemory.reset()
         root.hasToken = false
         root.authenticationState = "required"
         root.username = ""

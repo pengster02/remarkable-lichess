@@ -256,7 +256,8 @@ QtObject {
         var counts = fields.filter(function(field) {
             return playerAnalysisValue(analysis, field) !== null
         }).map(function(field) {
-            return analysis[field] + " " + field
+            var singular = {inaccuracies: "inaccuracy", mistakes: "mistake", blunders: "blunder"}
+            return analysis[field] + " " + (Number(analysis[field]) === 1 ? singular[field] : field)
         })
         var parts = []
         if (accuracy !== null || counts.length > 0)

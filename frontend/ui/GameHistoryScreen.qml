@@ -363,8 +363,10 @@ Rectangle {
         // state under it, so the list starts right below the bar.
         Text {
             objectName: "historyHeader"
+            // While loading, the list area itself says so ("Loading your
+            // games…"); repeating it here read twice on one screen.
             readonly property string detail: gameHistoryScreen.openingReview ? "Opening game…"
-                : gameHistoryScreen.loading ? "Loading your games"
+                : gameHistoryScreen.loading ? ""
                 : gameHistoryScreen.gameExportCoolingDown ? "Game exports available shortly"
                 : gameHistoryScreen.games.length === 1 ? "1 game loaded"
                 : gameHistoryScreen.games.length > 1 ? gameHistoryScreen.games.length + " games loaded" : ""

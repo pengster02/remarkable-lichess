@@ -3436,7 +3436,7 @@ TestCase {
             verify(initialCards[rowIndex] === appendedCards[rowIndex], "Recreated archive card " + rowIndex)
         }
         var card = appendedCards[20]
-        compare(findChild(card, "historyAnalysis").text, "Accuracy 95% · 1 blunders, 2 mistakes")
+        compare(findChild(card, "historyAnalysis").text, "Accuracy 95% · 1 blunder, 2 mistakes")
         pager.showPageContaining(card.y, card.height)
         verify(waitForRendering(card))
         mouseClick(card, card.width / 2, card.height / 2)
@@ -3454,7 +3454,7 @@ TestCase {
         var restoredCards = archiveRows(returned)
         compare(restoredCards.length, 21)
         compare(findChild(restoredCards[20], "historyAnalysis").text,
-                "Accuracy 95% · 1 blunders, 2 mistakes")
+                "Accuracy 95% · 1 blunder, 2 mistakes")
         returned.loadOlderGames()
         var last = historyRequests().slice(-1)[0]
         compare(last.cursor, nextCursor)
@@ -8694,6 +8694,22 @@ TestCase {
         compare(app.authenticationState, "required")
         verify(!findChild(screen.item, "savedSignInErrorText").visible)
         compare(screen.item.savedSignInError, "")
+    }
+
+    // New game's remembered setup names the last challenged player; it must
+    // not follow the session to the next account that signs in.
+    function test_signOutForgetsTheLastNewGameSetup() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "Friend_1"
+        app.navigateTo("HomeScreen.qml")
+        compare(SeekMemory.recall().username, "Friend_1")
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        compare(SeekMemory.recall(), null)
     }
 
     function test_unrevokedTokenIsANoteOnSignInNotABlock() {
