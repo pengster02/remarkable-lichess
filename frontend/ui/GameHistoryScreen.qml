@@ -359,17 +359,22 @@ Rectangle {
         anchors.topMargin: theme.pageTopMargin
         spacing: theme.spacingSmall
 
-        AppPageHeader {
+        // The top bar names the screen; this line keeps only the archive's
+        // state under it, so the list starts right below the bar.
+        Text {
             objectName: "historyHeader"
-            width: parent.width
-            darkMode: gameHistoryScreen.darkMode
-            eyebrow: "Archive"
-            title: "Game history"
-            detail: gameHistoryScreen.openingReview ? "Opening game…"
+            readonly property string detail: gameHistoryScreen.openingReview ? "Opening game…"
                 : gameHistoryScreen.loading ? "Loading your games"
                 : gameHistoryScreen.gameExportCoolingDown ? "Game exports available shortly"
                 : gameHistoryScreen.games.length === 1 ? "1 game loaded"
                 : gameHistoryScreen.games.length > 1 ? gameHistoryScreen.games.length + " games loaded" : ""
+            width: parent.width
+            visible: detail.length > 0
+            text: detail
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
         }
 
         // Drafting in a dialog avoids a network request on every tap; instant
@@ -503,30 +508,26 @@ Rectangle {
         }
     }
 
-    AppButton {
-        id: backButton
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: theme.pageSideMargin
-        width: Math.min(parent.width - theme.pageSideMargin * 2,
-                        Math.max(theme.textFieldWidthMedium, naturalWidth))
-        compact: true
-        text: "Back to Home"
-        onClicked: gameHistoryScreen.navigateTo("HomeScreen.qml")
+    // Top bar (main.qml): title and Back.
+    readonly property string navigationTitle: "History"
+    readonly property string navigationBackLabel: "Home"
+
+    function navigateBack() {
+        gameHistoryScreen.navigateTo("HomeScreen.qml")
     }
 
     EinkPagedFlickable {
         id: historyList
         objectName: "historyList"
-        // Anchored between the header and the Back button: notices above the
-        // list wrap to a variable height that a fixed offset would not track.
+        // Anchored under the header: notices above the list wrap to a
+        // variable height that a fixed offset would not track.
         anchors.top: header.bottom
         anchors.topMargin: theme.spacingSmall
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: backButton.top
+        anchors.bottom: parent.bottom
         anchors.margins: theme.pageSideMargin
-        anchors.bottomMargin: theme.spacingSmall
+        anchors.bottomMargin: theme.pageBottomMargin
         contentHeight: historyColumn.height
         keepRowsTogether: true
         onPageHeightChanged: gameHistoryScreen.updateHistoryPageStops()

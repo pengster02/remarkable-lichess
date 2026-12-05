@@ -240,14 +240,21 @@ TestCase {
     }
 
     function test_homeNavigationRequiresGameOver() {
-        var backButton = findChild(board, "boardBackButton")
-        verify(backButton !== null)
+        // The top bar (main.qml) shows Back only while the board names one.
+        var destinations = []
+        var navigateTo = board.navigateTo
+        board.navigateTo = function(screen) { destinations.push(screen) }
         board.gameOver = false
         compare(board.canNavigateHome, false)
-        compare(backButton.enabled, false)
+        compare(board.navigationBackLabel, "")
+        board.navigateBack()
+        compare(destinations, [])
         board.gameOver = true
         compare(board.canNavigateHome, true)
-        tryCompare(backButton, "enabled", true)
+        compare(board.navigationBackLabel, "Home")
+        board.navigateBack()
+        compare(destinations, ["HomeScreen.qml"])
+        board.navigateTo = navigateTo
     }
 
     function test_clockRefreshCadence_data() {

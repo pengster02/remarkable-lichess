@@ -6,6 +6,7 @@
         <file>ui/AppButton.qml</file>
         <file>ui/AppDialog.qml</file>
         <file>ui/AppPageHeader.qml</file>
+        <file>ui/TopBar.qml</file>
         <file>ui/MenuRow.qml</file>
         <file>ui/SegmentedControl.qml</file>
         <file>ui/BoardToolButton.qml</file>

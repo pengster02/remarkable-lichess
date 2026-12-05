@@ -426,7 +426,6 @@ TestCase {
     function test_challengeRequiresAUsername() {
         var pager = findChild(seek, "seekFlickable")
         var error = findChild(seek, "seekErrorText")
-        var back = findChild(seek, "matchBackButton")
         var send = findChild(seek, "challengePlayerButton")
         seek.selectMode("challenge")
         verify(waitForRendering(seek))
@@ -436,7 +435,7 @@ TestCase {
         compare(sentMessages.length, 0)
         compare(seek.formError, "Enter the Lichess username you want to challenge.")
         tryVerify(function() { return error.visible && error.y >= pager.y + pager.height })
-        verify(error.y + error.height <= back.y)
+        verify(error.y + error.height <= seek.height)
         compare(pager.contentY, offset)
         verify(waitForRendering(seek))
         // The message reads as feedback on the action right above it.

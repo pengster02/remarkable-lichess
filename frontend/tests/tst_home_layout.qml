@@ -71,27 +71,29 @@ TestCase {
         })
     }
 
-    function test_identityThenPrimaryActionThenContent() {
+    function test_primaryActionLeadsTheHeaderRow() {
         var header = findChild(home, "homeHeader")
         var newGame = findChild(home, "homeNewGame")
         var history = findChild(home, "homeGameHistory")
         var settings = findChild(home, "homeSettings")
         var pager = findChild(home, "homePager")
         verify(header && newGame && history && settings && pager)
-        compare(findChild(home, "homeUsername").text, "beezy93")
-
-        // Secondary destinations share the identity row; New game spans the
-        // page beneath it, and the paged content starts below both.
-        for (var item of [history, settings]) {
+        verify(waitForRendering(home))
+        // The top bar names the app and the account, so Home repeats neither
+        // and opens on one row: New game first, filled and widest, then the
+        // secondary destinations. The paged content starts below the row.
+        compare(home.navigationTitle, "Lichess")
+        compare(findChild(home, "homeUsername"), null)
+        for (var item of [newGame, history, settings]) {
             verify(topOf(item) >= topOf(header) && bottomOf(item) <= bottomOf(header))
             verify(item.height >= theme.touchTarget && !item.contentItem.truncated)
-            verify(!item.highlighted)
         }
-        verify(bottomOf(header) <= topOf(newGame))
-        verify(bottomOf(newGame) <= topOf(pager))
-        verify(newGame.highlighted && !newGame.contentItem.truncated)
-        compare(newGame.width, header.width)
-        verify(newGame.height > history.height)
+        verify(newGame.highlighted && !history.highlighted && !settings.highlighted)
+        function leftOf(item) { return item.mapToItem(home, 0, 0).x }
+        verify(leftOf(newGame) < leftOf(history) && leftOf(history) < leftOf(settings))
+        verify(newGame.width > history.width && newGame.width > settings.width)
+        compare(history.text, "History")
+        verify(bottomOf(header) <= topOf(pager))
 
         mouseClick(newGame, newGame.width / 2, newGame.height / 2)
         mouseClick(history, history.width / 2, history.height / 2)

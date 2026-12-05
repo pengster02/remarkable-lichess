@@ -99,6 +99,10 @@ Rectangle {
     }
     onShowingUrlChanged: if (!loginScreen.showingUrl) loginScreen.linkRequested = false
 
+    // Top bar (main.qml): the app name, in place of the header's old 26 px
+    // "Welcome to Lichess" eyebrow. Sign-in has no Back.
+    readonly property string navigationTitle: "Lichess"
+
     // One full-width page, not a card: the code and the steps are the whole
     // job of this screen. Secondary paths sit at the bottom edge where they
     // stay put between states, so only the code slot changes as sign-in
@@ -127,7 +131,6 @@ Rectangle {
                     id: header
                     width: parent.width
                     darkMode: loginScreen.darkMode
-                    eyebrow: "Welcome to Lichess"
                     // The mode lives in the title: a detail line would cost
                     // the code its 8 px modules on this canvas.
                     title: loginScreen.showingTokenEntry ? "Sign in with a token" : "Scan to sign in"

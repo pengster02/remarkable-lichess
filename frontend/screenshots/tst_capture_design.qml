@@ -47,7 +47,6 @@ TestCase {
 
                 AppPageHeader {
                     darkMode: gallery.darkMode
-                    eyebrow: "Design system"
                     title: "Shared components"
                     detail: "Buttons, choices, rows, and fields"
                     pieceSource: "../assets/pieces/cburnett/wN.png"
@@ -148,7 +147,6 @@ TestCase {
 
                     AppPageHeader {
                         darkMode: pagerRoot.darkMode
-                        eyebrow: "Pager"
                         title: "Content boundaries"
                         detail: "Pages end between cards, never inside one"
                     }

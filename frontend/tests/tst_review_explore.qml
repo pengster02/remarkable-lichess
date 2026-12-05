@@ -349,7 +349,7 @@ TestCase {
         review.goNext()
         compare(status.text, "18. a4")
 
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         openReview("standard-status", ["e4", "e5", "Nf3"], [startFen, e4, e5, nf3])
         status = findChild(review, "reviewPositionStatus")
         review.goLast()

@@ -115,14 +115,9 @@ Rectangle {
     function pageGroups() {
         var groups = []
         var children = settingsColumn.children
-        var header = null
         for (var i = 0; i < children.length; ++i) {
             var item = children[i]
             if (!item.visible || item.height <= 0) continue
-            if (item === pageHeader) {
-                header = {y: item.y, height: item.height}
-                continue
-            }
             var rows = settingsScreen.leafRows(item.content, item.y + item.contentTop, [])
             if (rows.length === 0) rows.push({y: item.y, height: item.height})
             // The first row carries the card top and title, the last its padding.
@@ -133,16 +128,7 @@ Rectangle {
             // Reserve the Cancel row an armed log-out adds, so arming it never
             // pushes the account card onto a different page.
             if (item === accountSection && !logOutAction.armed) last.height += theme.touchTarget + theme.spacingXs
-            var group = {y: item.y, height: last.y + last.height - item.y, rows: rows}
-            // The page title stays with the first section instead of being
-            // left alone on a page.
-            if (header) {
-                group.rows.unshift(header)
-                group.height += group.y - header.y
-                group.y = header.y
-                header = null
-            }
-            groups.push(group)
+            groups.push({y: item.y, height: last.y + last.height - item.y, rows: rows})
         }
         return groups
     }
@@ -189,29 +175,24 @@ Rectangle {
         pieceSet: settingsScreen.pieceSet
     }
 
-    AppButton {
-        id: backButton
-        objectName: "settingsBackButton"
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: theme.pageSideMargin
-        width: Math.min(parent.width - theme.pageSideMargin * 2,
-                        Math.max(theme.textFieldWidthMedium, naturalWidth))
-        compact: true
-        text: "Back to Home"
-        onClicked: settingsScreen.navigateTo("HomeScreen.qml")
+    // Top bar (main.qml): title and Back.
+    readonly property string navigationTitle: "Settings"
+    readonly property string navigationBackLabel: "Home"
+
+    function navigateBack() {
+        settingsScreen.navigateTo("HomeScreen.qml")
     }
 
-    // Pinned above Back so it is visible from every page. Inline errors would
+    // Pinned to the bottom so it is visible from every page. Inline errors would
     // move page origins, while a modal would block the next edit.
     SectionCard {
         id: saveErrorCard
         objectName: "settingsSaveErrorCard"
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: backButton.top
+        anchors.bottom: parent.bottom
         anchors.margins: theme.pageSideMargin
-        anchors.bottomMargin: theme.spacingSmall
+        anchors.bottomMargin: theme.pageBottomMargin
         darkMode: settingsScreen.darkMode
         compact: true
         title: "Settings not saved"
@@ -268,14 +249,14 @@ Rectangle {
         id: settingsPager
         objectName: "settingsFlickable"
         // Top-anchored like every other screen, wrapped in a pager because the
-        // sections do not fit above the fixed Back button on one page.
+        // sections do not fit on one page.
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: saveErrorCard.visible ? saveErrorCard.top : backButton.top
+        anchors.bottom: saveErrorCard.visible ? saveErrorCard.top : parent.bottom
         anchors.margins: theme.pageSideMargin
         anchors.topMargin: theme.pageTopMargin
-        anchors.bottomMargin: theme.spacingSmall
+        anchors.bottomMargin: saveErrorCard.visible ? theme.spacingSmall : theme.pageBottomMargin
         contentHeight: settingsColumn.height
         // Each page ends where the next section starts (see settingsPageStops);
         // the viewport clips there instead of showing half a card.
@@ -287,15 +268,6 @@ Rectangle {
             objectName: "settingsColumn"
             width: parent.width
             spacing: theme.spacingSmall
-
-            AppPageHeader {
-                id: pageHeader
-                width: parent.width
-                darkMode: settingsScreen.darkMode
-                eyebrow: "Preferences"
-                title: "Settings"
-                detail: "Changes save automatically"
-            }
 
             SectionCard {
                 id: appearanceSection

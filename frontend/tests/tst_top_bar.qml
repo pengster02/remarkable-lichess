@@ -1,0 +1,307 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui"
+
+// The one navigation bar above every screen (TopBar.qml): Back named after
+// its destination, the screen title, and a connection dot with the account.
+// The component cases drive TopBar directly; the app cases check what each
+// screen declares through main.qml.
+TestCase {
+    id: testCase
+    name: "TopBar"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    readonly property string startFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    property var app
+    property var endpoint
+    property var screen
+    property int backClicks: 0
+
+    Theme { id: theme }
+
+    Component {
+        id: barComponent
+        TopBar {
+            width: 954
+            title: "History"
+            backLabel: "Home"
+            account: "beezy93"
+            connectivityKnown: true
+            online: true
+            connectivityText: "Online"
+            onBackClicked: testCase.backClicks += 1
+
+            Rectangle {
+                objectName: "barAction"
+                width: 240
+                height: theme.touchTarget
+                visible: parent.parent.actionsShown
+            }
+        }
+    }
+
+    function createBar(properties) {
+        backClicks = 0
+        var bar = createTemporaryObject(barComponent, testCase, properties || {})
+        verify(bar)
+        verify(waitForRendering(bar))
+        return bar
+    }
+
+    function openApp() {
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        app = createTemporaryObject(component, testCase)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+    }
+
+    function signIn() {
+        openApp()
+        endpoint.reply({type: "TokenVerified", username: "beezy93"})
+    }
+
+    function rightOf(item) {
+        return item.x + item.width
+    }
+
+    function test_backIsATouchTargetNamedForItsDestination() {
+        var bar = createBar()
+        var back = findChild(bar, "topBarBackButton")
+        var title = findChild(bar, "topBarTitle")
+        verify(back.visible)
+        compare(back.text, "Home")
+        compare(findChild(back, "topBarBackLabel").text, "Home")
+        verify(back.height >= theme.touchTarget && back.width >= theme.touchTarget)
+        compare(bar.height, theme.topBarHeight)
+        // The chevron lines up with the page content; the title follows Back.
+        compare(back.x + back.leftPadding, theme.pageSideMargin)
+        verify(title.visible && title.x >= rightOf(back))
+        compare(title.text, "History")
+        verify(title.font.pixelSize >= theme.fontLarge && title.font.bold)
+        mouseClick(back, back.width / 2, back.height / 2)
+        compare(backClicks, 1)
+
+        bar.backLabel = ""
+        verify(!back.visible)
+        compare(title.x, theme.pageSideMargin)
+        mouseClick(bar, theme.pageSideMargin + 10, bar.height / 2)
+        compare(backClicks, 1)
+    }
+
+    function test_onlineShowsOnlyADotAndTheAccount() {
+        var bar = createBar()
+        var dot = findChild(bar, "topBarStatusDot")
+        var account = findChild(bar, "topBarAccount")
+        var label = findChild(bar, "connectivityLabel")
+        var title = findChild(bar, "topBarTitle")
+        verify(account.visible && !label.visible)
+        compare(account.text, "beezy93")
+        compare(dot.color, theme.text)
+        compare(rightOf(account), bar.width - theme.pageSideMargin)
+        verify(rightOf(dot) <= account.x)
+        verify(rightOf(title) <= dot.x)
+        verify(account.font.pixelSize >= theme.fontSmall)
+
+        // Connecting: a hollow ring beside the account, still no text.
+        bar.connectivityKnown = false
+        bar.online = false
+        bar.connectivityText = "Connecting…"
+        verify(account.visible && !label.visible)
+        compare(dot.color.a, 0)
+        verify(dot.border.width > 0)
+        // Without an account (sign-in), the ring is explained in words.
+        bar.account = ""
+        verify(label.visible)
+        compare(label.text, "Connecting…")
+        verify(!label.font.bold)
+        compare(rightOf(label), bar.width - theme.pageSideMargin)
+        verify(rightOf(dot) <= label.x)
+    }
+
+    function test_offlineWarningTakesTheTitlesPlace() {
+        var bar = createBar({online: false, connectivityText: "Offline — Wi-Fi disconnected"})
+        var back = findChild(bar, "topBarBackButton")
+        var dot = findChild(bar, "topBarStatusDot")
+        var account = findChild(bar, "topBarAccount")
+        var label = findChild(bar, "connectivityLabel")
+        var title = findChild(bar, "topBarTitle")
+        verify(!title.visible && !account.visible)
+        verify(label.visible && label.font.bold)
+        compare(label.color, theme.errorText)
+        compare(dot.border.color, theme.errorText)
+        compare(dot.color.a, 0)
+        // Back stays usable; the warning starts where the title did.
+        verify(back.visible)
+        verify(dot.x >= rightOf(back))
+        verify(label.x >= rightOf(dot))
+        verify(!label.truncated && rightOf(label) <= bar.width - theme.pageSideMargin)
+
+        bar.backLabel = ""
+        compare(dot.x, theme.pageSideMargin)
+        bar.online = true
+        verify(title.visible && account.visible && !label.visible)
+    }
+
+    function test_longTitleElidesBeforeTheAccount() {
+        var bar = createBar({title: "Rated Correspondence 14 days per move, a very long description"})
+        var title = findChild(bar, "topBarTitle")
+        var dot = findChild(bar, "topBarStatusDot")
+        var account = findChild(bar, "topBarAccount")
+        verify(title.truncated)
+        verify(rightOf(title) <= dot.x)
+        verify(!account.truncated)
+        // A long account name yields first, so the title keeps its room.
+        bar.title = "Settings"
+        bar.account = "a_very_long_lichess_username_x"
+        verify(account.width <= bar.width * 0.4)
+        verify(!title.truncated && rightOf(title) <= dot.x)
+    }
+
+    function test_shortcutsTakeTheAccountsPlace() {
+        var bar = createBar()
+        var action = findChild(bar, "barAction")
+        var dot = findChild(bar, "topBarStatusDot")
+        var title = findChild(bar, "topBarTitle")
+        var account = findChild(bar, "topBarAccount")
+        verify(!action.visible)
+        bar.actionsShown = true
+        verify(action.visible)
+        verify(waitForRendering(bar))
+        verify(!account.visible)
+        var actionX = action.mapToItem(bar, 0, 0).x
+        compare(actionX + action.width, bar.width - theme.pageSideMargin)
+        verify(rightOf(dot) <= actionX)
+        verify(rightOf(title) <= dot.x)
+
+        // Offline still says so, beside the shortcut.
+        bar.online = false
+        bar.connectivityText = "Wi-Fi disconnected"
+        var label = findChild(bar, "connectivityLabel")
+        verify(label.visible && !title.visible)
+        verify(rightOf(label) <= actionX)
+    }
+
+    function test_eachScreenNamesItselfAndItsWayBack_data() {
+        return [
+            {tag: "home", screen: "HomeScreen.qml", title: "Lichess", back: ""},
+            {tag: "new game", screen: "SeekScreen.qml", title: "New game", back: "Home"},
+            {tag: "history", screen: "GameHistoryScreen.qml", title: "History", back: "Home"},
+            {tag: "settings", screen: "SettingsScreen.qml", title: "Settings", back: "Home"}
+        ]
+    }
+
+    function test_eachScreenNamesItselfAndItsWayBack(data) {
+        signIn()
+        app.navigateTo(data.screen)
+        var bar = findChild(app, "connectivityBar")
+        var back = findChild(app, "topBarBackButton")
+        verify(bar.visible)
+        compare(findChild(app, "topBarTitle").text, data.title)
+        compare(back.visible, data.back.length > 0)
+        // Screens start right under the bar; no page header repeats the title.
+        compare(screen.y, bar.height)
+        if (!data.back) return
+        compare(back.text, data.back)
+        verify(waitForRendering(back))
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        verify(!back.visible)
+    }
+
+    function test_reviewGoesBackToHistoryAndClosesItsReplay() {
+        signIn()
+        app.navigateTo("GameHistoryScreen.qml")
+        screen.item.selectGameForReview({game_id: "reviewed", opponent_name: "Rival"})
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, moves: [], fens: [startFen]})
+        verify(String(screen.source).endsWith("GameReviewScreen.qml"))
+        var back = findChild(app, "topBarBackButton")
+        compare(findChild(app, "topBarTitle").text, "Review")
+        verify(back.visible)
+        compare(back.text, "History")
+        // The game header stays in the screen, without a Back of its own.
+        verify(findChild(screen.item, "reviewOpponentName").visible)
+        verify(waitForRendering(back))
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("GameHistoryScreen.qml"))
+        verify(endpoint.sentMessages.some(function(message) {
+            return message.type === "CancelGameReview" && message.request_id === request.request_id
+        }))
+    }
+
+    function test_liveGameHidesBackUntilItEnds() {
+        signIn()
+        app.openGame("live")
+        var back = findChild(app, "topBarBackButton")
+        var title = findChild(app, "topBarTitle")
+        endpoint.reply({type: "BoardState", game_id: "live", fen: startFen, turn: "white", your_color: "white",
+                        white_time_ms: 600000, black_time_ms: 600000, initial_clock_ms: 600000,
+                        legal_moves: [{from: "e2", to: "e4", promotion: null}],
+                        position_history: [startFen], move_history: [],
+                        game_description: "Rated Rapid 10+5", game_stream_connected: true})
+        var board = screen.item
+        verify(!board.canNavigateHome)
+        compare(title.text, "Rated Rapid 10+5")
+        verify(!back.visible)
+        // Nothing at the left edge of the bar reacts while the game runs.
+        mouseClick(app, theme.pageSideMargin + 10, theme.topBarHeight / 2)
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+
+        endpoint.reply({type: "GameOver", game_id: "live", result: "white", reason: "Resignation"})
+        verify(board.canNavigateHome)
+        verify(back.visible)
+        compare(back.text, "Home")
+        compare(title.text, "Rated Rapid 10+5")
+        board.showGameOverDialog = false
+        verify(waitForRendering(back))
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+    }
+
+    function test_signInHasATitleButNoBack() {
+        openApp()
+        endpoint.reply({type: "AuthenticationRequired"})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        verify(findChild(app, "connectivityBar").visible)
+        compare(findChild(app, "topBarTitle").text, "Lichess")
+        verify(!findChild(app, "topBarBackButton").visible)
+    }
+
+    function test_offlineWarningKeepsBackOnScreensThatHaveOne() {
+        signIn()
+        var home = screen.item
+        endpoint.reply({type: "HomeLoadFailed", request_id: home.homeRequestId, wifi_connected: false,
+                        message: "Wi-Fi is disconnected"})
+        var label = findChild(app, "connectivityLabel")
+        var title = findChild(app, "topBarTitle")
+        var back = findChild(app, "topBarBackButton")
+        compare(label.text, "Offline — Wi-Fi disconnected")
+        verify(label.visible && !title.visible)
+
+        app.navigateTo("SettingsScreen.qml")
+        verify(label.visible && !title.visible && back.visible)
+        verify(waitForRendering(label))
+        verify(label.x >= back.x + back.width && !label.truncated)
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+    }
+
+    function test_pgnDialogCoversTheBar() {
+        signIn()
+        app.navigateTo("GameHistoryScreen.qml")
+        var back = findChild(app, "topBarBackButton")
+        var bar = findChild(app, "connectivityBar")
+        var dialog = findChild(app, "pgnExportDialog")
+        app.openPgnExport("exported", false)
+        verify(dialog.visible && dialog.z > bar.z)
+        verify(waitForRendering(dialog))
+        // A tap where Back sits lands on the dialog's scrim, not on Back.
+        mouseClick(app, back.x + back.width / 2, back.y + back.height / 2)
+        verify(String(screen.source).endsWith("GameHistoryScreen.qml"))
+    }
+}

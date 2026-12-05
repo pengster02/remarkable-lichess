@@ -826,6 +826,15 @@ Rectangle {
         return chessDisplay.archiveDetailsLabel(gameReviewScreen.game)
     }
 
+    // Top bar (main.qml): title and Back, which also closes this replay.
+    readonly property string navigationTitle: "Review"
+    readonly property string navigationBackLabel: "History"
+
+    function navigateBack() {
+        gameReviewScreen.closeReviewSession()
+        gameReviewScreen.returnToGameHistory()
+    }
+
     function goFirst() { gameReviewScreen.currentIndex = 0 }
     function goPrev() { gameReviewScreen.currentIndex = Math.max(0, gameReviewScreen.currentIndex - 1) }
     function goNext() { gameReviewScreen.currentIndex = Math.min(gameReviewScreen.fens.length - 1, gameReviewScreen.currentIndex + 1) }
@@ -840,49 +849,17 @@ Rectangle {
         anchors.topMargin: theme.spacingXs
         spacing: theme.spacingXs
 
-        // One touch-target-tall header: Back on the left (the live board has no
-        // bottom bar either), then result, rating change and opponent over a
-        // single summary line. The opening and full details live in the
+        // Result, rating change and opponent over a single summary line; Back
+        // lives in the top bar. The opening and full details live in the
         // position panel at the start and in Menu, so nothing wraps here.
         Item {
             id: reviewHeader
             width: parent.width
-            height: Math.max(backButton.height, headerCopy.height)
-
-            BoardToolButton {
-                id: backButton
-                objectName: "reviewBackButton"
-                anchors.verticalCenter: parent.verticalCenter
-                width: theme.touchTarget * 2
-                text: "History"
-                contentItem: Item {
-                    Row {
-                        anchors.centerIn: parent
-                        spacing: theme.spacingXs
-                        ReviewNavIcon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            kind: "previous"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(backButton)
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: backButton.text
-                            font.pixelSize: theme.fontSmall
-                            color: gameReviewScreen.toolInk(backButton)
-                        }
-                    }
-                }
-                onClicked: {
-                    gameReviewScreen.closeReviewSession()
-                    gameReviewScreen.returnToGameHistory()
-                }
-            }
+            height: headerCopy.height
 
             Column {
                 id: headerCopy
-                anchors.left: backButton.right
-                anchors.leftMargin: theme.spacingSmall
+                anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2

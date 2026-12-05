@@ -68,7 +68,7 @@ TestCase {
         verify(!findChild(board, "gameOverLoader").active)
         compare(board.topStatusText(), "Waiting for game to start")
         compare(board.activeTurnColor, "")
-        verify(findChild(board, "boardBackButton").visible)
+        verify(findChild(app, "topBarBackButton").visible)
         compare(board.displayClockFor("white"), 600000)
         var before = endpoint.sentMessages.length
         board.requestGameAction({type: "Resign"}, "Resign")
@@ -86,7 +86,7 @@ TestCase {
         endpoint.reply(snapshot)
         compare(board.topStatusText(), "Your move")
         compare(board.activeTurnColor, "white")
-        verify(!findChild(board, "boardBackButton").visible)
+        verify(!findChild(app, "topBarBackButton").visible)
         verify(board.canAbort)
         board.onBoardGesture("e2", "e4")
         var move = endpoint.sentMessages[endpoint.sentMessages.length - 1]
@@ -122,7 +122,7 @@ TestCase {
         verify(board.awaitingFinalPosition)
         verify(!board.gameOver)
         verify(!board.moveInputAvailable)
-        verify(findChild(board, "boardBackButton").visible)
+        verify(findChild(app, "topBarBackButton").visible)
         compare(board.fen, startFen)
         compare(board.pendingActionRequest, null)
         compare(board.topStatusText(), "Game ended · waiting for the final position")
@@ -2941,7 +2941,7 @@ TestCase {
         verify(retry.request_id !== request.request_id)
         replyWithMoves(retry.request_id, "broken01")
         verify(String(screen.source).endsWith("GameReviewScreen.qml"))
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var restoredCard = findChild(screen.item, "historyGameRow")
         verify(restoredCard && waitForRendering(restoredCard))
         compare(restoredCard.modelData.game_id, "broken01")
@@ -2967,7 +2967,7 @@ TestCase {
         endpoint.reply({type: "GameHistory", request_id: history.pendingHistoryRequest, games: games})
         if (data.restored) {
             replyWithMoves(choose(games[0].game_id), "e4")
-            findChild(screen.item, "reviewBackButton").clicked()
+            findChild(app, "topBarBackButton").clicked()
             history = screen.item
         }
         var pager = findChild(history, "historyList")
@@ -3239,7 +3239,7 @@ TestCase {
 
         var reviewRequest = choose(games[19].game_id)
         replyWithMoves(reviewRequest, "e4")
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         var returnedPager = findChild(returned, "historyList")
         var returnedOlder = findChild(returned, "loadOlderGamesButton")
@@ -3377,7 +3377,7 @@ TestCase {
         compare(review.game_id, olderGame.game_id)
         var requestCount = historyRequests().length
         replyWithMoves(review.request_id, "e4")
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(historyRequests().length, requestCount)
         compare(returned.games.length, 21)
@@ -3421,7 +3421,7 @@ TestCase {
         var count = historyRequests().length
         replyWithMoves(choose(game.game_id), "e4")
         width = 620
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         history = screen.item
         older = findChild(history, "loadOlderGamesButton")
         compare(historyRequests().length, count)
@@ -3538,7 +3538,7 @@ TestCase {
         replyWithMoves(current, "e4")
         compare(screen.item.game.game_id, game.game_id)
         compare(screen.item.moves, ["e4"])
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         compare(screen.item.filterRated, data.action === "apply" ? "rated" : "all")
         compare(screen.item.games, [game])
         compare(screen.item.nextHistoryCursor, cursor)
@@ -3597,7 +3597,7 @@ TestCase {
         width = data.width
         // History rows no longer wrap, so a narrower tablet alone keeps the same page breaks.
         if (data.height) height = data.height
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
 
         var returned = screen.item
         compare(returned.filterSummary(), "Rated · Rapid · Played Black")
@@ -3639,7 +3639,7 @@ TestCase {
                 return message.type === "CancelGameHistory" && message.request_id === interrupted
             })
         })
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
 
         var returned = screen.item
         compare(historyRequests().length, count)
@@ -3808,7 +3808,7 @@ TestCase {
             if (!data.change) verify(!findChild(review, "reviewRatingChange").visible)
         }
         var requestsBefore = historyRequests().length
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(returned.filterSummary(), "Rated · Rapid · Played Black")
         compare(returned.nextHistoryCursor, cursor)
@@ -3877,7 +3877,7 @@ TestCase {
         compare(review.gameDetailsLabel(), labels.join(" · "))
 
         var requestsBefore = historyRequests().length
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(returned.nextHistoryCursor, cursor)
         compare(returned.filterSummary(), "Rated · Rapid · Played Black")
@@ -3941,7 +3941,7 @@ TestCase {
         compare(review.filesRanks().files[0], side === "black" ? "a" : "h")
 
         var count = historyRequests().length
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(historyRequests().length, count)
         compare(returned.filterColor, data.filter)
@@ -4001,7 +4001,7 @@ TestCase {
         }
         compare(findChild(review, "reviewRatingChange").visible, data.change !== null)
         var count = historyRequests().length
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(returned.filterRated, data.filter)
         compare(returned.nextHistoryCursor, cursor)
@@ -4023,7 +4023,7 @@ TestCase {
         var count = historyRequests().length
         endpoint.reply({type: "GameMoves", request_id: requestId, game_id: requested,
                         moves: [], fens: [startFen], your_color: "white"})
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(historyRequests().length, count)
         compare(returned.filterColor, "black")
@@ -4064,7 +4064,7 @@ TestCase {
         compare(leaves, [{type: "LeaveGame", game_id: "finished"}])
 
         var count = historyRequests().length
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         compare(historyRequests().length, count + 1)
         compare(screen.item.filterSummary(), "All games · All speeds · Both sides")
         compare(screen.item.games.length, 0)
@@ -4384,7 +4384,7 @@ TestCase {
         compare(findChild(dialog, "variationLine-1").title, "1. e4 e5")
         compare(findChild(dialog, "variationLine-2").title, "1. d4")
 
-        var back = findChild(review, "reviewBackButton")
+        var back = findChild(app, "topBarBackButton")
         back.clicked()
         reviewId = choose("saved-branches")
         endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen],
@@ -4523,7 +4523,7 @@ TestCase {
                         message: data.message, retry_after_ms: delay})
         var deadline = app.openingExplorerRetryAt
         verify(deadline >= before + delay && deadline <= Date.now() + delay)
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         reviewId = choose("new-opening")
         replyWithMoves(reviewId, "d4")
         review = screen.item
@@ -4705,7 +4705,7 @@ TestCase {
         var next = requests()[3]
         compare(next.played_san, ["e4", "e5"])
         compare(next.fen, e5)
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         tryVerify(function() {
             return endpoint.sentMessages.some(function(message) {
                 return message.type === "CancelGameReview" && message.request_id === reviewId
@@ -4779,7 +4779,7 @@ TestCase {
         compare(save.type, "SaveReviewVariations")
         compare(save.review_id, reviewId)
         var afterSave = endpoint.sentMessages.length
-        if (data.exit === "back") findChild(review, "reviewBackButton").clicked()
+        if (data.exit === "back") findChild(app, "topBarBackButton").clicked()
         else if (data.exit === "home") app.navigateTo("HomeScreen.qml")
         else endpoint.reply({type: "TokenInvalid", reason: "Session expired"})
 
@@ -4832,7 +4832,7 @@ TestCase {
         review.saveVariations()
         var unsaved = endpoint.sentMessages.slice(-1)[0]
         verify(previous.request_id < unsaved.request_id)
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         if (data.path === "home") app.navigateTo("HomeScreen.qml")
 
         var recover = findChild(app, "variationRecoveryButton")
@@ -4863,7 +4863,7 @@ TestCase {
         if (data.path === "different") {
             compare(reopened.reviewVariations, saved)
             verify(findChild(reopened, "variationRecoveryNotice").visible)
-            findChild(reopened, "reviewBackButton").clicked()
+            findChild(app, "topBarBackButton").clicked()
             verify(recover.visible)
             return
         }
@@ -4876,7 +4876,7 @@ TestCase {
         endpoint.reply(fail)
         verify(!findChild(reopened, "variationRecoveryNotice").visible)
         endpoint.reply({type: "ReviewVariationsSaved", review_id: retry.request_id, request_id: resave.request_id})
-        findChild(reopened, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         verify(!recover.visible)
     }
 
@@ -4901,7 +4901,7 @@ TestCase {
         review.reviewVariations = {positions: [restoredRoot, matchingRoot]}
         review.saveVariations()
         var latest = endpoint.sentMessages.slice(-1)[0]
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: reviewId, request_id: latest.request_id})
 
         var recover = findChild(app, "variationRecoveryButton")
@@ -5094,7 +5094,7 @@ TestCase {
             nodes: [{parent: null, san: "e4", fen: afterE4}]}]}
         review.saveVariations()
         var save = endpoint.sentMessages.slice(-1)[0]
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         if (data.finish === "saved") {
             app.rememberVariationDraft("older-line", {gameId: game, revision: first, requestId: null,
                 variations: save.variations, error: ""})
@@ -5202,7 +5202,7 @@ TestCase {
         if (data.outcome === "standard") archive.archive_details = {variant: "standard"}
         endpoint.reply(archive)
         compare(screen.item.reviewVariations, tree)
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         compare(screen.item.games[0].review_supported, true)
         compare(screen.item.games[0].variant, data.outcome === "standard" ? "standard" : null)
     }
@@ -5238,7 +5238,7 @@ TestCase {
                         san: "e4", legal_moves: []})
         compare(review.variationMoves, ["e4"])
         verify(!endpoint.sentMessages.some(function(msg) { return msg.type === "SaveReviewVariations" }))
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
 
         var recover = findChild(app, "variationRecoveryButton")
         if (data.legacy) {
@@ -5358,7 +5358,7 @@ TestCase {
         review.requestOpeningStatistics()
         compare(endpoint.sentMessages.slice(-1)[0].type, "RequestOpeningExplorer")
 
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         reviewId = choose("another-cloud-review")
         endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen]})
         review = screen.item
@@ -5551,7 +5551,7 @@ TestCase {
         compare(cooldown.interval, 2147483647)
         compare(board.pendingGameAction, "")
         compare(board.gameActionsLabel(), "Actions paused")
-        verify(findChild(board, "boardBackButton").visible)
+        verify(findChild(app, "topBarBackButton").visible)
         board.showGameActions = true
         var notice = findChild(board, "gameActionCooldownNotice")
         verify(notice && notice.visible)
@@ -6101,7 +6101,7 @@ TestCase {
         compare(board.fen, snapshot.fen)
         compare(board.previewClock, null)
         compare(board.topStatusText(), data.notice)
-        verify(findChild(board, "boardBackButton").visible)
+        verify(findChild(app, "topBarBackButton").visible)
         var sent = endpoint.sentMessages.length
         board.onSquareTapped("e2")
         board.onBoardGesture("e2", "e4")
@@ -6698,7 +6698,7 @@ TestCase {
     function test_boardLoadingHasScopedStatusAndCanReturnHome() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("selected")
-        var back = findChild(screen.item, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         var loadingStatus = findChild(screen.item, "boardLoadingStatus")
         verify(back.visible)
         verify(loadingStatus.visible)
@@ -6762,10 +6762,10 @@ TestCase {
         compare(board.liveFen, snapshot.fen)
         verify(!board.moveInputAvailable)
 
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         var toolbar = findChild(board, "boardToolbar")
         tryVerify(function() {
-            return notice.y >= toolbar.y + toolbar.height && notice.y + notice.height <= back.y
+            return notice.y >= toolbar.y + toolbar.height && notice.y + notice.height <= board.height
         })
         verify(square.width > 0)
         if (data.shrinks) verify(square.width < originalSquareSize)
@@ -6776,7 +6776,9 @@ TestCase {
     }
 
     function test_shortBoardKeepsAPositionAndMakesConnectionDetailsReachable_data() {
-        return [{tag: "900 pixels", height: 900}, {tag: "1100 pixels", height: 1100}]
+        // Short enough that the notice does not fit beside the board. Back moved to
+        // the top bar, so 1100 px now leaves room for the inline notice.
+        return [{tag: "900 pixels", height: 900}, {tag: "1000 pixels", height: 1000}]
     }
 
     function test_shortBoardKeepsAPositionAndMakesConnectionDetailsReachable(data) {
@@ -6793,9 +6795,9 @@ TestCase {
         var square = findChild(board, "boardSquare-a8")
         var toolbar = findChild(board, "boardToolbar")
         var detailButton = findChild(board, "boardGameActionsButton")
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         var inlineNotice = findChild(board, "boardStreamFailureNotice")
-        tryVerify(function() { return toolbar.y + toolbar.height <= back.y })
+        tryVerify(function() { return toolbar.y + toolbar.height <= board.height })
         verify(square.width > 0)
         verify(back.visible && detailButton.enabled && !inlineNotice.visible)
         compare(detailButton.text, "Connection details")
@@ -6844,7 +6846,7 @@ TestCase {
         } else if (data.phase === "rejected") {
             endpoint.reply({type: "GameStreamFailed", game_id: "selected", message: "Game unavailable"})
         }
-        var back = findChild(screen.item, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         verify(back.visible && back.enabled)
         back.clicked()
         verify(String(screen.source).endsWith("HomeScreen.qml"))
@@ -6868,7 +6870,7 @@ TestCase {
     function test_loadedBoardHidesBackUntilTheStreamIsRejected() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("selected")
-        var back = findChild(screen.item, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         endpoint.reply(boardState("selected"))
         verify(!back.visible)
         var before = endpoint.sentMessages.length
@@ -6906,7 +6908,7 @@ TestCase {
         app.navigateTo("HomeScreen.qml")
         app.openGame("selected")
         var board = screen.item
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         endpoint.reply({type: "GameStreamReconnecting", game_id: "older",
                         retry_after_ms: 60000, wait_reason: data.reason})
         compare(board.topStatusText(), "Loading game...")
@@ -7657,9 +7659,9 @@ TestCase {
         }
         app.navigateTo("SeekScreen.qml")
         var first = submit()
-        var back = findChild(screen.item, "matchBackButton")
+        var back = findChild(app, "topBarBackButton")
         verify(back.visible && back.enabled)
-        verify(back.mapToItem(screen.item, 0, back.height).y <= screen.item.height)
+        verify(back.mapToItem(app, 0, back.height).y <= findChild(app, "connectivityBar").height)
         verify(!findChild(screen.item, "cancelMatchButton").visible)
         back.clicked()
         verify(String(screen.source).endsWith("HomeScreen.qml"))
@@ -7680,8 +7682,7 @@ TestCase {
         compare(screen.item.pendingAction, "")
         var error = findChild(screen.item, "seekErrorText")
         verify(error.visible && error.text === "Try again")
-        compare(error.mapToItem(screen.item, 0, error.height).y <
-                findChild(screen.item, "matchBackButton").y, true)
+        compare(error.mapToItem(screen.item, 0, error.height).y <= screen.item.height, true)
         var third = submit()
         verify(third > second)
         endpoint.reply({type: data.success, game_id: "current", request_id: third,
@@ -8785,9 +8786,13 @@ TestCase {
         compare(description.text, casualDescription)
         compare(menuDescription.text, casualDescription)
         var actions = findChild(board, "boardGameActionsButton")
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
+        var waitingReview = findChild(board, "reviewWaitingGameButton")
+        verify(back.visible)
         tryVerify(function() {
-            return actions.mapToItem(board, 0, actions.height).y <= back.mapToItem(board, 0, 0).y
+            var bottom = actions.mapToItem(board, 0, actions.height).y
+            return bottom <= board.height && (!waitingReview || !waitingReview.visible ||
+                bottom <= waitingReview.mapToItem(board, 0, 0).y)
         })
 
         app.openGame("other")
@@ -9548,9 +9553,9 @@ TestCase {
                             game_id: gameId})
             compare(screen.item, review)
             compare(attachment(), [resumed, left])
-            findChild(review, "reviewBackButton").clicked()
+            findChild(app, "topBarBackButton").clicked()
         } else if (data.mode === "back") {
-            findChild(review, "reviewBackButton").clicked()
+            findChild(app, "topBarBackButton").clicked()
         } else if (data.mode === "switch") {
             app.openGame("other001")
             endpoint.reply(terminal)

@@ -1219,9 +1219,12 @@ Rectangle {
         screenLoader.source = screenName
     }
 
+    // Covers the top bar like the recovery dialog: its Back would otherwise
+    // leave the screen under a dialog that outlives navigation.
     PgnExportDialog {
         id: pgnExport
         anchors.fill: parent
+        z: topBar.z + 1
         darkMode: root.darkMode
         gameExportCoolingDown: gameExportCooldown.running
         backendSender: root.sendToBackend
@@ -1498,11 +1501,20 @@ Rectangle {
         }
     }
 
-    // Persistent status bar above the Loader. The host closes any fullscreen AppLoad app
+    // Screens declare what the top bar shows: `navigationTitle`, and for a
+    // way out, `navigationBackLabel` (the destination) plus `navigateBack()`,
+    // which runs the screen's own exit (Seek cancels its search, Review closes
+    // its session). A shared target table would miss that cleanup.
+    function navigateBack() {
+        var view = screenLoader.item
+        if (view && view.navigationBackLabel && typeof view.navigateBack === "function") view.navigateBack()
+    }
+
+    // Persistent bar above the Loader. The host closes any fullscreen AppLoad app
     // via its own swipe-down-from-top-edge gesture (see
     // docs/remarkable-appload-platform-notes.md); `close`/`unloading` above stay
     // because the host still looks them up on the root.
-    Rectangle {
+    TopBar {
         id: topBar
         objectName: "connectivityBar"
         anchors.top: parent.top
@@ -1513,100 +1525,25 @@ Rectangle {
         visible: root.connectivityKnown || root.authenticationState !== "checking"
         height: visible ? theme.topBarHeight : 0
         z: 1000
-        color: theme.background
-        readonly property string challengeShortcutLabel: root.hasToken && screenLoader.item
-            ? screenLoader.item.challengeShortcutLabel || "" : ""
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 2
-            color: theme.divider
-        }
-
-        // Filled dot = online, hollow ring = offline/connecting -- a solid-vs-open
-        // shape reads at a glance on e-ink even where the text color barely shifts.
-        Rectangle {
-            id: statusDot
-            anchors.left: parent.left
-            anchors.leftMargin: theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
-            width: theme.fontLabel * 0.48
-            height: width
-            radius: width / 2
-            color: root.online ? theme.text : "transparent"
-            border.width: root.online ? 0 : 2
-            border.color: (root.connectivityKnown && !root.online)
-                ? theme.errorText
-                : theme.textMuted
-        }
-
-        Text {
-            objectName: "connectivityLabel"
-            anchors.left: statusDot.right
-            anchors.leftMargin: theme.spacingXs
-            anchors.right: variationRecovery.visible ? variationRecovery.left
-                : challengeShortcut.visible ? challengeShortcut.left
-                : accountLabel.visible ? accountLabel.left : parent.right
-            anchors.rightMargin: variationRecovery.visible || challengeShortcut.visible || accountLabel.visible
-                ? theme.spacingSmall : theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.connectivityLabel(variationRecovery.visible || challengeShortcut.visible)
-            elide: Text.ElideRight
-            font.pixelSize: theme.fontLabel
-            font.bold: root.connectivityKnown && !root.online
-            color: (!root.connectivityKnown || root.online)
-                ? theme.textMuted
-                : theme.errorText
-        }
-
-        // The right edge names the signed-in account when no shortcut needs
-        // it, like a running head: which Lichess account this tablet acts as
-        // matters on a shared device. It changes only on sign-in or out, and
-        // yields the whole bar to an offline warning.
-        Text {
-            id: accountLabel
-            objectName: "topBarAccount"
-            anchors.right: parent.right
-            anchors.rightMargin: theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, parent.width * 0.45)
-            visible: root.hasToken && root.username.length > 0 &&
-                (!root.connectivityKnown || root.online) &&
-                !challengeShortcut.visible && !variationRecovery.visible
-            text: root.username
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            horizontalAlignment: Text.AlignRight
-            font.pixelSize: theme.fontLabel
-            color: theme.textMuted
-        }
-
-        // Use the fixed status bar to keep Home's page in view. A new row would
-        // resize the pager, and opening the invitation automatically would move it.
-        AppButton {
-            id: challengeShortcut
-            objectName: "homeChallengeShortcut"
-            anchors.right: parent.right
-            anchors.rightMargin: theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
-            compact: true
-            topInset: theme.spacingXs / 2
-            bottomInset: theme.spacingXs / 2
-            highlighted: true
-            visible: text.length > 0
-            text: topBar.challengeShortcutLabel
-            onClicked: if (visible) screenLoader.item.showOffscreenChallenge()
-        }
+        darkMode: root.darkMode
+        readonly property var currentScreen: screenLoader.item
+        readonly property string challengeShortcutLabel: root.hasToken && currentScreen
+            ? currentScreen.challengeShortcutLabel || "" : ""
+        title: currentScreen && currentScreen.navigationTitle ? currentScreen.navigationTitle : ""
+        backLabel: currentScreen && currentScreen.navigationBackLabel ? currentScreen.navigationBackLabel : ""
+        account: root.hasToken ? root.username : ""
+        connectivityKnown: root.connectivityKnown
+        online: root.online
+        connectivityText: root.connectivityLabel(actionsShown)
+        actionsShown: challengeShortcut.visible || variationRecovery.visible
+        onBackClicked: root.navigateBack()
 
         AppButton {
             id: variationRecovery
             objectName: "variationRecoveryButton"
-            anchors.right: challengeShortcut.visible ? challengeShortcut.left : parent.right
-            anchors.rightMargin: challengeShortcut.visible ? theme.spacingSmall : theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
             compact: true
+            topInset: theme.spacingXs / 2
+            bottomInset: theme.spacingXs / 2
             highlighted: true
             visible: root.hasToken && (root.openingVariationDraft || !!root.recoverableVariationDraft) &&
                 (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft"))
@@ -1622,9 +1559,18 @@ Rectangle {
             }
         }
 
-        EinkRefreshArea {
-            anchors.fill: parent
-            displayMethod: EinkRefreshArea.UI
+        // Use the fixed bar to keep Home's page in view. A new row would
+        // resize the pager, and opening the invitation automatically would move it.
+        AppButton {
+            id: challengeShortcut
+            objectName: "homeChallengeShortcut"
+            compact: true
+            topInset: theme.spacingXs / 2
+            bottomInset: theme.spacingXs / 2
+            highlighted: true
+            visible: text.length > 0
+            text: topBar.challengeShortcutLabel
+            onClicked: if (visible) screenLoader.item.showOffscreenChallenge()
         }
     }
 }

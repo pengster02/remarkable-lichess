@@ -8,7 +8,9 @@ TestCase {
     when: windowShown
     visible: true
     width: 960
-    height: 1696
+    // The screen fills the case. In the app it sits under the 96 px top bar,
+    // so this is its height on the Paper Pro Move.
+    height: 1600
     property var sentMessages: []
     property var applied: []
 
@@ -272,7 +274,6 @@ TestCase {
         var pager = findChild(settings, "settingsFlickable")
         var gameplay = findChild(settings, "gameplaySection")
         var card = findChild(settings, "settingsSaveErrorCard")
-        var back = findChild(settings, "settingsBackButton")
         pager.moveTo(gameplay.y)
         var position = pager.contentY
 
@@ -287,7 +288,7 @@ TestCase {
         verify(position - pager.contentY <= theme.spacingSmall + 0.5)
         verify(fullyVisible(settings, findChild(settings, "displaySection")))
         verify(card.y >= pager.y + pager.height)
-        verify(card.y + card.height <= back.y)
+        verify(card.y + card.height <= settings.height)
         findChild(settings, "dismissSettingsSaveErrorButton").clicked()
         compare(settings.saveError, "")
         verify(!card.visible)
@@ -312,13 +313,11 @@ TestCase {
     function test_previewUsesTheBoardRendererAndDisplaySettings() {
         var preview = findChild(settings, "appearanceBoardPreview")
         var appearance = findChild(settings, "appearanceSection")
-        var backButton = findChild(settings, "settingsBackButton")
         verify(preview !== null)
         // Large enough to judge a palette; the old preview was capped at 400 px.
         verify(preview.width >= 480, "preview is only " + preview.width + " px")
         verify(preview.width <= appearance.width)
         compare(preview.height, preview.width)
-        compare(backButton.height, theme.touchTarget)
 
         var squares = squaresIn(findChild(preview, "previewSquares"))
         compare(squares.length, 64)
