@@ -26,6 +26,10 @@ Item {
     // Set by reveal(): a row shown between page starts uses the whole
     // viewport, because hiding a cut block could hide the revealed row.
     property bool freePosition: false
+    // With keepRowsTogether, a changed page plan keeps the page number by
+    // default. A screen can instead pass a function from the old page top to
+    // the content y that must stay in view; the pager shows the page holding it.
+    property var replanAnchor: null
     signal pageNavigationRequested()
     // Optional screen action (e.g. "Back to Home") sharing the page bar's
     // row, as KOReader's menu footer puts its return arrow beside the page
@@ -87,7 +91,8 @@ Item {
     }
     onEffectivePageStopsChanged: {
         if (keepRowsTogether && viewport) {
-            moveTo(effectivePageStops[Math.min(pageViewport.rowPageIndex, pageCount - 1)])
+            if (pager.replanAnchor) moveTo(pager.replanAnchor(viewport.contentY))
+            else moveTo(effectivePageStops[Math.min(pageViewport.rowPageIndex, pageCount - 1)])
         }
     }
 

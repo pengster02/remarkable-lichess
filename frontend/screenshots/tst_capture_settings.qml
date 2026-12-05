@@ -144,8 +144,8 @@ TestCase {
     }
 
     function test_07_compact_canvas() {
-        // Narrow fallback: the palette list stacks under the preview and
-        // pages still break between whole rows.
+        // Narrow fallback: the palettes split two by two, the piece sets
+        // stack as a list, and pages still break between whole rows.
         testCase.width = 620
         testCase.height = 980
         openSettings(false)
@@ -155,7 +155,8 @@ TestCase {
     }
 
     function test_08_paper_pro() {
-        // The larger Paper Pro canvas uses the same side-by-side picker.
+        // The larger Paper Pro canvas: the preview stops at the room page
+        // one leaves, so the whole Appearance card stays on page one.
         testCase.width = 1620
         testCase.height = 2160
         openSettings(false)
