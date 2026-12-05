@@ -70,6 +70,65 @@ TestCase {
         mouseClick(item, item.width / 2, item.height / 2)
     }
 
+    // How much of `item` the reader sees: its height inside every clipping
+    // ancestor, so a page edge that cuts a line shows here as a sliver.
+    function shownHeight(item) {
+        if (!item.visible) return 0
+        var top = item.mapToItem(null, 0, 0).y
+        var bottom = top + item.height
+        for (var ancestor = item.parent; ancestor; ancestor = ancestor.parent) {
+            if (!ancestor.clip) continue
+            var edge = ancestor.mapToItem(null, 0, 0).y
+            top = Math.max(top, edge)
+            bottom = Math.min(bottom, edge + ancestor.height)
+        }
+        return Math.max(0, bottom - top)
+    }
+
+    // The score sheet's move pairs and section headings, in reading order.
+    function sheetItems(review) {
+        var sheet = rows(review, "archiveMoveRow")[0].parent
+        var items = []
+        for (var i = 0; i < sheet.children.length; i++) {
+            var child = sheet.children[i]
+            if (child.visible && child.height > 0) items.push(child)
+        }
+        return items
+    }
+
+    // Pages through the sheet with the pager's Next button (P1): every pair
+    // and heading shows whole or not at all, including on the short last
+    // page; no page repeats one from the page before; together the pages
+    // show each one. Returns the page each item showed on.
+    function verifyWholeLinePages(review) {
+        var pager = findChild(review, "reviewMoveList")
+        var items = sheetItems(review)
+        var next = findChild(pager, "pageDownButton")
+        verify(pager.pageCount > 1)
+        compare(pager.currentPage, 1)
+        var pageOf = []
+        var previousPage = {}
+        for (var page = 1; page <= pager.pageCount; page++) {
+            compare(pager.currentPage, page)
+            var thisPage = {}
+            for (var i = 0; i < items.length; i++) {
+                var shown = shownHeight(items[i])
+                if (shown < 0.5) continue
+                verify(Math.abs(shown - items[i].height) < 0.5,
+                       "page " + page + " shows " + shown + " of " + items[i].height + " px of sheet item " + i)
+                verify(!previousPage[i], "page " + page + " repeats sheet item " + i + " from page " + (page - 1))
+                verify(pageOf[i] === undefined, "sheet item " + i + " shows on pages " + pageOf[i] + " and " + page)
+                thisPage[i] = true
+                pageOf[i] = page
+            }
+            previousPage = thisPage
+            if (page < pager.pageCount) click(next)
+        }
+        for (var item = 0; item < items.length; item++)
+            verify(pageOf[item] !== undefined, "no page shows sheet item " + item)
+        return {items: items, pageOf: pageOf}
+    }
+
     function test_scoreSheetPairsMovesAndKeepsTouchTargetRows() {
         var review = openReview({game_id: "sheet", opponent_name: "Owl"}, longGame(40))
         var sheet = rows(review, "archiveMoveRow")
@@ -117,6 +176,72 @@ TestCase {
         verify(pager.effectivePageStops.indexOf(pager.contentY) >= 0)
         click(previous)
         compare(review.currentIndex, 15)
+    }
+
+    function test_sheetPagesShowWholeLinesOnce_data() {
+        // Odd pair counts leave a half line and a short last page.
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1696, plies: 54},
+            {tag: "Paper Pro", width: 1620, height: 2160, plies: 90}
+        ]
+    }
+
+    function test_sheetPagesShowWholeLinesOnce(data) {
+        width = data.width
+        height = data.height
+        var review = openReview({game_id: "whole-lines", opponent_name: "Owl"}, longGame(data.plies))
+        var pager = findChild(review, "reviewMoveList")
+        var paged = verifyWholeLinePages(review)
+        // The short last page starts on a line and ends on the game's last pair.
+        compare(pager.contentY, pager.effectivePageStops[pager.pageCount - 1])
+        compare(paged.pageOf[paged.items.length - 1], pager.pageCount)
+        var first = findChild(review, "reviewFirstButton")
+        click(findChild(review, "reviewLastButton"))
+        tryCompare(pager, "currentPage", pager.pageCount)
+        verify(findChild(paged.items[paged.items.length - 1], "blackMoveCell").isCurrent)
+        click(first)
+        compare(findChild(review, "reviewPositionStatus").text, "Starting position")
+        tryCompare(pager, "contentY", 0)
+        verify(shownHeight(paged.items[0]) === paged.items[0].height)
+    }
+
+    // Explore puts a "Candidate line" and a "Game moves" section on the
+    // sheet. Their headings are shorter than a line, so page breaks leave
+    // the 96 px grid; two candidate lines bring "Game moves" to page 1's foot.
+    function test_exploreSheetPagesShowWholeLinesAndKeepHeadingsWithMoves() {
+        var review = openReview({game_id: "explore-lines", opponent_name: "Owl"}, longGame(40))
+        review.beginExploration()
+        var line = [["e2", "e4", "e4"], ["e7", "e5", "e5"], ["d2", "d4", "d4"],
+                    ["d7", "d5", "d5"], ["c2", "c4", "c4"], ["c7", "c6", "c6"]]
+        function legal(ply) {
+            return ply < line.length ? [{from: line[ply][0], to: line[ply][1]}] : []
+        }
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: review.exploreFen, fen: review.exploreFen, legal_moves: legal(0)})
+        for (var ply = 0; ply < line.length; ply++) {
+            verify(review.requestExplorationMove(line[ply][0], line[ply][1]))
+            // Distinct from every game position, so the move starts a line.
+            var fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR " + (ply % 2 ? "w" : "b") +
+                " KQkq - 0 " + (ply + 2)
+            endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                            from_fen: review.exploreFen, san: line[ply][2], fen: fen, legal_moves: legal(ply + 1)})
+        }
+        compare(review.variationMoves.length, line.length)
+        verify(waitForRendering(review))
+        var pager = findChild(review, "reviewMoveList")
+        // The current candidate move shows: the sheet opens on page 1.
+        compare(pager.currentPage, 1)
+        var paged = verifyWholeLinePages(review)
+        var heading = -1
+        for (var i = 0; i < paged.items.length; i++) {
+            if (paged.items[i].text === "Game moves") heading = i
+        }
+        verify(heading > 0)
+        compare(paged.items[heading + 1].objectName, "archiveMoveRow")
+        // A heading never ends a page on its own: it shows with its first line.
+        compare(paged.pageOf[heading], paged.pageOf[heading + 1])
+        compare(paged.pageOf[0], 1)
+        compare(paged.items[0].text, "Candidate line")
     }
 
     function test_boardStaysPutWhileThePanelChanges() {
