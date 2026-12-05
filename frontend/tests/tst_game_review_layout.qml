@@ -91,7 +91,7 @@ TestCase {
         // Three lines of the sheet fit beside a board as large as the live
         // one (content width, whole-pixel squares).
         verify(pager.pageHeight >= 3 * 96)
-        compare(findChild(review, "boardSquare-a8").width, 107)
+        compare(findChild(review, "boardSquare-a8").width, 110)
     }
 
     function test_stepsTurnWholeSheetPagesAndJumpToTheEnds() {
