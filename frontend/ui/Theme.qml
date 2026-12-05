@@ -114,6 +114,31 @@ QtObject {
     readonly property int fontLarge: fontTitle
     readonly property int fontButton: fontTitle
 
+    // --- Typeface ---------------------------------------------------------
+    // Inter (OFL, assets/fonts/LICENSE-Inter.txt) is bundled so the tablet,
+    // the emulator and offscreen captures share one set of metrics and glyphs
+    // instead of the firmware's or host's default sans. Usage contract: set
+    // `font.family: theme.fontFamily` and choose weight only with
+    // `font.bold`; the bundle has Regular and Bold faces, nothing between.
+    // The relative URLs resolve against this file, as the piece images do,
+    // so they work inside AppLoad's per-app resource namespace. FontLoader
+    // keeps a process-wide cache keyed by resolved URL and reads local/qrc
+    // files synchronously, so the many Theme instances register each face
+    // once and the family is ready by the time any binding reads it.
+    readonly property FontLoader regularFontLoader: FontLoader {
+        source: "../assets/fonts/Inter-Regular.otf"
+    }
+    readonly property FontLoader boldFontLoader: FontLoader {
+        source: "../assets/fonts/Inter-Bold.otf"
+    }
+    readonly property bool bundledFontReady: regularFontLoader.status === FontLoader.Ready
+        && boldFontLoader.status === FontLoader.Ready
+    // Falls back to the platform default family if the bundle is missing or
+    // still loading, so text never renders blank.
+    readonly property string fontFamily: bundledFontReady
+        ? regularFontLoader.name
+        : Qt.application.font.family
+
     // Persistent top bar (main.qml): always-on connection status + Exit, spanning
     // the full width above every screen.
     readonly property int topBarHeight: touchTarget

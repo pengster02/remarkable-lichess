@@ -395,7 +395,7 @@ frontend/
     MoveRequestGate.qml    Move submission gating
     ...                    Shared controls and dialogs
   tests/                   QML interaction tests
-  assets/                  Piece sets and the chess glyph font
+  assets/                  Piece sets, the Inter UI font and the chess glyph font
 
 scripts/
   connect-lichess.sh   Save a token and start the emulator
@@ -461,6 +461,9 @@ reMarkable.
   containing only the chess piece glyphs, bundled so the app doesn't depend on
   the Unicode chess block being present in device firmware. See
   [`frontend/assets/LICENSE-ChessGlyphs.txt`](frontend/assets/LICENSE-ChessGlyphs.txt).
+- **[Inter](https://github.com/rsms/inter)** by The Inter Project Authors — the
+  UI typeface, bundled as a Latin subset under the SIL Open Font License 1.1.
+  See [`frontend/assets/fonts/LICENSE-Inter.txt`](frontend/assets/fonts/LICENSE-Inter.txt).
 - **[shakmaty](https://github.com/niklasf/shakmaty)** — chess rules in Rust.
 
 No license has been chosen for this repository's own code yet.

@@ -2,8 +2,8 @@ import QtQuick 2.5
 import QtTest 1.2
 import "../ui"
 
-// Type scale and spacing rhythm. Values are asserted
-// structurally (five sizes, a 12 px base) rather than as a copy
+// Type scale, spacing rhythm and the bundled typeface. Values are asserted
+// structurally (five sizes, a 12 px base, one family) rather than as a copy
 // of Theme.qml, so retuning a size keeps the suite green while drifting off
 // the system does not.
 TestCase {
@@ -15,6 +15,26 @@ TestCase {
     height: 400
 
     Theme { id: theme }
+
+    Component {
+        id: themeComponent
+        Theme {}
+    }
+
+    Text {
+        id: regularSample
+        text: "Rated Rapid 10+5 · ‹ Previous … −1 ½"
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontBody
+    }
+
+    Text {
+        id: boldSample
+        text: "Your move"
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontBody
+        font.bold: true
+    }
 
     readonly property var scale: [theme.fontCaption, theme.fontBody, theme.fontTitle,
         theme.fontHeading, theme.fontDisplay]
@@ -74,4 +94,44 @@ TestCase {
         verify(theme.boardPageSideMargin <= theme.pageSideMargin)
     }
 
+    function test_bundledTypefaceLoads() {
+        compare(theme.regularFontLoader.status, FontLoader.Ready)
+        compare(theme.boldFontLoader.status, FontLoader.Ready)
+        verify(theme.bundledFontReady)
+        compare(theme.regularFontLoader.name, "Inter")
+        compare(theme.boldFontLoader.name, "Inter")
+        compare(theme.fontFamily, "Inter")
+        // The resource URL is relative to Theme.qml (AppLoad namespaces the
+        // app's qrc root, so an absolute qrc:/ path would not resolve there).
+        verify(String(theme.regularFontLoader.source).indexOf("qrc:/") !== 0)
+    }
+
+    function test_textResolvesBothBundledFaces() {
+        compare(regularSample.fontInfo.family, "Inter")
+        verify(!regularSample.fontInfo.bold)
+        compare(boldSample.fontInfo.family, "Inter")
+        verify(boldSample.fontInfo.bold)
+        verify(boldSample.fontInfo.weight >= Font.Bold)
+    }
+
+    // Theme is instantiated in nearly every component, so each instance must
+    // reuse the process-wide FontLoader cache: the face is ready at creation,
+    // with no asynchronous Loading phase for bindings to observe.
+    function test_everyThemeInstanceIsReadyAtCreation() {
+        var themes = []
+        for (var i = 0; i < 50; ++i) {
+            var instance = createTemporaryObject(themeComponent, testCase, {darkMode: i % 2 === 1})
+            verify(instance)
+            compare(instance.regularFontLoader.status, FontLoader.Ready)
+            compare(instance.boldFontLoader.status, FontLoader.Ready)
+            compare(instance.fontFamily, theme.fontFamily)
+            themes.push(instance)
+        }
+    }
+
+    function test_fallbackFamilyIsUsable() {
+        // fontFamily falls back to the platform default while the bundle is
+        // unavailable; that default must name a real family.
+        verify(String(Qt.application.font.family).length > 0)
+    }
 }
