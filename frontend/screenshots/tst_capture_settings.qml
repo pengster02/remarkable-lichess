@@ -143,6 +143,20 @@ TestCase {
         }
     }
 
+    // "Confirm moves": the row with the current choice, then the three
+    // choices it opens (lila's submitMove: never, correspondence, always).
+    function test_09_confirm_moves_choice() {
+        for (var dark = 0; dark < 2; ++dark) {
+            var settings = openSettings(dark === 1)
+            var row = findChild(settings, "confirmMovesSetting")
+            settings.showControl(row)
+            var suffix = dark ? "-dark" : ""
+            shot("settings-confirm-moves" + suffix)
+            row.clicked()
+            shot("settings-confirm-moves-choice" + suffix)
+        }
+    }
+
     function test_07_compact_canvas() {
         // Narrow fallback: the palettes split two by two, the piece sets
         // stack as a list, and pages still break between whole rows.

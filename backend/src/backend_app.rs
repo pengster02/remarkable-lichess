@@ -5,7 +5,7 @@ use crate::game::replay::{
     cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
 };
 use crate::game::session::GameSession;
-use crate::game::rules::{analysis_position, apply_analysis_move, replay_uci_game_from_position, starting_position, supports_variant};
+use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
     http_retry_after, seek_rating_range_error, GameClock, LichessClient,
@@ -2414,17 +2414,18 @@ impl LichessBackend {
         promotion: Option<String>,
         request_id: Option<u32>,
     ) {
-        match apply_analysis_move(&fen, &from, &to, promotion.as_deref()) {
-            Ok((next_fen, san, legal_moves, in_check, status)) => self.send(
+        match analysis_advance(&fen, &from, &to, promotion.as_deref()) {
+            Ok(advance) => self.send(
                 replier,
                 &BackendMessage::AnalysisMove {
                     request_id,
                     from_fen: fen,
-                    fen: next_fen,
-                    san,
-                    legal_moves: legal_moves.into_boxed_slice(),
-                    in_check,
-                    status,
+                    fen: advance.fen,
+                    san: advance.san,
+                    legal_moves: advance.legal_moves.into_boxed_slice(),
+                    in_check: advance.in_check,
+                    status: advance.status,
+                    captured_piece: advance.captured_piece,
                 },
             ),
             Err(error) => self.send_analysis_failure(
@@ -5383,6 +5384,7 @@ impl AppLoadBackend for LichessBackend {
                 request_id,
                 dark_mode,
                 auto_queen_promotion,
+                confirm_moves,
                 move_confirmation,
                 minimal_highlights,
                 premoves_enabled,
@@ -5400,7 +5402,10 @@ impl AppLoadBackend for LichessBackend {
                     crate::settings::AppSettings {
                         dark_mode: dark_mode.unwrap_or_else(|| crate::settings::load(&self.settings_path).dark_mode),
                         auto_queen_promotion,
-                        move_confirmation,
+                        // A bad or missing choice keeps the saved one rather
+                        // than switching confirmation on or off unasked.
+                        confirm_moves: crate::settings::ConfirmMoves::resolve(confirm_moves.as_deref(), move_confirmation)
+                            .unwrap_or_else(|| crate::settings::load(&self.settings_path).confirm_moves),
                         minimal_highlights,
                         premoves_enabled,
                         live_clock_enabled,

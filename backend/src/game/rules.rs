@@ -212,23 +212,46 @@ pub fn analysis_position(fen: &str) -> Result<(String, Vec<LegalMove>, bool, Str
     Ok((normalized, legal_moves(&position), position.is_check(), status))
 }
 
-pub fn apply_analysis_move(
-    fen: &str,
-    from: &str,
-    to: &str,
-    promotion: Option<&str>,
-) -> Result<(String, String, Vec<LegalMove>, bool, String)> {
+/// One move played on a local board (Explore, or a live move waiting for
+/// Confirm): the position after it, named the way the move list names it.
+pub struct AnalysisAdvance {
+    pub fen: String,
+    pub san: String,
+    pub legal_moves: Vec<LegalMove>,
+    pub in_check: bool,
+    pub status: String,
+    /// "bN" for a black knight taken, as MovePreview reports a capture.
+    pub captured_piece: Option<String>,
+}
+
+pub fn analysis_advance(fen: &str, from: &str, to: &str, promotion: Option<&str>) -> Result<AnalysisAdvance> {
     let position = starting_position(fen)?;
     let uci_text = format!("{from}{to}{}", promotion.unwrap_or(""));
     let uci: UciMove = uci_text.parse().context("parsing analysis move")?;
     let chess_move = uci.to_move(&position).context("resolving analysis move")?;
     anyhow::ensure!(position.legal_moves().contains(&chess_move), "not a legal move");
     let san = SanPlus::from_move(position.clone(), chess_move).to_string();
+    let captured_piece = captured_piece_code(position.turn(), chess_move);
     let mut next = position;
     next.play_unchecked(chess_move);
-    let next_fen = Fen::from_position(&next, EnPassantMode::Legal).to_string();
-    let status = analysis_status(&next).to_string();
-    Ok((next_fen, san, legal_moves(&next), next.is_check(), status))
+    Ok(AnalysisAdvance {
+        fen: Fen::from_position(&next, EnPassantMode::Legal).to_string(),
+        san,
+        legal_moves: legal_moves(&next),
+        in_check: next.is_check(),
+        status: analysis_status(&next).to_string(),
+        captured_piece,
+    })
+}
+
+pub fn apply_analysis_move(
+    fen: &str,
+    from: &str,
+    to: &str,
+    promotion: Option<&str>,
+) -> Result<(String, String, Vec<LegalMove>, bool, String)> {
+    let advance = analysis_advance(fen, from, to, promotion)?;
+    Ok((advance.fen, advance.san, advance.legal_moves, advance.in_check, advance.status))
 }
 
 #[cfg(test)]
@@ -457,6 +480,41 @@ mod tests {
         assert!(fen.starts_with("4Q2k/"));
         assert!(in_check);
         assert_eq!(status, "check");
+    }
+
+    #[test]
+    fn analysis_advance_names_the_piece_a_move_takes() {
+        let quiet = analysis_advance(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "g1", "f3", None,
+        ).unwrap();
+        assert_eq!(quiet.captured_piece, None);
+
+        let rook_takes = analysis_advance(
+            "r2q1rk1/4bppp/2b5/8/4n3/1BP4P/P4PP1/R2QR1K1 w - - 0 20", "e1", "e4", None,
+        ).unwrap();
+        assert_eq!(rook_takes.san, "Rxe4");
+        assert_eq!(rook_takes.captured_piece.as_deref(), Some("bN"));
+        assert_eq!(rook_takes.fen, "r2q1rk1/4bppp/2b5/8/4R3/1BP4P/P4PP1/R2Q2K1 b - - 0 20");
+
+        let en_passant = analysis_advance("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2", "e5", "d6", None).unwrap();
+        assert_eq!(en_passant.captured_piece.as_deref(), Some("bP"));
+        assert!(en_passant.fen.starts_with("4k3/8/3P4/8/"));
+
+        let promotes_and_takes =
+            analysis_advance("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1", "e7", "d8", Some("n")).unwrap();
+        assert_eq!(promotes_and_takes.san, "exd8=N");
+        assert_eq!(promotes_and_takes.captured_piece.as_deref(), Some("bR"));
+        assert!(promotes_and_takes.fen.starts_with("3N3k/"));
+    }
+
+    #[test]
+    fn analysis_advance_castles_from_the_king_move() {
+        let castled = analysis_advance(
+            "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1", "e8", "c8", None,
+        ).unwrap();
+        assert_eq!(castled.san, "O-O-O");
+        assert_eq!(castled.captured_piece, None);
+        assert!(castled.fen.starts_with("2kr3r/"));
     }
 
     #[test]

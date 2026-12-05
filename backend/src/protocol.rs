@@ -244,8 +244,13 @@ pub enum FrontendMessage {
         #[serde(default)]
         dark_mode: Option<bool>,
         auto_queen_promotion: bool,
+        // "never", "correspondence" or "always" (settings::ConfirmMoves), checked
+        // by the backend. A string keeps a bad value from rejecting the whole
+        // save; older clients send only the switch it replaced.
         #[serde(default)]
-        move_confirmation: bool,
+        confirm_moves: Option<String>,
+        #[serde(default)]
+        move_confirmation: Option<bool>,
         #[serde(default)]
         minimal_highlights: bool,
         #[serde(default)]
@@ -1493,6 +1498,10 @@ pub enum BackendMessage {
         legal_moves: Box<[LegalMove]>,
         in_check: bool,
         status: String,
+        // The piece this move takes ("bN"), as MovePreview names it, so a
+        // board showing the move can add it to the captured pieces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        captured_piece: Option<String>,
     },
     AnalysisFailed { request_id: u32, message: String },
     // Sent when the account event stream's `gameFinish` (see
@@ -1651,11 +1660,25 @@ mod tests {
             .into_boxed_slice(),
             in_check: false,
             status: "playing".into(),
+            captured_piece: None,
         })
         .unwrap();
         assert!(json.contains(r#""type":"AnalysisMove""#));
         assert!(json.contains(r#""request_id":7"#));
         assert!(json.contains(r#""san":"e4""#));
+        assert!(!json.contains("captured_piece"));
+        let capture_json = serde_json::to_string(&BackendMessage::AnalysisMove {
+            request_id: Some(8),
+            from_fen: "before-exd5".into(),
+            fen: "after-exd5".into(),
+            san: "exd5".into(),
+            legal_moves: vec![].into_boxed_slice(),
+            in_check: false,
+            status: "playing".into(),
+            captured_piece: Some("bP".into()),
+        })
+        .unwrap();
+        assert!(capture_json.contains(r#""captured_piece":"bP""#));
         let position_json = serde_json::to_string(&BackendMessage::AnalysisPosition {
             request_id: None,
             requested_fen: "startpos".into(),
@@ -1773,7 +1796,8 @@ mod tests {
                 request_id: None,
                 dark_mode: None,
                 auto_queen_promotion: true,
-                move_confirmation: false,
+                confirm_moves: None,
+                move_confirmation: None,
                 minimal_highlights: false,
                 premoves_enabled: false,
                 live_clock_enabled: true,
@@ -1794,7 +1818,8 @@ mod tests {
                 request_id: Some(17),
                 dark_mode: Some(true),
                 auto_queen_promotion: false,
-                move_confirmation: true,
+                confirm_moves: None,
+                move_confirmation: Some(true),
                 minimal_highlights: true,
                 premoves_enabled: true,
                 live_clock_enabled: true,
@@ -1812,7 +1837,7 @@ mod tests {
             settings: crate::settings::AppSettings {
                 dark_mode: true,
                 auto_queen_promotion: true,
-                move_confirmation: true,
+                confirm_moves: crate::settings::ConfirmMoves::Always,
                 minimal_highlights: true,
                 premoves_enabled: true,
                 live_clock_enabled: false,
@@ -1828,12 +1853,30 @@ mod tests {
         assert!(json.contains(r#""request_id":17"#));
         assert!(json.contains(r#""dark_mode":true"#));
         assert!(json.contains(r#""auto_queen_promotion":true"#));
-        assert!(json.contains(r#""move_confirmation":true"#));
+        assert!(json.contains(r#""confirm_moves":"always""#));
+        assert!(!json.contains("move_confirmation"));
         assert!(json.contains(r#""minimal_highlights":true"#));
         assert!(json.contains(r#""premoves_enabled":true"#));
         assert!(json.contains(r#""live_clock_enabled":false"#));
         assert!(json.contains(r#""board_theme":"blue""#));
         assert!(json.contains(r#""piece_set":"merida""#));
+    }
+
+    #[test]
+    fn save_settings_carries_the_confirm_moves_choice_as_sent() {
+        // Any string parses; the backend checks it (settings::ConfirmMoves),
+        // so a bad value cannot reject the other settings in the same save.
+        for choice in ["never", "correspondence", "always", "sometimes"] {
+            let message = serde_json::from_str::<FrontendMessage>(&format!(
+                r#"{{"type":"SaveSettings","auto_queen_promotion":false,"confirm_moves":"{choice}"}}"#
+            ))
+            .unwrap();
+            let FrontendMessage::SaveSettings { confirm_moves, move_confirmation, .. } = message else {
+                panic!("expected SaveSettings");
+            };
+            assert_eq!(confirm_moves.as_deref(), Some(choice));
+            assert_eq!(move_confirmation, None);
+        }
     }
 
     #[test]

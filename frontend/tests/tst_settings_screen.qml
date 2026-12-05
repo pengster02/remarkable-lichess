@@ -21,7 +21,6 @@ TestCase {
         "capturedPiecesSetting",
         "lastMoveSetting",
         "autoQueenSetting",
-        "confirmMovesSetting",
         "premovesSetting",
         "liveClockSetting",
         "confirmResignSetting"
@@ -52,7 +51,7 @@ TestCase {
         setShowCapturedPieces: function(value) { testCase.applied.push(["showCapturedPieces", value]) }
         setHighlightLastMove: function(value) { testCase.applied.push(["highlightLastMove", value]) }
         setAutoQueenPromotion: function(value) { testCase.applied.push(["autoQueenPromotion", value]) }
-        setMoveConfirmation: function(value) { testCase.applied.push(["moveConfirmation", value]) }
+        setConfirmMoves: function(value) { testCase.applied.push(["confirmMoves", value]) }
         setPremovesEnabled: function(value) { testCase.applied.push(["premovesEnabled", value]) }
         setLiveClockEnabled: function(value) { testCase.applied.push(["liveClockEnabled", value]) }
         setConfirmResign: function(value) { testCase.applied.push(["confirmResign", value]) }
@@ -77,6 +76,8 @@ TestCase {
         settings.logOutPending = false
         settings.logOutError = ""
         settings.lastChangedControl = null
+        settings.showConfirmMovesChoice = false
+        settings.confirmMoves = "correspondence"
         findChild(settings, "settingsLogOutAction").reset()
         var pager = findChild(settings, "settingsFlickable")
         tryVerify(function() { return pager.pageCount > 1 })
@@ -101,7 +102,8 @@ TestCase {
     }
 
     function controlsOf(screen) {
-        var names = toggleNames.concat(["appearanceBoardPreview", "settingsLogOutAction", "settingsSignOut", "aboutSection"])
+        var names = toggleNames.concat(["confirmMovesSetting", "appearanceBoardPreview", "settingsLogOutAction",
+                                        "settingsSignOut", "aboutSection"])
         for (var b = 0; b < optionList.boardOptions.length; ++b)
             names.push("boardThemeOption-" + optionList.boardOptions[b].id)
         for (var p = 0; p < optionList.pieceOptions.length; ++p)
@@ -243,7 +245,6 @@ TestCase {
             {tag: "captured pieces", row: "capturedPiecesSetting", key: "showCapturedPieces", property: "showCapturedPieces"},
             {tag: "last move", row: "lastMoveSetting", key: "highlightLastMove", property: "highlightLastMove"},
             {tag: "auto-queen", row: "autoQueenSetting", key: "autoQueenPromotion", property: "autoQueenPromotion"},
-            {tag: "confirm moves", row: "confirmMovesSetting", key: "moveConfirmation", property: "moveConfirmation"},
             {tag: "premoves", row: "premovesSetting", key: "premovesEnabled", property: "premovesEnabled"},
             {tag: "live clock", row: "liveClockSetting", key: "liveClockEnabled", property: "liveClockEnabled"},
             {tag: "resign guard", row: "confirmResignSetting", key: "confirmResign", property: "confirmResign"}
@@ -258,6 +259,62 @@ TestCase {
         compare(applied[0][0], data.key)
         compare(applied[0][1], !settings[data.property])
         compare(settings.lastChangedControl, row)
+    }
+
+    // lila's submitMove choice: one row naming the current choice opens the
+    // three, each a 96 px row; a pick saves it and closes the list.
+    function test_confirmMovesIsAChoiceOfThree() {
+        var row = findChild(settings, "confirmMovesSetting")
+        verify(row !== null)
+        verify(row.height >= theme.touchTarget)
+        compare(row.title, "Confirm moves")
+        // The current choice is the row's second line, where switches explain.
+        compare(row.subtitle, "Correspondence only")
+        verify(row.chevron)
+        verify(!findChild(row, "listRowTitle").truncated)
+        verify(findChild(row, "listRowSubtitle").font.pixelSize >= theme.fontSmall)
+        verify(!findChild(row, "listRowSubtitle").truncated)
+        // Text lines up with the switch rows of the same card, at about their
+        // height, so the card keeps its page.
+        var neighbour = findChild(settings, "autoQueenSetting")
+        verify(row.height <= neighbour.height + theme.spacingXs, row.height + " vs " + neighbour.height)
+        fuzzyCompare(findChild(row, "listRowTitle").mapToItem(settings, 0, 0).x,
+                     findChild(neighbour, "settingsToggleLabel").mapToItem(settings, 0, 0).x, 0.5)
+
+        showControl(settings, row)
+        mouseClick(row, row.width / 2, row.height / 2)
+        var loader = findChild(settings, "confirmMovesChoiceLoader")
+        verify(loader.item !== null && waitForRendering(loader.item))
+        var labels = {never: "Never", correspondence: "Correspondence only", always: "Always"}
+        for (var id in labels) {
+            var option = findChild(loader.item, "confirmMovesOption-" + id)
+            verify(option !== null, id)
+            compare(option.title, labels[id])
+            verify(option.height >= theme.touchTarget)
+            verify(!findChild(option, "listRowTitle").truncated, id)
+            verify(findChild(option, "listRowSubtitle").font.pixelSize >= theme.fontSmall)
+            compare(option.checked, id === "correspondence")
+        }
+        compare(applied, [])
+
+        var always = findChild(loader.item, "confirmMovesOption-always")
+        mouseClick(always, always.width / 2, always.height / 2)
+        compare(applied, [["confirmMoves", "always"]])
+        compare(settings.lastChangedControl, row)
+        verify(loader.item === null)
+
+        // The current choice closes the list without a save.
+        settings.confirmMoves = "always"
+        compare(row.subtitle, "Always")
+        row.clicked()
+        verify(loader.item !== null)
+        findChild(loader.item, "confirmMovesOption-always").clicked()
+        compare(applied.length, 1)
+        verify(loader.item === null)
+        row.clicked()
+        findChild(loader.item, "confirmMovesChoiceClose").clicked()
+        verify(loader.item === null)
+        compare(applied.length, 1)
     }
 
     function test_appearancePickersUseRealSamples() {

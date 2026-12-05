@@ -287,7 +287,7 @@ TestCase {
     }
 
     function test_dockedPromptsPaintOnlyTheirDockInPageColor() {
-        app.setMoveConfirmation(true)
+        app.setConfirmMoves("always")
         open()
         board.onSquareTapped("g1")
         board.onSquareTapped("f3")
@@ -301,7 +301,7 @@ TestCase {
     }
 
     function test_moveConfirmationDocksBelowTheBoardAndMarksTheTarget() {
-        app.setMoveConfirmation(true)
+        app.setConfirmMoves("always")
         open()
         board.onSquareTapped("g1")
         board.onSquareTapped("f3")
@@ -919,7 +919,7 @@ TestCase {
     // with a move on its way, an offer to answer, a past position on the
     // board, a timed game, or a game that has ended.
     function test_nextGameStepsAsideWhileTheGameNeedsYou() {
-        app.setMoveConfirmation(true)
+        app.setConfirmMoves("always")
         open(correspondence({fen: afterE5, turn: "white", last_move: ["e7", "e5"],
                              legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}],
                              position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"]}))
@@ -977,7 +977,7 @@ TestCase {
     }
 
     function test_dockedPromptsCoverTheRecentMoves() {
-        app.setMoveConfirmation(true)
+        app.setConfirmMoves("always")
         open()
         var strip = findChild(board, "recentMovesStrip")
         verify(strip.visible)

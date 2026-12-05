@@ -16,7 +16,9 @@ The current UI supports:
 - token setup, home ratings, ongoing games, seeks (optionally limited to
   opponents near your rating), direct/open/AI challenges;
 - live games with tap or drag input, legal targets, premoves, promotion,
-  move confirmation, clocks, both players' names/titles/ratings, provisional
+  move confirmation (never, correspondence only, always) with the move shown
+  on the board, engine-free Explore in correspondence and untimed games,
+  clocks, both players' names/titles/ratings, provisional
   markers, one-shot presence/profile metadata,
   contract-gated draw/takeback,
   abort/resign, opponent-left claims, time gifts, typed action-completion
@@ -185,8 +187,15 @@ Minimum emulator smoke test:
 12. In a casual computer game, submit a move and immediately tap a second move.
     Verify `Submitting e2–e4` appears, only the first request reaches Lichess,
     and input unlocks when that exact move arrives in `BoardState`.
-13. Check both light and dark modes.
-14. In Settings, select every board palette and piece set; verify the mini board,
+13. With Settings → Confirm moves on Correspondence only, play a move in a
+    correspondence game: the board shows it played (try a capture, castling
+    and a promotion), Cancel restores the game, Confirm sends it without a
+    second repaint. A real-time game sends at once; Always confirms there too.
+    In the same game, open Actions → Explore position, try moves for both
+    sides, step back with previous, and return with Back to game. Nothing may
+    reach Lichess while exploring.
+14. Check both light and dark modes.
+15. In Settings, select every board palette and piece set; verify the mini board,
     live board, review board, captured pieces, and promotion picker stay in sync.
 
 ## UI rules that matter
@@ -328,6 +337,34 @@ Minimum emulator smoke test:
   including through a full reconnect snapshot. Takebacks cancel the queue.
   A premove can be queued once the preview of your own move shows; a rejected
   move cancels it.
+- Confirm moves is a choice persisted as `confirm_moves` (`never`,
+  `correspondence`, `always`; Lichess's submitMove) and validated in
+  `settings.rs`. `correspondence` is the default and confirms only games
+  without a real-time clock (`noRealtimeClock`). An older settings file keeps
+  its `move_confirmation` switch: true loads as `always`, false as `never`;
+  the next save writes only `confirm_moves`. Settings shows it as a `ListRow`
+  that opens a three-row chooser.
+- A move parked for Confirm is shown played. `BoardScreen.requestMove` sends
+  the stateless `MakeAnalysisMove` from the live FEN, and its `AnalysisMove`
+  reply (`fen`, `in_check`, `captured_piece`) becomes `confirmationPreview`:
+  the board shows that FEN, marks from and to whatever the highlight setting,
+  and adds the capture to the tray. Only the changed squares clear. Confirm
+  keeps it on screen until the backend's `MovePreview` or a rollback, so
+  confirming repaints nothing. Cancel, a new position, a history tap or a
+  rejection restores the live position. If the reply fails or is stale, the
+  prompt still works without the preview. Nothing reaches `MoveRequestGate`
+  before Confirm.
+- Explore in a live game is BoardScreen-local, for `noRealtimeClock` games
+  only, offered as Actions → Explore position. Moves for either side go
+  through `RequestAnalysisPosition`/`MakeAnalysisMove` (no engine, cloud eval
+  or opening explorer, no review session) and never through
+  `MoveRequestGate`. The strip becomes Back to game plus previous/next, and
+  the recent-moves row shows the explored line. Entering cancels a premove,
+  move prompts and annotations. If a `BoardState` arrives while exploring,
+  the board stays on the explored position; the live snapshot, player bars
+  and clocks keep updating, and the status line names the change ("Opponent
+  played 15… Qe7"). Back to game shows the real position. Game over, a stream
+  failure or another game ends Explore.
 - `Premove.js` follows chessground's premove geometry, ignoring other pieces.
   An own piece is a premove target only when the opponent attacks it now (a
   recapture), so tapping it still selects it. Castling premoves need the FEN

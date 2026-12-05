@@ -508,6 +508,50 @@ TestCase {
             need(setIfPresent(board, "pendingPromotion", {from: "b7", to: "b8", options: ["q", "r", "b", "n"]}),
                  "the promotion dialog")
         })
+        // A parked move shown played (Bxf6), under its docked Confirm.
+        runState("Live game", "confirm-preview", false, function() {
+            signIn()
+            need(typeof app.setConfirmMoves === "function", "the Confirm moves choice")
+            app.setConfirmMoves("always")
+            var board = openLive()
+            board.onSquareTapped("g5")
+            board.onSquareTapped("f6")
+            var request = need(endpoint.sentMessages.filter(function(message) {
+                return message.type === "MakeAnalysisMove"
+            }).pop(), "the confirmation preview request")
+            endpoint.reply({type: "AnalysisMove", request_id: request.request_id, from_fen: request.fen,
+                            fen: "r2q1rk1/1b1nbppp/2pp1B2/4p3/1p1PP3/1BN2N1P/PP3PP1/R2QR1K1 b - - 0 15", san: "Bxf6",
+                            legal_moves: [], in_check: false, status: "playing", captured_piece: "bN"})
+            tryVerify(function() { return board.flashSquares.length === 0 }, 1000, "the board settles")
+            settle()
+        })
+        // Explore in a correspondence game, one move tried.
+        for (var exploreDark = 0; exploreDark < 2; ++exploreDark) {
+            runState("Live game", "correspondence-explore", exploreDark === 1, function() {
+                signIn()
+                var board = openLive({initial_clock_ms: null, correspondence_time_ms: 86400000 * 2,
+                                      white_time_ms: 259200000, black_time_ms: 259200000,
+                                      game_description: "Rated Correspondence"})
+                need(typeof board.startExploring === "function", "Explore")
+                board.startExploring()
+                var position = need(endpoint.sentMessages.filter(function(message) {
+                    return message.type === "RequestAnalysisPosition"
+                }).pop(), "the Explore position request")
+                endpoint.reply({type: "AnalysisPosition", request_id: position.request_id,
+                                requested_fen: position.fen, fen: position.fen, legal_moves: Sample.finalLegal,
+                                in_check: false, status: "playing"})
+                board.onSquareTapped("g5")
+                board.onSquareTapped("f6")
+                var request = need(endpoint.sentMessages.filter(function(message) {
+                    return message.type === "MakeAnalysisMove"
+                }).pop(), "an Explore move")
+                endpoint.reply({type: "AnalysisMove", request_id: request.request_id, from_fen: request.fen,
+                                fen: "r2q1rk1/1b1nbppp/2pp1B2/4p3/1p1PP3/1BN2N1P/PP3PP1/R2QR1K1 b - - 0 15", san: "Bxf6",
+                                legal_moves: [], in_check: false, status: "playing", captured_piece: "bN"})
+                tryVerify(function() { return board.flashSquares.length === 0 }, 1000, "the board settles")
+                settle()
+            })
+        }
         runState("Live game", "opponent-turn", false, function() {
             signIn()
             openLive({turn: "black", fen: Sample.fens[Sample.fens.length - 1].replace(" w ", " b "),
@@ -593,6 +637,11 @@ TestCase {
         for (var dark = 0; dark < 2; ++dark) {
             runState("Settings", "", dark === 1, function() { signIn(); navigate("SettingsScreen.qml") })
         }
+        runState("Settings", "confirm-moves-choice", false, function() {
+            signIn()
+            navigate("SettingsScreen.qml")
+            need(setIfPresent(screen.item, "showConfirmMovesChoice", true), "the Confirm moves choices")
+        })
     }
 
     // ------------------------------------------------------------- report

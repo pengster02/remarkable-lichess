@@ -1841,10 +1841,15 @@ TestCase {
         compare(next.text, "Next game (2)")
 
         board.onBoardGesture("e2", "e4")
+        // Correspondence moves wait for Confirm by default, and neither way
+        // off the board shows while one does.
+        verify(board.pendingMoveConfirmation !== null)
+        verify(!back.visible && !next.visible)
+        board.confirmPendingMove()
         var move = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         compare(move.type, "MakeMove")
         verify(!back.visible && !next.visible)
-        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE4 ="rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
         endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: [],
             last_move: ["e2", "e4"], position_history: [startFen, afterE4], move_history: ["e4"],
             resolved_move_request_id: move.request_id}))
@@ -6455,6 +6460,10 @@ TestCase {
         board.moveConfirmation = true
         board.onBoardGesture("g1", "f3")
         verify(board.pendingMoveConfirmation !== null)
+        // Parking the move asks only for its preview on the board.
+        compare(endpoint.sentMessages.slice(sent).map(function(message) { return message.type }),
+                ["MakeAnalysisMove"])
+        sent = endpoint.sentMessages.length
         endpoint.reply({type: "MoveRejected", game_id: "old", request_id: 99,
                         reason: data.notice, retry_after_ms: 240, wait_reason: data.wait_reason})
         compare(board.pendingMoveConfirmation, null)
