@@ -24,6 +24,9 @@ pub struct LichessClient {
 }
 
 const ONE_SHOT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+// Signing out waits for this answer before leaving Settings. The saved sign-in
+// is already gone by then, so a slow network only delays the revocation note.
+const TOKEN_REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const HISTORY_PAGE_SIZE: usize = 20;
 const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
 const HTTP_ERROR_REASON_LIMIT: usize = 240;
@@ -386,6 +389,21 @@ impl LichessClient {
         let mut grants = resp.json::<std::collections::HashMap<String, Option<TokenGrant>>>().await
             .map_err(|_| anyhow!("Lichess returned invalid token metadata"))?;
         grants.remove(&self.token).ok_or_else(|| anyhow!("Lichess returned no metadata for this token"))
+    }
+
+    /// DELETE /api/token revokes the bearer token of the request itself, so a
+    /// signed-out tablet leaves no working credential at Lichess. A 401 means
+    /// Lichess already refuses the token, which is the same outcome. Redirects
+    /// are refused: the credential must not travel to another host.
+    pub async fn revoke_token(&self) -> Result<()> {
+        let request = self.bearer(self.no_redirect_http.delete(format!("{}/api/token", self.base_url)))
+            .timeout(self.request_timeout.min(TOKEN_REVOKE_TIMEOUT));
+        let response = self.send_with_logging("revoke_token", request).await?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(());
+        }
+        Err(http_response_error("revoke_token", status, None))
     }
 
     pub async fn get_playing(&self) -> Result<Vec<PlayingGame>> {
@@ -1382,6 +1400,86 @@ mod tests {
             assert_eq!(http_retry_after(&error, status), Some(Duration::from_secs(120)));
             assert!(!format!("{error:#}").contains("synthetic-test-token"));
         }
+    }
+
+    #[tokio::test]
+    async fn revoking_deletes_the_bearer_token_of_the_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/token"))
+            .and(header("Authorization", "Bearer test-token"))
+            .and(header("User-Agent", "remarkable-lichess"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        client.revoke_token().await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn revoking_accepts_a_token_lichess_already_refuses() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/token"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("No such token"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        client.revoke_token().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn revoking_reports_failures_without_following_redirects() {
+        for status in [307, 429, 500, 503] {
+            let server = MockServer::start().await;
+            let other = MockServer::start().await;
+            Mock::given(method("DELETE")).respond_with(ResponseTemplate::new(204)).mount(&other).await;
+            Mock::given(method("DELETE"))
+                .and(path("/api/token"))
+                .respond_with(ResponseTemplate::new(status).insert_header("Location", other.uri().as_str()))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let client = LichessClient::with_base_url("test-token".into(), server.uri());
+            let error = client.revoke_token().await.unwrap_err();
+            assert_eq!(error.downcast_ref::<HttpResponseError>().unwrap().status.as_u16(), status);
+            assert!(!format!("{error:#}").contains("test-token"));
+            assert!(other.received_requests().await.unwrap().is_empty(), "HTTP {status} was followed");
+        }
+    }
+
+    #[tokio::test]
+    async fn revoking_fails_when_lichess_cannot_be_reached() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = format!("http://{}", taken.local_addr().unwrap());
+        drop(taken);
+        let client = LichessClient::with_base_url("test-token".into(), dead);
+        assert!(client.revoke_token().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn revoking_gives_up_when_lichess_never_answers() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/token"))
+            .respond_with(ResponseTemplate::new(204).set_delay(Duration::from_millis(500)))
+            .mount(&server)
+            .await;
+
+        let mut client = LichessClient::with_base_url("test-token".into(), server.uri());
+        client.request_timeout = Duration::from_millis(20);
+        let error = tokio::time::timeout(Duration::from_secs(2), client.revoke_token()).await
+            .expect("the revocation has its own deadline")
+            .unwrap_err();
+        assert!(error.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout));
     }
 
     #[tokio::test]

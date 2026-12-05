@@ -154,4 +154,9 @@ QtObject {
     // Chevron strokes in the review navigation strip.
     readonly property int navIconSize: 30
     readonly property int navIconStroke: 5
+
+    // --- settings2 ---
+    // About rows only show facts, so they stay below the 96 px touch target
+    // that makes a row read as tappable.
+    readonly property int settingsInfoRowHeight: 72
 }

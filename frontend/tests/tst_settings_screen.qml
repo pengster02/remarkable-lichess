@@ -99,7 +99,7 @@ TestCase {
     }
 
     function controlsOf(screen) {
-        var names = toggleNames.concat(["appearanceBoardPreview", "settingsLogOutAction"])
+        var names = toggleNames.concat(["appearanceBoardPreview", "settingsLogOutAction", "settingsSignOut", "aboutSection"])
         for (var b = 0; b < optionList.boardOptions.length; ++b)
             names.push("boardThemeOption-" + optionList.boardOptions[b].id)
         for (var p = 0; p < optionList.pieceOptions.length; ++p)
@@ -129,7 +129,7 @@ TestCase {
         var pager = findChild(screen, "settingsFlickable")
         var viewport = findChild(pager, "pagedViewport")
         var controls = controlsOf(screen)
-        var cards = ["appearanceSection", "displaySection", "gameplaySection", "accountSection"]
+        var cards = ["appearanceSection", "displaySection", "gameplaySection", "accountGroup"]
         var seen = {}
         pager.moveTo(0)
         for (var page = 1; page <= pager.pageCount; ++page) {
@@ -372,7 +372,7 @@ TestCase {
         var pager = findChild(settings, "settingsFlickable")
         var display = findChild(settings, "displaySection")
         var gameplay = findChild(settings, "gameplaySection")
-        var account = findChild(settings, "accountSection")
+        var account = findChild(settings, "accountGroup")
         pager.moveTo(0)
         pager.pageDown()
         fuzzyCompare(pager.contentY, display.y, 1)
@@ -448,19 +448,19 @@ TestCase {
         verify(pager.pageHeight >= theme.touchTarget)
     }
 
-    function test_logOutNeedsASecondTapAndCanBeCancelled() {
+    function test_signOutNeedsASecondTapAndCanBeCancelled() {
         var action = findChild(settings, "settingsLogOutAction")
         var primary = findChild(action, "confirmActionPrimary")
         var cancel = findChild(action, "confirmActionCancel")
-        var account = findChild(settings, "accountSection")
-        compare(primary.text, "Log out")
+        var account = findChild(settings, "accountGroup")
+        compare(primary.text, "Sign out")
         verify(!cancel.visible)
         verify(primary.height >= theme.touchTarget)
 
         showControl(settings, primary)
         mouseClick(primary, primary.width / 2, primary.height / 2)
         verify(settings.logOutArmed)
-        compare(primary.text, "Tap again to log out")
+        compare(primary.text, "Tap again to sign out")
         verify(primary.critical)
         verify(cancel.visible)
         compare(sentMessages.length, 0)
@@ -469,7 +469,7 @@ TestCase {
 
         cancel.clicked()
         verify(!settings.logOutArmed)
-        compare(primary.text, "Log out")
+        compare(primary.text, "Sign out")
         compare(sentMessages.length, 0)
 
         primary.clicked()
@@ -478,7 +478,7 @@ TestCase {
         compare(sentMessages[0].type, "LogOut")
         verify(settings.logOutPending)
         verify(!primary.enabled)
-        compare(primary.text, "Logging out…")
+        compare(primary.text, "Signing out…")
         mouseClick(primary, primary.width / 2, primary.height / 2)
         compare(sentMessages.length, 1)
         verify(!settings.logOutArmed)
@@ -486,7 +486,7 @@ TestCase {
         settings.handleMessage({type: "LogoutFailed", message: "Could not remove the saved sign-in: denied"})
         verify(!settings.logOutPending)
         verify(primary.enabled)
-        compare(primary.text, "Log out")
+        compare(primary.text, "Sign out")
         var error = findChild(settings, "settingsLogOutError")
         verify(error.visible)
         compare(error.text, "Could not remove the saved sign-in: denied")
@@ -498,13 +498,70 @@ TestCase {
         compare(settings.logOutError, "")
     }
 
-    function test_accountNamesTheSignedInUser() {
-        var row = findChild(settings, "settingsSignedInAs")
+    function aboutRow(id) {
+        return findChild(findChild(settings, "aboutSection"), "aboutRow-" + id)
+    }
+
+    function test_aboutNamesTheAccountVersionAndSource() {
         settings.username = ""
-        verify(!row.visible)
+        settings.appVersion = ""
+        verify(aboutRow("account") === null)
+        verify(aboutRow("version") === null)
+        // The source link alone still leaves the card a group of facts.
+        verify(aboutRow("source") !== null)
+
         settings.username = "beezy93"
-        verify(row.visible)
-        compare(row.children[1].text, "beezy93")
+        settings.handleMessage({type: "AppInfo", version: "1.2.3"})
+        compare(settings.appVersion, "1.2.3")
+        var rows = ["account", "version", "source"].map(aboutRow)
+        compare(findChild(rows[0], "aboutLabel").text, "Lichess account")
+        compare(findChild(rows[0], "aboutValue").text, "beezy93")
+        compare(findChild(rows[1], "aboutLabel").text, "App version")
+        compare(findChild(rows[1], "aboutValue").text, "1.2.3")
+        compare(findChild(rows[2], "aboutLabel").text, "Source code")
+        compare(findChild(rows[2], "aboutDetail").text, "github.com/pengster02/remarkable-lichess")
+        // The card lays rows out on its next polish.
+        tryVerify(function() { return rows[0].y < rows[1].y && rows[1].y < rows[2].y })
+        for (var i = 0; i < rows.length; ++i) {
+            verify(rows[i].height >= theme.settingsInfoRowHeight)
+            // Facts, not controls: nothing in the card takes a tap.
+            verify(findChild(rows[i], "settingsToggleTapArea") === null)
+            var texts = [findChild(rows[i], "aboutLabel"), findChild(rows[i], "aboutValue"),
+                         findChild(rows[i], "aboutDetail")]
+            for (var t = 0; t < texts.length; ++t) {
+                if (!texts[t] || !texts[t].visible || !texts[t].text) continue
+                verify(!texts[t].truncated, rows[i].objectName + " text is cut: " + texts[t].text)
+                verify(texts[t].font.pixelSize >= theme.fontSmall)
+            }
+        }
+        var detail = findChild(rows[2], "aboutDetail")
+        compare(detail.font.pixelSize, theme.fontSmall)
+        compare(detail.lineCount, 1)
+
+        // Sign out is one action: a plain button beside the card, not inside it.
+        var action = findChild(settings, "settingsLogOutAction")
+        verify(findChild(findChild(settings, "aboutSection"), "settingsLogOutAction") === null)
+        compare(action.parent.parent, findChild(settings, "accountGroup"))
+        var detailText = findChild(settings, "settingsSignOutDetail")
+        compare(detailText.font.pixelSize, theme.fontSmall)
+        compare(detailText.color, theme.textMuted)
+        verify(detailText.text.indexOf("revokes") >= 0)
+
+        // About and Sign out always share a page.
+        showControl(settings, findChild(settings, "aboutSection"))
+        verify(fullyVisible(settings, findChild(settings, "accountGroup")))
         settings.username = ""
+        settings.appVersion = ""
+    }
+
+    function test_appVersionIsRequestedOnceTheSenderConnects() {
+        var screen = createTemporaryObject(sizedViewport, testCase, {width: 954, height: 1600}).children[0]
+        var sent = []
+        screen.backendSender = function(message) { sent.push(message) }
+        compare(sent, [{type: "RequestAppInfo"}])
+        screen.handleMessage({type: "AppInfo", version: "0.1.0"})
+        compare(findChild(findChild(screen, "aboutRow-version"), "aboutValue").text, "0.1.0")
+        screen.handleMessage({type: "AppInfo"})
+        verify(findChild(screen, "aboutRow-version") === null)
     }
 }

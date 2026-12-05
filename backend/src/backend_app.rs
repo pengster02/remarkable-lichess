@@ -22,7 +22,7 @@ use crate::protocol::{
     MoveAnalysis, OngoingGameSummary,
     OpeningExplorerRequest, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
-    MSG_TYPE_BACKEND_TO_FRONTEND,
+    APP_VERSION, MSG_TYPE_BACKEND_TO_FRONTEND,
 };
 use crate::qr::QrMatrix;
 use crate::variations::{self, ReviewVariations};
@@ -1033,6 +1033,9 @@ pub struct LichessBackend {
     // OAuth gates would let a different sign-in method repeat a throttled attempt.
     sign_in_retry_after: Arc<std::sync::Mutex<Option<RetryWait>>>,
     pending_sign_in: Option<SignInAttempt>,
+    // Revokes a signed-out token at Lichess. The local sign-in is already gone,
+    // so this never holds the backend lock during network I/O.
+    sign_out: Option<tokio::task::JoinHandle<()>>,
     move_submission: Option<tokio::task::JoinHandle<()>>,
     // Per-game waits let a Board change repeat the limit. Sharing this wait
     // with streams or other actions would block updates or leaving the game.
@@ -1093,6 +1096,7 @@ impl LichessBackend {
             cloud_cooldown: HeaderRetryCooldown::default(),
             sign_in_retry_after: Arc::new(std::sync::Mutex::new(None)),
             pending_sign_in: None,
+            sign_out: None,
             move_submission: None,
             move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
@@ -2164,17 +2168,49 @@ impl LichessBackend {
     }
 
     async fn handle_log_out(&mut self, replier: &BackendReplier<Self>) {
+        // The first request already holds the token to revoke; a repeat would
+        // find none and report a clean sign-out before that revocation ends.
+        if self.sign_out.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let revocation = match self.remove_sign_in().await {
+            Ok(revocation) => revocation,
+            Err(message) => {
+                self.send(replier, &BackendMessage::LogoutFailed { message });
+                return;
+            }
+        };
+        let replier = replier.clone();
+        self.sign_out = Some(tokio::spawn(async move {
+            let reply = sign_out_reply(revocation).await;
+            let mut backend = replier.backend.lock().await;
+            backend.sign_out = None;
+            // A sign-in that completed meanwhile (after a frontend reload) owns
+            // the screen; returning to sign-in would discard it.
+            if backend.client.is_none() {
+                backend.send(&replier, &reply);
+            }
+        }));
+    }
+
+    /// Removes this tablet's sign-in: the saved token first, so a failure leaves
+    /// the account signed in and usable, then every account activity. Returns a
+    /// client for the token still to revoke at Lichess: the signed-in one, or the
+    /// saved token when no account was installed.
+    async fn remove_sign_in(&mut self) -> Result<Option<LichessClient>, String> {
         self.stop_sign_in(None).await;
+        let revocation = self.client.clone().or_else(|| {
+            let saved = std::fs::read_to_string(&self.token_path).ok()?;
+            let token = saved.trim();
+            (!token.is_empty()).then(|| LichessClient::new(token.to_owned()))
+        });
         if let Err(error) = std::fs::remove_file(&self.token_path) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                self.send(replier, &BackendMessage::LogoutFailed {
-                    message: format!("Could not remove the saved sign-in: {error}"),
-                });
-                return;
+                return Err(format!("Could not remove the saved sign-in: {error}"));
             }
         }
         self.clear_authenticated_account().await;
-        self.send(replier, &BackendMessage::AuthenticationRequired);
+        Ok(revocation)
     }
 
     async fn reject_authenticated_account(&mut self, replier: &BackendReplier<Self>) {
@@ -2714,6 +2750,23 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
     Ok(VerifiedSignIn {
         token, client, my_id: account.id, username: account.username, ratings: ratings_from_perfs(account.perfs),
     })
+}
+
+/// Revokes the signed-out token at Lichess. Without a token there is nothing
+/// left to revoke. A failure is only a note for the sign-in screen: the saved
+/// sign-in is already gone, and retrying would need the credential kept.
+async fn sign_out_reply(revocation: Option<LichessClient>) -> BackendMessage {
+    let token_revoked = match revocation {
+        None => true,
+        Some(client) => match client.revoke_token().await {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("could not revoke the signed-out token: {error}");
+                false
+            }
+        },
+    };
+    BackendMessage::SignedOut { token_revoked }
 }
 
 struct AccountEventScope<'a> {
@@ -4798,6 +4851,9 @@ impl AppLoadBackend for LichessBackend {
                 )
             }
             FrontendMessage::LogOut => self.handle_log_out(replier).await,
+            FrontendMessage::RequestAppInfo => {
+                self.send(replier, &BackendMessage::AppInfo { version: APP_VERSION.into() });
+            }
             FrontendMessage::RequestGameHistory { request_id, rated, speed, color, cursor } => {
                 self.start_game_history(replier, request_id, GameHistoryFilters { rated, speed, color }, cursor).await
             }
@@ -5727,6 +5783,124 @@ mod review_variation_reply_tests {
         assert!(matches!(full, BackendMessage::ReviewVariationsSaveFailed { request_id: 3, full: true, .. }));
         assert!(serde_json::to_string(&full).unwrap().contains("\"full\":true"));
         assert!(backend.save_variations_reply(8, 4, knight_shuffle(4)).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod sign_out_tests {
+    use super::{sign_out_reply, BackendMessage, LichessBackend, LichessClient};
+    use std::path::{Path, PathBuf};
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn config_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-sign-out-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn signed_in(dir: &Path, base_url: String) -> LichessBackend {
+        std::fs::write(dir.join("token"), "synthetic-saved-token").unwrap();
+        let mut backend = LichessBackend::new(dir.join("token"));
+        backend.client = Some(LichessClient::with_base_url("test-token".into(), base_url));
+        backend.my_id = Some("alice".into());
+        backend.username = Some("Alice".into());
+        backend
+    }
+
+    async fn revocation_endpoint(status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/token"))
+            .and(header("Authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn signing_out_clears_the_tablet_then_revokes_the_signed_in_token() {
+        let dir = config_dir("revoked");
+        let server = revocation_endpoint(204).await;
+        let mut backend = signed_in(&dir, server.uri());
+
+        let revocation = backend.remove_sign_in().await.unwrap();
+        assert!(!dir.join("token").exists());
+        assert!(backend.client.is_none() && backend.my_id.is_none() && backend.username.is_none());
+        // Nothing reaches Lichess until the sign-in is gone from the tablet.
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: true });
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_revocation_still_signs_out() {
+        for status in [429, 500, 503] {
+            let dir = config_dir(&format!("failed-{status}"));
+            let server = revocation_endpoint(status).await;
+            let mut backend = signed_in(&dir, server.uri());
+
+            let revocation = backend.remove_sign_in().await.unwrap();
+            assert!(!dir.join("token").exists());
+            assert!(backend.client.is_none());
+            assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: false },
+                "HTTP {status}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_lichess_still_signs_out() {
+        let dir = config_dir("offline");
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = format!("http://{}", taken.local_addr().unwrap());
+        drop(taken);
+        let mut backend = signed_in(&dir, dead);
+
+        let revocation = backend.remove_sign_in().await.unwrap();
+        assert!(!dir.join("token").exists());
+        assert!(backend.client.is_none());
+        assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: false });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_removal_keeps_the_account_and_revokes_nothing() {
+        let dir = config_dir("blocked");
+        let server = revocation_endpoint(204).await;
+        // A directory in the token's place cannot be removed as a file.
+        std::fs::create_dir_all(dir.join("token")).unwrap();
+        let mut backend = LichessBackend::new(dir.join("token"));
+        backend.client = Some(LichessClient::with_base_url("test-token".into(), server.uri()));
+        backend.username = Some("Alice".into());
+
+        // The client has no Debug output, which would print its token.
+        let error = backend.remove_sign_in().await.err().expect("the token could not be removed");
+        assert!(error.starts_with("Could not remove the saved sign-in: "), "{error}");
+        assert!(backend.client.is_some());
+        assert_eq!(backend.username.as_deref(), Some("Alice"));
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_saved_token_is_revoked_even_before_its_account_loads() {
+        let dir = config_dir("saved");
+        std::fs::write(dir.join("token"), "  synthetic-saved-token\n").unwrap();
+        let mut backend = LichessBackend::new(dir.join("token"));
+        assert!(backend.remove_sign_in().await.unwrap().is_some());
+        assert!(!dir.join("token").exists());
+
+        // Nothing saved and nobody signed in: there is nothing to revoke.
+        assert!(backend.remove_sign_in().await.unwrap().is_none());
+        std::fs::write(dir.join("token"), " \n").unwrap();
+        assert!(backend.remove_sign_in().await.unwrap().is_none());
+        assert_eq!(sign_out_reply(None).await, BackendMessage::SignedOut { token_revoked: true });
         let _ = std::fs::remove_dir_all(dir);
     }
 }
