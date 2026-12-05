@@ -534,8 +534,15 @@ Item {
                 darkMode: pager.darkMode
                 compact: true
                 visible: pager.hasFooterAction
-                width: visible ? Math.min(Math.max(naturalWidth, theme.touchTarget * 2),
-                    Math.max(theme.touchTarget, pageBar.width - pageBar.controlsWidth - pageBar.spacing)) : 0
+                // Room left of the chevron group. A label too wide to leave the
+                // spacer below a positive width takes all of it: Row skips a
+                // zero-width spacer and its gap, which otherwise stopped the
+                // chevrons up to one gap short of the right edge.
+                readonly property real roomWidth: Math.max(theme.touchTarget,
+                    pageBar.width - pageBar.controlsWidth - pageBar.spacing)
+                readonly property real preferredWidth: Math.max(naturalWidth, theme.touchTarget * 2)
+                width: visible ? (preferredWidth >= roomWidth - pageBar.spacing
+                    ? roomWidth : preferredWidth) : 0
                 height: parent.height
                 enabled: pager.footerActionEnabled
                 text: pager.footerActionText
