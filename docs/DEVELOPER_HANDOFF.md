@@ -361,6 +361,16 @@ Minimum emulator smoke test:
   correspondence seek is a one-shot POST: the app goes Home and shows
   `PostedSeeksNotice` until dismissed, never "Waiting for an opponent…",
   because the API documents no cancel. Link or QR code mode stays real-time.
+- Swipes are judged once, on release (`SwipeGesture.js`): west/east turns one
+  pager page (≥ 160 px across, more than twice the vertical travel), a short
+  diagonal anywhere off the board refreshes the window (`RefreshSwipe.qml`).
+  Neither starts within 100 px of a screen edge, on a `BoardSquare`
+  (`blocksSwipes`), the board input, a text field, or under a dialog. A pager
+  with more than one page takes presses on its blank space.
+- Pagers of five or more pages add « / » page jumps (`firstPage`/`lastPage`
+  icons), never the |< >| `first`/`last` glyphs, which mean first and last
+  move on the board strip. Rebuild the icon font with
+  `scripts/build-icon-font.py` after adding a glyph.
 - Review's overlay (badge plus best-move arrow, blue first cloud move) reuses
   the live board's `BoardArrows.qml`. Every ink is opaque: alpha brushes dither
   on the colour panel. Only a board step pulses the overlay squares; a cloud

@@ -35,6 +35,7 @@ Item {
         "back": "", "previous": "",
         "forward": "", "next": "", "chevron": "",
         "first": "", "last": "", "expand": "",
+        "firstPage": "", "lastPage": "",
         "menu": "", "more": "",
         "flip": "", "takeback": "", "draw": "",
         "resign": "", "berserk": "", "explore": "",
@@ -46,7 +47,7 @@ Item {
     })
     readonly property var fallbacks: ({
         "back": "‹", "previous": "‹", "forward": "›", "next": "›", "chevron": "›",
-        "first": "«", "last": "»", "expand": "▾", "menu": "≡", "more": "⋮",
+        "first": "«", "last": "»", "firstPage": "«", "lastPage": "»", "expand": "▾", "menu": "≡", "more": "⋮",
         "flip": "⇅", "takeback": "↶", "draw": "½", "resign": "⚑", "berserk": "⚡",
         "check": "✓", "close": "✕", "refresh": "⟳", "dot": "●", "ring": "○",
         "add": "+"

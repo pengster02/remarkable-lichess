@@ -679,7 +679,7 @@ Item {
                 quiet: true
                 font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
-                icon.name: "first"
+                icon.name: "firstPage"
                 iconOnly: true
                 visible: pageBar.showsJumpButtons
                 width: theme.touchTarget
@@ -756,7 +756,7 @@ Item {
                 quiet: true
                 font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
-                icon.name: "last"
+                icon.name: "lastPage"
                 iconOnly: true
                 visible: pageBar.showsJumpButtons
                 width: theme.touchTarget

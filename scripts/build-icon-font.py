@@ -46,6 +46,9 @@ ICONS = [
     ("forward", "chevron_right", 0xE5CC, False),
     ("first", "first_page", 0xE5DC, False),
     ("last", "last_page", 0xE5DD, False),
+    # Page jumps in pagers: distinct from first/last move on the board strip.
+    ("firstPage", "keyboard_double_arrow_left", 0xEAC3, False),
+    ("lastPage", "keyboard_double_arrow_right", 0xEAC9, False),
     ("expand", "expand_more", 0xE5CF, False),
     ("menu", "menu", 0xE5D2, False),
     ("more", "more_vert", 0xE5D4, False),

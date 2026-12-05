@@ -197,6 +197,8 @@ resign/abort guard.
 - Changed-square-only board clearing instead of full-board black flashes
 - Fast-refresh regions for clocks and status, `Content` refresh for the
   settled position
+- Swipe left or right to turn pages; a short diagonal swipe off the board
+  cleans the whole screen (also **Refresh screen** in live Actions and Review)
 - Drag hysteresis so pen jitter is not read as a drag
 - Touch targets around 9 mm
 
