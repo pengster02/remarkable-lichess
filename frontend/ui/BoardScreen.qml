@@ -2522,53 +2522,23 @@ Rectangle {
     }
     readonly property bool resultActionsArmed: resultTapGuard.armed
 
-    // "Refresh screen": cover the screen in the opposite polarity for a
-    // moment, then repaint, both under the flashing Content waveform. That
-    // clears e-ink ghosting as chessmarkable's full refresh does. The area
-    // exists only during the refresh: a permanent full-screen Content area
-    // could override the Fast clock and status regions.
-    property int screenRefreshPhase: 0
-    readonly property bool screenRefreshing: boardScreen.screenRefreshPhase > 0
+    // "Refresh screen" (ScreenRefresh.qml): main.qml supplies `refreshWindow`,
+    // which refreshes the whole window, top bar included, the way it supplies
+    // navigateTo. Used without main.qml, the screen refreshes its own area.
+    property var refreshWindow: null
 
     function refreshScreen() {
         boardScreen.showGameActions = false
-        boardScreen.screenRefreshPhase = 1
-        screenRefreshTimer.interval = theme.liveScreenRefreshFlash
-        screenRefreshTimer.restart()
+        if (typeof boardScreen.refreshWindow === "function") boardScreen.refreshWindow()
+        else screenRefresh.start()
     }
 
-    Timer {
-        id: screenRefreshTimer
-        onTriggered: {
-            if (boardScreen.screenRefreshPhase === 1) {
-                boardScreen.screenRefreshPhase = 2
-                screenRefreshTimer.interval = theme.liveScreenRefreshSettle
-                screenRefreshTimer.restart()
-            } else {
-                boardScreen.screenRefreshPhase = 0
-            }
-        }
-    }
-
-    Loader {
-        objectName: "screenRefreshLoader"
+    ScreenRefresh {
+        id: screenRefresh
+        objectName: "boardScreenRefresh"
         anchors.fill: parent
         z: 1000
-        active: boardScreen.screenRefreshing
-        sourceComponent: Item {
-            // Taps during the flash would land on an unseen screen.
-            MouseArea { anchors.fill: parent }
-            Rectangle {
-                objectName: "screenRefreshCover"
-                anchors.fill: parent
-                visible: boardScreen.screenRefreshPhase === 1
-                color: theme.text
-            }
-            EinkRefreshArea {
-                anchors.fill: parent
-                displayMethod: EinkRefreshArea.Content
-            }
-        }
+        darkMode: boardScreen.darkMode
     }
 
     function resetPlayerStatuses() {

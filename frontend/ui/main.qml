@@ -1234,6 +1234,21 @@ Rectangle {
         screenLoader.source = screenName
     }
 
+    // A screen's "Refresh screen" repaints the whole window, top bar
+    // included. Screens reach it as `refreshWindow`, like navigateTo.
+    function refreshWindow() {
+        windowRefresh.start()
+    }
+
+    ScreenRefresh {
+        id: windowRefresh
+        objectName: "windowRefresh"
+        anchors.fill: parent
+        // Above the top bar and the dialogs that cover it.
+        z: topBar.z + 2
+        darkMode: root.darkMode
+    }
+
     // Covers the top bar like the recovery dialog: its Back would otherwise
     // leave the screen under a dialog that outlives navigation.
     PgnExportDialog {
@@ -1356,6 +1371,9 @@ Rectangle {
             }
             if (item.hasOwnProperty("navigateTo")) {
                 item.navigateTo = root.navigateTo
+            }
+            if (item.hasOwnProperty("refreshWindow")) {
+                item.refreshWindow = root.refreshWindow
             }
             if (item.hasOwnProperty("darkMode")) {
                 item.darkMode = root.darkMode

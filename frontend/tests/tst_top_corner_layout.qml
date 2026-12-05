@@ -126,6 +126,32 @@ TestCase {
         compare(statusNotice.text, "")
     }
 
+    // Without main.qml there is no window hook, so Refresh screen still
+    // flashes the board screen's own area, then removes it.
+    function test_refreshScreenCoversItsOwnAreaWithoutTheApp() {
+        var refresh = findChild(board, "boardScreenRefresh")
+        compare(board.refreshWindow, null)
+        verify(!refresh.refreshing)
+        board.showGameActions = true
+        board.refreshScreen()
+        verify(!board.showGameActions)
+        verify(refresh.refreshing)
+        var cover = findChild(board, "screenRefreshCover")
+        var area = findChild(board, "screenRefreshArea")
+        verify(cover && cover.visible)
+        for (var item of [cover, area]) {
+            var origin = item.mapToItem(board, 0, 0)
+            compare([origin.x, origin.y, item.width, item.height], [0, 0, board.width, board.height])
+        }
+        compare(area.displayMethod, EinkRefreshArea.Content)
+        verify(String(cover.color) !== String(board.color))
+        tryVerify(function() { return !cover.visible }, 3000)
+        verify(refresh.refreshing && findChild(board, "screenRefreshArea"))
+        tryVerify(function() { return !refresh.refreshing }, 3000)
+        compare(findChild(board, "screenRefreshCover"), null)
+        compare(findChild(board, "screenRefreshArea"), null)
+    }
+
     function test_opponentIdentityStaysBold() {
         var topPlayerBar = findChild(board, "topPlayerBar")
         var bottomPlayerBar = findChild(board, "bottomPlayerBar")
