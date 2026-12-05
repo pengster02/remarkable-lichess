@@ -63,6 +63,9 @@ Rectangle {
     property color lastMoveSquareColor: "#265f7d"
     property color inkColor: "#191817"
     property color haloColor: "#fffdf7"
+    // On a board a drag is a move: page and refresh swipes never start on
+    // a square (SwipeGesture.js).
+    readonly property bool blocksSwipes: true
 
     readonly property color baseColor: isLight ? lightSquareColor : darkSquareColor
     // At least 4.5:1 against either shade of every palette (BoardStyle keeps

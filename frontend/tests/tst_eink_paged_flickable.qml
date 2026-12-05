@@ -221,6 +221,7 @@ TestCase {
         tallSectionPager.moveTo(0)
         blockPager.moveTo(0)
         blockPager.hiddenClicks = 0
+        blockPager.z = 0
         rowPager.pageStops = []
         rowPager.moveTo(0)
     }
@@ -262,6 +263,10 @@ TestCase {
     }
 
     function test_hiddenRowsBelowTheBoundaryIgnoreTaps() {
+        // The test pagers overlap, and a pager with pages takes presses on
+        // its blank space (its swipe handler, like a Flickable): raise this
+        // one so the taps below reach it.
+        blockPager.z = 1
         compare(blockPager.contentY, 0)
         // The button block starts at 420, below this page's boundary.
         mouseClick(blockPager, blockPager.width / 2, 470)
@@ -441,5 +446,312 @@ TestCase {
         pager.contentHeight = 920
         compare(pager.currentPage, 1)
         verify(pager.pageCount > 1)
+    }
+
+    // --- Swipes (gap 8) ---
+    // The window is this TestCase, 600x400, so a swipe may start only in
+    // x 100..500, y 100..300 (theme.swipeEdgeMargin). Swipe pagers sit
+    // above the overlapping fixtures. Rows are 100 px ListRows, two to a
+    // page: page 1 shows rows 0 and 1 at y 0..200.
+    Component {
+        id: swipePagerComponent
+        EinkPagedFlickable {
+            id: swipeTarget
+            width: 600
+            height: 400
+            z: 10
+            contentHeight: swipeRows.height
+            property int rowClicks: 0
+            property int navigations: 0
+            onPageNavigationRequested: navigations++
+
+            Column {
+                id: swipeRows
+                width: parent.width
+                Repeater {
+                    model: 12
+                    ListRow {
+                        required property int index
+                        objectName: "swipeRow-" + index
+                        minimumHeight: 100
+                        title: "Row " + index
+                        onClicked: swipeTarget.rowClicks++
+                    }
+                }
+            }
+        }
+    }
+
+    // Exempt items stacked inside the swipe band on page 1: a text field,
+    // a board square and a board-style input (preventStealing).
+    Component {
+        id: exemptPagerComponent
+        EinkPagedFlickable {
+            id: exemptTarget
+            width: 600
+            height: 400
+            z: 10
+            contentHeight: exemptRows.height
+            property int boardPresses: 0
+
+            Column {
+                id: exemptRows
+                width: parent.width
+                Item { width: parent.width; height: 100 }
+                AppTextField {
+                    objectName: "exemptTextField"
+                    width: parent.width
+                    height: 60
+                    text: "a username to select"
+                }
+                BoardSquare {
+                    objectName: "exemptBoardSquare"
+                    width: parent.width
+                    height: 60
+                    squareName: "e4"
+                }
+                Rectangle {
+                    width: parent.width
+                    height: 60
+                    MouseArea {
+                        objectName: "exemptBoardInput"
+                        anchors.fill: parent
+                        preventStealing: true
+                        onPressed: exemptTarget.boardPresses++
+                    }
+                }
+                Repeater {
+                    model: 10
+                    Rectangle { width: exemptRows.width; height: 100; color: "#ddd" }
+                }
+            }
+        }
+    }
+
+    function createSwipePager(component) {
+        var created = createTemporaryObject(component || swipePagerComponent, testCase)
+        verify(created)
+        verify(waitForRendering(created))
+        tryVerify(function() { return created.pageCount > 2 })
+        return created
+    }
+
+    // Press, move in steps, release: the way a finger swipes.
+    function swipe(x0, y0, x1, y1) {
+        mousePress(testCase, x0, y0)
+        for (var i = 1; i <= 10; i++)
+            mouseMove(testCase, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10)
+        mouseRelease(testCase, x1, y1)
+    }
+
+    function test_swipeIsJudgedOnReleaseAndTurnsOnePageEachWay() {
+        var swiped = createSwipePager()
+        var stops = swiped.effectivePageStops
+        compare(swiped.currentPage, 1)
+        // West across row 1: nothing moves while the finger does.
+        mousePress(testCase, 450, 150)
+        for (var i = 1; i <= 10; i++) {
+            mouseMove(testCase, 450 - 30 * i, 150 + i)
+            compare(swiped.contentY, 0)
+            compare(swiped.navigations, 0)
+        }
+        mouseRelease(testCase, 150, 160)
+        // One jump to the next page start, through pageDown().
+        compare(swiped.currentPage, 2)
+        compare(swiped.contentY, stops[1])
+        compare(swiped.navigations, 1)
+        // The row under the finger was not tapped: the swipe took its press.
+        compare(swiped.rowClicks, 0)
+        verify(!findChild(swiped, "swipeRow-1").pressed)
+
+        // East: back exactly one page.
+        swipe(150, 150, 450, 140)
+        compare(swiped.currentPage, 1)
+        compare(swiped.contentY, 0)
+        compare(swiped.navigations, 2)
+        compare(swiped.rowClicks, 0)
+
+        // At either end a swipe that has no page to go to does nothing.
+        swipe(150, 150, 450, 150)
+        compare(swiped.currentPage, 1)
+        compare(swiped.navigations, 2)
+        swiped.lastPage()
+        var last = swiped.currentPage
+        swipe(450, 150, 150, 150)
+        compare(swiped.currentPage, last)
+        compare(swiped.navigations, 3)
+    }
+
+    function test_edgeStartsShortAndVerticalMovesDoNotTurn_data() {
+        return [
+            {tag: "from the right edge band", page: 1, from: [550, 150], to: [250, 150], clicks: 1},
+            {tag: "from the left edge band", page: 2, from: [60, 150], to: [400, 150], clicks: 1},
+            {tag: "from the top edge band", page: 1, from: [450, 60], to: [150, 60], clicks: 1},
+            {tag: "from the bottom edge band", page: 1, from: [450, 350], to: [150, 350], clicks: 0},
+            {tag: "shorter than the minimum", page: 1, from: [450, 150], to: [450 - 150, 150], clicks: 1},
+            {tag: "mostly vertical", page: 1, from: [300, 120], to: [320, 290], clicks: 0},
+            {tag: "too steep a diagonal", page: 1, from: [450, 110], to: [250, 290], clicks: 0}
+        ]
+    }
+
+    function test_edgeStartsShortAndVerticalMovesDoNotTurn(data) {
+        var swiped = createSwipePager()
+        if (data.page === 2) swiped.pageDown()
+        var before = swiped.contentY
+        var navigations = swiped.navigations
+        swipe(data.from[0], data.from[1], data.to[0], data.to[1])
+        compare(swiped.currentPage, data.page)
+        compare(swiped.contentY, before)
+        compare(swiped.navigations, navigations)
+        // A movement that is no swipe stays the row's own: released on the
+        // row it pressed, it is that row's tap.
+        compare(swiped.rowClicks, data.clicks)
+    }
+
+    function test_tapsStillReachRows() {
+        var swiped = createSwipePager()
+        var row = findChild(swiped, "swipeRow-1")
+        mouseClick(row, row.width * 0.75, row.height / 2)
+        compare(swiped.rowClicks, 1)
+        // A tap with a little drift is still a tap.
+        mousePress(testCase, 300, 150)
+        mouseMove(testCase, 312, 156)
+        mouseMove(testCase, 320, 158)
+        mouseRelease(testCase, 320, 158)
+        compare(swiped.rowClicks, 2)
+        compare(swiped.currentPage, 1)
+        compare(swiped.navigations, 0)
+        // Page buttons still turn pages with a plain tap.
+        var next = findChild(swiped, "pageDownButton")
+        mouseClick(next, next.width / 2, next.height / 2)
+        compare(swiped.currentPage, 2)
+        compare(swiped.rowClicks, 2)
+    }
+
+    function test_swipesNeverStartOnTextFieldsOrBoards_data() {
+        return [
+            {tag: "text field", y: 130, name: "exemptTextField"},
+            {tag: "board square", y: 190, name: "exemptBoardSquare"},
+            // A board that takes no input still owns drags on it.
+            {tag: "disabled board square", y: 190, name: "exemptBoardSquare", disabled: true},
+            {tag: "board input", y: 250, name: "exemptBoardInput"}
+        ]
+    }
+
+    function test_swipesNeverStartOnTextFieldsOrBoards(data) {
+        var swiped = createSwipePager(exemptPagerComponent)
+        var item = findChild(swiped, data.name)
+        verify(item && item.visible)
+        if (data.disabled) item.enabled = false
+        var origin = item.mapToItem(testCase, 0, 0)
+        verify(data.y > origin.y && data.y < origin.y + item.height)
+        swipe(450, data.y, 150, data.y)
+        compare(swiped.currentPage, 1)
+        compare(swiped.contentY, 0)
+        swiped.pageDown()
+        compare(swiped.currentPage, 2)
+        // East from page 2 on the same rows: the exempt item is gone, so
+        // the same swipe turns back.
+        swipe(150, 150, 450, 150)
+        compare(swiped.currentPage, 1)
+        if (data.name === "exemptBoardInput") verify(swiped.boardPresses >= 1)
+    }
+
+    // «/» join the bar only beyond four pages, as 96 px icon targets
+    // outside Previous and Next.
+    Component {
+        id: jumpPagerComponent
+        EinkPagedFlickable { width: 600; height: 400; z: 10; contentHeight: 1200 }
+    }
+
+    function test_firstAndLastButtonsOnlyBeyondFourPages() {
+        var pager = createTemporaryObject(jumpPagerComponent, testCase)
+        verify(pager)
+        var first = findChild(pager, "pageFirstButton")
+        var last = findChild(pager, "pageLastButton")
+        var previous = findChild(pager, "pageUpButton")
+        var next = findChild(pager, "pageDownButton")
+        pager.contentHeight = pager.pageHeight + pager.pageStep * 3
+        compare(pager.pageCount, 4)
+        verify(!first.visible && !last.visible)
+
+        pager.contentHeight = pager.pageHeight + pager.pageStep * 3 + 44
+        compare(pager.pageCount, 5)
+        verify(first.visible && last.visible)
+        verify(waitForRendering(last))
+        for (var button of [first, last]) {
+            compare(button.width, theme.touchTarget)
+            compare(button.height, theme.touchTarget)
+            verify(button.hasIcon && !button.showsLabel)
+        }
+        // Order across the bar, all inside it, nothing overlapping.
+        var edges = [first, previous, findChild(pager, "pageNumber"), next, last].map(function(item) {
+            var at = item.mapToItem(pager, 0, 0)
+            return {left: at.x, right: at.x + item.width}
+        })
+        verify(edges[0].left >= -0.5)
+        verify(edges[4].right <= pager.width + 0.5)
+        for (var i = 1; i < edges.length; i++) verify(edges[i].left >= edges[i - 1].right - 0.5)
+        // The bar compacts as in a dialog: chevrons alone, never "Previo…".
+        verify(!previous.showsLabel && !next.showsLabel)
+        verify(previous.width >= theme.touchTarget && next.width >= theme.touchTarget)
+        verify(!findChild(pager, "pageNumber").truncated)
+
+        // A full-width bar keeps "Previous" and "Next" beside «/».
+        var wide = createTemporaryObject(widePager, testCase)
+        compare(wide.pageCount, 5)
+        verify(findChild(wide, "pageFirstButton").visible && findChild(wide, "pageLastButton").visible)
+        verify(findChild(wide, "pageUpButton").showsLabel && findChild(wide, "pageDownButton").showsLabel)
+        verify(!findChild(wide, "pageUpButton").contentItem.truncated)
+
+        verify(!first.enabled && last.enabled)
+        mouseClick(last, last.width / 2, last.height / 2)
+        compare(pager.currentPage, pager.pageCount)
+        compare(pager.contentY, pager.maximumContentY)
+        verify(first.enabled && !last.enabled)
+        mouseClick(first, first.width / 2, first.height / 2)
+        compare(pager.currentPage, 1)
+        compare(pager.contentY, 0)
+    }
+
+    Component {
+        id: wideFooterPagerComponent
+        EinkPagedFlickable {
+            width: 954
+            height: 400
+            z: 10
+            footerActionText: "Back to Home"
+            footerActionObjectName: "wideBackButton"
+            contentHeight: 3000
+        }
+    }
+
+    // Beside a footer action the bar keeps the action at least two targets
+    // wide: «/» join only where that still fits.
+    function test_firstAndLastSitBesideAFooterActionWhereTheyFit() {
+        footerPager.contentHeight = 3000
+        verify(footerPager.pageCount > 4)
+        verify(!findChild(footerPager, "pageFirstButton").visible)
+        verify(!findChild(footerPager, "pageLastButton").visible)
+        tryVerify(function() {
+            var next = findChild(footerPager, "pageDownButton")
+            return Math.abs(next.mapToItem(footerPager, next.width, 0).x - footerPager.width) < 0.5
+        })
+        footerPager.contentHeight = 300
+
+        var wide = createTemporaryObject(wideFooterPagerComponent, testCase)
+        verify(wide)
+        var back = findChild(wide, "wideBackButton")
+        var first = findChild(wide, "pageFirstButton")
+        var last = findChild(wide, "pageLastButton")
+        verify(wide.pageCount > 4)
+        verify(first.visible && last.visible)
+        compare(first.width, theme.touchTarget)
+        compare(last.width, theme.touchTarget)
+        tryVerify(function() {
+            return Math.abs(last.mapToItem(wide, last.width, 0).x - wide.width) < 0.5
+        })
+        verify(back.mapToItem(wide, back.width, 0).x < first.mapToItem(wide, 0, 0).x)
+        verify(back.width >= theme.touchTarget * 2 && back.width >= back.naturalWidth)
     }
 }

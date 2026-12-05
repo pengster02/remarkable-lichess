@@ -1,9 +1,11 @@
-import QtQuick 2.5
+import QtQuick 2.15
+import "SwipeGesture.js" as SwipeGesture
 
 // Long pages on e-ink must not kinetic-scroll: every dragged frame damages a
 // large region and forces repeated refreshes. This control has no touch
-// scrolling at all and only changes contentY once per Prev/Next page action,
-// asking for a slow Content waveform over the viewport.
+// scrolling at all and only changes contentY once per page action (Prev/Next,
+// «/», or a swipe judged on release), asking for a slow Content waveform over
+// the viewport.
 //
 // Pages end on content boundaries, the way KOReader's height-based menus pack
 // whole items and leave the last page short. Blocks are the content's
@@ -380,6 +382,16 @@ Item {
         moveTo(effectivePageStops[Math.min(effectivePageStops.length - 1, index + 1)])
     }
 
+    function firstPage() {
+        pager.pageNavigationRequested()
+        moveTo(effectivePageStops[0])
+    }
+
+    function lastPage() {
+        pager.pageNavigationRequested()
+        moveTo(effectivePageStops[effectivePageStops.length - 1])
+    }
+
     function showPageContaining(y, itemHeight) {
         // Page origins keep Prev and Next aligned. Scrolling to the row can split adjacent rows, while a fixed row count misses layout changes.
         var stops = effectivePageStops
@@ -417,6 +429,76 @@ Item {
     }
 
     Theme { id: theme; darkMode: pager.darkMode }
+
+    // --- Swipe to turn pages (KOReader's menus) ---
+    // West turns to the next page and east to the previous one, through the
+    // bar's own pageDown()/pageUp(): one page jump under the viewport's
+    // Content refresh. A swipe is judged once, on release, from where it was
+    // pressed and released, as in Oxide's gesture area; nothing follows the
+    // finger. It must start theme.swipeEdgeMargin inside the screen's edges
+    // (AppLoad and the system own edge swipes), never on a text field or a
+    // board (SwipeGesture.ownsItsDrags), and never where something above the
+    // pager took the press: Qt Quick shows a press to the handlers of every
+    // item under the point, so a pager under a dialog sees the dialog's taps.
+    property bool swipeEnabled: true
+    // Set on each press: whether it may still turn this pager's page.
+    property bool swipeArmed: false
+
+    function swipeMayStartAt(x, y) {
+        var root = SwipeGesture.sceneRoot(pager)
+        if (SwipeGesture.inEdgeBand(root, x, y, theme.swipeEdgeMargin)) return false
+        var target = SwipeGesture.pressTarget(root, x, y, pager)
+        if (!target || target.kind === "exempt") return false
+        if (target.kind === "stop") return true
+        // A row of a pager nested in this one turns that pager's page.
+        for (var item = target.item; item; item = item.parent) {
+            if (item === pager) return true
+            if (typeof item.swipeMayStartAt === "function") return false
+        }
+        return false
+    }
+
+    // Ends a press: turns at most one page, and only for a page swipe.
+    function finishSwipe(dx, dy) {
+        var armed = pager.swipeArmed
+        pager.swipeArmed = false
+        if (!armed || !pager.pagingNeeded) return false
+        var direction = SwipeGesture.pageSwipeDirection(dx, dy,
+            theme.swipeMinDistance, theme.swipeDirectionRatio)
+        if (direction < 0 && pager.currentPage < pager.pageCount) pageDown()
+        else if (direction > 0 && pager.contentY > pager.positionTolerance) pageUp()
+        else return false
+        return true
+    }
+
+    // Like a Flickable, a pager with pages takes presses on its blank space.
+    DragHandler {
+        id: pageSwipe
+        objectName: "pageSwipeHandler"
+        // Nothing follows the finger.
+        target: null
+        enabled: pager.swipeEnabled && pager.pagingNeeded
+        yAxis.enabled: false
+        // It takes the press from the row or button under the finger only
+        // once the movement already reads as a page swipe, so a shorter or
+        // mostly vertical movement stays that control's tap.
+        xAxis.enabled: pager.swipeArmed && SwipeGesture.pageSwipeDirection(
+            centroid.scenePosition.x - centroid.scenePressPosition.x,
+            centroid.scenePosition.y - centroid.scenePressPosition.y,
+            theme.swipeMinDistance, theme.swipeDirectionRatio) !== 0
+        dragThreshold: theme.swipeMinDistance
+        onGrabChanged: (transition, point) => {
+            var press = point.scenePressPosition
+            if (transition === PointerDevice.GrabPassive) {
+                pager.swipeArmed = pager.swipeMayStartAt(press.x, press.y)
+            } else if (transition === PointerDevice.UngrabPassive) {
+                // The release: the handler watches every press to its end.
+                pager.finishSwipe(point.scenePosition.x - press.x, point.scenePosition.y - press.y)
+            } else if (transition === PointerDevice.CancelGrabPassive) {
+                pager.swipeArmed = false
+            }
+        }
+    }
 
     Item {
         id: pageViewport
@@ -504,7 +586,19 @@ Item {
         height: theme.touchTarget
         visible: pager.pagingNeeded || pager.hasFooterAction
         readonly property real spacing: pager.hasFooterAction ? theme.spacingXs : theme.spacingSmall
-        readonly property real availableWidth: Math.max(0, width - spacing * 2)
+        // Long lists add « and » for the first and last page, as KOReader's
+        // menus do: icon-only touch targets outside Previous and Next, where
+        // the bar still leaves the counter, both chevrons and a footer action
+        // their minimum widths.
+        readonly property real minimumControlsWidth: theme.touchTarget * 2 +
+            Math.ceil(pageNumberMetrics.advanceWidth) + spacing * 2
+        readonly property real footerActionMinimumWidth: pager.hasFooterAction
+            ? theme.touchTarget * 2 + spacing : 0
+        readonly property bool showsJumpButtons: pager.pagingNeeded &&
+            pager.pageCount >= theme.pagerJumpMinPages &&
+            width - footerActionMinimumWidth - minimumControlsWidth >= (theme.touchTarget + spacing) * 2
+        readonly property real jumpButtonsWidth: showsJumpButtons ? (theme.touchTarget + spacing) * 2 : 0
+        readonly property real availableWidth: Math.max(0, width - spacing * 2 - jumpButtonsWidth)
         readonly property real buttonWidth: pager.hasFooterAction
             ? theme.touchTarget
             : (availableWidth - pageNumber.width) / 2
@@ -519,9 +613,14 @@ Item {
         }
         readonly property bool chevronLabelsFit: !pager.hasFooterAction && buttonWidth >=
             pageLabelMetrics.advanceWidth + theme.iconSize + theme.iconLabelGap + theme.spacingSmall * 2
+        // What Previous needs for its chevron and label. Beside « and » the
+        // counter leaves Previous and Next this much when the bar has it; when
+        // it has not, they compact to chevrons as in a dialog.
+        readonly property real labelledButtonWidth: Math.ceil(pageLabelMetrics.advanceWidth +
+            theme.iconSize + theme.iconLabelGap + theme.spacingSmall * 2)
         // Width of the chevron group in footer-action mode.
         readonly property real controlsWidth: pager.pagingNeeded
-            ? buttonWidth * 2 + pageNumber.width + spacing * 2 : 0
+            ? buttonWidth * 2 + pageNumber.width + spacing * 2 + jumpButtonsWidth : 0
 
         // Centered in the gap above the bar, clear of outlined footer actions.
         Rectangle {
@@ -574,6 +673,23 @@ Item {
             }
 
             AppButton {
+                objectName: "pageFirstButton"
+                darkMode: pager.darkMode
+                compact: true
+                quiet: true
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontLabel
+                icon.name: "first"
+                iconOnly: true
+                visible: pageBar.showsJumpButtons
+                width: theme.touchTarget
+                height: parent.height
+                enabled: pager.contentY > pager.positionTolerance
+                text: "First page"
+                onClicked: pager.firstPage()
+            }
+
+            AppButton {
                 objectName: "pageUpButton"
                 darkMode: pager.darkMode
                 compact: true
@@ -601,7 +717,8 @@ Item {
                 // thirds can clip the counter before the buttons need the space.
                 width: pager.hasFooterAction ? Math.ceil(pageNumberMetrics.advanceWidth) : Math.min(Math.max(0, pageBar.availableWidth - theme.touchTarget * 2),
                     Math.max(Math.ceil(pageNumberMetrics.advanceWidth), Math.min(pageBar.availableWidth / 3,
-                        pageBar.availableWidth - theme.touchTarget * 4)))
+                        pageBar.availableWidth - (pageBar.showsJumpButtons
+                            ? pageBar.labelledButtonWidth : theme.touchTarget * 2) * 2)))
                 height: parent.height
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
@@ -630,6 +747,23 @@ Item {
                 enabled: pager.currentPage < pager.pageCount
                 text: "Next"
                 onClicked: pager.pageDown()
+            }
+
+            AppButton {
+                objectName: "pageLastButton"
+                darkMode: pager.darkMode
+                compact: true
+                quiet: true
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontLabel
+                icon.name: "last"
+                iconOnly: true
+                visible: pageBar.showsJumpButtons
+                width: theme.touchTarget
+                height: parent.height
+                enabled: pager.currentPage < pager.pageCount
+                text: "Last page"
+                onClicked: pager.lastPage()
             }
         }
     }
