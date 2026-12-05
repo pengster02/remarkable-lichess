@@ -167,6 +167,9 @@ pub enum FrontendMessage {
         color: String,
         request_id: Option<u32>,
     },
+    // `fen` restarts a game from a position (a Rematch of one). The challenge
+    // specs take it for unrated games (FromPositionFEN.yaml), and Lichess makes
+    // a non-initial position From Position itself (lila ApiConfig.autoVariant).
     CreateChallenge {
         username: String,
         #[serde(default)]
@@ -177,6 +180,8 @@ pub enum FrontendMessage {
         days: Option<u32>,
         rated: bool,
         color: String,
+        #[serde(default)]
+        fen: Option<String>,
         request_id: Option<u32>,
     },
     ChallengeAi {
@@ -189,6 +194,8 @@ pub enum FrontendMessage {
         days: Option<u32>,
         // Omission keeps the legacy random choice. A required field breaks older clients, and a wire enum drops invalid choices before the scoped reply.
         color: Option<String>,
+        #[serde(default)]
+        fen: Option<String>,
         request_id: Option<u32>,
     },
     #[serde(alias = "CancelSeek")]
@@ -593,6 +600,48 @@ impl GameOutcome {
     pub(crate) fn with_rating_diff(mut self, rating_diff: Option<i32>) -> Self {
         self.rating_diff = rating_diff.filter(|_| self.result != "aborted");
         self
+    }
+}
+
+// What the result card's Rematch and New opponent send, built from the
+// finished game in CreateChallenge/ChallengeAi/CreateSeek's own fields.
+// Personal tokens have no rematch offer, so a rematch is an ordinary challenge
+// with the sides swapped, as lila's ChallengeMaker builds one. Parsing
+// game_details would couple the card to display copy, and a separate message
+// could arrive after the card.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RematchTerms {
+    // The opponent's Lichess username, or the computer's level (1-8). Neither
+    // for an opponent who cannot be challenged (anonymous), which leaves only
+    // a new pairing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
+    // The game's clock in whole minutes and seconds per move, or its days per
+    // move; never both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub increment: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+    pub rated: bool,
+    // The side the account takes in the rematch: the one it did not play.
+    pub color: &'static str,
+    // A From Position game's start, which its rematch keeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fen: Option<String>,
+    // The game came from an open seek (lobby or pool) at a speed this device
+    // seeks (Rapid or slower), so a seek with the same clock and mode finds a
+    // new opponent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new_opponent: bool,
+}
+
+impl RematchTerms {
+    pub fn challenges_opponent(&self) -> bool {
+        self.username.is_some() || self.level.is_some()
     }
 }
 
@@ -1125,6 +1174,10 @@ pub enum BackendMessage {
         // execute a queued premove between updates, while a second snapshot type duplicates board data.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<Box<GameOutcome>>,
+        // Only beside an outcome: the result card is the one reader, and
+        // every move's snapshot would otherwise repeat it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rematch: Option<Box<RematchTerms>>,
     },
     // An outcome can be valid even when its position cannot be replayed.
     // BoardState would mislabel the previous position and a stream error loses the result.
@@ -1869,6 +1922,7 @@ mod tests {
                     increment: 2,
                     days: None,
                     color: color.map(str::to_owned),
+                    fen: None,
                     request_id: Some(7),
                 },
             );
@@ -1890,13 +1944,13 @@ mod tests {
             parse(r#"{"type":"CreateChallenge","username":"friend","days":7,"rated":false,"color":"white","request_id":5}"#),
             FrontendMessage::CreateChallenge {
                 username: "friend".into(), minutes: 0, increment: 0, days: Some(7), rated: false,
-                color: "white".into(), request_id: Some(5),
+                color: "white".into(), fen: None, request_id: Some(5),
             },
         );
         assert_eq!(
             parse(r#"{"type":"ChallengeAi","level":2,"days":14,"color":"black","request_id":6}"#),
             FrontendMessage::ChallengeAi {
-                level: 2, minutes: 0, increment: 0, days: Some(14), color: Some("black".into()), request_id: Some(6),
+                level: 2, minutes: 0, increment: 0, days: Some(14), color: Some("black".into()), fen: None, request_id: Some(6),
             },
         );
         assert_eq!(
@@ -1910,6 +1964,28 @@ mod tests {
             parse(r#"{"type":"CreateSeek","minutes":10,"increment":5,"rated":false,"color":"black"}"#),
             FrontendMessage::CreateSeek {
                 minutes: 10, increment: 5, days: None, rated: false, color: "black".into(), request_id: None,
+            },
+        );
+    }
+
+    // A Rematch of a From Position game sends its start; older clients send none.
+    #[test]
+    fn challenges_carry_an_optional_start_position() {
+        const ODDS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1";
+        let parse = |json: serde_json::Value| serde_json::from_value::<FrontendMessage>(json).unwrap();
+        assert_eq!(
+            parse(serde_json::json!({"type": "CreateChallenge", "username": "Friend", "minutes": 10, "increment": 5,
+                "rated": false, "color": "black", "fen": ODDS, "request_id": 9})),
+            FrontendMessage::CreateChallenge {
+                username: "Friend".into(), minutes: 10, increment: 5, days: None, rated: false,
+                color: "black".into(), fen: Some(ODDS.into()), request_id: Some(9),
+            },
+        );
+        assert_eq!(
+            parse(serde_json::json!({"type": "ChallengeAi", "level": 4, "days": 3, "color": "white", "fen": ODDS})),
+            FrontendMessage::ChallengeAi {
+                level: 4, minutes: 0, increment: 0, days: Some(3), color: Some("white".into()),
+                fen: Some(ODDS.into()), request_id: None,
             },
         );
     }
@@ -2351,9 +2427,11 @@ mod tests {
             main_clock_paused: false,
             initial_clock_ms: Some(Box::new(600_000)),
             outcome: None,
+            rematch: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"BoardState""#));
+        assert!(!json.contains("rematch"));
         assert!(json.contains(r#""game_id":"g1""#));
         assert!(json.contains(r#""rated":false"#));
         assert!(json.contains(r#""game_details":"Rapid • 10 min + 0 sec/move""#));
