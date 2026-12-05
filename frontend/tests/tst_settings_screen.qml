@@ -180,7 +180,12 @@ TestCase {
             verify(description.text.length > 0, toggleNames[i] + " has no explanation")
             verify(!description.truncated, toggleNames[i] + " explanation is truncated")
             verify(description.font.pixelSize >= theme.fontSmall)
-            compare(findChild(row, "settingsToggleState").text, row.value ? "On" : "Off")
+            // The pill alone carries the state: knob side and track fill.
+            verify(findChild(row, "settingsToggleState") === null, toggleNames[i] + " repeats the state as a word")
+            var knob = findChild(row, "settingsToggleKnob")
+            if (row.value) verify(knob.x > button.width / 2, toggleNames[i] + " knob is not on the right")
+            else verify(knob.x + knob.width < button.width / 2, toggleNames[i] + " knob is not on the left")
+            compare(button.color, row.value ? theme.accentBackground : theme.buttonBackground)
 
             // The label side of the row is as tappable as the switch.
             showControl(settings, row)
