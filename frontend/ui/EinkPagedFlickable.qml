@@ -503,6 +503,17 @@ Item {
         readonly property real buttonWidth: pager.hasFooterAction
             ? theme.touchTarget
             : (availableWidth - pageNumber.width) / 2
+        // A dialog-width pager leaves each button too narrow for its chevron
+        // plus "Previous"; there the chevrons stand alone, as they already
+        // do beside a footer action, instead of eliding to "Previo…".
+        TextMetrics {
+            id: pageLabelMetrics
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontLabel
+            text: "Previous"
+        }
+        readonly property bool chevronLabelsFit: !pager.hasFooterAction && buttonWidth >=
+            pageLabelMetrics.advanceWidth + theme.iconSize + theme.iconLabelGap + theme.spacingSmall * 2
         // Width of the chevron group in footer-action mode.
         readonly property real controlsWidth: pager.pagingNeeded
             ? buttonWidth * 2 + pageNumber.width + spacing * 2 : 0
@@ -567,11 +578,11 @@ Item {
                 font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 icon.name: "back"
-                iconOnly: pager.hasFooterAction
+                iconOnly: !pageBar.chevronLabelsFit
                 visible: pager.pagingNeeded
                 width: pageBar.buttonWidth
                 height: parent.height
-                textAlignment: pager.hasFooterAction ? Text.AlignHCenter : Text.AlignLeft
+                textAlignment: !pageBar.chevronLabelsFit ? Text.AlignHCenter : Text.AlignLeft
                 enabled: pager.contentY > pager.positionTolerance
                 text: "Previous"
                 onClicked: pager.pageUp()
@@ -605,12 +616,12 @@ Item {
                 font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 icon.name: "forward"
-                iconOnly: pager.hasFooterAction
+                iconOnly: !pageBar.chevronLabelsFit
                 iconAfterLabel: true
                 width: pageBar.buttonWidth
                 height: parent.height
                 visible: pager.pagingNeeded
-                textAlignment: pager.hasFooterAction ? Text.AlignHCenter : Text.AlignRight
+                textAlignment: !pageBar.chevronLabelsFit ? Text.AlignHCenter : Text.AlignRight
                 enabled: pager.currentPage < pager.pageCount
                 text: "Next"
                 onClicked: pager.pageDown()

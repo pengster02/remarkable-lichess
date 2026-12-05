@@ -3,6 +3,7 @@ import QtTest 1.2
 import "../ui"
 
 TestCase {
+    id: testCase
     name: "EinkPagedFlickable"
     when: windowShown
     visible: true
@@ -141,6 +142,29 @@ TestCase {
         contentHeight: 300
         property int backClicks: 0
         onFooterActionClicked: backClicks++
+    }
+
+    Component {
+        id: widePager
+        EinkPagedFlickable { width: 954; height: 400; contentHeight: 1200 }
+    }
+
+    // Labels sit beside the chevrons only where both fit; a dialog-width
+    // pager shows the chevrons alone rather than "Previo…".
+    function test_chevronLabelsShowOnlyWhenTheyFit() {
+        var wide = createTemporaryObject(widePager, testCase)
+        verify(wide)
+        var cases = [{item: pager, labelled: false}, {item: wide, labelled: true}]
+        for (var i = 0; i < cases.length; i++) {
+            var up = findChild(cases[i].item, "pageUpButton")
+            var down = findChild(cases[i].item, "pageDownButton")
+            verify(waitForRendering(up))
+            compare(up.showsLabel, cases[i].labelled)
+            compare(down.showsLabel, cases[i].labelled)
+            verify(!up.contentItem.truncated)
+            verify(!down.contentItem.truncated)
+            verify(up.hasIcon && down.hasIcon)
+        }
     }
 
     function test_footerActionSharesThePageBar() {
