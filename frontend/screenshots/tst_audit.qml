@@ -525,6 +525,16 @@ TestCase {
                 tryVerify(function() { return board.resultActionsArmed }, 3000, "result actions arm")
             settle()
         })
+        // Rematch and New opponent turn the card's rows three-up.
+        runState("Live game", "game-over-rematch", false, function() {
+            signIn()
+            var board = openLive({legal_moves: [], outcome: {result: "white", reason: "Resignation"},
+                                  rematch: {username: "MagnusFan", minutes: 10, increment: 5, rated: true,
+                                            color: "black", new_opponent: true}})
+            need(board.rematchOffered && board.newOpponentOffered, "the Rematch and New opponent actions")
+            tryVerify(function() { return board.resultActionsArmed }, 3000, "result actions arm")
+            settle()
+        })
         // Chat early in the game: the opponent's line on the status line,
         // then the start presets in Actions with one sent.
         var opening = {fen: Sample.fens[2], move_history: Sample.sans.slice(0, 2),

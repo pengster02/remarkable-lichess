@@ -376,6 +376,21 @@ Minimum emulator smoke test:
   correspondence seek is a one-shot POST: the app goes Home and shows
   `PostedSeeksNotice` until dismissed, never "Waiting for an opponent…",
   because the API documents no cancel. Link or QR code mode stays real-time.
+- Rematch and New opponent (on the result card, and in Actions after a finish)
+  read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
+  built by `GameSession::rematch_terms`). Personal tokens have no rematch
+  endpoint, so Rematch is a `CreateChallenge`, or `ChallengeAi` at the same
+  level, with the same clock or days, mode and From Position `fen`, colors
+  swapped. New opponent is a `CreateSeek` with the same clock and mode, only for
+  `lobby`/`pool` games at Rapid or slower; `gameFull` has no `source`, so
+  `HomeGameList` records it from the playing list and `gameStart`. No terms are
+  sent for arena games, unlimited or part-minute clocks, or an unverified side.
+  BoardScreen queues the request in `SeekMemory.js` and opens New game, which
+  takes it once (after `main.qml` connects the screen) and submits it through
+  its own form. Waiting, Stop waiting, a decline and a retry then work as for
+  Challenge a friend. A kept position start shows as a note, and another mode
+  or Rated drops it. The card's two rows go three-up at `fontSmall` instead of
+  gaining a third row, which would push the card over the board.
 - Quick pairing's Opponents row (Any, ±200, ±400) sits under the rating line
   and sends `CreateSeek.rating_range: {min, max}`: your rating at the chosen
   speed (correspondence for Days) ± the choice, clamped to lila's Glicko

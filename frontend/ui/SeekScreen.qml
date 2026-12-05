@@ -177,14 +177,31 @@ Rectangle {
         return speed ? "Any: no " + chessDisplay.speedLabel(speed) + " rating yet." : "Any: no clock chosen yet."
     }
 
-    Component.onCompleted: restoreChoices()
+    // A result card's Rematch or New opponent: the finished game's terms
+    // (BoardScreen.playAgain), taken at once so no later visit resends them.
+    property var queuedGame: null
+    // A Rematch of a From Position game starts from that position, in a
+    // challenge or computer game. Another mode or Rated (which Lichess
+    // refuses for a position) drops it, and a note says while it applies.
+    property string startFen: ""
+    readonly property bool startFenApplies: startFen.length > 0 && (mode === "challenge" || mode === "computer")
+
+    Component.onCompleted: {
+        restoreChoices()
+        queuedGame = SeekMemory.takeQueuedGame()
+        // main.qml connects the backend just after the screen is created.
+        if (queuedGame) Qt.callLater(seekScreen.startQueuedGame)
+    }
     Component.onDestruction: {
         if (seekScreen.matchRequestId > 0 && seekScreen.backendSender)
             seekScreen.backendSender({type: "CancelMatch", request_id: seekScreen.matchRequestId})
     }
 
     onModeChanged: rememberChoices()
-    onRatedChanged: rememberChoices()
+    onRatedChanged: {
+        rememberChoices()
+        if (rated) startFen = ""
+    }
     onSelectedColorChanged: rememberChoices()
     onComputerLevelChanged: rememberChoices()
     onCustomClockChanged: rememberChoices()
@@ -360,6 +377,7 @@ Rectangle {
         setupRetryItem = null
         // A rejection belongs to the action that caused it.
         formError = ""
+        startFen = ""
         mode = next
         // A new form starts at its top on canvases where it still pages.
         seekPager.moveTo(0)
@@ -549,7 +567,8 @@ Rectangle {
         dismissKeyboard()
         matchRequestId = nextRequestId()
         matchSummary = username + " · " + timeControlDescription() + " · " +
-            (rated ? "Rated" : "Casual") + " · " + colorDescription(selectedColor)
+            (rated ? "Rated" : "Casual") + " · " + colorDescription(selectedColor) +
+            (startFenApplies ? " · From position" : "")
         waitingLabel = "Sending challenge…"
         formError = ""
         pendingAction = "challenge"
@@ -560,7 +579,49 @@ Rectangle {
         }, timeControlFields(), {
             rated: rated,
             color: selectedColor
-        }))
+        }, startPositionFields()))
+    }
+
+    function startPositionFields() {
+        return startFenApplies ? {fen: startFen} : {}
+    }
+
+    // Rematch and New opponent on a result card: the form takes the
+    // finished game's terms and its own action sends them, so the status,
+    // a decline and a retry all show what was asked. Values the form could
+    // not hold leave the setup as it was, with nothing sent.
+    function startQueuedGame() {
+        var request = queuedGame
+        queuedGame = null
+        if (!request || !backendSender || !nextRequestId || !showingSetup || !canSubmit) return
+        var kind = request.kind
+        var days = daySteps.indexOf(request.days) !== -1 ? request.days : 0
+        if (!days && !(isClockValue(request.minutes) && isClockValue(request.increment))) return
+        if (kind === "challenge" ? typeof request.username !== "string" || request.username.length === 0
+                : kind === "computer" ? !(request.level >= 1 && request.level <= 8)
+                : kind !== "seek") return
+        selectMode(kind)
+        customClock = false
+        correspondence = days > 0
+        if (days > 0) {
+            daysStepper.text = String(days)
+        } else {
+            minutesStepper.text = String(request.minutes)
+            incrementStepper.text = String(request.increment)
+        }
+        if (kind === "computer") computerLevel = request.level
+        else rated = request.rated === true
+        if (kind === "challenge") usernameField.text = request.username
+        // A new pairing takes either side, as Lichess's pools do; a rematch
+        // takes the side not played.
+        selectedColor = kind !== "seek" && (request.color === "white" || request.color === "black")
+            ? request.color : "random"
+        startFen = kind !== "seek" && typeof request.fen === "string" ? request.fen : ""
+        // New opponent keeps the remembered Opponents range, as Lichess
+        // mobile re-seeks with the stored setup; the summary names it.
+        if (kind === "seek") submitSeek()
+        else if (kind === "challenge") submitChallenge()
+        else submitComputerGame()
     }
 
     function submitOpenChallenge() {
@@ -598,7 +659,7 @@ Rectangle {
             level: level
         }, timeControlFields(), {
             color: selectedColor
-        }))
+        }, startPositionFields()))
     }
 
     // Small uppercase group headings. Card chrome around every group nested
@@ -1061,6 +1122,20 @@ Rectangle {
                 font.pixelSize: theme.fontSmall
                 color: theme.textMuted
             }
+        }
+
+        // A Rematch's position stays with the form after a decline, so a
+        // retry says it starts there too.
+        Text {
+            objectName: "seekStartPositionNote"
+            width: parent.width
+            visible: seekScreen.showingSetup && seekScreen.startFenApplies
+            text: "Starts from the last game's position."
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
         }
 
         // Waiting, connecting, and ended searches replace the form with what

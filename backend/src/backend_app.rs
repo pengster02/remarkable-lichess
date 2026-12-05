@@ -216,6 +216,10 @@ struct HomeGameList {
     // A bounded finish record survives Board teardown. Session-only data misses late
     // account events, while a second cache could expire the same game at a different time.
     finished: VecDeque<FinishedHomeGame>,
+    // Games paired from an open seek (source lobby or pool), for the result
+    // card's New opponent. gameFull has no source; the account's list and
+    // gameStart do, and a resumed game may have only one of them.
+    seek_games: VecDeque<String>,
 }
 
 struct FinishedHomeGame {
@@ -325,6 +329,21 @@ impl HomeGameList {
 
     fn has_finished(&self, id: &str) -> bool {
         self.finished_game(id).is_some()
+    }
+
+    fn note_source(&mut self, id: &str, source: Option<&str>) {
+        if !matches!(source, Some("lobby" | "pool")) || self.paired_by_seek(id) {
+            return;
+        }
+        // The finish record's bound: a game ends long before 128 newer ones start.
+        if self.seek_games.len() == 128 {
+            self.seek_games.pop_front();
+        }
+        self.seek_games.push_back(id.to_owned());
+    }
+
+    fn paired_by_seek(&self, id: &str) -> bool {
+        self.seek_games.iter().any(|known| known == id)
     }
 
     fn finished_game(&self, id: &str) -> Option<&FinishedHomeGame> {
@@ -581,12 +600,23 @@ impl GameRequest {
     }
 }
 
+// `fen` (a From Position start) belongs to the two challenges that take it;
+// the seek and link specs have no such field.
 enum MatchKind {
     // `rating_range` limits the opponents; None seeks anyone.
     Seek { rated: bool, color: String, rating_range: Option<RatingRange> },
-    Direct { username: String, rated: bool, color: String },
-    Computer { level: u8, color: String },
+    Direct { username: String, rated: bool, color: String, fen: Option<String> },
+    Computer { level: u8, color: String, fen: Option<String> },
     Open { rated: bool },
+}
+
+impl MatchKind {
+    fn start_fen(&self) -> Option<&str> {
+        match self {
+            Self::Direct { fen, .. } | Self::Computer { fen, .. } => fen.as_deref(),
+            Self::Seek { .. } | Self::Open { .. } => None,
+        }
+    }
 }
 
 struct MatchRequest {
@@ -655,12 +685,22 @@ impl MatchRequest {
                 return Err(error);
             }
         }
-        if let MatchKind::Computer { level, color } = &self.kind {
+        if let MatchKind::Computer { level, color, .. } = &self.kind {
             if !(1..=8).contains(level) {
                 return Err("Computer level must be a whole number from 1 to 8.");
             }
             if !matches!(color.as_str(), "white" | "black" | "random") {
                 return Err("Choose White, Black, or Random.");
+            }
+        }
+        if let Some(fen) = self.kind.start_fen() {
+            // FromPositionFEN.yaml: "the game cannot be rated" (lila ApiConfig.validRated).
+            if matches!(self.kind, MatchKind::Direct { rated: true, .. }) {
+                return Err("A game from a position cannot be rated.");
+            }
+            // The same check the board makes before playing such a game.
+            if fen == "startpos" || starting_position(fen).is_err() {
+                return Err("That starting position is not valid.");
             }
         }
         if self.days.is_none() &&
@@ -711,9 +751,9 @@ mod match_clock_tests {
     #[test]
     fn validates_match_clocks_using_the_selected_action() {
         let seek = MatchKind::Seek { rated: false, color: "random".into(), rating_range: None };
-        let direct = MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into() };
+        let direct = MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into(), fen: None };
         let open = MatchKind::Open { rated: false };
-        let computer = MatchKind::Computer { level: 3, color: "white".into() };
+        let computer = MatchKind::Computer { level: 3, color: "white".into(), fen: None };
         for (kind, minutes, below, valid, speed) in [
             (seek, 0, 11, 12, "Rapid"),
             (direct, 1, 2, 3, "Blitz"),
@@ -734,8 +774,8 @@ mod match_clock_tests {
     fn every_correspondence_kind() -> [MatchKind; 3] {
         [
             MatchKind::Seek { rated: true, color: "random".into(), rating_range: None },
-            MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into() },
-            MatchKind::Computer { level: 3, color: "white".into() },
+            MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into(), fen: None },
+            MatchKind::Computer { level: 3, color: "white".into(), fen: None },
         ]
     }
 
@@ -769,7 +809,7 @@ mod match_clock_tests {
             assert_eq!(request.validate(), Err("Choose a clock or days per move, not both."));
         }
         let real_time = MatchRequest {
-            kind: MatchKind::Computer { level: 3, color: "white".into() },
+            kind: MatchKind::Computer { level: 3, color: "white".into(), fen: None },
             minutes: 5, increment: 3, days: None, request_id: None,
         };
         assert_eq!(real_time.clock(), GameClock::RealTime { minutes: 5, increment: 3 });
@@ -781,12 +821,12 @@ mod match_clock_tests {
         for color in ["white", "black"] {
             let seek = correspondence(MatchKind::Seek { rated: false, color: color.into(), rating_range: None }, 3);
             assert_eq!(seek.validate(), Err("Lichess picks your color in a correspondence seek."));
-            let direct = correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: color.into() }, 3);
+            let direct = correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: color.into(), fen: None }, 3);
             assert_eq!(direct.validate(), Ok(()));
-            let computer = correspondence(MatchKind::Computer { level: 1, color: color.into() }, 3);
+            let computer = correspondence(MatchKind::Computer { level: 1, color: color.into(), fen: None }, 3);
             assert_eq!(computer.validate(), Ok(()));
         }
-        let computer = correspondence(MatchKind::Computer { level: 9, color: "white".into() }, 3);
+        let computer = correspondence(MatchKind::Computer { level: 9, color: "white".into(), fen: None }, 3);
         assert_eq!(computer.validate(), Err("Computer level must be a whole number from 1 to 8."));
     }
 
@@ -800,9 +840,32 @@ mod match_clock_tests {
             minutes: 10, increment: 0, days: None, request_id: Some(1),
         };
         assert!(!real_time.is_creation());
-        assert!(!correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: "white".into() }, 3)
+        assert!(!correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: "white".into(), fen: None }, 3)
             .is_creation());
-        assert!(correspondence(MatchKind::Computer { level: 3, color: "white".into() }, 3).is_creation());
+        assert!(correspondence(MatchKind::Computer { level: 3, color: "white".into(), fen: None }, 3).is_creation());
+    }
+
+    // A Rematch of a From Position game restarts from its position. Lichess
+    // refuses a rated one (FromPositionFEN.yaml), and the board must load it.
+    #[test]
+    fn a_position_start_is_casual_and_must_load() {
+        const ODDS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1";
+        let direct = |rated: bool, fen: &str| MatchRequest {
+            kind: MatchKind::Direct { username: "friend".into(), rated, color: "black".into(), fen: Some(fen.into()) },
+            minutes: 10, increment: 0, days: None, request_id: Some(1),
+        };
+        assert_eq!(direct(false, ODDS).validate(), Ok(()));
+        assert_eq!(direct(true, ODDS).validate(), Err("A game from a position cannot be rated."));
+        assert_eq!(direct(false, "startpos").validate(), Err("That starting position is not valid."));
+        assert_eq!(direct(false, "8/8/8/8 w - - 0 1").validate(), Err("That starting position is not valid."));
+        let computer = |fen: &str| correspondence(MatchKind::Computer { level: 2, color: "white".into(), fen: Some(fen.into()) }, 3);
+        assert_eq!(computer(ODDS).validate(), Ok(()));
+        assert_eq!(computer("not a position").validate(), Err("That starting position is not valid."));
+        // The speed floor still applies to a position start.
+        let mut fast = direct(false, ODDS);
+        fast.minutes = 1;
+        assert!(fast.validate().unwrap_err().contains("Blitz"));
+        assert_eq!(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }.start_fen(), None);
     }
 
     fn seek_in_range(days: Option<u32>, min: u32, max: u32) -> MatchRequest {
@@ -3087,6 +3150,7 @@ async fn read_account_events(
                         }
                         let board_supported = game_start_board_support(&game);
                         let mut list = games.list.lock().expect("home game list lock poisoned");
+                        list.note_source(&game.id, game.source.as_deref());
                         let home_game = ongoing_game_from_start(&game, board_supported)
                             .filter(|_| previewed_games.insert(game.id.clone()))
                             .and_then(|preview| list.record_preview(attachment_requested_at, Instant::now(), preview, !first_announcement))
@@ -3826,8 +3890,11 @@ async fn refresh_home_games(
         Ok(games) => {
             let received_at = Instant::now();
             let wifi_connected = wifi_link_state();
-            let games = games.into_iter().map(ongoing_game_summary).collect();
             let mut list = game_list.list.lock().expect("home game list lock poisoned");
+            for game in &games {
+                list.note_source(&game.game_id, game.source.as_deref());
+            }
+            let games = games.into_iter().map(ongoing_game_summary).collect();
             let ongoing_games = list.record(request_started_at, received_at, games);
             send_locked(&replier, &write_lock, &BackendMessage::HomeState { request_id, wifi_connected, ongoing_games });
         }
@@ -4049,6 +4116,29 @@ mod game_board_support_tests {
         assert!(list.record(later, later, vec![]).is_empty());
         assert!(list.has_finished("active") && list.has_finished("finished"));
         assert_eq!(list.replay(later).unwrap().age_ms, 0);
+    }
+
+    // GameSource.yaml: "lobby" is an open seek and "pool" a quick pairing.
+    // Only those can find another opponent; the rest name their own.
+    #[test]
+    fn only_seek_and_pool_games_are_remembered_for_a_new_opponent() {
+        let mut list = HomeGameList::default();
+        for (id, source) in [("lobby", Some("lobby")), ("pool", Some("pool")), ("friend", Some("friend")),
+                             ("ai", Some("ai")), ("arena", Some("arena")), ("unknown", None)] {
+            list.note_source(id, source);
+        }
+        assert!(list.paired_by_seek("lobby") && list.paired_by_seek("pool"));
+        assert!(!list.paired_by_seek("friend") && !list.paired_by_seek("ai") && !list.paired_by_seek("arena"));
+        assert!(!list.paired_by_seek("unknown"));
+        // The playing list and the start event both name the game once.
+        list.note_source("lobby", Some("lobby"));
+        assert_eq!(list.seek_games.iter().filter(|id| *id == "lobby").count(), 1);
+        // Bounded like the finish record: the oldest game leaves first.
+        for number in 0..127 {
+            list.note_source(&format!("seek{number}"), Some("lobby"));
+        }
+        assert_eq!(list.seek_games.len(), 128);
+        assert!(!list.paired_by_seek("lobby") && list.paired_by_seek("pool") && list.paired_by_seek("seek126"));
     }
 
     #[test]
@@ -4504,8 +4594,8 @@ async fn run_match_request(
             }
             Err(error) => Err(error),
         },
-        (MatchKind::Direct { username, rated, color }, _) => match client.create_challenge(
-            username, clock, *rated, color,
+        (MatchKind::Direct { username, rated, color, fen }, _) => match client.create_challenge(
+            username, clock, *rated, color, fen.as_deref(),
         ).await {
             Ok((game_id, lines)) => {
                 send_locked(&replier, &write_lock, &BackendMessage::ChallengeCreated {
@@ -4524,7 +4614,7 @@ async fn run_match_request(
             }
             Err(error) => Err(error),
         },
-        (MatchKind::Computer { level, color }, _) => client.challenge_ai(*level, clock, color).await
+        (MatchKind::Computer { level, color, fen }, _) => client.challenge_ai(*level, clock, color, fen.as_deref()).await
             .map(|game_id| BackendMessage::ComputerGameCreated { game_id, request_id }),
         (MatchKind::Open { rated }, _) => client.create_open_challenge(minutes, increment, *rated).await
             .map(|challenge| BackendMessage::OpenChallengeCreated {
@@ -4726,13 +4816,21 @@ fn spawn_game_stream(
                                             full.rated &= finished.rated.unwrap_or(true);
                                         }
                                     }
+                                    // New opponent posts the seek again, and a seek
+                                    // from this device starts at Rapid (MatchRequest).
+                                    let from_seek = matches!(full.speed.as_deref(),
+                                            Some("rapid" | "classical" | "correspondence")) &&
+                                        account.home_games.list.lock()
+                                            .expect("home game list lock poisoned").paired_by_seek(&game_id);
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, mut board_msg)) => {
                                             readiness.accept_state(full.state.awaiting_start(), Instant::now());
+                                            s.from_seek = from_seek;
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
                                             }) {
                                                 s.player_statuses = previous.player_statuses.take();
+                                                s.from_seek |= previous.from_seek;
                                                 awaiting_final_position |= previous.awaiting_final_position();
                                                 if previous.berserked {
                                                     s.mark_berserked();
@@ -4743,7 +4841,9 @@ fn spawn_game_stream(
                                                 final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
                                                 s.wait_for_final_position();
                                             }
-                                            if s.berserked || opponent_departure.is_some() || s.awaiting_final_position() {
+                                            // A finished snapshot's terms name the seek it came from.
+                                            if s.berserked || opponent_departure.is_some() || s.awaiting_final_position() ||
+                                                    (is_over && s.from_seek) {
                                                 board_msg = s.board_state();
                                             }
                                             if let Some(previous) = guard.as_mut().filter(|session| {
@@ -5190,14 +5290,14 @@ impl AppLoadBackend for LichessBackend {
                     kind: MatchKind::Seek { rated, color, rating_range }, minutes, increment, days, request_id,
                 }).await;
             }
-            FrontendMessage::CreateChallenge { username, minutes, increment, days, rated, color, request_id } => {
+            FrontendMessage::CreateChallenge { username, minutes, increment, days, rated, color, fen, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Direct { username, rated, color }, minutes, increment, days, request_id,
+                    kind: MatchKind::Direct { username, rated, color, fen }, minutes, increment, days, request_id,
                 }).await;
             }
-            FrontendMessage::ChallengeAi { level, minutes, increment, days, color, request_id } => {
+            FrontendMessage::ChallengeAi { level, minutes, increment, days, color, fen, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Computer { level, color: color.unwrap_or_else(|| "random".into()) },
+                    kind: MatchKind::Computer { level, color: color.unwrap_or_else(|| "random".into()), fen },
                     minutes, increment, days, request_id,
                 }).await;
             }

@@ -105,6 +105,15 @@ Destructive actions arm into an explicit confirm/cancel pair rather than firing
 on one tap. Abort only appears through the first ply; after both players move it
 is replaced by resign, and draw and takeback become available.
 
+When a game ends, the result card under the board also offers **Rematch**: the
+same opponent, clock or days per move, rated or casual, and starting position,
+with the colors swapped (against Stockfish, the same level). Personal tokens
+have no rematch offer, so it is sent as a fresh challenge and waits for the
+answer in New game like **Challenge a friend**. A game paired from an open seek
+adds **New opponent**, which seeks again with the same clock and mode (a
+correspondence seek goes back Home with its notice). Both are in **Actions**
+too while the game is over.
+
 Chat needs no keyboard. The opponent's newest line shows on the status line,
 for example `MagnusFan: Good luck!`, until your next move; spectator chat is
 never shown. Until your second move, **Actions** offers Lichess's start
@@ -192,6 +201,8 @@ resign/abort guard.
 - The opponent's chat line and one-tap preset messages, once per game
 - Berserk in eligible arena games
 - Reconnect and game-over handling
+- Rematch (same terms, colors swapped) and New opponent for seek games, from
+  the result card
 
 **Review**
 - Filterable game history (rated/casual, speed, color played) with older games

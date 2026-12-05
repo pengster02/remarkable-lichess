@@ -13,6 +13,11 @@ var saved = null
 // them, so the notice lasts until it is dismissed or the account changes.
 var posted = []
 
+// The game a result card's Rematch or New opponent asked for, until the New
+// game screen it opens takes it. Board and New game are separate Loader
+// screens, so the request waits here rather than in either one.
+var queued = null
+
 function remember(choices) {
     saved = Object.assign({}, choices)
 }
@@ -35,8 +40,24 @@ function forgetPostedSeeks() {
     posted = []
 }
 
+function queueGame(request) {
+    queued = Object.assign({}, request)
+}
+
+function hasQueuedGame() {
+    return queued !== null
+}
+
+// Taken once: going back to New game later shows the setup, not a resend.
+function takeQueuedGame() {
+    var request = queued
+    queued = null
+    return request
+}
+
 // Tests and account changes start from the defaults.
 function reset() {
     saved = null
     posted = []
+    queued = null
 }

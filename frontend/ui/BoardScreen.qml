@@ -1,5 +1,6 @@
 import QtQuick 2.9
 import "Premove.js" as Premove
+import "SeekMemory.js" as SeekMemory
 
 Rectangle {
     id: boardScreen
@@ -320,6 +321,17 @@ Rectangle {
         }
     }
     property bool gameOver: false
+    // What Rematch and New opponent send, from the finished BoardState
+    // (protocol RematchTerms), or null. Personal tokens have no rematch
+    // offer, so Rematch challenges the same opponent with the same terms
+    // and the sides swapped; New opponent seeks again for a seek's game.
+    property var rematchTerms: null
+    readonly property bool rematchOffered: !!boardScreen.rematchTerms &&
+        ((typeof boardScreen.rematchTerms.username === "string" && boardScreen.rematchTerms.username.length > 0) ||
+         boardScreen.rematchTerms.level >= 1)
+    readonly property bool newOpponentOffered: !!boardScreen.rematchTerms &&
+        boardScreen.rematchTerms.new_opponent === true
+    readonly property bool replayActionsShown: boardScreen.rematchOffered || boardScreen.newOpponentOffered
     property bool finishedReviewSupported: true
     property string reviewInitialFenGameId: ""
     property string reviewInitialFen: ""
@@ -1878,6 +1890,8 @@ Rectangle {
         property string exportButtonName
         property bool pairActions: false
         readonly property bool paired: pairActions && exportAction.active
+        // A third of the result card's width (ResultCardButton).
+        property bool narrow: false
         property alias highlighted: actionButton.highlighted
         width: parent.width
         visible: gameId.length > 0 && (boardScreen.finishedReviewSupported || !!boardScreen.openPgnExport)
@@ -1907,8 +1921,10 @@ Rectangle {
                 objectName: boardScreen.finishedReviewSupported ? finishedAction.reviewButtonName : finishedAction.exportButtonName
                 width: finishedAction.paired ? actions.width - exportAction.width - actions.spacing : actions.width
                 font.family: theme.fontFamily
-                font.pixelSize: finishedAction.paired ? theme.fontEyebrow : compact ? theme.fontLabel : theme.fontButton
-                leftPadding: finishedAction.paired ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
+                font.pixelSize: finishedAction.paired ? theme.fontEyebrow
+                    : finishedAction.narrow ? theme.fontSmall : compact ? theme.fontLabel : theme.fontButton
+                leftPadding: finishedAction.paired || finishedAction.narrow ? theme.spacingXs
+                    : compact ? theme.spacingSmall : theme.buttonPaddingH
                 rightPadding: leftPadding
                 text: !boardScreen.finishedReviewSupported ? "Export PGN"
                     : boardScreen.openingReview ? "Opening game…"
@@ -1928,14 +1944,27 @@ Rectangle {
                     objectName: finishedAction.exportButtonName
                     width: parent.width
                     font.family: theme.fontFamily
-                    font.pixelSize: finishedAction.paired ? theme.fontEyebrow : compact ? theme.fontLabel : theme.fontButton
-                    leftPadding: finishedAction.paired ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
+                    font.pixelSize: finishedAction.paired ? theme.fontEyebrow
+                        : finishedAction.narrow ? theme.fontSmall : compact ? theme.fontLabel : theme.fontButton
+                    leftPadding: finishedAction.paired || finishedAction.narrow ? theme.spacingXs
+                        : compact ? theme.spacingSmall : theme.buttonPaddingH
                     rightPadding: leftPadding
                     text: "Export PGN"
                     onClicked: boardScreen.openPgnExport(finishedAction.gameId, false)
                 }
             }
         }
+    }
+
+    // A result card button. Rematch and New opponent turn the card's two
+    // rows three-up instead of adding a third, which would push the card
+    // over the board; the labels take the smallest text size to fit.
+    component ResultCardButton: AppButton {
+        readonly property bool narrow: boardScreen.replayActionsShown
+        font.family: theme.fontFamily
+        font.pixelSize: narrow ? theme.fontSmall : compact ? theme.fontLabel : theme.fontButton
+        leftPadding: narrow ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
+        rightPadding: leftPadding
     }
 
     Loader {
@@ -1990,6 +2019,20 @@ Rectangle {
             exportButtonName: "exportFinishedActionButton"
             reviewText: "Review game"
             highlighted: true
+        }
+        AppButton {
+            objectName: "rematchActionButton"
+            width: parent.width
+            text: "Rematch"
+            visible: boardScreen.gameOver && boardScreen.rematchOffered
+            onClicked: boardScreen.startRematch()
+        }
+        AppButton {
+            objectName: "newOpponentActionButton"
+            width: parent.width
+            text: "New opponent"
+            visible: boardScreen.gameOver && boardScreen.newOpponentOffered
+            onClicked: boardScreen.findNewOpponent()
         }
         AppButton {
             objectName: "newGameActionButton"
@@ -2528,25 +2571,36 @@ Rectangle {
                     font.pixelSize: theme.fontSmall
                     color: theme.textMuted
                 }
-                // Two columns keep the card short enough to dock under the board:
-                // what to do with this game, then where to go next.
+                // Two rows keep the card short enough to dock under the board:
+                // what to do with this game, then where to go next. Rematch
+                // and New opponent share the middle column, one per row.
                 Row {
                     id: resultActions
                     width: parent.width
                     spacing: theme.spacingXs
-                    readonly property real halfWidth: (width - spacing) / 2
+                    readonly property int columns: 1 + (resultReview.visible ? 1 : 0) + (rematchButton.visible ? 1 : 0)
+                    readonly property real cellWidth: (width - (columns - 1) * spacing) / columns
 
                     FinishedGameAction {
                         id: resultReview
-                        width: resultActions.halfWidth
+                        width: resultActions.cellWidth
+                        narrow: boardScreen.replayActionsShown
                         reviewButtonName: "reviewFinishedGameButton"
                         exportButtonName: "exportFinishedGameButton"
                         reviewText: "Review game"
                         highlighted: true
                     }
-                    AppButton {
+                    ResultCardButton {
+                        id: rematchButton
+                        objectName: "rematchButton"
+                        width: resultActions.cellWidth
+                        text: "Rematch"
+                        visible: boardScreen.rematchOffered
+                        onClicked: boardScreen.startRematch()
+                    }
+                    ResultCardButton {
                         objectName: "gameOverNewGameButton"
-                        width: resultReview.visible ? resultActions.halfWidth : resultActions.width
+                        width: resultActions.cellWidth
                         text: "New game"
                         onClicked: {
                             boardScreen.showGameOverDialog = false
@@ -2558,19 +2612,29 @@ Rectangle {
                     id: leaveActions
                     width: parent.width
                     spacing: theme.spacingXs
-                    readonly property real halfWidth: (width - spacing) / 2
+                    readonly property int columns: 1 + (showBoardButton.visible ? 1 : 0) + (newOpponentButton.visible ? 1 : 0)
+                    readonly property real cellWidth: (width - (columns - 1) * spacing) / columns
 
-                    AppButton {
+                    ResultCardButton {
                         id: showBoardButton
                         objectName: "viewFinalBoardButton"
-                        width: leaveActions.halfWidth
-                        text: boardScreen.finalPositionUnavailable ? "Show last position" : "Show board"
+                        width: leaveActions.cellWidth
+                        text: !boardScreen.finalPositionUnavailable ? "Show board"
+                            : narrow ? "Last position" : "Show last position"
                         visible: !boardScreen.finalPositionUnavailable || boardScreen.liveFen.length > 0
                         onClicked: boardScreen.showGameOverDialog = false
                     }
-                    AppButton {
+                    ResultCardButton {
+                        id: newOpponentButton
+                        objectName: "newOpponentButton"
+                        width: leaveActions.cellWidth
+                        text: "New opponent"
+                        visible: boardScreen.newOpponentOffered
+                        onClicked: boardScreen.findNewOpponent()
+                    }
+                    ResultCardButton {
                         objectName: "gameOverHomeButton"
-                        width: showBoardButton.visible ? leaveActions.halfWidth : leaveActions.width
+                        width: leaveActions.cellWidth
                         text: "Home"
                         onClicked: {
                             boardScreen.showGameOverDialog = false
@@ -2773,10 +2837,40 @@ Rectangle {
         boardScreen.showGameOverDialog = true
     }
 
+    // New game opens with the finished game's terms queued and sends them
+    // through its own flow: waiting, Stop waiting, a decline, a retry.
+    function playAgain(request) {
+        SeekMemory.queueGame(request)
+        boardScreen.showGameOverDialog = false
+        boardScreen.showGameActions = false
+        boardScreen.navigateTo("SeekScreen.qml")
+    }
+
+    function startRematch() {
+        var terms = boardScreen.rematchTerms
+        if (!boardScreen.rematchOffered) return
+        boardScreen.playAgain({
+            kind: terms.username ? "challenge" : "computer",
+            username: terms.username || "", level: terms.level || 0,
+            minutes: terms.minutes, increment: terms.increment, days: terms.days,
+            rated: terms.rated === true, color: terms.color, fen: terms.fen || ""
+        })
+    }
+
+    function findNewOpponent() {
+        var terms = boardScreen.rematchTerms
+        if (!boardScreen.newOpponentOffered) return
+        boardScreen.playAgain({
+            kind: "seek", minutes: terms.minutes, increment: terms.increment, days: terms.days,
+            rated: terms.rated === true
+        })
+    }
+
     function showOutcomeWithoutFinalPosition(msg) {
         var gameChanged = boardScreen.gameId !== msg.game_id
         var outcome = msg.outcome || {}
         if (gameChanged) {
+            boardScreen.rematchTerms = null
             boardScreen.reviewInitialFen = ""
             boardScreen.reviewTerminalLineHash = ""
             boardScreen.reviewHistoryComplete = false
@@ -2923,6 +3017,10 @@ Rectangle {
             var startChanged = boardScreen.awaitingGameStart !== awaitingStart
             if (msg.outcome && msg.outcome.result === "aborted") boardScreen.rememberAbort(nextGameId)
             boardScreen.applyGameRating(nextGameId, msg.rated, msg.outcome ? msg.outcome.rating_diff : null)
+            // Only a finished snapshot carries terms, and a later one can
+            // correct them (a Casual finish) after the card is up.
+            if (msg.outcome || gameChanged)
+                boardScreen.rematchTerms = msg.outcome && msg.rematch && typeof msg.rematch === "object" ? msg.rematch : null
             if (!gameChanged && boardScreen.gameOver && !repairsFinishedHistory &&
                     (!boardScreen.finalPositionUnavailable || !msg.outcome)) return
             boardScreen.finalPositionUnavailable = false
