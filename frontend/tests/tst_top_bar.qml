@@ -375,4 +375,43 @@ TestCase {
         mouseClick(app, back.x + back.width / 2, back.y + back.height / 2)
         verify(String(screen.source).endsWith("GameHistoryScreen.qml"))
     }
+
+    // main.qml's refreshWindow, which screens receive like navigateTo: one
+    // flashing Content refresh over the whole window, the bar included, that
+    // takes no taps and leaves nothing behind.
+    function test_refreshWindowCoversTheBarOnAnyScreen() {
+        signIn()
+        app.navigateTo("SettingsScreen.qml")
+        var bar = findChild(app, "connectivityBar")
+        var back = findChild(app, "topBarBackButton")
+        var refresh = findChild(app, "windowRefresh")
+        verify(back.visible && waitForRendering(back))
+        verify(!refresh.refreshing)
+        compare(findChild(app, "screenRefreshCover"), null)
+
+        app.refreshWindow()
+        verify(refresh.refreshing)
+        verify(refresh.z > bar.z)
+        var cover = findChild(refresh, "screenRefreshCover")
+        var area = findChild(refresh, "screenRefreshArea")
+        verify(cover && cover.visible)
+        for (var item of [cover, area]) {
+            var origin = item.mapToItem(app, 0, 0)
+            compare([origin.x, origin.y, item.width, item.height], [0, 0, app.width, app.height])
+        }
+        compare(area.displayMethod, EinkRefreshArea.Content)
+        // Opposite polarity to the page, so the flash clears residue.
+        verify(String(cover.color) !== String(app.color))
+        // Back is under the flash: the tap lands on the cover.
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("SettingsScreen.qml"))
+
+        tryVerify(function() { return !cover.visible }, 3000)
+        verify(refresh.refreshing && findChild(refresh, "screenRefreshArea"))
+        tryVerify(function() { return !refresh.refreshing }, 3000)
+        compare(findChild(app, "screenRefreshCover"), null)
+        compare(findChild(app, "screenRefreshArea"), null)
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+    }
 }

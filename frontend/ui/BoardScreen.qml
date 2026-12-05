@@ -472,6 +472,18 @@ Rectangle {
         return chessDisplay.moveRows(boardScreen.moveHistory, [], [], boardScreen.positionHistory[0])
     }
 
+    // The last `count` score-sheet lines up to the displayed move: the latest
+    // move while live, the viewed one while browsing, so the strip under the
+    // toolbar always holds the move the board shows.
+    function recentMoveRows(count) {
+        var rows = boardScreen.moveRows()
+        if (rows.length <= count) return rows
+        var shown = boardScreen.historyIndex < 0 ? boardScreen.moveHistory.length : boardScreen.historyIndex
+        var shownRow = shown > 0 ? chessDisplay.moveRowIndex(shown, boardScreen.positionHistory[0]) : 0
+        var last = Math.min(rows.length - 1, Math.max(shownRow, count - 1))
+        return rows.slice(last - count + 1, last + 1)
+    }
+
     function sameHistory(incoming, current) {
         return incoming.length === current.length && incoming.every(function (entry, index) {
             return entry === current[index]
@@ -1328,14 +1340,16 @@ Rectangle {
                     armKey: boardScreen.incomingOffer
                 }
             }
-            // Keeps the server-confirmed time control in view without shrinking
-            // the board: right-aligned on the status strip, yielding to status.
+            // A finish without its final position says so beside the status,
+            // right-aligned and yielding to it, without shrinking the board.
+            // The time control is the top bar's title (navigationTitle), so
+            // this line does not repeat it.
             statusAccessory: Text {
-                id: gameDescriptionText
-                objectName: "gameDescriptionText"
+                id: finalPositionNoticeText
+                objectName: "finalPositionNoticeText"
                 width: parent ? parent.width : 0
                 height: parent ? parent.height : 0
-                text: boardScreen.finalPositionUnavailable ? boardScreen.finalPositionNotice : boardScreen.gameDescription
+                text: boardScreen.finalPositionNotice
                 // No visibility toggle: an elided Text that starts hidden keeps
                 // a zero implicitWidth in Qt 6.4. Empty text already measures 0.
                 font.family: theme.fontFamily
@@ -1653,6 +1667,64 @@ Rectangle {
         font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.errorText
+    }
+
+    // Recent moves, like lichess mobile's move strip, so the game can be
+    // followed without opening Moves: score-sheet lines side by side with the
+    // displayed move outlined, and a tap on a move shows that position, as in
+    // Moves. It takes only the room the board leaves under the toolbar, so it
+    // never moves or shrinks the board, and steps aside when a short screen,
+    // the stopped-updates notice or the waiting Review leaves too little.
+    // Docked prompts cover it with the rest of their dock.
+    Item {
+        id: recentMoves
+        objectName: "recentMovesStrip"
+        anchors.top: streamFailureNotice.visible ? streamFailureNotice.bottom : boardToolbar.bottom
+        anchors.topMargin: theme.spacingXs
+        anchors.left: boardToolbar.left
+        anchors.right: boardToolbar.right
+        height: theme.touchTarget
+        readonly property real floor: waitingReviewAction.visible
+            ? waitingReviewAction.y - theme.spacingXs : boardScreen.height - theme.pageBottomMargin
+        readonly property bool fits: recentMoves.y + recentMoves.height <= recentMoves.floor
+        readonly property int lineCount: Math.max(1, Math.floor((recentMoves.width + theme.spacingXs) /
+            (theme.liveMoveStripLineMinWidth + theme.spacingXs)))
+        readonly property real lineWidth: (recentMoves.width - (recentMoves.lineCount - 1) * theme.spacingXs) /
+            recentMoves.lineCount
+        readonly property var lines: boardScreen.recentMoveRows(recentMoves.lineCount)
+        visible: !boardScreen.awaitingBoard && recentMoves.lines.length > 0 && recentMoves.fits
+
+        // Settled content refreshes as UI; a move cell turns Fast only while pressed.
+        EinkRefreshArea {
+            objectName: "recentMovesRefreshArea"
+            anchors.fill: parent
+            displayMethod: EinkRefreshArea.UI
+        }
+
+        Row {
+            anchors.fill: parent
+            spacing: theme.spacingXs
+
+            Repeater {
+                // Fixed slots: a new move rebinds the lines' text instead of
+                // rebuilding their cells and refresh areas on every ply.
+                model: recentMoves.lineCount
+
+                MoveListRow {
+                    required property int index
+                    readonly property var line: recentMoves.lines[index] || null
+                    objectName: "recentMoveLine"
+                    visible: line !== null
+                    width: recentMoves.lineWidth
+                    darkMode: boardScreen.darkMode
+                    moveNumber: line ? line.number : 0
+                    whiteMove: line ? line.white : null
+                    blackMove: line ? line.black : null
+                    currentIndex: boardScreen.historyIndex
+                    onMoveSelected: (fenIndex) => boardScreen.showHistoryPosition(fenIndex)
+                }
+            }
+        }
     }
 
     // Overlay composition. Menus and lists (Actions, Moves, connection details)
@@ -2450,53 +2522,23 @@ Rectangle {
     }
     readonly property bool resultActionsArmed: resultTapGuard.armed
 
-    // "Refresh screen": cover the screen in the opposite polarity for a
-    // moment, then repaint, both under the flashing Content waveform. That
-    // clears e-ink ghosting as chessmarkable's full refresh does. The area
-    // exists only during the refresh: a permanent full-screen Content area
-    // could override the Fast clock and status regions.
-    property int screenRefreshPhase: 0
-    readonly property bool screenRefreshing: boardScreen.screenRefreshPhase > 0
+    // "Refresh screen" (ScreenRefresh.qml): main.qml supplies `refreshWindow`,
+    // which refreshes the whole window, top bar included, the way it supplies
+    // navigateTo. Used without main.qml, the screen refreshes its own area.
+    property var refreshWindow: null
 
     function refreshScreen() {
         boardScreen.showGameActions = false
-        boardScreen.screenRefreshPhase = 1
-        screenRefreshTimer.interval = theme.liveScreenRefreshFlash
-        screenRefreshTimer.restart()
+        if (typeof boardScreen.refreshWindow === "function") boardScreen.refreshWindow()
+        else screenRefresh.start()
     }
 
-    Timer {
-        id: screenRefreshTimer
-        onTriggered: {
-            if (boardScreen.screenRefreshPhase === 1) {
-                boardScreen.screenRefreshPhase = 2
-                screenRefreshTimer.interval = theme.liveScreenRefreshSettle
-                screenRefreshTimer.restart()
-            } else {
-                boardScreen.screenRefreshPhase = 0
-            }
-        }
-    }
-
-    Loader {
-        objectName: "screenRefreshLoader"
+    ScreenRefresh {
+        id: screenRefresh
+        objectName: "boardScreenRefresh"
         anchors.fill: parent
         z: 1000
-        active: boardScreen.screenRefreshing
-        sourceComponent: Item {
-            // Taps during the flash would land on an unseen screen.
-            MouseArea { anchors.fill: parent }
-            Rectangle {
-                objectName: "screenRefreshCover"
-                anchors.fill: parent
-                visible: boardScreen.screenRefreshPhase === 1
-                color: theme.text
-            }
-            EinkRefreshArea {
-                anchors.fill: parent
-                displayMethod: EinkRefreshArea.Content
-            }
-        }
+        darkMode: boardScreen.darkMode
     }
 
     function resetPlayerStatuses() {

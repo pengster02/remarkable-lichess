@@ -247,20 +247,32 @@ TestCase {
         board.onSquareTapped("g1")
         board.showGameActions = true
         var count = endpoint.sentMessages.length
+        var windowRefresh = findChild(appRoot, "windowRefresh")
         clickItem(findChild(board, "refreshScreenButton"))
         verify(!board.showGameActions)
-        verify(board.screenRefreshing)
-        var cover = findChild(board, "screenRefreshCover")
+        verify(windowRefresh.refreshing)
+        var cover = findChild(windowRefresh, "screenRefreshCover")
         verify(cover && cover.visible)
-        compare(cover.width, board.width)
-        compare(cover.height, board.height)
+        // The whole window, top bar included, not only the board screen.
+        var origin = cover.mapToItem(appRoot, 0, 0)
+        compare([origin.x, origin.y, cover.width, cover.height], [0, 0, appRoot.width, appRoot.height])
+        var bar = findChild(appRoot, "connectivityBar")
+        verify(bar.visible && bar.height > 0)
+        verify(windowRefresh.z > bar.z)
+        var area = findChild(windowRefresh, "screenRefreshArea")
+        compare([area.width, area.height], [appRoot.width, appRoot.height])
+        // One flash: the screen's own fallback stays idle under main.qml.
+        verify(!findChild(board, "boardScreenRefresh").refreshing)
+        verify(!findChild(board, "screenRefreshCover"))
         // Opposite polarity to the page, so the flash clears residue.
         verify(String(cover.color) !== String(board.color))
         tryVerify(function() { return !cover.visible }, 3000)
-        // The repaint itself still runs under the full-screen area.
-        verify(board.screenRefreshing)
-        tryVerify(function() { return !board.screenRefreshing }, 3000)
-        verify(!findChild(board, "screenRefreshCover"))
+        // The repaint itself still runs under the full-window area.
+        verify(windowRefresh.refreshing)
+        verify(findChild(windowRefresh, "screenRefreshArea"))
+        tryVerify(function() { return !windowRefresh.refreshing }, 3000)
+        verify(!findChild(appRoot, "screenRefreshCover"))
+        verify(!findChild(appRoot, "screenRefreshArea"))
         compare(endpoint.sentMessages.length, count)
         compare(board.fen, afterE5)
         compare(board.selectedSquare, "g1")

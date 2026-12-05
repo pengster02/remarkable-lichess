@@ -111,15 +111,45 @@ TestCase {
         compare(topPlayerBar.y, 0)
     }
 
-    function test_timeControlDescriptionIsVisibleBesideTheBoard() {
-        var description = findChild(board, "gameDescriptionText")
-        verify(description !== null)
+    // The time control is the screen's title, which main.qml's top bar shows
+    // above the board; the status line beside the board does not repeat it.
+    function test_timeControlDescriptionIsTheNavigationTitle() {
+        var statusNotice = findChild(board, "finalPositionNoticeText")
+        verify(statusNotice !== null)
         compare(board.hasGameDescription, false)
+        compare(board.navigationTitle, "Game")
 
         board.gameId = "g1"
         board.gameDescriptionSource = {gameId: "g1", details: "", legacy: "Casual Rapid • 10 min + 0 sec/move"}
         compare(board.hasGameDescription, true)
-        compare(description.text, "Casual Rapid • 10 min + 0 sec/move")
+        compare(board.navigationTitle, "Casual Rapid • 10 min + 0 sec/move")
+        compare(statusNotice.text, "")
+    }
+
+    // Without main.qml there is no window hook, so Refresh screen still
+    // flashes the board screen's own area, then removes it.
+    function test_refreshScreenCoversItsOwnAreaWithoutTheApp() {
+        var refresh = findChild(board, "boardScreenRefresh")
+        compare(board.refreshWindow, null)
+        verify(!refresh.refreshing)
+        board.showGameActions = true
+        board.refreshScreen()
+        verify(!board.showGameActions)
+        verify(refresh.refreshing)
+        var cover = findChild(board, "screenRefreshCover")
+        var area = findChild(board, "screenRefreshArea")
+        verify(cover && cover.visible)
+        for (var item of [cover, area]) {
+            var origin = item.mapToItem(board, 0, 0)
+            compare([origin.x, origin.y, item.width, item.height], [0, 0, board.width, board.height])
+        }
+        compare(area.displayMethod, EinkRefreshArea.Content)
+        verify(String(cover.color) !== String(board.color))
+        tryVerify(function() { return !cover.visible }, 3000)
+        verify(refresh.refreshing && findChild(board, "screenRefreshArea"))
+        tryVerify(function() { return !refresh.refreshing }, 3000)
+        compare(findChild(board, "screenRefreshCover"), null)
+        compare(findChild(board, "screenRefreshArea"), null)
     }
 
     function test_opponentIdentityStaysBold() {
