@@ -1612,6 +1612,7 @@ mod tests {
                 dark_mode: true,
                 auto_queen_promotion: true,
                 move_confirmation: true,
+                minimal_highlights: true,
                 premoves_enabled: true,
                 live_clock_enabled: false,
                 board_theme: "blue".to_owned(),

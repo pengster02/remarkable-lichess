@@ -418,8 +418,12 @@ The constraints that shaped this app, and that changes should respect:
 - **Refresh is a budget, not a freebie.** Only frequently changing regions such
   as clocks use `Fast`; the settled position returns to `Content`. Piece changes
   clear only the affected squares.
-- **Minimal highlights are on by default.** Spraying every legal destination can
-  dirty ~28 squares on a single tap.
+- **Board marks are ink, not fills.** The selection is a heavy frame, each legal
+  target a small dot (corner wedges on a capture), and the last move a solid
+  outline, so every square keeps its shade. Showing every legal target adds
+  about a third of a square of redraw per tap on average, where full-square
+  fills cost about two and a half. Minimal highlights (selection only) remain a
+  setting.
 - **No cosmetic animation, and no always-on engine.** Network-heavy analysis is
   explicitly requested, never continuous.
 - **Shared components over screen-local variants.** Overlays use `AppDialog`,
