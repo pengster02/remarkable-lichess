@@ -31,6 +31,42 @@ const HISTORY_PAGE_SIZE: usize = 20;
 const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
 const HTTP_ERROR_REASON_LIMIT: usize = 240;
 
+/// Days per move that Lichess accepts for correspondence: the `days` enum of
+/// api-board-seek.yaml, api-challenge-username.yaml and api-challenge-ai.yaml.
+pub const CORRESPONDENCE_DAYS: [u32; 7] = [1, 2, 3, 5, 7, 10, 14];
+
+/// A challenge's time control: a real-time clock, or days per move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameClock {
+    RealTime { minutes: u32, increment: u32 },
+    Correspondence { days: u32 },
+}
+
+impl GameClock {
+    // The challenge specs say "Clock settings must be omitted" with `days`.
+    // Sending both leaves the game's speed to the server's precedence.
+    fn challenge_form(self) -> Result<Vec<(&'static str, String)>> {
+        Ok(match self {
+            Self::RealTime { minutes, increment } => vec![
+                ("clock.limit", (minutes * 60).to_string()),
+                ("clock.increment", increment.to_string()),
+            ],
+            Self::Correspondence { days } => vec![("days", checked_correspondence_days(days)?.to_string())],
+        })
+    }
+}
+
+fn checked_correspondence_days(days: u32) -> Result<u32> {
+    anyhow::ensure!(CORRESPONDENCE_DAYS.contains(&days), "Choose 1, 2, 3, 5, 7, 10 or 14 days per move.");
+    Ok(days)
+}
+
+// api-board-seek.yaml's correspondence reply: the seek's ID, sent at once.
+#[derive(serde::Deserialize)]
+struct PostedSeek {
+    id: String,
+}
+
 #[derive(Debug)]
 struct HttpResponseError {
     status: reqwest::StatusCode,
@@ -780,17 +816,34 @@ impl LichessClient {
         Ok(response_to_lines(resp))
     }
 
+    /// Confirmed against api-board-seek.yaml: with `days` instead of
+    /// `time`/`increment` the seek is not streamed. Lichess answers at once
+    /// with the seek's `id`, and the seek stays open until someone joins; the
+    /// spec documents no way to cancel it. `color` belongs to the real-time
+    /// branch of the schema only, so Lichess picks the sides.
+    pub async fn create_correspondence_seek(&self, days: u32, rated: bool) -> Result<String> {
+        let days = checked_correspondence_days(days)?;
+        let resp = self
+            .send_with_service_wait("create_correspondence_seek",
+                self.no_redirect_http.post(format!("{}/api/board/seek", self.base_url))
+                    .form(&[("rated", rated.to_string()), ("days", days.to_string())]))
+            .await?;
+        Ok(resp.json::<PostedSeek>().await?.id)
+    }
+
     /// Unlike `create_seek`, `/api/challenge/{username}` does NOT long-poll by
     /// default -- confirmed against lichess-org/api's api-challenge-username.yaml:
     /// without `keepAliveStream=true` it returns one plain JSON object immediately
     /// and the challenge expires after 20s regardless of what the client does
     /// afterward. `keepAliveStream=true` switches the response to the same
-    /// held-open ndjson stream shape `create_seek` already relies on.
+    /// held-open ndjson stream shape `create_seek` already relies on. Only
+    /// real-time challenges expire after 20s; a correspondence challenge
+    /// (`days`) stays open after the stream closes, so the friend can still
+    /// accept it later.
     pub async fn create_challenge(
         &self,
         username: &str,
-        minutes: u32,
-        increment: u32,
+        clock: GameClock,
         rated: bool,
         color: &str,
     ) -> Result<(String, std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>)> {
@@ -809,15 +862,12 @@ impl LichessClient {
             "open" => "Open",
             _ => username,
         };
+        let mut form = vec![("rated", rated.to_string())];
+        form.extend(clock.challenge_form()?);
+        form.extend([("keepAliveStream", "true".to_string()), ("color", color.to_string())]);
         let resp = self
             .send_direct_authenticated_stream("create_challenge", self.no_redirect_http.post(format!("{}/api/challenge/{}", self.base_url, username))
-                .form(&[
-                    ("rated", rated.to_string()),
-                    ("clock.limit", (minutes * 60).to_string()),
-                    ("clock.increment", increment.to_string()),
-                    ("keepAliveStream", "true".to_string()),
-                    ("color", color.to_string()),
-                ]))
+                .form(&form))
             .await?;
         let mut lines = response_to_lines(resp);
         let first_line = tokio::time::timeout(self.request_timeout, async {
@@ -839,15 +889,14 @@ impl LichessClient {
     /// long-poll to hold open) and isn't subject to the seek-only Rapid-speed floor
     /// (confirmed against lichess-org/lila's own SetupForm.scala/misc.scala -- that
     /// restriction only applies to `isBoardCompatible` seeks, not challenge/ai).
-    pub async fn challenge_ai(&self, level: u8, minutes: u32, increment: u32, color: &str) -> Result<String> {
+    /// It takes `days` with the clock omitted for a correspondence game.
+    pub async fn challenge_ai(&self, level: u8, clock: GameClock, color: &str) -> Result<String> {
+        let mut form = vec![("level", level.to_string())];
+        form.extend(clock.challenge_form()?);
+        form.push(("color", color.to_owned()));
         let resp = self
             .send_with_service_wait("challenge_ai", self.no_redirect_http.post(format!("{}/api/challenge/ai", self.base_url))
-                .form(&[
-                    ("level", level.to_string()),
-                    ("clock.limit", (minutes * 60).to_string()),
-                    ("clock.increment", increment.to_string()),
-                    ("color", color.to_owned()),
-                ]))
+                .form(&form))
             .await?;
         Ok(resp.json::<CreatedGame>().await?.id)
     }
@@ -1043,8 +1092,8 @@ mod tests {
                     "/masters" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Masters, "test", &[]).await.unwrap_err(),
                     "/lichess" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Lichess, "test", &[]).await.unwrap_err(),
                     "/api/board/seek" => client.create_seek(10, 0, false, "random").await.err().unwrap(),
-                    "/api/challenge/opponent" => client.create_challenge("opponent", 10, 0, false, "random").await.err().unwrap(),
-                    "/api/challenge/ai" => client.challenge_ai(3, 10, 0, "random").await.unwrap_err(),
+                    "/api/challenge/opponent" => client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random").await.err().unwrap(),
+                    "/api/challenge/ai" => client.challenge_ai(3, GameClock::RealTime { minutes: 10, increment: 0 }, "random").await.unwrap_err(),
                     "/api/challenge/open" => client.create_open_challenge(10, 0, false).await.unwrap_err(),
                     "/api/challenge/invite01/accept" => client.accept_challenge("invite01").await.unwrap_err(),
                     "/api/challenge/invite01/decline" => client.decline_challenge("invite01").await.unwrap_err(),
@@ -2548,8 +2597,8 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for error in [
             client.create_seek(10, 0, false, "random").await.err(),
-            client.create_challenge("opponent", 10, 0, false, "random").await.err(),
-            client.challenge_ai(3, 10, 0, "random").await.err(),
+            client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random").await.err(),
+            client.challenge_ai(3, GameClock::RealTime { minutes: 10, increment: 0 }, "random").await.err(),
             client.create_open_challenge(10, 0, false).await.err(),
         ] {
             let error = error.expect("a redirected request must fail");
@@ -2569,7 +2618,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let (id, mut lines) = client.create_challenge("opponent", 10, 5, false, "random").await.unwrap();
+        let (id, mut lines) = client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 5 }, false, "random").await.unwrap();
         assert_eq!(id, "direct01");
         assert_eq!(lines.next().await.as_deref(), Some(r#"{"done":"accepted"}"#));
     }
@@ -2579,7 +2628,7 @@ mod tests {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for username in ["", "a", "two words", "José", "chess.example", &"a".repeat(31)] {
-            let result = client.create_challenge(username, 10, 0, false, "white").await;
+            let result = client.create_challenge(username, GameClock::RealTime { minutes: 10, increment: 0 }, false, "white").await;
             assert!(result.err().is_some_and(|error| error.to_string().contains("username")), "{username:?}");
         }
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -2603,7 +2652,7 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            let (id, _) = client.create_challenge(username, 10, 0, false, "white").await.unwrap();
+            let (id, _) = client.create_challenge(username, GameClock::RealTime { minutes: 10, increment: 0 }, false, "white").await.unwrap();
             assert_eq!(id, "direct01");
         }
     }
@@ -2622,7 +2671,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        assert_eq!(client.challenge_ai(3, 5, 2, "black").await.unwrap(), "computer");
+        assert_eq!(client.challenge_ai(3, GameClock::RealTime { minutes: 5, increment: 2 }, "black").await.unwrap(), "computer");
     }
 
     #[tokio::test]
@@ -2640,7 +2689,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let _stream = client.create_challenge("opponent", 10, 5, false, "random").await.unwrap();
+        let _stream = client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 5 }, false, "random").await.unwrap();
     }
 
     #[tokio::test]
@@ -2717,6 +2766,138 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let result = client.create_seek(10, 0, false, "random").await;
         assert!(result.is_err());
+    }
+
+    async fn only_request_body(server: &MockServer) -> String {
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        String::from_utf8(requests[0].body.clone()).unwrap()
+    }
+
+    #[test]
+    fn challenge_clocks_send_either_a_clock_or_days() {
+        assert_eq!(GameClock::RealTime { minutes: 5, increment: 2 }.challenge_form().unwrap(), vec![
+            ("clock.limit", "300".to_string()), ("clock.increment", "2".to_string()),
+        ]);
+        for days in CORRESPONDENCE_DAYS {
+            assert_eq!(GameClock::Correspondence { days }.challenge_form().unwrap(), vec![("days", days.to_string())]);
+        }
+        for days in [0, 4, 6, 8, 15, 30] {
+            let error = GameClock::Correspondence { days }.challenge_form().unwrap_err();
+            assert!(error.to_string().contains("days per move"), "{days}");
+        }
+    }
+
+    // api-board-seek.yaml: `days` replaces `time`/`increment`, and color is
+    // only in the real-time branch. The reply is one JSON object.
+    #[tokio::test]
+    async fn correspondence_seek_posts_days_and_returns_the_seek_id() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/board/seek"))
+            .and(header("Authorization", "Bearer test-token"))
+            .and(body_string_contains("days=3"))
+            .and(body_string_contains("rated=true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "seek0001"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        assert_eq!(client.create_correspondence_seek(3, true).await.unwrap(), "seek0001");
+        let body = only_request_body(&server).await;
+        for field in ["time=", "increment=", "color="] {
+            assert!(!body.contains(field), "unexpected {field} in {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn correspondence_seek_reports_lichess_errors_and_waits() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let rejected = Mock::given(method("POST")).and(path("/api/board/seek"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "Too many seeks"})))
+            .expect(1).mount_as_scoped(&server).await;
+        let error = client.create_correspondence_seek(7, false).await.unwrap_err();
+        assert!(error.to_string().contains("Too many seeks"), "{error}");
+        drop(rejected);
+
+        let _offline = Mock::given(method("POST")).and(path("/api/board/seek"))
+            .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "120"))
+            .expect(1).mount_as_scoped(&server).await;
+        let error = client.create_correspondence_seek(7, false).await.unwrap_err();
+        assert_eq!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE), Some(Duration::from_secs(120)));
+    }
+
+    #[tokio::test]
+    async fn correspondence_seek_does_not_follow_redirects() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/seek"))
+            .respond_with(ResponseTemplate::new(307).insert_header("Location", "/unexpected"))
+            .expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let error = client.create_correspondence_seek(3, false).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<HttpResponseError>().unwrap().status, reqwest::StatusCode::TEMPORARY_REDIRECT);
+    }
+
+    // api-challenge-username.yaml: "Clock settings must be omitted" with
+    // `days`. The held-open stream still reports the friend's answer.
+    #[tokio::test]
+    async fn correspondence_challenge_sends_days_without_a_clock() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/challenge/opponent"))
+            .and(body_string_contains("days=7"))
+            .and(body_string_contains("rated=true"))
+            .and(body_string_contains("color=white"))
+            .and(body_string_contains("keepAliveStream=true"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{\"id\":\"direct01\"}\n{\"done\":\"accepted\"}\n"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let (id, mut lines) = client.create_challenge("opponent", GameClock::Correspondence { days: 7 }, true, "white")
+            .await.unwrap();
+        assert_eq!(id, "direct01");
+        assert_eq!(lines.next().await.as_deref(), Some(r#"{"done":"accepted"}"#));
+        assert!(!only_request_body(&server).await.contains("clock."));
+    }
+
+    // api-challenge-ai.yaml takes `days` the same way.
+    #[tokio::test]
+    async fn correspondence_computer_game_sends_days_without_a_clock() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/challenge/ai"))
+            .and(body_string_contains("level=2"))
+            .and(body_string_contains("days=14"))
+            .and(body_string_contains("color=black"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": "computer"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        assert_eq!(client.challenge_ai(2, GameClock::Correspondence { days: 14 }, "black").await.unwrap(), "computer");
+        assert!(!only_request_body(&server).await.contains("clock."));
+    }
+
+    #[tokio::test]
+    async fn correspondence_days_outside_the_lichess_set_never_leave_the_device() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        for days in [0, 4, 15] {
+            let clock = GameClock::Correspondence { days };
+            for error in [
+                client.create_correspondence_seek(days, false).await.unwrap_err(),
+                client.create_challenge("opponent", clock, false, "random").await.err().unwrap(),
+                client.challenge_ai(3, clock, "random").await.unwrap_err(),
+            ] {
+                assert!(error.to_string().contains("days per move"), "{days}: {error}");
+            }
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

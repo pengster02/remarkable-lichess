@@ -35,6 +35,7 @@ The current UI supports:
 | Frontend shell | `frontend/ui/main.qml` | AppLoad endpoint, message routing, navigation, shared state |
 | Live board | `frontend/ui/BoardScreen.qml` | Game interaction and live-game actions |
 | Review | `frontend/ui/GameReviewScreen.qml` | Replay navigation, clickable moves, candidate exploration |
+| Review marks | `frontend/ui/BoardArrows.qml`, `ReviewMemory.js`, `backend/src/game/replay.rs` | Best-move and cloud arrows, judgment badges, judged-move jumps; legal `best` moves only |
 | Review variations | `frontend/ui/VariationTree.js`, `backend/src/variations.rs` | Branch navigation and per-account, per-game persistence |
 | Opening explorer | `frontend/ui/OpeningExplorerDialog.qml`, `backend/src/game/replay.rs` | On-demand database results and legal continuation moves |
 | PGN export | `frontend/ui/PgnExportDialog.qml`, `backend/src/pgn_export.rs` | Scoped download, raw file validation, and atomic save |
@@ -163,7 +164,9 @@ Minimum emulator smoke test:
    saved lines are listed under Lines from any move. Delete one line.
 5. Start or resume a game and verify orientation, legal targets, promotion,
    premove behavior, fixed-width clock alignment, top status, and that the top
-   bar's ‹ Home appears only after GameOver.
+   bar's ‹ Home appears only after GameOver in a timed game. In a
+   correspondence game it appears between moves, and Next game opens the next
+   game awaiting your move.
 6. Verify abort is shown only through the first ply; after both players move,
    verify draw/takeback availability and that resign replaces abort.
 7. In a casual human clock game, verify Give opponent 15s; confirm it is absent
@@ -201,10 +204,18 @@ Minimum emulator smoke test:
   final content. Review can still reveal a particular row between starts.
 - Live play keeps a fixed two-control strip below the board: Actions and Moves.
   Draw/takeback offers and disconnect claims change and highlight the Actions
-  label.
+  label. A correspondence or untimed game adds a third equal slot, Next game
+  (N), while another ongoing game awaits your move (the next one after this
+  in Home's order, wrapping round); never with a move on its way, an
+  opponent's offer, or a past position shown. It opens through
+  `openGame(gameId, true)`, which leaves this game and starts a new board, as
+  Back to Home and Resume would, instead of switching the board in place.
 - Turn, submission, check, premove, and connection status share one compact
-  Fast-refresh line in the top player bar. Live games cannot navigate Home;
-  GameOver reveals the top bar's Back and the result card's Home.
+  Fast-refresh line in the top player bar. A real-time game cannot navigate
+  Home while playable; GameOver reveals the top bar's Back and the result
+  card's Home. A game whose BoardState has `initial_clock_ms: null`
+  (correspondence, untimed) shows Back between moves, but not while a move
+  waits for Confirm, a promotion piece, or `MoveRequestGate`.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   Presence, streaming, patron, and flair use one asynchronous `/api/users/status`
   request after that snapshot; never block or poll the authoritative game stream.
@@ -242,7 +253,10 @@ Minimum emulator smoke test:
 - Account-wide data that several screens show lives on the `main.qml` root and
   is bound into screens that declare the property, e.g. `speedRatings`
   (filled only from the newest ratings request, cleared on sign-out) for
-  New game's "Your Rapid rating" line.
+  New game's "Your Rapid rating" line, and `accountOngoingGames` (game_id,
+  is_my_turn and board_supported in Home's order, from the newest RequestHome;
+  finishes remove a row and BoardState keeps its game's turn) for the live
+  board's Next game.
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
@@ -342,6 +356,16 @@ Minimum emulator smoke test:
   the scaled canvas. Use an in-canvas, high-`z` `Item` overlay instead.
 - Keep navigation centralized through `main.qml`. Background game-stream events
   must not force a user who returned Home back onto the board.
+- Correspondence games send `days` (1, 2, 3, 5, 7, 10, 14) and no clock
+  (`GameClock` in `client.rs`); the backend rejects a request with both. A
+  correspondence seek is a one-shot POST: the app goes Home and shows
+  `PostedSeeksNotice` until dismissed, never "Waiting for an opponent…",
+  because the API documents no cancel. Link or QR code mode stays real-time.
+- Review's overlay (badge plus best-move arrow, blue first cloud move) reuses
+  the live board's `BoardArrows.qml`. Every ink is opaque: alpha brushes dither
+  on the colour panel. Only a board step pulses the overlay squares; a cloud
+  reply or the Show arrows toggle redraws without one. Judged-move jumps count
+  only the mover's own moves, read from each position's side to move.
 
 ## Build and deploy to a tablet
 

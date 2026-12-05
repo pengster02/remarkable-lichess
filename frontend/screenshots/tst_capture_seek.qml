@@ -323,4 +323,64 @@ TestCase {
         findChild(seek, "timeControl_30+0").clicked()
         shot("seek-26-rating-provisional-dark")
     }
+
+    // Days per move: Quick pairing leaves the color to Lichess, a challenge
+    // keeps it, and a posted seek is noted on Home.
+    function correspondenceRatings(request) {
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [
+            {speed: "rapid", rating: 1520}, {speed: "correspondence", rating: 1712}]})
+    }
+
+    function chooseDays(steps) {
+        var tile = findChild(seek, "timeControlDays")
+        if (!tile) return
+        tile.clicked()
+        var more = findChild(seek, steps < 0 ? "daysFieldDecrease" : "daysFieldIncrease")
+        for (var i = 0; i < Math.abs(steps); ++i) more.clicked()
+    }
+
+    function test_27_correspondence() {
+        boot(false)
+        correspondenceRatings(homeRatingsRequest())
+        seek.rated = true
+        chooseDays(0)
+        shot("seek-27-correspondence")
+    }
+
+    function test_28_challenge_days() {
+        boot(false)
+        correspondenceRatings(homeRatingsRequest())
+        showMode("challenge")
+        findChild(seek, "usernameField").text = "MagnusFan"
+        seek.selectedColor = "black"
+        chooseDays(2)
+        shot("seek-28-challenge-days")
+    }
+
+    function test_29_correspondence_dark() {
+        boot(true)
+        showMode("computer")
+        chooseDays(-2)
+        shot("seek-29-correspondence-dark")
+    }
+
+    function test_30_seek_posted_home() {
+        boot(false)
+        chooseDays(1)
+        seek.submitSeek()
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: lastRequest().request_id,
+                        seek_id: "Abc12345", days: 5})
+        var home = screen.item
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        endpoint.reply({type: "HomeState", request_id: home.homeRequestId, wifi_connected: true,
+                        ongoing_games: [
+                            {game_id: "g3", opponent_name: "corr_player", opponent_rating: 1890, is_my_turn: true,
+                             correspondence_seconds_left: 86400 * 2 + 3600, speed: "correspondence", color: "white",
+                             fen: "8/5pk1/6p1/3R4/8/6P1/5PK1/3r4", last_move: "d8d1"}
+                        ]})
+        endpoint.reply({type: "HomeRatings", request_id: home.homeRequestId,
+                        ratings: [{speed: "rapid", rating: 1520}, {speed: "correspondence", rating: 1712}]})
+        verify(waitForRendering(home))
+        shot("seek-30-seek-posted-home")
+    }
 }

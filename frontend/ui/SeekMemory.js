@@ -1,11 +1,16 @@
 .pragma library
 
-// New game's last setup (mode, clock, rated, color, computer level and
-// opponent) for the rest of the app session. The Loader recreates the screen
-// on every visit, so its own properties start over; a library script lives as
-// long as the QML engine. Nothing is written to disk: a restart, like
-// Lichess's own setup forms, starts from the defaults again.
+// New game's last setup (mode, clock or days per move, rated, color, computer
+// level and opponent) for the rest of the app session. The Loader recreates
+// the screen on every visit, so its own properties start over; a library
+// script lives as long as the QML engine. Nothing is written to disk: a
+// restart, like Lichess's own setup forms, starts from the defaults again.
 var saved = null
+
+// Correspondence seeks posted this session, [{id, days}], for Home's notice.
+// They stay open on Lichess until someone joins, and the app cannot cancel
+// them, so the notice lasts until it is dismissed or the account changes.
+var posted = []
 
 function remember(choices) {
     saved = Object.assign({}, choices)
@@ -16,7 +21,21 @@ function recall() {
     return saved ? Object.assign({}, saved) : null
 }
 
+function rememberPostedSeek(seek) {
+    if (posted.some(function(known) { return known.id === seek.id })) return
+    posted = posted.concat([{id: seek.id, days: seek.days}])
+}
+
+function postedSeeks() {
+    return posted.map(function(seek) { return Object.assign({}, seek) })
+}
+
+function forgetPostedSeeks() {
+    posted = []
+}
+
 // Tests and account changes start from the defaults.
 function reset() {
     saved = null
+    posted = []
 }

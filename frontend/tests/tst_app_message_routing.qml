@@ -1748,6 +1748,147 @@ TestCase {
         compare(findChild(screen.item, "seekSpeedRating").text, "Your Rapid rating: 1582")
     }
 
+    // The root's copy of the ongoing games, "id*" when it awaits your move.
+    function accountGames() {
+        return app.accountOngoingGames.map(function(game) { return game.game_id + (game.is_my_turn ? "*" : "") })
+    }
+
+    // The live board's Next game reads the account's ongoing games from the
+    // root. Home asks for them and, as with ratings, only the newest games
+    // read may set them, even once Home is gone. Sign-out clears them.
+    function test_ongoingGamesFollowTheNewestHomeRead() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: first, ongoing_games: [
+            {game_id: "a", is_my_turn: true, opponent_name: "Rival"}, {game_id: "b", is_my_turn: false}]})
+        compare(accountGames(), ["a*", "b"])
+        compare(Object.keys(app.accountOngoingGames[0]).sort(), ["board_supported", "game_id", "is_my_turn"])
+
+        verify(home.refreshGames(true))
+        var second = latestHomeRequest()
+        verify(second > first)
+        var cached = {games: [{game_id: "c", is_my_turn: true}], age_ms: 0}
+        endpoint.reply({type: "HomeGamesCached", request_id: first, cached_games: cached})
+        compare(accountGames(), ["a*", "b"])
+        endpoint.reply({type: "HomeGamesCached", request_id: second, cached_games: cached})
+        compare(accountGames(), ["c*"])
+
+        // The read lands after Home is gone, on the board that shows them.
+        app.openGame("c")
+        var board = screen.item
+        endpoint.reply({type: "HomeState", request_id: first, ongoing_games: [{game_id: "z", is_my_turn: true}]})
+        compare(accountGames(), ["c*"])
+        endpoint.reply({type: "HomeState", request_id: second, ongoing_games: [
+            {game_id: "c", is_my_turn: true}, {game_id: "d", is_my_turn: true, board_supported: false}]})
+        compare(accountGames(), ["c*", "d*"])
+        compare(board.accountOngoingGames, app.accountOngoingGames)
+        compare(board.accountOngoingGames[1].board_supported, false)
+        // A replay after the read settled changes nothing.
+        endpoint.reply({type: "HomeGamesCached", request_id: second, cached_games: cached})
+        compare(accountGames(), ["c*", "d*"])
+
+        // A failed read keeps the last games unless it brings a cache.
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is down"})
+        compare(accountGames(), ["c*", "d*"])
+        app.navigateTo("HomeScreen.qml")
+        var failed = latestHomeRequest()
+        endpoint.reply({type: "HomeLoadFailed", request_id: failed, message: "Lichess is down",
+                        cached_games: {games: [{game_id: "e", is_my_turn: false}], age_ms: 0}})
+        compare(accountGames(), ["e"])
+
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        compare(app.accountOngoingGames, [])
+        endpoint.reply({type: "HomeState", request_id: failed, ongoing_games: [{game_id: "e", is_my_turn: true}]})
+        compare(app.accountOngoingGames, [])
+    }
+
+    // A correspondence game ("days per move") with White, the account, to move.
+    function correspondenceState(gameId, extra) {
+        var state = boardState(gameId)
+        state.legal_moves = [{from: "e2", to: "e4", promotion: null, san: "e4"}]
+        state.initial_clock_ms = null
+        state.correspondence_time_ms = 172800000
+        state.white_time_ms = 259200000
+        state.black_time_ms = 259200000
+        state.game_description = "Casual Correspondence"
+        state.game_stream_connected = true
+        for (var key in extra) state[key] = extra[key]
+        return state
+    }
+
+    // Correspondence from end to end: the board offers Back and Next game
+    // between moves, Next game opens the next game awaiting your move as
+    // Home's Resume does, and the list follows the boards and account events.
+    function test_correspondenceBoardLeadsToTheNextGameAwaitingYou() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [
+            {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800},
+            {game_id: "corrB", is_my_turn: false, speed: "correspondence"},
+            {game_id: "corrC", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 86400},
+            {game_id: "corrD", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 3600}]})
+        findChild(home, "homeResumeButton").clicked()
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "ResumeGame", game_id: "corrA"})
+        var board = screen.item
+        var back = findChild(app, "topBarBackButton")
+        endpoint.reply(correspondenceState("corrA"))
+        var next = findChild(board, "boardNextGameButton")
+        verify(back.visible && next.visible)
+        compare(next.text, "Next game (2)")
+
+        board.onBoardGesture("e2", "e4")
+        var move = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(move.type, "MakeMove")
+        verify(!back.visible && !next.visible)
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: [],
+            last_move: ["e2", "e4"], position_history: [startFen, afterE4], move_history: ["e4"],
+            resolved_move_request_id: move.request_id}))
+        verify(back.visible && next.visible)
+        // The board's own snapshot says this game no longer awaits you.
+        compare(accountGames(), ["corrA", "corrB", "corrC*", "corrD*"])
+        compare(next.text, "Next game (2)")
+        compare(board.nextGameIds, ["corrC", "corrD"])
+
+        var sent = endpoint.sentMessages.length
+        tryVerify(function() { return findChild(board, "nextGameTapGuard").armed }, 3000)
+        mouseClick(next, next.width / 2, next.height / 2)
+        compare(endpoint.sentMessages.slice(sent), [{type: "LeaveGame", game_id: "corrA"},
+                                                    {type: "ResumeGame", game_id: "corrC"}])
+        var second = screen.item
+        verify(second !== board)
+        compare(second.requestedGameId, "corrC")
+        verify(second.awaitingBoard && back.visible)
+        next = findChild(second, "boardNextGameButton")
+        verify(!next.visible)
+        endpoint.reply(correspondenceState("corrC"))
+        verify(back.visible && next.visible)
+        compare(second.nextGameIds, ["corrD"])
+        compare(next.text, "Next game (1)")
+
+        // A finish elsewhere drops that game, and an account event brings
+        // another round: after corrC the list wraps past corrA to corrB.
+        endpoint.reply({type: "GameFinished", game_id: "corrD"})
+        compare(accountGames(), ["corrA", "corrB", "corrC*"])
+        verify(!next.visible)
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "corrB", is_my_turn: true}})
+        compare(second.nextGameIds, ["corrB"])
+        verify(next.visible)
+        compare(next.text, "Next game (1)")
+
+        // Back still leads Home, which reads the games afresh.
+        verify(waitForRendering(back))
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        compare(endpoint.sentMessages.filter(function(message) {
+            return message.type === "LeaveGame"
+        }).map(function(message) { return message.game_id }), ["corrA", "corrC"])
+    }
+
     function test_ratingsCacheUsesThePendingRatingsRequest() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
@@ -7908,6 +8049,132 @@ TestCase {
             compare(sent, {type: "CreateChallenge", request_id: seek.matchRequestId, username: data.username,
                            minutes: clock[0], increment: clock[1], rated: true, color: "random"})
         }
+    }
+
+    function tapNewGame(item, xFraction) {
+        verify(item && item.visible)
+        waitForRendering(item, 200)
+        mouseClick(item, item.width * (xFraction === undefined ? 0.5 : xFraction), item.height / 2)
+    }
+
+    function postedSeeksNotice() {
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        return findChild(screen.item, "postedSeeksNotice")
+    }
+
+    // A correspondence seek can wait days for an opponent, so nothing waits on
+    // it here: once Lichess has it, New game hands over to Home, which says
+    // where the game will appear until the note is dismissed.
+    function test_correspondenceSeekGoesHomeWithALastingNotice() {
+        app.navigateTo("HomeScreen.qml")
+        verify(!postedSeeksNotice().visible)
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        compare(seek.mode, "seek")
+        tapNewGame(findChild(seek, "timeControlDays"))
+        tapNewGame(findChild(seek, "daysFieldIncrease"))
+        compare(findChild(seek, "daysField").text, "5")
+        tapNewGame(findChild(seek, "gameTypeControl"), 3 / 4)
+        verify(!findChild(seek, "colorControl").visible)
+        var action = findChild(seek, "findOpponentButton")
+        verify(seekActionInView(seek, action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        var request = seek.matchRequestId
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                {type: "CreateSeek", request_id: request, days: 5, rated: true})
+        verify(!seek.waiting)
+        verify(!findChild(seek, "matchStatusPanel").visible)
+        compare(action.text, "Posting seek…")
+
+        var sent = endpoint.sentMessages.length
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request + 1, seek_id: "other", days: 5})
+        verify(String(screen.source).endsWith("SeekScreen.qml"))
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "seek0001", days: 5})
+        var notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 5 days per move")
+        compare(notice.text, "The game appears here when someone joins. Cancel it on lichess.org.")
+        // The seek stays open on Lichess; leaving New game must not cancel it.
+        var after = endpoint.sentMessages.slice(sent)
+        verify(!after.some(function(message) { return message.type === "CancelMatch" }),
+               JSON.stringify(after))
+        verify(after.some(function(message) { return message.type === "RequestHome" }))
+
+        // The note outlasts Home's refresh and a visit elsewhere.
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: [{game_id: "active", is_my_turn: true}]})
+        verify(postedSeeksNotice().visible)
+        app.navigateTo("SeekScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 5 days per move")
+
+        var dismiss = findChild(screen.item, "postedSeeksNoticeAction")
+        compare(dismiss.text, "Dismiss")
+        verify(dismiss.height >= 96)
+        tapNewGame(dismiss)
+        verify(!notice.visible)
+        app.navigateTo("SeekScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        verify(!postedSeeksNotice().visible)
+    }
+
+    // The note names a seek of this account; the next one to sign in must not see it.
+    function test_signOutForgetsPostedSeeks() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: seek.matchRequestId,
+                        seek_id: "seek0001", days: 3})
+        verify(postedSeeksNotice().visible)
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        compare(SeekMemory.postedSeeks(), [])
+    }
+
+    function test_correspondenceGameOpensOnceLichessStartsIt_data() {
+        return [
+            {tag: "challenge", mode: "challenge", button: "challengePlayerButton",
+             expected: {type: "CreateChallenge", username: "Friend_1", days: 3, rated: false, color: "random"}},
+            {tag: "computer", mode: "computer", button: "computerGameButton",
+             expected: {type: "ChallengeAi", level: 3, days: 3, color: "random"}}
+        ]
+    }
+
+    // A challenge or a computer game by correspondence starts like any other,
+    // through its usual wait, and leaves no note on Home.
+    function test_correspondenceGameOpensOnceLichessStartsIt(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        tapNewGame(findChild(seek, "seekMode_" + data.mode))
+        tapNewGame(findChild(seek, "timeControlDays"))
+        findChild(seek, "usernameField").text = "Friend_1"
+        verify(findChild(seek, "colorControl").visible)
+        var action = findChild(seek, data.button)
+        verify(seekActionInView(seek, action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        var request = seek.matchRequestId
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                Object.assign({request_id: request}, data.expected))
+
+        if (data.mode === "challenge") {
+            endpoint.reply({type: "ChallengeCreated", game_id: "corr", request_id: request})
+            verify(seek.waiting)
+            compare(seek.waitingLabel, "Challenge sent, waiting for a reply…")
+            compare(seek.matchSummary, "Friend_1 · 3 days per move · Casual · Random color")
+            endpoint.reply({type: "ChallengeResolved", game_id: "corr", request_id: request, error: null})
+        } else {
+            endpoint.reply({type: "ComputerGameCreated", game_id: "corr", request_id: request})
+        }
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "ResumeGame", game_id: "corr"})
+        compare(SeekMemory.postedSeeks(), [])
     }
 
     function test_acceptChallengeWaitsForTheMatchingAcknowledgment() {

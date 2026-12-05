@@ -47,6 +47,7 @@
         <file>ui/MiniBoard.qml</file>
         <file>ui/HomeChallengeRow.qml</file>
         <file>ui/HomeNotice.qml</file>
+        <file>ui/PostedSeeksNotice.qml</file>
         <file>ui/HomeReadState.qml</file>
         <file>ui/CardAction.qml</file>
         <file>ui/SeekScreen.qml</file>
@@ -56,6 +57,7 @@
         <file>ui/HistoryGameCard.qml</file>
         <file>ui/HistoryResultMarker.qml</file>
         <file>ui/GameReviewScreen.qml</file>
+        <file>ui/ReviewMemory.js</file>
         <file>ui/VariationTree.js</file>
         <file>ui/VariationDialog.qml</file>
         <file>ui/OpeningExplorerDialog.qml</file>
@@ -65,6 +67,7 @@
         <file>ui/BoardScreen.qml</file>
         <file>ui/Premove.js</file>
         <file>ui/BoardSquare.qml</file>
+        <file>ui/BoardArrows.qml</file>
         <file>ui/BoardStyle.qml</file>
         <file>ui/BoardPreview.qml</file>
         <file>ui/PlayerBar.qml</file>

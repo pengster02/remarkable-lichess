@@ -17,10 +17,23 @@ Rectangle {
     property real sampleHeight: 0
     default property alias sample: sampleHost.data
     readonly property bool pressed: tileMouse.pressed
-    readonly property real padding: theme.spacingXs + 4
+    readonly property real padding: theme.settingsChoicePadding
+    // The narrowest vertical tile that shows its sample and its whole label
+    // with the radio. Measured bold, as a selected tile draws it, so choosing
+    // an option never changes how many tiles share a row.
+    readonly property real verticalMinWidth: tile.padding * 2 + Math.max(tile.sampleWidth,
+        radio.width + labelRow.spacing + Math.ceil(boldLabelMetrics.advanceWidth))
     signal clicked
 
     Theme { id: theme; darkMode: tile.darkMode }
+
+    TextMetrics {
+        id: boldLabelMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontLabel
+        font.bold: true
+        text: tile.label
+    }
 
     height: tile.vertical
         ? tile.padding * 2 + tile.sampleHeight + theme.spacingXs + labelRow.height
@@ -70,6 +83,7 @@ Rectangle {
             border.color: tile.pressed ? theme.background : theme.text
 
             Rectangle {
+                objectName: "settingsChoiceRadioDot"
                 anchors.centerIn: parent
                 width: parent.width - 16
                 height: width

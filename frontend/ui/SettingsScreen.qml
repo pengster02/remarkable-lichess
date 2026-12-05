@@ -158,6 +158,9 @@ Rectangle {
     // A section starts a new page when it does not fit below the previous one,
     // so no card is cut at the page edge or repeated on the next page. Only a
     // section taller than a page breaks inside, and then between its rows.
+    // The section after a broken one opens a page of its own: a save notice
+    // shortens every page and can break the page-filling Appearance card, and
+    // its last row must not slide in above the section the reader is on.
     // A break never advances more than one page height; when the spacing above
     // a section crosses the page edge, the next page begins inside that gap.
     function settingsPageStops() {
@@ -166,14 +169,16 @@ Rectangle {
         var tolerance = 0.5
         var stops = []
         var pageTop = 0
+        var brokeAbove = false
         var groups = settingsScreen.pageGroups()
         for (var g = 0; g < groups.length; ++g) {
             var group = groups[g]
-            if (group.y + group.height <= pageTop + limit + tolerance) continue
+            if (!brokeAbove && group.y + group.height <= pageTop + limit + tolerance) continue
             if (group.y > pageTop + tolerance) {
                 pageTop = Math.min(group.y, pageTop + limit)
                 stops.push(pageTop)
             }
+            var pagesBefore = stops.length
             for (var r = 0; r < group.rows.length; ++r) {
                 var row = group.rows[r]
                 if (row.y + row.height <= pageTop + limit + tolerance) continue
@@ -186,8 +191,73 @@ Rectangle {
                     stops.push(pageTop)
                 }
             }
+            brokeAbove = stops.length > pagesBefore
         }
         return stops
+    }
+
+    // A new page plan keeps the reader on the row that was at the top of
+    // their page, not on the same page number: a save notice can add a page
+    // for the Appearance card's last row, which renumbers every page after it.
+    // A page that began inside the gap above a section anchors to that section.
+    function replanAnchor(oldTop) {
+        var groups = settingsScreen.pageGroups()
+        for (var g = 0; g < groups.length; ++g) {
+            var rows = groups[g].rows
+            for (var r = 0; r < rows.length; ++r) {
+                if (rows[r].y + rows[r].height > oldTop + settingsPager.positionTolerance)
+                    return Math.max(rows[r].y, oldTop)
+            }
+        }
+        return oldTop
+    }
+
+    // The Settings preview is the live board at its real size. It spans the
+    // Appearance card inside its border, and the card spans the page between
+    // the live board's side margins, so on the Paper Pro Move both boards are
+    // 880 px with 110 px squares, and their in-square coordinates follow
+    // BoardSquare's 0.28 rule (31 px), not its 22 px floor.
+    // On a canvas so large that a card-wide board would push the pickers off
+    // page one (the Paper Pro), the board stops at the room page one leaves:
+    // every choice then shares a page with the board that shows it. That room
+    // includes the gap after the card, so page two still opens on the next
+    // section rather than inside the gap. The board never shrinks below
+    // Theme.settingsPreviewMinSquare for this: where both do not fit, the
+    // card pages between its rows instead. The page height leaves out the
+    // save notice, so a failed save never resizes the board.
+    readonly property int previewSize: {
+        var card = appearanceSection
+        var inside = card.width - card.border.width * 2
+        var page = settingsScreen.height - theme.pageTopMargin - theme.pageBottomMargin -
+            settingsPager.pageControlsHeight
+        // Four rows (dark mode, board, palettes, pieces), three gaps between them.
+        var room = page - card.contentTop - card.verticalPadding - card.contentSpacing * 3 -
+            darkModeSetting.height - boardThemeControl.height - pieceSetControl.height -
+            settingsColumn.spacing
+        var size = Math.min(inside, Math.max(room, theme.settingsPreviewMinSquare * 8))
+        // Whole-pixel squares, as on the live board.
+        return Math.max(0, Math.floor(size / 8) * 8)
+    }
+
+    // The widest of a picker's verticalMinWidth values (0 until its tiles exist).
+    function verticalMinWidth(tiles) {
+        var widest = 0
+        for (var i = 0; i < tiles.count; ++i) {
+            var tile = tiles.itemAt(i)
+            if (tile) widest = Math.max(widest, tile.verticalMinWidth)
+        }
+        return widest
+    }
+
+    // A picker's tiles share one row when each still shows its label whole,
+    // else split into equal rows (four as two by two), and at worst stack as
+    // a list with each sample beside its label.
+    function choiceColumns(width, spacing, count, minWidth) {
+        for (var columns = count; columns > 1; --columns) {
+            if (count % columns !== 0) continue
+            if ((width - spacing * (columns - 1)) / columns >= minWidth) return columns
+        }
+        return 1
     }
 
     BoardStyle {
@@ -286,6 +356,7 @@ Rectangle {
         // the viewport clips there instead of showing half a card.
         keepRowsTogether: true
         pageStops: settingsScreen.settingsPageStops()
+        replanAnchor: settingsScreen.replanAnchor
 
         Column {
             id: settingsColumn
@@ -312,99 +383,77 @@ Rectangle {
                     onToggled: settingsScreen.change(darkModeSetting, settingsScreen.toggleDarkMode)
                 }
 
-                Rectangle {
-                    readonly property bool keepWithNext: true
-                    width: parent.width
-                    height: 1
-                    color: theme.divider
+                // The live board at its real size (see previewSize). It runs
+                // past the card's side padding to the card's border; the card
+                // spans the page between the live board's own side margins.
+                BoardPreview {
+                    objectName: "appearanceBoardPreview"
+                    x: Math.round((parent.width - width) / 2)
+                    width: settingsScreen.previewSize
+                    height: width
+                    darkMode: settingsScreen.darkMode
+                    boardTheme: settingsScreen.boardTheme
+                    pieceSet: settingsScreen.pieceSet
+                    showCoordinates: settingsScreen.showCoordinates
+                    highlightLastMove: settingsScreen.highlightLastMove
+                    minimalHighlights: settingsScreen.minimalHighlights
                 }
 
-                // Wide canvases put the palette list beside the preview so the
-                // board can be large and still share page 1 with every option.
+                // The palettes sit in one row of tiles under the board they
+                // color, like the piece sets under them. Real samples name
+                // each row, so neither needs a caption.
                 Grid {
-                    id: previewGrid
-                    objectName: "appearancePreviewGrid"
-                    readonly property bool wide: width >= 720
-                    readonly property bool expandPageRows: !wide
-                    readonly property real previewSize: wide ? Math.round(width * 0.62) : width
+                    id: boardThemeControl
+                    objectName: "boardThemeControl"
+                    readonly property int optionCount: appearanceStyle.boardOptions.length
+                    readonly property bool vertical: columns > 1
+                    // Rows of tiles page one at a time, like a list.
+                    readonly property bool expandPageRows: columns < optionCount
+                    readonly property real tileWidth: (width - columnSpacing * (columns - 1)) / columns
                     width: parent.width
-                    columns: wide ? 2 : 1
-                    columnSpacing: theme.spacingSmall
+                    columns: settingsScreen.choiceColumns(width, columnSpacing, optionCount,
+                                                          settingsScreen.verticalMinWidth(boardThemeTiles))
+                    columnSpacing: theme.spacingXs
                     rowSpacing: theme.spacingXs
 
-                    BoardPreview {
-                        objectName: "appearanceBoardPreview"
-                        width: previewGrid.previewSize
-                        height: width
-                        darkMode: settingsScreen.darkMode
-                        boardTheme: settingsScreen.boardTheme
-                        pieceSet: settingsScreen.pieceSet
-                        showCoordinates: settingsScreen.showCoordinates
-                        highlightLastMove: settingsScreen.highlightLastMove
-                        minimalHighlights: settingsScreen.minimalHighlights
-                    }
+                    Repeater {
+                        id: boardThemeTiles
+                        model: appearanceStyle.boardOptions
 
-                    Column {
-                        id: boardThemeControl
-                        objectName: "boardThemeControl"
-                        readonly property bool expandPageRows: !previewGrid.wide
-                        readonly property real tileHeight: previewGrid.wide
-                            ? (previewGrid.previewSize - boardThemeCaption.height -
-                               spacing * appearanceStyle.boardOptions.length) / appearanceStyle.boardOptions.length
-                            : theme.touchTarget
-                        width: previewGrid.wide
-                            ? previewGrid.width - previewGrid.previewSize - previewGrid.columnSpacing
-                            : previewGrid.width
-                        spacing: theme.spacingXs
+                        SettingsChoiceTile {
+                            id: boardTile
+                            required property var modelData
+                            objectName: "boardThemeOption-" + modelData.id
+                            width: boardThemeControl.tileWidth
+                            vertical: boardThemeControl.vertical
+                            darkMode: settingsScreen.darkMode
+                            label: modelData.label
+                            selected: settingsScreen.boardTheme === modelData.id
+                            sampleWidth: theme.settingsChoiceSample
+                            sampleHeight: theme.settingsChoiceSample
+                            onClicked: settingsScreen.change(boardTile, settingsScreen.setBoardTheme, modelData.id)
 
-                        Text {
-                            id: boardThemeCaption
-                            readonly property bool keepWithNext: true
-                            width: parent.width
-                            text: "Board"
-                            font.family: theme.fontFamily
-                            font.pixelSize: theme.fontLabel
-                            font.bold: true
-                            color: theme.text
-                        }
-
-                        Repeater {
-                            model: appearanceStyle.boardOptions
-
-                            SettingsChoiceTile {
-                                id: boardTile
-                                required property var modelData
-                                objectName: "boardThemeOption-" + modelData.id
-                                width: boardThemeControl.width
+                            BoardStyle {
+                                id: optionStyle
                                 darkMode: settingsScreen.darkMode
-                                label: modelData.label
-                                selected: settingsScreen.boardTheme === modelData.id
-                                sampleWidth: sampleHeight
-                                sampleHeight: Math.max(0, boardThemeControl.tileHeight - padding * 2)
-                                onClicked: settingsScreen.change(boardTile, settingsScreen.setBoardTheme, modelData.id)
+                                boardTheme: boardTile.modelData.id
+                            }
 
-                                BoardStyle {
-                                    id: optionStyle
-                                    darkMode: settingsScreen.darkMode
-                                    boardTheme: boardTile.modelData.id
-                                }
+                            Grid {
+                                anchors.fill: parent
+                                columns: 2
 
-                                Grid {
-                                    anchors.fill: parent
-                                    columns: 2
-
-                                    Repeater {
-                                        model: 4
-                                        BoardSquare {
-                                            required property int index
-                                            width: boardTile.sampleWidth / 2
-                                            height: boardTile.sampleHeight / 2
-                                            isLight: (index % 2 + Math.floor(index / 2)) % 2 === 0
-                                            darkMode: settingsScreen.darkMode
-                                            lightSquareColor: optionStyle.lightSquare
-                                            darkSquareColor: optionStyle.darkSquare
-                                            inkColor: optionStyle.ink
-                                        }
+                                Repeater {
+                                    model: 4
+                                    BoardSquare {
+                                        required property int index
+                                        width: boardTile.sampleWidth / 2
+                                        height: boardTile.sampleHeight / 2
+                                        isLight: (index % 2 + Math.floor(index / 2)) % 2 === 0
+                                        darkMode: settingsScreen.darkMode
+                                        lightSquareColor: optionStyle.lightSquare
+                                        darkSquareColor: optionStyle.darkSquare
+                                        inkColor: optionStyle.ink
                                     }
                                 }
                             }
@@ -412,69 +461,48 @@ Rectangle {
                     }
                 }
 
-                Rectangle {
-                    readonly property bool keepWithNext: true
-                    width: parent.width
-                    height: 1
-                    color: theme.divider
-                }
-
-                Text {
-                    id: pieceSetCaption
-                    readonly property bool keepWithNext: true
-                    width: parent.width
-                    text: "Pieces"
-                    font.family: theme.fontFamily
-                    font.pixelSize: theme.fontLabel
-                    font.bold: true
-                    color: theme.text
-                }
-
                 Grid {
                     id: pieceSetControl
                     objectName: "pieceSetControl"
-                    readonly property bool expandPageRows: columns === 1
                     readonly property int optionCount: appearanceStyle.pieceOptions.length
+                    readonly property bool vertical: columns > 1
+                    readonly property bool expandPageRows: columns < optionCount
+                    readonly property real tileWidth: (width - columnSpacing * (columns - 1)) / columns
+                    // The same three pieces in every set, on the chosen board.
+                    readonly property var samplePieces: ["wN", "bN", "wK"]
                     width: parent.width
-                    columns: previewGrid.wide ? optionCount : 1
+                    columns: settingsScreen.choiceColumns(width, columnSpacing, optionCount,
+                                                          settingsScreen.verticalMinWidth(pieceSetTiles))
                     columnSpacing: theme.spacingXs
                     rowSpacing: theme.spacingXs
 
                     Repeater {
+                        id: pieceSetTiles
                         model: appearanceStyle.pieceOptions
 
                         SettingsChoiceTile {
                             id: pieceTile
                             required property var modelData
-                            // The same three pieces in every set, on the chosen board.
-                            readonly property var samplePieces: ["wN", "bN", "wK"]
-                            readonly property real squareSize: vertical
-                                ? Math.min(Math.round(theme.touchTarget * 1.25),
-                                           Math.floor((width - padding * 2) / samplePieces.length))
-                                : theme.touchTarget - padding * 2
                             objectName: "pieceSetOption-" + modelData.id
-                            width: pieceSetControl.columns === 1
-                                ? pieceSetControl.width
-                                : (pieceSetControl.width - pieceSetControl.columnSpacing * (pieceSetControl.columns - 1)) /
-                                  pieceSetControl.columns
-                            vertical: pieceSetControl.columns > 1
+                            width: pieceSetControl.tileWidth
+                            vertical: pieceSetControl.vertical
                             darkMode: settingsScreen.darkMode
                             label: modelData.label
                             selected: settingsScreen.pieceSet === modelData.id
-                            sampleWidth: squareSize * samplePieces.length
-                            sampleHeight: squareSize
+                            sampleWidth: theme.settingsChoiceSample * pieceSetControl.samplePieces.length
+                            sampleHeight: theme.settingsChoiceSample
                             onClicked: settingsScreen.change(pieceTile, settingsScreen.setPieceSet, modelData.id)
 
                             Row {
                                 anchors.fill: parent
 
                                 Repeater {
-                                    model: pieceTile.samplePieces
+                                    model: pieceSetControl.samplePieces
                                     BoardSquare {
                                         required property int index
                                         required property string modelData
-                                        width: pieceTile.squareSize
-                                        height: pieceTile.squareSize
+                                        width: theme.settingsChoiceSample
+                                        height: theme.settingsChoiceSample
                                         isLight: index % 2 === 0
                                         darkMode: settingsScreen.darkMode
                                         lightSquareColor: appearanceStyle.lightSquare

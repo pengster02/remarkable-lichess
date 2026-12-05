@@ -29,6 +29,13 @@ Rectangle {
     property var speedRatings: []
     property int speedRatingsRequestId: 0
     property bool speedRatingsReadOpen: false
+    // The account's ongoing games ([{game_id, is_my_turn, board_supported}])
+    // in Home's order, for the live board's Next game. Kept the same way:
+    // only the newest games read Home sends (RequestHome) may set them.
+    // Finishes drop a row, and the board's own snapshots keep its turn current.
+    property var accountOngoingGames: []
+    property int accountGamesRequestId: 0
+    property bool accountGamesReadOpen: false
     property bool settingsReceived: false
     property int pendingSettingsSaveId: 0
     property bool settingsSavesScoped: false
@@ -617,8 +624,12 @@ Rectangle {
         }
     }
 
-    function openGame(gameId) {
+    // `fresh` (the live board's Next game) closes the open board first, as
+    // Back to Home and Resume would: its game is left and the next one
+    // starts on a new board instead of switching in place.
+    function openGame(gameId, fresh) {
         if (!root.hasToken || !gameId) return
+        if (fresh === true) screenLoader.source = ""
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = gameId
         root.sendToBackend({type: "ResumeGame", game_id: gameId})
@@ -664,6 +675,61 @@ Rectangle {
         root.speedRatingsReadOpen = false
     }
 
+    function trackAccountGamesRequest(message) {
+        if (message.type !== "RequestHome") return
+        root.accountGamesRequestId = message.request_id || 0
+        root.accountGamesReadOpen = true
+    }
+
+    function accountGameRows(games) {
+        return (games || []).map(function(game) {
+            return {game_id: game.game_id, is_my_turn: game.is_my_turn === true,
+                    board_supported: game.board_supported}
+        })
+    }
+
+    // As on Home: a cache replay only stands in while its read is open, and
+    // a failed read keeps the last rows unless it carries a cache.
+    function applyAccountGames(msg) {
+        if (!root.hasToken || root.accountGamesRequestId <= 0 || msg.request_id !== root.accountGamesRequestId) return
+        if (msg.type === "HomeGamesCached") {
+            if (root.accountGamesReadOpen) root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
+            return
+        }
+        root.accountGamesReadOpen = false
+        if (msg.type === "HomeState") root.accountOngoingGames = root.accountGameRows(msg.ongoing_games)
+        else if (msg.cached_games) root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
+    }
+
+    // Account events and board snapshots between reads: a finish removes the
+    // game, and a listed game's turn follows its newest state. A side the
+    // backend could not verify says nothing about the turn.
+    function applyAccountGameEvent(msg) {
+        var summary = msg.type === "HomeGameUpdated" ? msg.game : msg.type === "GameStarted" ? msg.home_game : msg
+        var index = !summary ? -1 : root.accountOngoingGames.findIndex(function(game) {
+            return game.game_id === summary.game_id
+        })
+        if (index === -1 || msg.metadata_only === true ||
+                (msg.type === "BoardState" && msg.your_color_unverified === true)) return
+        var rows = root.accountOngoingGames.slice()
+        if (msg.type === "GameFinished") {
+            rows.splice(index, 1)
+        } else {
+            var myTurn = msg.type === "BoardState"
+                ? !msg.outcome && msg.awaiting_final_position !== true && msg.turn === msg.your_color
+                : summary.is_my_turn === true
+            if (rows[index].is_my_turn === myTurn) return
+            rows[index] = Object.assign({}, rows[index], {is_my_turn: myTurn})
+        }
+        root.accountOngoingGames = rows
+    }
+
+    function forgetAccountGames() {
+        root.accountOngoingGames = []
+        root.accountGamesRequestId = 0
+        root.accountGamesReadOpen = false
+    }
+
     function requireAuthentication() {
         pgnExport.reset()
         homeReadState.reset()
@@ -671,6 +737,7 @@ Rectangle {
         // the next account to sign in starts from the defaults.
         SeekMemory.reset()
         root.forgetSpeedRatings()
+        root.forgetAccountGames()
         root.hasToken = false
         root.authenticationState = "required"
         root.username = ""
@@ -926,6 +993,7 @@ Rectangle {
                     root.reviewVariationDrafts = {}
                     pgnExport.reset()
                     root.forgetSpeedRatings()
+                    root.forgetAccountGames()
                 }
                 if (!root.hasToken) {
                     // A replayed sign-in does not check the network. Keeping the
@@ -941,6 +1009,7 @@ Rectangle {
                 homeReadState.restoreStartup(root.username)
                 // Home shows a restored ratings wait without asking again.
                 if (homeReadState.ratingsWait) root.speedRatings = homeReadState.ratingsWait.ratings || []
+                if (homeReadState.gamesWait) root.accountOngoingGames = root.accountGameRows(homeReadState.gamesWait.games)
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
                 screenLoader.source = "HomeScreen.qml"
@@ -989,6 +1058,7 @@ Rectangle {
                        msg.type === "HomeRatings" || msg.type === "HomeGamesCached" ||
                        msg.type === "HomeRatingsCached") {
                 if (msg.type === "HomeRatings" || msg.type === "HomeRatingsCached") root.applySpeedRatings(msg)
+                else root.applyAccountGames(msg)
                 var home = screenLoader.item
                 if (!root.hasToken || !home || !home.acceptsHomeReply || !home.acceptsHomeReply(msg)) return
                 if (msg.type === "HomeState" || (msg.type === "HomeLoadFailed" && !msg.retry_after_ms)) {
@@ -1014,7 +1084,10 @@ Rectangle {
                 // drift on remount; replacing the visible list can lose newer rows.
                 var receivedAtMs = Date.now()
                 var accountScreen = screenLoader.item
-                if (msg.type !== "AccountEventsResumed") homeReadState.applyGameEvent(msg, receivedAtMs)
+                if (msg.type !== "AccountEventsResumed") {
+                    homeReadState.applyGameEvent(msg, receivedAtMs)
+                    root.applyAccountGameEvent(msg)
+                }
                 if (msg.type === "GameFinished") root.applyFinishToReview(msg)
                 if (accountScreen && accountScreen.handleMessage && (accountScreen.acceptsHomeReply ||
                         msg.type === "GameStarted" ||
@@ -1036,7 +1109,8 @@ Rectangle {
             } else if (msg.type === "OpeningExplorerCooldown") {
                 openingCooldown.record(msg)
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
-                       msg.type === "SeekEnded" || msg.type === "ChallengeCreated" ||
+                       msg.type === "SeekEnded" || msg.type === "CorrespondenceSeekPosted" ||
+                       msg.type === "ChallengeCreated" ||
                        msg.type === "ChallengeCreateFailed" ||
                        msg.type === "ComputerGameCreated" ||
                        msg.type === "MatchCreationFailed" ||
@@ -1196,6 +1270,7 @@ Rectangle {
                        msg.type === "GameActionCompleted" || msg.type === "GameActionFailed") {
                 if (msg.type === "GameActionFailed") gameActionCooldown.record(msg)
                 if (!root.hasToken) return
+                if (msg.type === "BoardState") root.applyAccountGameEvent(msg)
                 var hasBoardOutcome = (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") && msg.outcome
                 if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") {
                     if (root.applyBoardReviewEvidence(msg)) return
@@ -1263,6 +1338,7 @@ Rectangle {
 
     function sendToBackend(obj) {
         root.trackSpeedRatingsRequest(obj)
+        root.trackAccountGamesRequest(obj)
         endpoint.sendMessage(1, JSON.stringify(obj))
     }
 
@@ -1556,6 +1632,9 @@ Rectangle {
             }
             if (item.hasOwnProperty("speedRatings")) {
                 item.speedRatings = Qt.binding(function() { return root.speedRatings })
+            }
+            if (item.hasOwnProperty("accountOngoingGames")) {
+                item.accountOngoingGames = Qt.binding(function() { return root.accountOngoingGames })
             }
             if (item.hasOwnProperty("openGame")) {
                 item.openGame = root.openGame

@@ -249,10 +249,13 @@ QtObject {
         return merged
     }
 
-    function playerAnalysisLabel(analysis, detailed) {
+    // `countsShownApart`: Review lists the counts as rows of their own, so
+    // its caption keeps accuracy and average centipawn loss only.
+    function playerAnalysisLabel(analysis, detailed, countsShownApart) {
         if (!analysis) return ""
         var accuracy = playerAnalysisValue(analysis, "accuracy")
-        var fields = detailed ? ["inaccuracies", "mistakes", "blunders"] : ["blunders", "mistakes"]
+        var fields = countsShownApart ? []
+            : detailed ? ["inaccuracies", "mistakes", "blunders"] : ["blunders", "mistakes"]
         var counts = fields.filter(function(field) {
             return playerAnalysisValue(analysis, field) !== null
         }).map(function(field) {

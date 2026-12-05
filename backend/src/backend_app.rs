@@ -1,17 +1,19 @@
 use crate::credentials;
 use crate::game::outcome::outcome;
-use crate::game::replay::{replay_export, review_line_hash, ExportReplay, OpeningExplorerPosition};
+use crate::game::replay::{
+    cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
+};
 use crate::game::session::GameSession;
 use crate::game::rules::{analysis_position, apply_analysis_move, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
-    http_retry_after, LichessClient,
-    LICHESS_BASE_URL,
+    http_retry_after, GameClock, LichessClient,
+    CORRESPONDENCE_DAYS, LICHESS_BASE_URL,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
     ChallengeResolution, ChallengeResult, ChallengeTerms, EventGame, EventStreamMessage, GameStreamMessage,
-    Account, ArchivedScore, ExportText, GameExport, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
+    Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
@@ -589,6 +591,8 @@ struct MatchRequest {
     kind: MatchKind,
     minutes: u32,
     increment: u32,
+    // Correspondence days per move, sent instead of the clock.
+    days: Option<u32>,
     request_id: Option<u32>,
 }
 
@@ -599,8 +603,21 @@ fn board_clock_estimate_seconds(limit_seconds: u64, increment_seconds: u32) -> u
 }
 
 impl MatchRequest {
+    // A correspondence seek is one POST that returns its ID, like a computer
+    // game or a link. Replacing it mid-request could post it unseen.
     fn is_creation(&self) -> bool {
-        matches!(self.kind, MatchKind::Computer { .. } | MatchKind::Open { .. })
+        match self.kind {
+            MatchKind::Computer { .. } | MatchKind::Open { .. } => true,
+            MatchKind::Seek { .. } => self.days.is_some(),
+            MatchKind::Direct { .. } => false,
+        }
+    }
+
+    fn clock(&self) -> GameClock {
+        match self.days {
+            Some(days) => GameClock::Correspondence { days },
+            None => GameClock::RealTime { minutes: self.minutes, increment: self.increment },
+        }
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -610,11 +627,25 @@ impl MatchRequest {
             _ => (60, BOARD_BLITZ_MIN_ESTIMATE_SECONDS,
                 "Choose Blitz or slower for tablet play, such as 3+0 or 1+3."),
         };
-        if self.minutes > 180 || self.increment > max_increment {
-            return Err("Time control is outside the allowed range.");
-        }
-        if self.minutes == 0 && self.increment == 0 {
-            return Err("Choose some starting time or an increment.");
+        if let Some(days) = self.days {
+            if !CORRESPONDENCE_DAYS.contains(&days) {
+                return Err("Choose 1, 2, 3, 5, 7, 10 or 14 days per move.");
+            }
+            // The specs say the clock must be omitted with `days`.
+            if self.minutes != 0 || self.increment != 0 {
+                return Err("Choose a clock or days per move, not both.");
+            }
+            // The seek spec offers `color` only for real-time seeks.
+            if matches!(&self.kind, MatchKind::Seek { color, .. } if color != "random") {
+                return Err("Lichess picks your color in a correspondence seek.");
+            }
+        } else {
+            if self.minutes > 180 || self.increment > max_increment {
+                return Err("Time control is outside the allowed range.");
+            }
+            if self.minutes == 0 && self.increment == 0 {
+                return Err("Choose some starting time or an increment.");
+            }
         }
         if let MatchKind::Computer { level, color } = &self.kind {
             if !(1..=8).contains(level) {
@@ -624,7 +655,8 @@ impl MatchRequest {
                 return Err("Choose White, Black, or Random.");
             }
         }
-        if board_clock_estimate_seconds(60 * u64::from(self.minutes), self.increment) < min_estimate {
+        if self.days.is_none() &&
+                board_clock_estimate_seconds(60 * u64::from(self.minutes), self.increment) < min_estimate {
             return Err(speed_error);
         }
         Ok(())
@@ -680,11 +712,96 @@ mod match_clock_tests {
             (open, 2, 1, 2, "Blitz"),
             (computer, 0, 4, 5, "Blitz"),
         ] {
-            let mut request = MatchRequest { kind, minutes, increment: below, request_id: Some(1) };
+            let mut request = MatchRequest { kind, minutes, increment: below, days: None, request_id: Some(1) };
             assert!(request.validate().unwrap_err().contains(speed));
             request.increment = valid;
             assert_eq!(request.validate(), Ok(()));
         }
+    }
+
+    fn correspondence(kind: MatchKind, days: u32) -> MatchRequest {
+        MatchRequest { kind, minutes: 0, increment: 0, days: Some(days), request_id: Some(1) }
+    }
+
+    fn every_correspondence_kind() -> [MatchKind; 3] {
+        [
+            MatchKind::Seek { rated: true, color: "random".into() },
+            MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into() },
+            MatchKind::Computer { level: 3, color: "white".into() },
+        ]
+    }
+
+    // Days replace the clock, so no speed floor applies, but only Lichess's
+    // own choices leave the device.
+    #[test]
+    fn validates_days_per_move_against_the_lichess_set() {
+        for days in CORRESPONDENCE_DAYS {
+            for kind in every_correspondence_kind() {
+                let request = correspondence(kind, days);
+                assert_eq!(request.validate(), Ok(()), "{days}");
+                assert_eq!(request.clock(), GameClock::Correspondence { days });
+            }
+        }
+        for days in [0, 4, 6, 8, 15, 30] {
+            for kind in every_correspondence_kind() {
+                assert_eq!(correspondence(kind, days).validate(),
+                    Err("Choose 1, 2, 3, 5, 7, 10 or 14 days per move."), "{days}");
+            }
+        }
+    }
+
+    #[test]
+    fn correspondence_requests_carry_no_clock() {
+        for kind in every_correspondence_kind() {
+            let mut request = correspondence(kind, 3);
+            request.minutes = 10;
+            assert_eq!(request.validate(), Err("Choose a clock or days per move, not both."));
+            request.minutes = 0;
+            request.increment = 5;
+            assert_eq!(request.validate(), Err("Choose a clock or days per move, not both."));
+        }
+        let real_time = MatchRequest {
+            kind: MatchKind::Computer { level: 3, color: "white".into() },
+            minutes: 5, increment: 3, days: None, request_id: None,
+        };
+        assert_eq!(real_time.clock(), GameClock::RealTime { minutes: 5, increment: 3 });
+    }
+
+    // A seek's color is real-time only; a challenge keeps the chosen side.
+    #[test]
+    fn correspondence_seek_leaves_the_color_to_lichess() {
+        for color in ["white", "black"] {
+            let seek = correspondence(MatchKind::Seek { rated: false, color: color.into() }, 3);
+            assert_eq!(seek.validate(), Err("Lichess picks your color in a correspondence seek."));
+            let direct = correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: color.into() }, 3);
+            assert_eq!(direct.validate(), Ok(()));
+            let computer = correspondence(MatchKind::Computer { level: 1, color: color.into() }, 3);
+            assert_eq!(computer.validate(), Ok(()));
+        }
+        let computer = correspondence(MatchKind::Computer { level: 9, color: "white".into() }, 3);
+        assert_eq!(computer.validate(), Err("Computer level must be a whole number from 1 to 8."));
+    }
+
+    // One POST returns the seek's ID; a second request must not replace it
+    // mid-flight. A real-time seek is a held-open search that may be replaced.
+    #[test]
+    fn a_correspondence_seek_is_a_one_shot_creation() {
+        assert!(correspondence(MatchKind::Seek { rated: false, color: "random".into() }, 3).is_creation());
+        let real_time = MatchRequest {
+            kind: MatchKind::Seek { rated: false, color: "random".into() },
+            minutes: 10, increment: 0, days: None, request_id: Some(1),
+        };
+        assert!(!real_time.is_creation());
+        assert!(!correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: "white".into() }, 3)
+            .is_creation());
+        assert!(correspondence(MatchKind::Computer { level: 3, color: "white".into() }, 3).is_creation());
+    }
+
+    #[test]
+    fn correspondence_seek_failures_reply_as_seek_failures() {
+        let request = correspondence(MatchKind::Seek { rated: false, color: "random".into() }, 3);
+        assert!(matches!(request.failure("No".into()),
+            BackendMessage::SeekFailed { request_id: 1, ref message, .. } if message == "No"));
     }
 }
 
@@ -1780,18 +1897,7 @@ impl LichessBackend {
         while clock_ms.last() == Some(&None) {
             clock_ms.pop();
         }
-        let analysis: Vec<MoveAnalysis> = export.analysis.iter().take(replay.moves.len())
-            .map(|entry| {
-                let (eval_cp, mate_in) = match entry.score {
-                    Some(ArchivedScore::Centipawns(cp)) => (Some(cp), None),
-                    Some(ArchivedScore::Mate(mate)) => (None, Some(mate)),
-                    None => (None, None),
-                };
-                let (judgment, judgment_comment) = entry.judgment.as_ref()
-                    .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
-                MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment }
-            })
-            .collect();
+        let analysis = review_move_analysis(&export.analysis, &replay.fens, replay.moves.len());
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id.clone(), request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
             line_hash,
@@ -2016,14 +2122,15 @@ impl LichessBackend {
                 match replay_uci_game_from_position(position, &pv.moves) {
                     Ok(replay) => BackendMessage::CloudEvaluation {
                         request_id: request.request_id,
-                        requested_fen: request.requested_fen,
                         evaluation: CloudEvaluationLine {
                             eval_cp: pv.cp,
                             mate_in: pv.mate,
                             depth: cloud.depth,
                             knodes: cloud.knodes,
                             best_line: replay.move_history,
+                            best_move: cloud_first_move(&request.requested_fen, &pv.moves),
                         },
+                        requested_fen: request.requested_fen,
                     },
                     Err(error) => {
                         log::warn!("could not replay cloud best line: {error:#}");
@@ -3006,6 +3113,26 @@ fn encode_board_reply(mut reply: BackendMessage) -> Option<String> {
     encode_bounded_reply(&reply)
 }
 
+// Per-ply analysis for Review, aligned with the replay's moves. `fens[ply]` is
+// the position ply `ply` was played from, where Lichess's best move must be
+// legal to be drawn.
+fn review_move_analysis(analysis: &[GameMoveAnalysis], fens: &[String], plies: usize) -> Vec<MoveAnalysis> {
+    analysis.iter().take(plies).enumerate()
+        .map(|(ply, entry)| {
+            let (eval_cp, mate_in) = match entry.score {
+                Some(ArchivedScore::Centipawns(cp)) => (Some(cp), None),
+                Some(ArchivedScore::Mate(mate)) => (None, Some(mate)),
+                None => (None, None),
+            };
+            let (judgment, judgment_comment) = entry.judgment.as_ref()
+                .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
+            let best = entry.best.as_ref()
+                .and_then(|best| review_best_move(fens.get(ply)?, best));
+            MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment, best }
+        })
+        .collect()
+}
+
 fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(reply) {
         return Some(json);
@@ -3036,6 +3163,18 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     }
     // Dropping optional data keeps every ply. Truncating the replay hides the
     // ending, while splitting it requires a different frontend protocol.
+    // Best-move arrows go first: the caption still names the move, and a
+    // packet that fitted before they were sent keeps everything it had.
+    let BackendMessage::GameMoves { analysis, .. } = reply else { return None; };
+    let mut removed_best_moves = false;
+    for entry in analysis.iter_mut() {
+        removed_best_moves |= entry.best.take().is_some();
+    }
+    if removed_best_moves {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
+    }
     let BackendMessage::GameMoves { analysis, .. } = reply else { return None; };
     let mut removed_captions = false;
     for entry in analysis {
@@ -4206,8 +4345,11 @@ async fn run_match_request(
     credential_rejected: Arc<AtomicBool>,
 ) {
     let MatchRequest { minutes, increment, request_id, .. } = request;
-    let result = match &request.kind {
-        MatchKind::Seek { rated, color } => match client.create_seek(minutes, increment, *rated, color).await {
+    let clock = request.clock();
+    let result = match (&request.kind, request.days) {
+        (MatchKind::Seek { rated, .. }, Some(days)) => client.create_correspondence_seek(days, *rated).await
+            .map(|seek_id| BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
+        (MatchKind::Seek { rated, color }, None) => match client.create_seek(minutes, increment, *rated, color).await {
             Ok(mut lines) => {
                 send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
                 while let Ok(Some(_)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {}
@@ -4215,8 +4357,8 @@ async fn run_match_request(
             }
             Err(error) => Err(error),
         },
-        MatchKind::Direct { username, rated, color } => match client.create_challenge(
-            username, minutes, increment, *rated, color,
+        (MatchKind::Direct { username, rated, color }, _) => match client.create_challenge(
+            username, clock, *rated, color,
         ).await {
             Ok((game_id, lines)) => {
                 send_locked(&replier, &write_lock, &BackendMessage::ChallengeCreated {
@@ -4235,9 +4377,9 @@ async fn run_match_request(
             }
             Err(error) => Err(error),
         },
-        MatchKind::Computer { level, color } => client.challenge_ai(*level, minutes, increment, color).await
+        (MatchKind::Computer { level, color }, _) => client.challenge_ai(*level, clock, color).await
             .map(|game_id| BackendMessage::ComputerGameCreated { game_id, request_id }),
-        MatchKind::Open { rated } => client.create_open_challenge(minutes, increment, *rated).await
+        (MatchKind::Open { rated }, _) => client.create_open_challenge(minutes, increment, *rated).await
             .map(|challenge| BackendMessage::OpenChallengeCreated {
                 game_id: challenge.id,
                 qr_codes: Box::new(OpenChallengeQrCodes::from_links(
@@ -4896,20 +5038,20 @@ impl AppLoadBackend for LichessBackend {
                     self.stop_game_stream().await;
                 }
             }
-            FrontendMessage::CreateSeek { minutes, increment, rated, color, request_id } => {
+            FrontendMessage::CreateSeek { minutes, increment, days, rated, color, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Seek { rated, color }, minutes, increment, request_id,
+                    kind: MatchKind::Seek { rated, color }, minutes, increment, days, request_id,
                 }).await;
             }
-            FrontendMessage::CreateChallenge { username, minutes, increment, rated, color, request_id } => {
+            FrontendMessage::CreateChallenge { username, minutes, increment, days, rated, color, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Direct { username, rated, color }, minutes, increment, request_id,
+                    kind: MatchKind::Direct { username, rated, color }, minutes, increment, days, request_id,
                 }).await;
             }
-            FrontendMessage::ChallengeAi { level, minutes, increment, color, request_id } => {
+            FrontendMessage::ChallengeAi { level, minutes, increment, days, color, request_id } => {
                 self.start_match_request(replier, MatchRequest {
                     kind: MatchKind::Computer { level, color: color.unwrap_or_else(|| "random".into()) },
-                    minutes, increment, request_id,
+                    minutes, increment, days, request_id,
                 }).await;
             }
             FrontendMessage::CancelMatch { request_id: Some(request_id) } => {
@@ -5041,7 +5183,7 @@ impl AppLoadBackend for LichessBackend {
             }
             FrontendMessage::CreateOpenChallenge { minutes, increment, rated, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Open { rated }, minutes, increment, request_id,
+                    kind: MatchKind::Open { rated }, minutes, increment, days: None, request_id,
                 }).await;
             }
             FrontendMessage::RequestGameMoves {
@@ -5316,6 +5458,8 @@ mod cloud_evaluation_tests {
                 assert_eq!(reply["evaluation"]["eval_cp"], pv["cp"]);
                 assert_eq!(reply["evaluation"]["mate_in"], pv["mate"]);
                 assert_eq!(reply["evaluation"]["best_line"], json!(["e4"]));
+                // The board arrow's squares for the line's first move.
+                assert_eq!(reply["evaluation"]["best_move"], "e2e4");
             } else {
                 assert!(reply.get("evaluation").is_none());
                 if pv["moves"] == "e2e5" {
@@ -5501,7 +5645,8 @@ mod pending_seek_tests {
 
 #[cfg(test)]
 mod review_packet_tests {
-    use super::{encode_review_reply, BackendMessage, MAX_APPLOAD_REPLY_BYTES};
+    use super::{encode_review_reply, replay_export, review_move_analysis, BackendMessage, GameExport, MAX_APPLOAD_REPLY_BYTES};
+    use serde_json::json;
     use crate::protocol::{GameAnalysisSummary, MoveAnalysis, ReviewGameDetails, ReviewOpponent, ReviewOutcome};
 
     #[test]
@@ -5559,6 +5704,74 @@ mod review_packet_tests {
     }
 
     #[test]
+    fn review_analysis_keeps_a_best_move_only_where_it_is_legal() {
+        let export: GameExport = serde_json::from_value(json!({
+            "id": "abcd1234", "moves": "e4 e5 Qh5 Nc6",
+            "analysis": [
+                {"eval": 20, "best": "d2d4"},
+                {"eval": 30, "best": "e2e4"},
+                {"eval": -80, "best": "e1g1", "judgment": {"name": "Inaccuracy", "comment": "Inaccuracy. Nf3 was best."}},
+                {"eval": 0, "best": "g8f6", "judgment": {"name": "Blunder", "comment": "Blunder. g6 was best."}},
+                {"eval": 0, "best": "a2a4"}
+            ]
+        })).unwrap();
+        let replay = replay_export(None, None, &["e4", "e5", "Qh5", "Nc6"]).unwrap();
+        let analysis = review_move_analysis(&export.analysis, &replay.fens, replay.moves.len());
+        // Ply 1 moves from the square 1. e4 emptied and ply 2 castles through
+        // its own pieces: neither is drawn. The fifth entry has no ply.
+        let best: Vec<_> = analysis.iter().map(|entry| entry.best.as_deref()).collect();
+        assert_eq!(best, [Some("d2d4"), None, None, Some("g8f6")]);
+        assert_eq!(analysis[2].judgment.as_deref(), Some("Inaccuracy"));
+        assert_eq!(analysis[3].judgment_comment.as_deref(), Some("Blunder. g6 was best."));
+        let json = serde_json::to_string(&analysis).unwrap();
+        assert_eq!(json.matches(r#""best":"#).count(), 2);
+    }
+
+    #[test]
+    fn review_packet_drops_best_moves_before_captions() {
+        let judged = MoveAnalysis {
+            eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),
+            judgment_comment: Some("Inaccuracy. d4 was best.".into()), best: Some("d2d4".into()),
+        };
+        let mut reply = BackendMessage::GameMoves {
+            game_id: "scope002".into(),
+            request_id: Some(2),
+            moves: vec!["e4".into()],
+            fens: vec![String::new(), "next position".into()],
+            initial_in_check: false,
+            line_hash: "c".repeat(64),
+            initial_fen_inferred: None,
+            archive_retained: false,
+            clock_ms: vec![Some(12_345)],
+            analysis: vec![judged.clone(), MoveAnalysis { best: None, ..judged }],
+            rating_diff: None,
+            your_color: Some("white"),
+            archive_opponent: None,
+            archive_analysis: None,
+            archive_details: None,
+            archive_rated: Some(true),
+            archive_in_progress: false,
+            archive_outcome: None,
+            variation_storage: Some(true),
+        };
+        let mut expected = reply.clone();
+        let BackendMessage::GameMoves { analysis, .. } = &mut expected else { unreachable!() };
+        analysis[0].best = None;
+        // Exactly full without the arrow: it goes, and the caption, the
+        // judgments and the clocks stay.
+        let padding = MAX_APPLOAD_REPLY_BYTES - serde_json::to_string(&expected).unwrap().len();
+        for packet in [&mut reply, &mut expected] {
+            let BackendMessage::GameMoves { fens, .. } = packet else { unreachable!() };
+            fens[0] = "a".repeat(padding);
+        }
+        let json = encode_review_reply(&mut reply).unwrap();
+        assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert_eq!(reply, expected);
+        assert!(json.contains("Inaccuracy. d4 was best."));
+        assert!(!json.contains(r#""best":"#));
+    }
+
+    #[test]
     fn review_packet_keeps_the_outcome_at_each_optional_data_reduction() {
         let full = BackendMessage::GameMoves {
             game_id: "scope001".into(),
@@ -5572,7 +5785,7 @@ mod review_packet_tests {
             clock_ms: vec![Some(12_345)],
             analysis: vec![MoveAnalysis {
                 eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),
-                judgment_comment: Some("Développer le cavalier.".into()),
+                judgment_comment: Some("Développer le cavalier.".into()), best: None,
             }],
             rating_diff: Some(-6),
             your_color: Some("black"),

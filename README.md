@@ -62,7 +62,9 @@ saved sign-in or choose a different account.
 Your ratings and ongoing games on one screen, each game with a small board of
 the current position, whose move it is, and the time left. New games can be an auto-paired
 open seek, a direct challenge by username, a shareable open challenge link, or
-a game against Stockfish levels 1–8.
+a game against Stockfish levels 1–8. Choose **Days** for a correspondence
+game (1–14 days per move) as a seek, a challenge or against Stockfish; a
+posted seek waits on Home with a notice until someone joins.
 For an open challenge, scan the QR code with your phone or share the link.
 Choose White or Black if you want the link to claim a specific side. New game
 shows your rating for the chosen speed and remembers your last setup for the
@@ -84,7 +86,10 @@ starting minutes, and increment description stays in the top bar. Move
 prompts name the move in SAN ("Confirm Rxe4"). Below the board, a fixed
 two-control strip, **Actions** and **Moves**, and under it the latest moves of
 the score sheet; tap one to look at that position. **Actions → Refresh screen**
-clears ghosting across the whole window.
+clears ghosting across the whole window. A real-time game keeps you on the
+board until it ends; in a correspondence or untimed game the top bar's
+**‹ Home** stays available between moves, and **Next game (N)** joins the strip
+when another game awaits your move.
 
 | Your move | Piece selected | Game actions |
 | --- | --- | --- |
@@ -102,7 +107,10 @@ is replaced by resign, and draw and takeback become available.
 
 Finished standard games and games started from a custom position are replayable.
 Tap the score sheet to jump to a move. The board and move list stay in sync, and
-network analysis runs on request.
+network analysis runs on request. On an analysed game, each of your
+inaccuracies, mistakes and blunders gets a `?!`, `?` or `??` badge on its
+square and an arrow for Lichess's best move; **Menu → Next mistake** (and the
+**Next ›** button under the board) jumps straight to the next one.
 
 | History | Replay | Review options |
 | --- | --- | --- |
@@ -163,6 +171,8 @@ resign/abort guard.
 **Play**
 - Rated and casual games over the Lichess Board API
 - Open seeks with auto-pairing, direct challenges, open challenge links
+- Correspondence games (days per move): create, resume, leave between moves,
+  and go to the next game awaiting your move
 - Games against Stockfish, levels 1–8
 - Tap or drag input, legal-target display, premoves, promotion picker
 - Optional move confirmation, clocks with first-move deadlines
@@ -175,6 +185,8 @@ resign/abort guard.
 - Filterable game history (rated/casual, speed, color played) with older games
   loaded on demand
 - Replay with tappable notation, first/previous/next/last, board flip
+- Judgment badges, best-move arrows, and jumps to your next inaccuracy,
+  mistake or blunder
 - On-demand cached Lichess cloud evaluation with a SAN best line
 - On-demand master and rated-game opening statistics with playable moves
 - Local PGN export with the original Lichess tags, clocks, and annotations

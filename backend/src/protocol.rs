@@ -22,6 +22,10 @@ fn default_piece_set() -> String {
     "cburnett".to_owned()
 }
 
+fn default_random_color() -> String {
+    "random".to_owned()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LegalMove {
     pub from: String,
@@ -146,21 +150,43 @@ pub enum FrontendMessage {
     LeaveGame { game_id: String },
     // `color` is "white"/"black"/"random" -- same enum Lichess's own
     // ChallengeColor.yaml uses for both /api/board/seek and /api/challenge/{username}.
+    // `days` (correspondence, days per move) replaces the omitted clock fields.
+    // A separate correspondence message would duplicate each action's scoped
+    // replies, while an enum on the wire drops a bad value before that reply.
+    // A correspondence seek omits `color` too: the spec offers it only for
+    // real-time seeks.
     CreateSeek {
+        #[serde(default)]
         minutes: u32,
+        #[serde(default)]
         increment: u32,
+        #[serde(default)]
+        days: Option<u32>,
         rated: bool,
+        #[serde(default = "default_random_color")]
         color: String,
         request_id: Option<u32>,
     },
     CreateChallenge {
-        username: String, minutes: u32, increment: u32, rated: bool, color: String,
+        username: String,
+        #[serde(default)]
+        minutes: u32,
+        #[serde(default)]
+        increment: u32,
+        #[serde(default)]
+        days: Option<u32>,
+        rated: bool,
+        color: String,
         request_id: Option<u32>,
     },
     ChallengeAi {
         level: u8,
+        #[serde(default)]
         minutes: u32,
+        #[serde(default)]
         increment: u32,
+        #[serde(default)]
+        days: Option<u32>,
         // Omission keeps the legacy random choice. A required field breaks older clients, and a wire enum drops invalid choices before the scoped reply.
         color: Option<String>,
         request_id: Option<u32>,
@@ -544,9 +570,13 @@ pub struct MoveAnalysis {
     // "Inaccuracy"/"Mistake"/"Blunder", or None for an unremarkable move.
     pub judgment: Option<String>,
     // e.g. "Blunder. Nxg6 was best." -- Lichess's own ready-made caption,
-    // shown as-is rather than reconstructed from separate best-move/variation
-    // fields this app doesn't otherwise model.
+    // shown as-is rather than reconstructed from the best move and variation.
     pub judgment_comment: Option<String>,
+    // Lichess's best move from the position before this ply ("d5e4",
+    // "e7e8q"), checked legal there; castling is the king's own move. Review
+    // draws it as the judged move's arrow. Omitted when absent or illegal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -614,6 +644,10 @@ pub struct CloudEvaluationLine {
     pub depth: u32,
     pub knodes: u64,
     pub best_line: Vec<String>,
+    // The line's first move as from-to UCI (castling as the king's move), so
+    // Review can draw it: SAN alone does not say which piece moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_move: Option<String>,
 }
 
 // A typed database selects a fixed API route. A free-form path can leave the
@@ -842,6 +876,15 @@ pub enum BackendMessage {
         wait_reason: Option<ReadWaitReason>,
     },
     SeekEnded {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<u32>,
+    },
+    // A correspondence seek is posted once and stays open on Lichess until
+    // someone joins; the game then arrives like any other on Home. SeekCreated
+    // would start a search screen that only a closed connection ends.
+    CorrespondenceSeekPosted {
+        seek_id: String,
+        days: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
     },
@@ -1555,12 +1598,14 @@ mod tests {
                 depth: 31,
                 knodes: 123456,
                 best_line: vec!["e4".into(), "e5".into()],
+                best_move: Some("e2e4".into()),
             },
         })
         .unwrap();
         assert!(cloud_json.contains(r#""type":"CloudEvaluation""#));
         assert!(cloud_json.contains(r#""request_id":8"#));
         assert!(cloud_json.contains(r#""best_line":["e4","e5"]"#));
+        assert!(cloud_json.contains(r#""best_move":"e2e4""#));
     }
 
     #[test]
@@ -1822,11 +1867,59 @@ mod tests {
                     level: 3,
                     minutes: 10,
                     increment: 2,
+                    days: None,
                     color: color.map(str::to_owned),
                     request_id: Some(7),
                 },
             );
         }
+    }
+
+    // Correspondence omits the clock, and a seek omits the color it cannot use.
+    // The days value is checked later, so a bad one still gets a scoped reply.
+    #[test]
+    fn match_requests_accept_days_in_place_of_a_clock() {
+        let parse = |json: &str| serde_json::from_str::<FrontendMessage>(json).unwrap();
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","days":3,"rated":true,"request_id":4}"#),
+            FrontendMessage::CreateSeek {
+                minutes: 0, increment: 0, days: Some(3), rated: true, color: "random".into(), request_id: Some(4),
+            },
+        );
+        assert_eq!(
+            parse(r#"{"type":"CreateChallenge","username":"friend","days":7,"rated":false,"color":"white","request_id":5}"#),
+            FrontendMessage::CreateChallenge {
+                username: "friend".into(), minutes: 0, increment: 0, days: Some(7), rated: false,
+                color: "white".into(), request_id: Some(5),
+            },
+        );
+        assert_eq!(
+            parse(r#"{"type":"ChallengeAi","level":2,"days":14,"color":"black","request_id":6}"#),
+            FrontendMessage::ChallengeAi {
+                level: 2, minutes: 0, increment: 0, days: Some(14), color: Some("black".into()), request_id: Some(6),
+            },
+        );
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","days":4,"rated":false}"#),
+            FrontendMessage::CreateSeek {
+                minutes: 0, increment: 0, days: Some(4), rated: false, color: "random".into(), request_id: None,
+            },
+        );
+        // Real-time requests are unchanged.
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","minutes":10,"increment":5,"rated":false,"color":"black"}"#),
+            FrontendMessage::CreateSeek {
+                minutes: 10, increment: 5, days: None, rated: false, color: "black".into(), request_id: None,
+            },
+        );
+    }
+
+    #[test]
+    fn correspondence_seek_posted_names_the_seek_and_its_days() {
+        let reply = BackendMessage::CorrespondenceSeekPosted { seek_id: "seek0001".into(), days: 3, request_id: Some(8) };
+        assert_eq!(serde_json::to_value(reply).unwrap(), serde_json::json!({
+            "type": "CorrespondenceSeekPosted", "seek_id": "seek0001", "days": 3, "request_id": 8,
+        }));
     }
 
     #[test]
@@ -2041,6 +2134,13 @@ mod tests {
                 mate_in: Some(3),
                 judgment: Some("Blunder".into()),
                 judgment_comment: Some("Blunder. Nxg6 was best.".into()),
+                best: Some("h4g6".into()),
+            }, MoveAnalysis {
+                eval_cp: Some(20),
+                mate_in: None,
+                judgment: None,
+                judgment_comment: None,
+                best: None,
             }],
             your_color: None,
             archive_opponent: None,
@@ -2066,6 +2166,9 @@ mod tests {
         assert!(json.contains(r#""clock_ms":[4294967300,null,29900]"#));
         assert!(json.contains(r#""mate_in":3"#));
         assert!(json.contains(r#""judgment":"Blunder""#));
+        // Only the ply with a best move carries one.
+        assert!(json.contains(r#""best":"h4g6""#));
+        assert_eq!(json.matches(r#""best":"#).count(), 1);
     }
 
     #[test]

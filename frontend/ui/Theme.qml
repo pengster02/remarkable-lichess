@@ -290,6 +290,52 @@ QtObject {
     // move a 167 px cell, room for "exd8=Q+" at body size.
     readonly property int liveMoveStripLineMinWidth: 400
 
+    // --- settings3 ---
+    // Smallest square the Settings board preview keeps where the card is wide
+    // enough: BoardSquare's 0.28 rule puts its in-square coordinates at 30 px
+    // (fontSmall) there without the 22 px floor. An 856 px board; the live
+    // board on the Paper Pro Move draws 110 px squares (880 px).
+    readonly property int settingsPreviewMinSquare: 107
+    // Inner padding of an Appearance choice tile.
+    readonly property int settingsChoicePadding: 16
+    // Sample height in every Appearance choice tile, in a row or a list: the
+    // height a 96 px list tile leaves. The board preview shows the chosen
+    // palette and pieces at full size, so the samples only compare them.
+    readonly property int settingsChoiceSample: touchTarget - settingsChoicePadding * 2
+
+    // --- review4 ---
+    // Review board overlay: Lichess's best-move arrow and judgment badge.
+    // The board stays light in both canvas modes (BoardStyle.qml), so these
+    // stay paper-and-ink in dark mode too, and every one is opaque: alpha
+    // brushes dither on the colour panel.
+    // Arrow halo, as the board marks' paper keyline.
+    readonly property color reviewArrowHalo: "#fffdf7"
+    // The judged move's best alternative: board ink, as the live board draws.
+    readonly property color reviewBestArrow: "#191817"
+    // The cloud line's first move: Lichess's engine blue, deepened to L* ~38
+    // so it stays apart from the ink core and reads on both square shades.
+    readonly property color reviewCloudArrow: "#315f7c"
+    // Badge: a paper disc with an ink ring, its glyph in the paper mode's
+    // judgment hue (each over 6:1 on the disc). The glyph carries the meaning.
+    readonly property color reviewBadgePaper: "#fffdf7"
+    readonly property color reviewBadgeRing: "#191817"
+    readonly property color reviewBadgeInaccuracy: "#2a6487"
+    readonly property color reviewBadgeMistake: "#8f5200"
+    readonly property color reviewBadgeBlunder: "#a03030"
+    readonly property int reviewBadgeRingWidth: 3
+    // Smallest disc that holds a bold "??" at the 30 px caption size; on a
+    // larger board the disc is this share of a square.
+    readonly property int reviewBadgeMinSize: 52
+    readonly property real reviewBadgeSquareShare: 0.46
+    // How far the disc's centre sits inside the square's top-right corner,
+    // as a share of the disc: the rest overhangs the neighbours, so the
+    // piece under it keeps most of its outline (chessground centres it on
+    // the corner). Never toward the coordinates, which sit top-left and
+    // bottom-right.
+    readonly property real reviewBadgeInset: 0.3
+    // "Next ›" beside the judgment line under the board.
+    readonly property int reviewNextJudgmentWidth: 120
+
     // --- swipe4 ---
     // Release-judged swipes (SwipeGesture.js): west/east turns a pager's
     // page, a diagonal refreshes the window. A press this close to a screen

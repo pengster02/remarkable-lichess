@@ -130,9 +130,11 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   latest score-sheet moves, and "Refresh screen" now covers the whole window
   including the top bar. New game shows your rating for the chosen speed, and
   the top bar stays hidden during the startup sign-in check.
-- **Latest audit run** (after wave 3, same baseline): 30 resolved, 21 new, all
-  by design (16 preview-board coordinates, 5 result-card `TapGuard` captures
-  taken inside its one-second arm window).
+- **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
+  The Settings board preview now spans the content width, so its rank and
+  file labels reach the 30 px floor like the live board's; the capture waits
+  for the result card's one-second `TapGuard` to lift before checking its
+  buttons.
 
 ## 3. Screen-by-screen critique
 
