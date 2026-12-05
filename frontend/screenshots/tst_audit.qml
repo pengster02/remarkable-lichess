@@ -525,6 +525,24 @@ TestCase {
                 tryVerify(function() { return board.resultActionsArmed }, 3000, "result actions arm")
             settle()
         })
+        // Chat early in the game: the opponent's line on the status line,
+        // then the start presets in Actions with one sent.
+        var opening = {fen: Sample.fens[2], move_history: Sample.sans.slice(0, 2),
+                       position_history: Sample.fens.slice(0, 3), captured_by_white: [], captured_by_black: [],
+                       last_move: [Sample.ucis[1].slice(0, 2), Sample.ucis[1].slice(2, 4)]}
+        runState("Live game", "chat-line", false, function() {
+            signIn()
+            openLive(opening)
+            endpoint.reply({type: "ChatLine", game_id: "live1", username: "MagnusFan", text: "Good luck!"})
+            settle()
+        })
+        runState("Live game", "chat-presets", false, function() {
+            signIn()
+            var board = openLive(opening)
+            need(setIfPresent(board, "showGameActions", true), "the Actions overlay")
+            endpoint.reply({type: "ChatSent", game_id: "live1", text: "Hello"})
+            settle()
+        })
     }
 
     function test_60_history() {

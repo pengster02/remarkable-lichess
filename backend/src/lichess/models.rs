@@ -243,7 +243,23 @@ pub enum GameStreamMessage {
     #[serde(rename = "opponentGone")]
     Gone(OpponentGone),
     #[serde(rename = "chatLine")]
-    Chat,
+    Chat(ChatLine),
+}
+
+// ChatLineEvent.yaml (lichess-org/api 294bdb4): every field is required, and
+// `room` is "player" or "spectator". An unknown room drops the whole line.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatRoom {
+    Player,
+    Spectator,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ChatLine {
+    pub room: ChatRoom,
+    pub username: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -2259,10 +2275,21 @@ mod tests {
     }
 
     #[test]
-    fn chat_events_parse_as_ignored_stream_messages() {
+    fn chat_events_parse_with_their_room_author_and_text() {
         let json =
             r#"{"type":"chatLine","room":"player","username":"opponent","text":"gg"}"#;
         let msg: GameStreamMessage = serde_json::from_str(json).unwrap();
-        assert_eq!(msg, GameStreamMessage::Chat);
+        assert_eq!(msg, GameStreamMessage::Chat(ChatLine {
+            room: ChatRoom::Player, username: "opponent".into(), text: "gg".into(),
+        }));
+        let json = r#"{"type":"chatLine","room":"spectator","username":"Kenneth","text":"Good luck"}"#;
+        let msg: GameStreamMessage = serde_json::from_str(json).unwrap();
+        assert!(matches!(msg, GameStreamMessage::Chat(ChatLine { room: ChatRoom::Spectator, .. })));
+        // Both the room and the text are required, and no other room exists.
+        for json in [r#"{"type":"chatLine","username":"opponent","text":"gg"}"#,
+                     r#"{"type":"chatLine","room":"player","username":"opponent"}"#,
+                     r#"{"type":"chatLine","room":"team","username":"opponent","text":"gg"}"#] {
+            assert!(serde_json::from_str::<GameStreamMessage>(json).is_err(), "{json}");
+        }
     }
 }

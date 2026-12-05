@@ -105,6 +105,14 @@ Destructive actions arm into an explicit confirm/cancel pair rather than firing
 on one tap. Abort only appears through the first ply; after both players move it
 is replaced by resign, and draw and takeback become available.
 
+Chat needs no keyboard. The opponent's newest line shows on the status line,
+for example `MagnusFan: Good luck!`, until your next move; spectator chat is
+never shown. Until your second move, **Actions** offers Lichess's start
+presets (Hello, Good luck, Have fun!, You too!); when the game ends, the end
+presets (Good game, Well played, Thank you) sit above the board beside the
+result card. Each preset is sent once per game, and games against Stockfish
+have no chat.
+
 ### Review and analysis
 
 Finished standard games and games started from a custom position are replayable.
@@ -181,6 +189,7 @@ resign/abort guard.
 - Optional move confirmation, clocks with first-move deadlines
 - Player titles, provisional ratings, and one-shot presence/profile metadata
 - Draw and takeback offers, abort, resign, opponent-left claims, time gifts
+- The opponent's chat line and one-tap preset messages, once per game
 - Berserk in eligible arena games
 - Reconnect and game-over handling
 
