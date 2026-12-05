@@ -80,6 +80,16 @@ pub struct PlayingGame {
     pub seconds_left: Option<i64>,
     #[serde(default)]
     pub opponent: Option<PlayingOpponent>,
+    // Home's board thumbnail and clock. Lichess sends the FEN's placement
+    // field, the account's side, the last move's two squares ("e2e4"), and
+    // whether the account has moved yet. Optional like every field here: an
+    // older or sparse row keeps its text-only summary.
+    pub fen: Option<String>,
+    pub color: Option<String>,
+    #[serde(rename = "lastMove")]
+    pub last_move: Option<String>,
+    #[serde(rename = "hasMoved")]
+    pub has_moved: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -250,6 +260,12 @@ pub struct EventGame {
     pub is_my_turn: Option<bool>,
     #[serde(rename = "secondsLeft")]
     pub seconds_left: Option<i64>,
+    // The same thumbnail fields as PlayingGame (GameEventInfo shares its schema).
+    pub fen: Option<String>,
+    #[serde(rename = "lastMove")]
+    pub last_move: Option<String>,
+    #[serde(rename = "hasMoved")]
+    pub has_moved: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -370,7 +386,8 @@ pub struct ChallengeEventRef {
 #[serde(tag = "type")]
 pub enum EventStreamMessage {
     #[serde(rename = "gameStart")]
-    GameStart { game: EventGame },
+    // Boxed: the thumbnail fields made this variant far larger than the rest.
+    GameStart { game: Box<EventGame> },
     #[serde(rename = "gameFinish")]
     GameFinish { game: GameFinishInfo },
     #[serde(rename = "challenge")]
@@ -1187,7 +1204,7 @@ mod tests {
         let json = r#"{"type":"gameStart","game":{"id":"abcd1234","gameId":"abcd1234","source":"friend","speed":"correspondence","rated":false,"color":"white","variant":{"key":"standard","name":"Standard"},"compat":{"board":true,"bot":false},"status":{"id":20,"name":"started"},"isMyTurn":true,"secondsLeft":7200}}"#;
         let msg: EventStreamMessage = serde_json::from_str(json).unwrap();
         assert_eq!(msg, EventStreamMessage::GameStart {
-            game: EventGame {
+            game: Box::new(EventGame {
                 id: "abcd1234".into(),
                 source: Some("friend".into()),
                 speed: Some("correspondence".into()),
@@ -1199,7 +1216,10 @@ mod tests {
                 status: Some(EventGameStatus { name: "started".into() }),
                 is_my_turn: Some(true),
                 seconds_left: Some(7200),
-            },
+                fen: None,
+                last_move: None,
+                has_moved: None,
+            }),
         });
     }
 
@@ -1319,6 +1339,30 @@ mod tests {
         let opponent = parsed.now_playing[0].opponent.as_ref().unwrap();
         assert_eq!(opponent.username, None);
         assert_eq!(opponent.ai, Some(5));
+    }
+
+    #[test]
+    fn parses_playing_response_thumbnail_fields() {
+        // Shape of lila's GameJsonView.ownerPreview, which backs nowPlaying and gameStart.
+        let json = r#"{"nowPlaying":[{"fullId":"abcd1234wxyz","gameId":"abcd1234","color":"black",
+            "fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR","hasMoved":true,"isMyTurn":false,
+            "lastMove":"e7e5","speed":"blitz","perf":"blitz","rated":true,"secondsLeft":151,
+            "source":"friend","variant":{"key":"standard","name":"Standard"}}]}"#;
+        let game = &serde_json::from_str::<PlayingResponse>(json).unwrap().now_playing[0];
+        assert_eq!(game.fen.as_deref(), Some("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR"));
+        assert_eq!(game.color.as_deref(), Some("black"));
+        assert_eq!(game.last_move.as_deref(), Some("e7e5"));
+        assert_eq!(game.has_moved, Some(true));
+        assert_eq!(game.seconds_left, Some(151));
+
+        let start = r#"{"type":"gameStart","game":{"id":"abcd1234","fen":"8/8/8/8/8/8/8/K6k",
+            "lastMove":"a2a1","hasMoved":false}}"#;
+        let EventStreamMessage::GameStart { game } = serde_json::from_str(start).unwrap() else {
+            panic!("expected gameStart");
+        };
+        assert_eq!(game.fen.as_deref(), Some("8/8/8/8/8/8/8/K6k"));
+        assert_eq!(game.last_move.as_deref(), Some("a2a1"));
+        assert_eq!(game.has_moved, Some(false));
     }
 
     #[test]

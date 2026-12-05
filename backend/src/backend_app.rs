@@ -263,6 +263,14 @@ fn fill_home_preview_details(game: &mut OngoingGameSummary, known: &OngoingGameS
         game.board_supported = known.board_supported;
         game.board_unavailable_reason.clone_from(&known.board_unavailable_reason);
     }
+    // Side and speed never change within a game. The position and last move
+    // belong to the event: copying them would pair an old board with a new turn.
+    if game.color.is_none() {
+        game.color.clone_from(&known.color);
+    }
+    if game.speed.is_none() {
+        game.speed.clone_from(&known.speed);
+    }
 }
 
 impl HomeGameList {
@@ -357,8 +365,8 @@ impl HomeGameList {
     fn include_previews(&self, mut games: Vec<OngoingGameSummary>, now: Instant) -> Vec<OngoingGameSummary> {
         for preview in &self.previews {
             let mut game = preview.game.clone();
-            game.correspondence_age_ms = game.correspondence_seconds_left
-                .map(|_| now.saturating_duration_since(preview.received_at).as_millis() as u64);
+            game.correspondence_age_ms = (game.correspondence_seconds_left.is_some() || game.clock_running)
+                .then(|| now.saturating_duration_since(preview.received_at).as_millis() as u64);
             if let Some(listed) = games.iter_mut().find(|listed| listed.game_id == game.game_id) {
                 fill_home_preview_details(&mut game, listed);
                 *listed = game;
@@ -3632,10 +3640,50 @@ fn ongoing_clock_support(speed: Option<&str>, source: Option<&str>, opponent: Op
     }
 }
 
+// The thumbnail draws only piece placement. Lichess sends that field alone,
+// but a full FEN, crazyhouse pockets or promoted markers must not reach a
+// board that expects eight ranks of eight squares, so anything else is dropped.
+fn thumbnail_placement(fen: &str) -> Option<String> {
+    let field = fen.split_whitespace().next()?.split('[').next()?.replace('~', "");
+    // Crazyhouse can append its pockets as a ninth slash-separated field.
+    let ranks: Vec<&str> = field.split('/').take(8).collect();
+    let complete = ranks.len() == 8 && ranks.iter().all(|rank| {
+        let mut files = 0;
+        for square in rank.chars() {
+            files += match square {
+                '1'..='8' => square.to_digit(10).unwrap_or(0),
+                'p' | 'n' | 'b' | 'r' | 'q' | 'k' | 'P' | 'N' | 'B' | 'R' | 'Q' | 'K' => 1,
+                _ => return false,
+            };
+        }
+        files == 8
+    });
+    complete.then(|| ranks.join("/"))
+}
+
+// Lichess's lastMove keys: origin and destination squares, possibly followed by
+// a promotion piece. Only the two squares are outlined.
+fn thumbnail_last_move(keys: &str) -> Option<String> {
+    let squares = keys.get(..4)?;
+    let valid = squares.as_bytes().chunks(2).all(|square| {
+        (b'a'..=b'h').contains(&square[0]) && (b'1'..=b'8').contains(&square[1])
+    });
+    valid.then(|| squares.to_owned())
+}
+
 fn ongoing_game_summary(game: PlayingGame) -> OngoingGameSummary {
     let opponent = game.opponent.as_ref();
     let clock = ongoing_clock_support(game.speed.as_deref(), game.source.as_deref(), opponent);
     let (board_supported, board_unavailable_reason) = board_support(game.variant.as_ref(), clock).summary_fields();
+    let speed = game.speed.filter(|speed| matches!(speed.as_str(),
+        "ultraBullet" | "bullet" | "blitz" | "rapid" | "classical" | "correspondence"));
+    let correspondence = speed.as_deref() == Some("correspondence");
+    // Like the deadline, show only the account's own running time: on the
+    // opponent's turn the clock would read as theirs.
+    let seconds_left = game.seconds_left
+        .filter(|_| game.is_my_turn && speed.is_some())
+        .and_then(|seconds| u32::try_from(seconds).ok());
+    let clock_seconds_left = seconds_left.filter(|_| !correspondence);
     OngoingGameSummary {
         game_id: game.game_id,
         // The built-in AI omits the username.
@@ -3644,13 +3692,19 @@ fn ongoing_game_summary(game: PlayingGame) -> OngoingGameSummary {
         }),
         opponent_rating: opponent.and_then(|player| player.rating),
         is_my_turn: game.is_my_turn,
-        correspondence_seconds_left: game.seconds_left
-            .filter(|_| game.is_my_turn && game.speed.as_deref() == Some("correspondence"))
-            .and_then(|seconds| u32::try_from(seconds).ok()),
+        correspondence_seconds_left: seconds_left.filter(|_| correspondence),
         correspondence_age_ms: None,
         variant: game.variant.map(|variant| variant.key),
         board_supported,
         board_unavailable_reason,
+        fen: game.fen.as_deref().and_then(thumbnail_placement),
+        color: game.color.filter(|color| matches!(color.as_str(), "white" | "black")),
+        last_move: game.last_move.as_deref().and_then(thumbnail_last_move),
+        speed,
+        // Lichess starts a clock once both sides have moved, so on the
+        // account's turn its own first move is the signal.
+        clock_running: clock_seconds_left.is_some() && game.has_moved == Some(true),
+        clock_seconds_left,
     }
 }
 
@@ -3666,6 +3720,10 @@ fn ongoing_game_from_start(event: &EventGame, board_supported: Option<bool>) -> 
         variant: Some(event.variant.clone()?),
         seconds_left: event.seconds_left,
         opponent: event.opponent.clone(),
+        fen: event.fen.clone(),
+        color: event.color.clone(),
+        last_move: event.last_move.clone(),
+        has_moved: event.has_moved,
     });
     game.board_supported = board_supported;
     game.board_unavailable_reason = if board_supported == Some(false) {
@@ -3897,6 +3955,121 @@ mod game_board_support_tests {
             }
             assert_eq!(summary.correspondence_seconds_left, (speed == "correspondence").then_some(1200));
         }
+    }
+
+    #[test]
+    fn home_rows_carry_the_thumbnail_position_side_and_last_move() {
+        // Shape of a real nowPlaying row (lila's GameJsonView.ownerPreview).
+        let summary = ongoing_game_summary(serde_json::from_value(json!({
+            "fullId": "abcd1234wxyz", "gameId": "abcd1234", "color": "black",
+            "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R", "hasMoved": true,
+            "isMyTurn": false, "lastMove": "g1f3", "opponent": {"id": "bob", "rating": 1500, "username": "Bob"},
+            "perf": "correspondence", "rated": true, "secondsLeft": 172800, "source": "friend",
+            "speed": "correspondence", "variant": {"key": "standard", "name": "Standard"},
+        })).unwrap());
+        assert_eq!(summary.fen.as_deref(), Some("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R"));
+        assert_eq!(summary.color.as_deref(), Some("black"));
+        assert_eq!(summary.last_move.as_deref(), Some("g1f3"));
+        assert_eq!(summary.speed.as_deref(), Some("correspondence"));
+        assert_eq!(summary.correspondence_seconds_left, None);
+        assert_eq!(summary.clock_seconds_left, None);
+        assert!(!summary.clock_running);
+
+        // Sparse and malformed values leave a text-only row rather than a wrong board.
+        for (fen, expected) in [
+            ("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                Some("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")),
+            ("rnbqkb1r/pppppppp/8/8/8/8/PPPPPPPP/RNBQKB~NR/Nn", Some("rnbqkb1r/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR[Pp] w", Some("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP", None),
+            ("rnbqkbnr/ppppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", None),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN", None),
+            ("rnbqkbnr/pppppppp/9/8/8/8/PPPPPPPP/RNBQKBNR", None),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBXR", None),
+            ("", None),
+        ] {
+            assert_eq!(thumbnail_placement(fen).as_deref(), expected, "{fen}");
+        }
+        for (keys, expected) in [
+            ("e2e4", Some("e2e4")), ("e7e8q", Some("e7e8")), ("e4e4", Some("e4e4")),
+            ("", None), ("e2", None), ("i2e4", None), ("e9e4", None), ("é2e4", None),
+        ] {
+            assert_eq!(thumbnail_last_move(keys).as_deref(), expected, "{keys}");
+        }
+        let odd = ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": "abcd1234", "isMyTurn": true, "color": "random", "speed": "futureSpeed",
+            "fen": "not a board", "lastMove": "nope", "secondsLeft": 60,
+        })).unwrap());
+        assert_eq!((odd.fen, odd.color, odd.last_move, odd.speed), (None, None, None, None));
+        assert_eq!((odd.clock_seconds_left, odd.correspondence_seconds_left), (None, None));
+    }
+
+    #[test]
+    fn home_shows_the_accounts_real_time_clock_only_on_its_turn() {
+        let row = |speed: &str, my_turn: bool, has_moved: Option<bool>| ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": "clock123", "isMyTurn": my_turn, "speed": speed, "secondsLeft": 151,
+            "hasMoved": has_moved, "color": "white",
+        })).unwrap());
+
+        let running = row("blitz", true, Some(true));
+        assert_eq!(running.clock_seconds_left, Some(151));
+        assert!(running.clock_running);
+        assert_eq!(running.correspondence_seconds_left, None);
+        assert_eq!(running.speed.as_deref(), Some("blitz"));
+        // Before the account's first move Lichess counts the first-move timer.
+        for has_moved in [Some(false), None] {
+            let waiting = row("rapid", true, has_moved);
+            assert_eq!(waiting.clock_seconds_left, Some(151));
+            assert!(!waiting.clock_running);
+        }
+        let theirs = row("classical", false, Some(true));
+        assert_eq!(theirs.clock_seconds_left, None);
+        assert!(!theirs.clock_running);
+        let correspondence = row("correspondence", true, Some(true));
+        assert_eq!(correspondence.correspondence_seconds_left, Some(151));
+        assert_eq!(correspondence.clock_seconds_left, None);
+        assert!(!correspondence.clock_running);
+    }
+
+    #[test]
+    fn home_previews_keep_the_events_position_and_age_running_clocks() {
+        let event: EventGame = serde_json::from_value(json!({
+            "id": "start123", "isMyTurn": true, "speed": "rapid", "secondsLeft": 600, "hasMoved": true,
+            "variant": {"key": "standard", "name": "Standard"}, "status": {"name": "started"},
+            "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR", "lastMove": "e7e5", "color": "white",
+            "opponent": {"username": "Opponent", "rating": 1575}, "compat": {"board": true},
+        })).unwrap();
+        let start = ongoing_game_from_start(&event, game_start_board_support(&event)).unwrap();
+        assert_eq!(start.fen.as_deref(), Some("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR"));
+        assert_eq!(start.last_move.as_deref(), Some("e7e5"));
+        assert_eq!(start.color.as_deref(), Some("white"));
+        assert_eq!(start.clock_seconds_left, Some(600));
+        assert!(start.clock_running);
+
+        let mut list = HomeGameList::default();
+        let now = Instant::now();
+        let mut listed = start.clone();
+        listed.is_my_turn = false;
+        listed.clock_seconds_left = None;
+        listed.clock_running = false;
+        listed.fen = Some("8/8/8/8/8/8/8/K6k".into());
+        listed.last_move = Some("a2a1".into());
+        list.record(now, now, vec![listed]);
+        // A sparse replay keeps its own position: copying the listed one would
+        // pair an old board with the new turn. Side and speed carry over.
+        let mut sparse = start.clone();
+        sparse.color = None;
+        sparse.speed = None;
+        sparse.last_move = None;
+        let update = list.record_preview(now + Duration::from_millis(10), now + Duration::from_millis(20), sparse, true)
+            .unwrap();
+        assert_eq!(update.fen, start.fen);
+        assert_eq!(update.last_move, None);
+        assert_eq!(update.color.as_deref(), Some("white"));
+        assert_eq!(update.speed.as_deref(), Some("rapid"));
+        let replay = list.replay(now + Duration::from_millis(1020)).unwrap();
+        assert_eq!(replay.games[0].clock_seconds_left, Some(600));
+        assert_eq!(replay.games[0].correspondence_age_ms, Some(1000));
     }
 }
 

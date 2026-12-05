@@ -1,13 +1,13 @@
 import QtQuick 2.5
 import QtQuick.Templates 2.5 as T
 
-// One ongoing game on Home: the whole row is the tap target. Opponent and
-// rating lead, the turn and deadline follow on a second line, and "your move"
-// is carried by weight and an accent rail rather than a large color fill, which
-// repeated down a list costs refresh time and ghosts on e-ink.
-// Modeled on lichess-org/mobile's ongoing-game tiles (opponent + rating, turn,
-// time left) and KOReader's list rows (full-width target, secondary text kept
-// on its own line, bold for the item that needs attention).
+// One ongoing game on Home: the whole row is the tap target. A small static
+// board leads, then opponent and rating, then the turn, speed and time left,
+// and "your move" is carried by weight and an accent rail rather than a large
+// color fill, which repeated down a list costs refresh time and ghosts on e-ink.
+// Modeled on lichess-org/mobile's ongoing-game tiles (board preview, opponent +
+// rating, turn, time left) and KOReader's list rows (full-width target,
+// secondary text kept on its own line, bold for the item that needs attention).
 Rectangle {
     id: gameRow
     // Keyed by game ID (see HomeScreen's CardIds) so a press stays with its
@@ -16,24 +16,39 @@ Rectangle {
     required property int index
     property var modelData: ({})
     property bool darkMode: false
+    // Board appearance from Settings, so the thumbnail matches the live board.
+    property string boardTheme: "brown"
+    property string pieceSet: "cburnett"
+    property bool highlightLastMove: true
     // Remaining correspondence time for this game in ms, or null when Lichess
     // gave no deadline (opponent's turn, real-time game, older payload).
     property var correspondenceMs: null
+    // The account's real-time clock in ms on its turn, or null (see
+    // OngoingGameSummary.clock_seconds_left).
+    property var clockMs: null
     readonly property bool canResume: !!modelData.game_id && modelData.board_supported !== false
     readonly property bool myTurn: modelData.is_my_turn === true
     readonly property string variantLabel: chessDisplay.variantLabel(modelData.variant)
+    // Correspondence is Home's usual game and its deadline already says so;
+    // naming a real-time speed flags the game whose clock runs in minutes.
+    readonly property string speedLabel: ["ultraBullet", "bullet", "blitz", "rapid", "classical"]
+        .indexOf(modelData.speed) !== -1 ? chessDisplay.speedLabel(modelData.speed) : ""
+    readonly property string timeLeft: gameRow.correspondenceMs !== null
+        ? chessDisplay.formatCorrespondenceClock(gameRow.correspondenceMs)
+        : gameRow.clockMs !== null ? chessDisplay.formatClock(gameRow.clockMs) : ""
     readonly property string summary: {
         var parts = [gameRow.myTurn ? "Your move" : "Their move"]
+        if (gameRow.speedLabel) parts.push(gameRow.speedLabel)
         if (gameRow.variantLabel) parts.push(gameRow.variantLabel)
         // Non-breaking spaces keep "1d 1h left" together when the line wraps.
-        return parts.join(" · ") + (gameRow.correspondenceMs === null ? "" :
-            " · " + chessDisplay.formatCorrespondenceClock(gameRow.correspondenceMs)
-                .replace(/ /g, " ") + " left")
+        return parts.join(" · ") + (gameRow.timeLeft.length === 0 ? "" :
+            " · " + gameRow.timeLeft.replace(/ /g, " ") + " left")
     }
     readonly property bool pressed: resumeButton.pressed
     readonly property bool attention: gameRow.myTurn && gameRow.canResume
     readonly property real horizontalPadding: theme.spacingSmall
     readonly property real verticalPadding: theme.spacingXs + theme.spacingXs / 4
+    readonly property real textHeight: copy.height + (reason.visible ? theme.spacingXs + reason.height : 0)
     signal resumeRequested(string gameId)
 
     Theme { id: theme; darkMode: gameRow.darkMode }
@@ -41,8 +56,8 @@ Rectangle {
 
     width: parent ? parent.width : implicitWidth
     height: Math.max(theme.buttonMinHeight,
-        copy.height + gameRow.verticalPadding * 2 +
-        (reason.visible ? reason.height + theme.spacingXs : 0))
+        gameRow.textHeight + gameRow.verticalPadding * 2,
+        thumbnail.visible ? thumbnail.height + theme.spacingXs * 2 : 0)
     radius: theme.cardRadius
     // An unplayable game sits on the page color so it does not read as a button.
     color: gameRow.pressed ? theme.text
@@ -50,6 +65,13 @@ Rectangle {
     border.width: gameRow.attention ? 2 : 1
     border.color: gameRow.attention ? theme.accentBackground
         : gameRow.canResume ? theme.buttonBorder : theme.cardBorder
+
+    // Declared first so the thumbnail's own Content area stacks above it: the
+    // press inverts the row with Fast, while the colored board stays settled.
+    EinkRefreshArea {
+        anchors.fill: parent
+        displayMethod: gameRow.pressed ? EinkRefreshArea.Fast : EinkRefreshArea.UI
+    }
 
     Rectangle {
         id: rail
@@ -65,14 +87,36 @@ Rectangle {
         color: gameRow.pressed ? theme.background : theme.accentBackground
     }
 
-    Column {
-        id: copy
+    // The position as it stands, oriented to the account's side. A row without
+    // a drawable position (older payload, unknown variant field) stays text-only.
+    MiniBoard {
+        id: thumbnail
+        objectName: "homeGameBoard"
+        visible: valid
         anchors.left: parent.left
         anchors.leftMargin: gameRow.horizontalPadding + theme.sectionRailWidth
+        anchors.verticalCenter: parent.verticalCenter
+        width: theme.homeMiniBoardSize
+        height: theme.homeMiniBoardSize
+        darkMode: gameRow.darkMode
+        boardTheme: gameRow.boardTheme
+        pieceSet: gameRow.pieceSet
+        highlightLastMove: gameRow.highlightLastMove
+        fen: gameRow.modelData.fen || ""
+        lastMove: gameRow.modelData.last_move || ""
+        orientation: gameRow.modelData.color || "white"
+    }
+
+    Column {
+        id: copy
+        anchors.left: thumbnail.visible ? thumbnail.right : parent.left
+        anchors.leftMargin: thumbnail.visible ? theme.homeMiniBoardGap
+            : gameRow.horizontalPadding + theme.sectionRailWidth
         anchors.right: chevron.visible ? chevron.left : parent.right
         anchors.rightMargin: chevron.visible ? theme.spacingXs : gameRow.horizontalPadding
-        anchors.top: parent.top
-        anchors.topMargin: gameRow.verticalPadding
+        // Center the text block on the row, so a short summary sits level
+        // with the middle of the board instead of hanging from its top edge.
+        y: Math.round((gameRow.height - gameRow.textHeight) / 2)
         spacing: theme.spacingXs / 3
 
         Item {
@@ -175,9 +219,4 @@ Rectangle {
         }
     }
     onIndexChanged: if (resumeButton.pressed) resumeButton.pressMoved = true
-
-    EinkRefreshArea {
-        anchors.fill: parent
-        displayMethod: gameRow.pressed ? EinkRefreshArea.Fast : EinkRefreshArea.UI
-    }
 }

@@ -56,10 +56,15 @@ TestCase {
         var request = home.homeRequestId
         endpoint.reply({type: "HomeState", request_id: request, wifi_connected: true,
                         ongoing_games: [
-                            {game_id: "g1", opponent_name: "MagnusFan", opponent_rating: 2241, is_my_turn: true},
-                            {game_id: "g2", opponent_name: "Stockfish level 3", is_my_turn: false},
+                            {game_id: "g1", opponent_name: "MagnusFan", opponent_rating: 2241, is_my_turn: true,
+                             speed: "rapid", clock_seconds_left: 462, clock_running: true, color: "white",
+                             fen: "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R", last_move: "a7a6"},
+                            {game_id: "g2", opponent_name: "Stockfish level 3", is_my_turn: false,
+                             speed: "classical", color: "black", last_move: "b1c3",
+                             fen: "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/2N5/PP2PPPP/R1BQKBNR"},
                             {game_id: "g3", opponent_name: "corr_player", opponent_rating: 1890, is_my_turn: true,
-                             correspondence_seconds_left: 86400 * 2 + 3600}
+                             correspondence_seconds_left: 86400 * 2 + 3600, speed: "correspondence", color: "white",
+                             fen: "8/5pk1/6p1/3R4/8/6P1/5PK1/3r4", last_move: "d8d1"}
                         ]})
         endpoint.reply({type: "HomeRatings", request_id: request,
                         ratings: [{speed: "bullet", rating: 2104}, {speed: "blitz", rating: 2220},

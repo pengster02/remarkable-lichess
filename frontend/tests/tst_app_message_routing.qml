@@ -2524,6 +2524,67 @@ TestCase {
         app.setLiveClockEnabled(true)
     }
 
+    function test_homeThumbnailsFollowSettingsAndPreviewsWithoutRebuildingTheRow() {
+        app.setPieceSet("merida")
+        app.setBoardTheme("green")
+        app.navigateTo("HomeScreen.qml")
+        app.setLiveClockEnabled(false)
+        var home = screen.item
+        var waiting = {game_id: "thumb001", opponent_name: "Opponent", is_my_turn: false, speed: "rapid",
+                       fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR", color: "white", last_move: "e2e4"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [waiting]})
+        var resume = findChild(home, "homeResumeButton")
+        var board = findChild(home, "homeGameBoard")
+        verify(board && board.visible)
+        compare(board.pieceSet, "merida")
+        compare(board.boardTheme, "green")
+        verify(board.highlightLastMove)
+        compare(board.lastMove, "e2e4")
+        compare(findChild(home, "homeGameSummary").text, "Their move · Rapid")
+
+        // The reply arrives as a preview: the same row redraws its position and clock.
+        var reply = Object.assign({}, waiting, {
+            is_my_turn: true, fen: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR", last_move: "e7e5",
+            clock_seconds_left: 300, clock_running: true})
+        endpoint.reply({type: "HomeGameUpdated", game: reply})
+        compare(findChild(home, "homeResumeButton"), resume)
+        compare(findChild(home, "homeGameBoard"), board)
+        compare(board.fen, reply.fen)
+        compare(board.lastMove, "e7e5")
+        compare(findChild(home, "homeGameSummary").text, "Your move · Rapid · 5:00 left")
+
+        app.setHighlightLastMove(false)
+        app.setPieceSet("cburnett")
+        verify(!board.highlightLastMove)
+        compare(board.pieceSet, "cburnett")
+        app.setHighlightLastMove(true)
+        app.setBoardTheme("brown")
+        app.setLiveClockEnabled(true)
+    }
+
+    function test_homeCachedRealTimeClockAgesOnlyWhileRunning() {
+        app.navigateTo("HomeScreen.qml")
+        app.setLiveClockEnabled(false)
+        var home = screen.item
+        var running = {game_id: "running1", is_my_turn: true, speed: "blitz",
+                       clock_seconds_left: 100, clock_running: true}
+        var waiting = {game_id: "waiting1", is_my_turn: true, speed: "blitz", clock_seconds_left: 100}
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 5000,
+                        message: "Games paused", cached_games: {games: [running, waiting], age_ms: 20000}})
+        compare(home.realtimeClockMs(running.game_id), 80000)
+        compare(home.realtimeClockMs(waiting.game_id), 100000)
+        compare(home.correspondenceTimeLeftMs(running.game_id), null)
+
+        // The cooldown keeps both clocks for a remounted Home.
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        home = screen.item
+        compare(home.ongoingGames, [running, waiting])
+        compare(home.realtimeClockMs(running.game_id), 80000)
+        compare(home.realtimeClockMs(waiting.game_id), 100000)
+        app.setLiveClockEnabled(true)
+    }
+
     function test_latestSelectionGetsItsOwnReplayAndHeader() {
         var first = choose("first")
         var messageCount = endpoint.sentMessages.length

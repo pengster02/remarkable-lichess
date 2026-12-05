@@ -35,6 +35,7 @@
         <file>ui/HomeScreen.qml</file>
         <file>ui/HomeSectionHeader.qml</file>
         <file>ui/HomeGameRow.qml</file>
+        <file>ui/MiniBoard.qml</file>
         <file>ui/HomeChallengeRow.qml</file>
         <file>ui/HomeNotice.qml</file>
         <file>ui/HomeReadState.qml</file>

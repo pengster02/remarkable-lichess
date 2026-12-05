@@ -198,6 +198,60 @@ TestCase {
         compare(home.ratings.length, 1)
     }
 
+    function test_realTimeClockTicksOnlyOnceRunning() {
+        home.refresh()
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            {game_id: "running", is_my_turn: true, speed: "blitz", clock_seconds_left: 151, clock_running: true},
+            {game_id: "waiting", is_my_turn: true, speed: "blitz", clock_seconds_left: 180},
+            {game_id: "theirs", is_my_turn: false, speed: "blitz"}
+        ]})
+        var receivedAt = home.correspondenceClocks.running.receivedAtMs
+        home.correspondenceNowMs = receivedAt
+        compare(home.realtimeClockMs("running"), 151000)
+        compare(home.realtimeClockMs("waiting"), 180000)
+        compare(home.realtimeClockMs("theirs"), null)
+        // A clock is not a deadline: the row formats it as m:ss.
+        compare(home.correspondenceTimeLeftMs("running"), null)
+        var summary = findChild(home, "homeGameSummary")
+        compare(summary.text, "Your move · Blitz · 2:31 left")
+        // The live board's 10 s cadence above a minute, not a per-second timer.
+        compare(home.nextCorrespondenceRefreshMs, 10000)
+
+        home.correspondenceNowMs = receivedAt + 10000
+        compare(home.realtimeClockMs("running"), 141000)
+        compare(summary.text, "Your move · Blitz · 2:21 left")
+        // Before the account's first move Lichess counts the first-move timer.
+        compare(home.realtimeClockMs("waiting"), 180000)
+
+        home.liveClockEnabled = false
+        compare(home.realtimeClockMs("running"), 151000)
+        home.liveClockEnabled = true
+
+        home.refreshGames(true)
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            {game_id: "waiting", is_my_turn: true, speed: "blitz", clock_seconds_left: 180}
+        ]})
+        // A clock that stands still never wakes Home.
+        compare(home.nextCorrespondenceRefreshMs, 0)
+    }
+
+    function test_realTimeClockCadence_data() {
+        return [
+            {tag: "minutes on a whole second", remaining: 151000, next: 10000},
+            {tag: "minutes mid-second", remaining: 151400, next: 9400},
+            {tag: "just above a minute", remaining: 60500, next: 500},
+            {tag: "one second above a minute", remaining: 61000, next: 1000},
+            {tag: "one minute", remaining: 60000, next: 5000},
+            {tag: "just above 15 s", remaining: 16000, next: 1000},
+            {tag: "15 s", remaining: 15000, next: 1000},
+            {tag: "last seconds mid-second", remaining: 14300, next: 300}
+        ]
+    }
+
+    function test_realTimeClockCadence(data) {
+        compare(home.nextRealtimeTickMs(data.remaining), data.next)
+    }
+
     function test_darkModeDefaultsOff() {
         compare(home.darkMode, false)
     }

@@ -165,4 +165,12 @@ QtObject {
     // About rows only show facts, so they stay below the 96 px touch target
     // that makes a row read as tappable.
     readonly property int settingsInfoRowHeight: 72
+
+    // --- home2 ---
+    // Ongoing-game thumbnail on Home: 20 px squares (about 2.2 mm at 229 PPI)
+    // keep pieces recognizable; at 16 px white pieces faded into the light
+    // squares. A board row is 184 px, so a full page of games holds five.
+    readonly property int homeMiniBoardSize: 160
+    // Space between the thumbnail and the row's text.
+    readonly property int homeMiniBoardGap: 22
 }
