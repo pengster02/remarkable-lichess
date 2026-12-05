@@ -555,14 +555,17 @@ Item {
                 darkMode: pager.darkMode
                 compact: true
                 quiet: true
-                // A bare chevron needs a larger glyph to read as a control.
-                font.pixelSize: pager.hasFooterAction ? theme.fontTitle : theme.fontLabel
+                // Chevrons from the icon font, not the device font's ‹ ›:
+                // the same crisp glyph everywhere, alone beside an action.
+                font.pixelSize: theme.fontLabel
+                icon.name: "back"
+                iconOnly: pager.hasFooterAction
                 visible: pager.pagingNeeded
                 width: pageBar.buttonWidth
                 height: parent.height
                 textAlignment: pager.hasFooterAction ? Text.AlignHCenter : Text.AlignLeft
                 enabled: pager.contentY > pager.positionTolerance
-                text: pager.hasFooterAction ? "‹" : "‹  Previous"
+                text: "Previous"
                 onClicked: pager.pageUp()
             }
 
@@ -590,14 +593,16 @@ Item {
                 darkMode: pager.darkMode
                 compact: true
                 quiet: true
-                // A bare chevron needs a larger glyph to read as a control.
-                font.pixelSize: pager.hasFooterAction ? theme.fontTitle : theme.fontLabel
+                font.pixelSize: theme.fontLabel
+                icon.name: "forward"
+                iconOnly: pager.hasFooterAction
+                iconAfterLabel: true
                 width: pageBar.buttonWidth
                 height: parent.height
                 visible: pager.pagingNeeded
                 textAlignment: pager.hasFooterAction ? Text.AlignHCenter : Text.AlignRight
                 enabled: pager.currentPage < pager.pageCount
-                text: pager.hasFooterAction ? "›" : "Next  ›"
+                text: "Next"
                 onClicked: pager.pageDown()
             }
         }

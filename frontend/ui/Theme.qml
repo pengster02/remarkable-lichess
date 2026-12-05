@@ -154,4 +154,28 @@ QtObject {
     // Chevron strokes in the review navigation strip.
     readonly property int navIconSize: 30
     readonly property int navIconStroke: 5
+
+    // --- components2 ---
+    // Icon glyph sizes (Icon.qml). Multiples of the 24-unit design grid land
+    // every grid line on a whole pixel: 4 px strokes at 48, 6 px at 72.
+    readonly property int iconSize: 48
+    readonly property int iconSizeLarge: 72
+    // Smallest icon with strokes: 3 px, the thinnest line kept crisp here.
+    readonly property int iconSizeSmall: 36
+    readonly property int iconLabelGap: 12
+    // ListRow: one whole-row tap target. 96 px is the ~9 mm touch minimum.
+    readonly property int listRowMinHeight: 96
+    readonly property int listRowPaddingH: 26
+    readonly property int listRowPaddingV: 12
+    // Highlighted (current) rows carry the heavy outline, not a fill.
+    readonly property int listRowHighlightBorder: 4
+    // Side padding of a compact SectionCard, equal on both sides now that
+    // the card has no rail (a regular card uses spacingSmall).
+    readonly property int cardPaddingCompact: 18
+    // KOReader's flashui: an overlay covering more than this fraction of
+    // the screen gets one flashing Content refresh on open and on close.
+    readonly property real overlayFlashCoverage: 1 / 3
+    // How long the one-shot Content area stays: long enough for the frame
+    // that shows or removes the overlay, short of a reaction-time tap.
+    readonly property int overlayFlashMs: 250
 }

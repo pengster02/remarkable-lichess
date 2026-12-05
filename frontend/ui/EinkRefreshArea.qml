@@ -1,5 +1,12 @@
 import QtQuick 2.5
 
+// The app's one door to AppLoad's DisplayMethodArea: damage inside this
+// item refreshes with `displayMethod`. Policy (KOReader's vocabulary):
+//  * UI at rest and Fast only while a control is pressed (AppButton,
+//    BoardToolButton, ListRow, SegmentedControl);
+//  * Content for settled content and page turns (EinkPagedFlickable);
+//  * one flashing Content refresh when a large overlay opens or closes:
+//    AppDialog asks EinkFlash.js for a short-lived area of this type.
 Item {
     id: refreshArea
 

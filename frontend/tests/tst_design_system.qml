@@ -69,6 +69,12 @@ TestCase {
                 title: "Regular"
                 Text { objectName: "regularContent"; text: "Body" }
             }
+            SectionCard {
+                objectName: "plainSection"
+                framed: false
+                title: "Plain"
+                Text { objectName: "plainContent"; text: "Body" }
+            }
         }
     }
 
@@ -232,16 +238,29 @@ TestCase {
         compare(control.selectedIndex, 1)
     }
 
-    function test_cardContentClearsTheRail() {
+    // The card's side rail is gone: content sits at one equal inset on both
+    // sides, still clear of the rounded frame, and an unframed section
+    // drops the frame and tint so framed rows are never framed twice.
+    function test_cardContentHasEqualInsetsAndUnframedSectionsHaveNoFrame() {
         var column = createTemporaryObject(cardsComponent, testCase)
-        var inset = theme.spacingXs / 2 + theme.sectionRailWidth + theme.sectionRailGap
+        var insets = {compact: theme.cardPaddingCompact, regular: theme.spacingSmall}
         for (var name of ["compact", "regular"]) {
             var card = findChild(column, name + "Card")
             var content = findChild(column, name + "Content")
-            compare(content.mapToItem(card, 0, 0).x, inset)
-            verify(inset - theme.spacingXs / 2 - theme.sectionRailWidth >= theme.spacingSmall * 0.6)
+            var left = content.mapToItem(card, 0, 0).x
+            compare(left, insets[name])
+            compare(card.width - (left + content.parent.width), insets[name])
+            verify(left >= theme.spacingSmall * 0.6)
+            compare(card.border.width, 1)
+            compare(card.color, theme.cardBackground)
             compare(findChild(card, "sectionCardTitle").font.pixelSize, theme.fontSmall)
         }
+        var section = findChild(column, "plainSection")
+        var plain = findChild(column, "plainContent")
+        compare(plain.mapToItem(section, 0, 0).x, 0)
+        compare(section.border.width, 0)
+        compare(section.color, Qt.rgba(0, 0, 0, 0))
+        verify(findChild(section, "sectionCardTitle").visible)
     }
 
     function test_longHeaderTitleStepsDownBeforeWrapping() {

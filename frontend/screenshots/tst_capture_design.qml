@@ -241,6 +241,130 @@ TestCase {
         }
     }
 
+    // ListRow variants, icon slots on buttons, and an unframed section.
+    Component {
+        id: rowsPage
+        Rectangle {
+            id: rowsRoot
+            property bool darkMode: false
+            width: 954
+            height: 1696
+            color: theme.background
+            Theme { id: theme; darkMode: rowsRoot.darkMode }
+
+            Column {
+                x: theme.pageSideMargin
+                y: theme.pageTopMargin
+                width: parent.width - theme.pageSideMargin * 2
+                spacing: theme.spacingSmall
+
+                SectionCard {
+                    darkMode: rowsRoot.darkMode
+                    compact: true
+                    title: "Board"
+                    ListRow { darkMode: rowsRoot.darkMode; flat: true; title: "Board theme"; value: "Brown"; chevron: true }
+                    ListRow { darkMode: rowsRoot.darkMode; flat: true; title: "Piece set"; value: "Merida"; chevron: true }
+                    ListRow { darkMode: rowsRoot.darkMode; flat: true; divider: false; title: "Coordinates"; subtitle: "Inside the edge squares"; checked: true }
+                }
+
+                SectionCard {
+                    darkMode: rowsRoot.darkMode
+                    framed: false
+                    title: "Unframed section of framed rows"
+                    ListRow { darkMode: rowsRoot.darkMode; title: "vs MagnusFan"; subtitle: "Game abc123 · 2 lines"; icon.name: "lines"; chevron: true }
+                    ListRow { darkMode: rowsRoot.darkMode; title: "7… Bb7 (current)"; highlighted: true; checked: true }
+                    ListRow { darkMode: rowsRoot.darkMode; title: "Unavailable row"; subtitle: "Disabled: outline, not fill"; enabled: false }
+                }
+
+                Row {
+                    width: parent.width
+                    spacing: theme.spacingXs
+                    AppButton { width: (parent.width - parent.spacing) / 2; text: "Flip board"; icon.name: "flip" }
+                    AppButton { width: (parent.width - parent.spacing) / 2; text: "Resign"; icon.name: "resign"; critical: true }
+                }
+                Row {
+                    width: parent.width
+                    spacing: theme.spacingXs
+                    AppButton { width: (parent.width - parent.spacing) / 2; text: "Offer draw"; icon.name: "draw"; highlighted: true }
+                    AppButton { width: (parent.width - parent.spacing) / 2; text: "Takeback"; icon.name: "takeback"; enabled: false }
+                }
+
+                // The review strip: icon-only move navigation between labels.
+                Row {
+                    id: strip
+                    width: parent.width
+                    spacing: theme.spacingXs
+                    readonly property real unit: (width - spacing * 6) / 7.95
+                    BoardToolButton { width: strip.unit * 1.1; text: "Menu" }
+                    BoardToolButton { width: strip.unit * 1.35; text: "Explore" }
+                    BoardToolButton { width: strip.unit; text: "First"; icon.name: "first"; icon.width: theme.iconSizeLarge; iconOnly: true; enabled: false }
+                    BoardToolButton { width: strip.unit * 1.2; text: "Previous"; icon.name: "previous"; icon.width: theme.iconSizeLarge; iconOnly: true }
+                    BoardToolButton { width: strip.unit * 1.2; text: "Next"; icon.name: "next"; icon.width: theme.iconSizeLarge; iconOnly: true }
+                    BoardToolButton { width: strip.unit; text: "Last"; icon.name: "last"; icon.width: theme.iconSizeLarge; iconOnly: true }
+                    BoardToolButton { width: strip.unit * 1.1; text: "Lines"; enabled: false }
+                }
+                Row {
+                    width: parent.width
+                    spacing: theme.spacingXs
+                    BoardToolButton { width: (parent.width - parent.spacing * 2) / 3; text: "Actions"; icon.name: "menu" }
+                    BoardToolButton { width: (parent.width - parent.spacing * 2) / 3; text: "Moves"; icon.name: "lines"; highlighted: true }
+                    BoardToolButton { width: (parent.width - parent.spacing * 2) / 3; text: "Refresh"; icon.name: "refresh" }
+                }
+            }
+        }
+    }
+
+    // Every glyph of the bundled icon font at 48 and 72 px.
+    Component {
+        id: iconsPage
+        Rectangle {
+            id: iconsRoot
+            property bool darkMode: false
+            width: 954
+            height: 1696
+            color: theme.background
+            Theme { id: theme; darkMode: iconsRoot.darkMode }
+
+            Grid {
+                x: theme.pageSideMargin
+                y: theme.pageTopMargin
+                columns: 3
+                rowSpacing: theme.spacingSmall
+                columnSpacing: theme.spacingXs
+                Repeater {
+                    model: ["back", "forward", "first", "last", "expand", "menu", "more", "flip",
+                        "takeback", "draw", "resign", "berserk", "explore", "lines", "annotate", "share",
+                        "check", "close", "refresh", "dot", "ring", "offline", "add", "home",
+                        "history", "settings", "logout"]
+                    Row {
+                        required property string modelData
+                        width: (954 - theme.pageSideMargin * 2 - theme.spacingXs * 2) / 3
+                        spacing: theme.spacingXs
+                        Icon { anchors.verticalCenter: parent.verticalCenter; darkMode: iconsRoot.darkMode; name: parent.modelData }
+                        Icon { darkMode: iconsRoot.darkMode; name: parent.modelData; size: theme.iconSizeLarge }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: parent.modelData
+                            font.pixelSize: 22
+                            color: theme.textMuted
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    function test_04_rows_and_icons() {
+        open(rowsPage, false)
+        shot("14-rows")
+        open(rowsPage, true)
+        shot("15-rows-dark")
+        open(iconsPage, false)
+        shot("16-icons")
+        open(iconsPage, true)
+        shot("17-icons-dark")
+    }
+
     function test_01_controls() {
         open(controlsPage, false)
         shot("01-controls")

@@ -7,10 +7,13 @@
         <file>ui/AppDialog.qml</file>
         <file>ui/AppPageHeader.qml</file>
         <file>ui/MenuRow.qml</file>
+        <file>ui/ListRow.qml</file>
+        <file>ui/Icon.qml</file>
         <file>ui/SegmentedControl.qml</file>
         <file>ui/BoardToolButton.qml</file>
         <file>ui/ConfirmAction.qml</file>
         <file>ui/EinkRefreshArea.qml</file>
+        <file>ui/EinkFlash.js</file>
         <file>ui/EinkPagedFlickable.qml</file>
         <file>ui/MoveRequestGate.qml</file>
         <file>ui/ChessDisplay.qml</file>
@@ -58,6 +61,8 @@
         <file>ui/BoardStyle.qml</file>
         <file>ui/BoardPreview.qml</file>
         <file>ui/PlayerBar.qml</file>
+        <file>assets/fonts/AppIconGlyphs.ttf</file>
+        <file>assets/fonts/LICENSE-AppIconGlyphs.txt</file>
         <file>assets/pieces/cburnett/wK.png</file>
         <file>assets/pieces/cburnett/wQ.png</file>
         <file>assets/pieces/cburnett/wR.png</file>

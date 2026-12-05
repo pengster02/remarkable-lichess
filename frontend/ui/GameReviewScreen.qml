@@ -1059,7 +1059,8 @@ Rectangle {
         }
 
         // Navigation directly under the board (first, previous, next, last as
-        // on Lichess's analysis board), drawn as chevrons sized for e-ink.
+        // on Lichess's analysis board): icon-only glyphs from the bundled icon
+        // font at 72 px, where the design grid lands on whole pixels.
         Item {
             id: navigationStrip
             width: parent.width
@@ -1092,14 +1093,9 @@ Rectangle {
                     width: navigationStrip.unit
                     text: "First"
                     enabled: gameReviewScreen.currentIndex > 0
-                    contentItem: Item {
-                        ReviewNavIcon {
-                            anchors.centerIn: parent
-                            kind: "first"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(firstButton)
-                        }
-                    }
+                    icon.name: "first"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
                     onClicked: gameReviewScreen.goFirst()
                 }
                 BoardToolButton {
@@ -1108,14 +1104,9 @@ Rectangle {
                     width: navigationStrip.unit * 1.2
                     text: "Previous"
                     enabled: gameReviewScreen.currentIndex > 0
-                    contentItem: Item {
-                        ReviewNavIcon {
-                            anchors.centerIn: parent
-                            kind: "previous"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(previousButton)
-                        }
-                    }
+                    icon.name: "previous"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
                     onClicked: gameReviewScreen.goPrev()
                 }
                 BoardToolButton {
@@ -1124,14 +1115,9 @@ Rectangle {
                     width: navigationStrip.unit * 1.2
                     text: "Next"
                     enabled: gameReviewScreen.currentIndex < gameReviewScreen.fens.length - 1
-                    contentItem: Item {
-                        ReviewNavIcon {
-                            anchors.centerIn: parent
-                            kind: "next"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(nextButton)
-                        }
-                    }
+                    icon.name: "next"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
                     onClicked: gameReviewScreen.goNext()
                 }
                 BoardToolButton {
@@ -1140,14 +1126,9 @@ Rectangle {
                     width: navigationStrip.unit
                     text: "Last"
                     enabled: gameReviewScreen.currentIndex < gameReviewScreen.fens.length - 1
-                    contentItem: Item {
-                        ReviewNavIcon {
-                            anchors.centerIn: parent
-                            kind: "last"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(lastButton)
-                        }
-                    }
+                    icon.name: "last"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
                     onClicked: gameReviewScreen.goLast()
                 }
                 // Saved branches stay reachable from any move of the game.
@@ -1187,14 +1168,9 @@ Rectangle {
                     width: navigationStrip.unit
                     text: "Line start"
                     enabled: gameReviewScreen.variationMoves.length > 0
-                    contentItem: Item {
-                        ReviewNavIcon {
-                            anchors.centerIn: parent
-                            kind: "first"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(lineStartButton)
-                        }
-                    }
+                    icon.name: "first"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
                     onClicked: gameReviewScreen.exploreLineStart()
                 }
                 BoardToolButton {
@@ -1203,14 +1179,9 @@ Rectangle {
                     width: navigationStrip.unit * 1.2
                     text: "Previous"
                     enabled: gameReviewScreen.canExplorePrevious
-                    contentItem: Item {
-                        ReviewNavIcon {
-                            anchors.centerIn: parent
-                            kind: "previous"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(variationPreviousButton)
-                        }
-                    }
+                    icon.name: "previous"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
                     onClicked: gameReviewScreen.undoExplorationMove()
                 }
                 BoardToolButton {
@@ -1219,14 +1190,9 @@ Rectangle {
                     width: navigationStrip.unit * 1.2
                     text: "Next"
                     enabled: gameReviewScreen.canExploreNext
-                    contentItem: Item {
-                        ReviewNavIcon {
-                            anchors.centerIn: parent
-                            kind: "next"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(variationNextButton)
-                        }
-                    }
+                    icon.name: "next"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
                     onClicked: gameReviewScreen.redoExplorationMove()
                 }
                 BoardToolButton {
@@ -1235,14 +1201,9 @@ Rectangle {
                     width: navigationStrip.unit
                     text: "Line end"
                     enabled: gameReviewScreen.canExploreNext
-                    contentItem: Item {
-                        ReviewNavIcon {
-                            anchors.centerIn: parent
-                            kind: "last"
-                            darkMode: gameReviewScreen.darkMode
-                            color: gameReviewScreen.toolInk(lineEndButton)
-                        }
-                    }
+                    icon.name: "last"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
                     onClicked: gameReviewScreen.exploreLineEnd()
                 }
                 BoardToolButton {

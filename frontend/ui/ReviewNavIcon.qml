@@ -4,6 +4,9 @@ import QtQuick 2.5
 // rounded bars rather than text: the single guillemet glyphs rendered at a
 // fraction of the button height, and the firmware font may lack media-control
 // symbols. Static shapes cost nothing on refresh.
+// Superseded by Icon.qml (names first/previous/next/last), which the review
+// navigation strip uses through BoardToolButton's icon.name. Kept only for
+// the review header's back button until that moves to icon.name: "back".
 Item {
     id: icon
     // "first", "previous", "next", or "last".
