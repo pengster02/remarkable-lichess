@@ -469,6 +469,19 @@ TestCase {
             else need(tapControl(/find|opponent|seek|play/i), "the seek control")
             settle()
         })
+        // Quick pairing's opponents: a chosen range, and the note that holds
+        // its place while the rating at that speed is provisional.
+        runState("New game", "rating range", false, function() {
+            signIn()
+            navigate("SeekScreen.qml")
+            need(tapControl(/^±200$/), "the ±200 opponents segment")
+            settle()
+        })
+        runState("New game", "provisional rating", true, function() {
+            signIn()
+            app.speedRatings = [{speed: "rapid", rating: 1520, provisional: true}]
+            navigate("SeekScreen.qml")
+        })
     }
 
     function test_50_live() {

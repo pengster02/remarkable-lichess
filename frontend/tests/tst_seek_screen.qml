@@ -53,6 +53,7 @@ TestCase {
         seek.customClock = false
         seek.correspondence = false
         seek.computerLevel = 3
+        seek.ratingRangeDelta = 0
         findChild(seek, "minutesField").text = "10"
         findChild(seek, "incrementField").text = "0"
         findChild(seek, "daysField").text = "3"
@@ -1395,5 +1396,324 @@ TestCase {
         next = openAgain()
         verify(next.correspondence)
         compare(findChild(next, "daysField").text, "3")
+    }
+
+    // --- Opponents: a rating range for Quick pairing ---
+
+    // Tap a segment of the range control as a finger would: Any, ±200, ±400.
+    function chooseRange(delta, screen) {
+        screen = screen || seek
+        var control = findChild(screen, "ratingRangeControl")
+        tap(control, ([0, 200, 400].indexOf(delta) + 0.5) / 3)
+        compare(screen.ratingRangeDelta, delta)
+        return control
+    }
+
+    function lastSent() {
+        return sentMessages[sentMessages.length - 1]
+    }
+
+    function test_opponentsOnlyForQuickPairing_data() {
+        return [
+            {tag: "quick pairing", mode: "seek", shown: true},
+            {tag: "challenge", mode: "challenge", shown: false},
+            {tag: "link", mode: "open", shown: false},
+            {tag: "computer", mode: "computer", shown: false}
+        ]
+    }
+
+    // A friend, a link or the computer is no pairing, so only Quick pairing
+    // offers the range, by clock and by days alike.
+    function test_opponentsOnlyForQuickPairing(data) {
+        seek.speedRatings = sampleRatings
+        seek.selectMode(data.mode)
+        var row = findChild(seek, "seekRatingRange")
+        compare(row.visible, data.shown)
+        if (data.mode !== "open") {
+            chooseDays()
+            compare(row.visible, data.shown)
+        }
+        // A pending search shows what was asked for instead of the form.
+        if (data.shown) {
+            tap(findChild(seek, "timeControl_10+0"))
+            seek.submitSeek()
+            verify(!row.visible)
+            seek.cancelWaiting()
+            verify(row.visible)
+        }
+    }
+
+    // It sits under the rating line it is centred on, in the columns of
+    // Casual/Rated and the color below, as a segmented control like theirs.
+    function test_opponentsSitUnderTheRatingLine() {
+        seek.speedRatings = sampleRatings
+        verify(waitForRendering(seek))
+        var row = findChild(seek, "seekRatingRange")
+        var label = findChild(seek, "seekRatingRangeLabel")
+        var control = findChild(seek, "ratingRangeControl")
+        var note = findChild(seek, "seekRatingRangeNote")
+        verify(inPage(row))
+        verify(control.visible)
+        verify(!note.visible)
+        verify(placeOf("seekSpeedRating") + findChild(seek, "seekSpeedRating").height <= placeOf("seekRatingRange"))
+        verify(placeOf("seekRatingRange") + row.height <= placeOf("gamePreferences"))
+
+        compare(label.text, "Opponents")
+        verify(!label.truncated)
+        verify(label.font.pixelSize >= 30)
+        compare(label.font.family, theme.fontFamily)
+        compare(control.options.map(function(option) { return option.label }), ["Any", "±200", "±400"])
+        compare(control.value, "0")
+        verify(control.height >= theme.touchTarget)
+        compare(control.height, findChild(seek, "gameTypeControl").height)
+        // The same two columns as Casual/Rated and the color choice.
+        var rated = findChild(seek, "gameTypeControl")
+        var color = findChild(seek, "colorControl")
+        compare(label.mapToItem(seek, 0, 0).x, rated.mapToItem(seek, 0, 0).x)
+        compare(label.width, rated.width)
+        compare(control.mapToItem(seek, 0, 0).x, color.mapToItem(seek, 0, 0).x)
+        compare(control.width, color.width)
+    }
+
+    // A segment inverts and refreshes Fast only while it is held, like
+    // every other control; at rest the control refreshes as UI.
+    function test_opponentsRefreshFastOnlyWhilePressed() {
+        seek.speedRatings = sampleRatings
+        verify(waitForRendering(seek))
+        var control = findChild(seek, "ratingRangeControl")
+        var area = null
+        for (var i = 0; i < control.children.length; ++i) {
+            if (control.children[i].hasOwnProperty("platformContentMethod")) area = control.children[i]
+        }
+        verify(area)
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        mousePress(control, control.width / 2, control.height / 2)
+        compare(area.displayMethod, EinkRefreshArea.Fast)
+        mouseRelease(control, control.width / 2, control.height / 2)
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        compare(seek.ratingRangeDelta, 200)
+    }
+
+    function test_rangeIsSentAroundYourRating_data() {
+        // sampleRatings: Rapid 1520, Correspondence 1700.
+        return [
+            {tag: "rapid ±200", clock: "10+0", delta: 200, rated: true, color: "white",
+             expected: {type: "CreateSeek", minutes: 10, increment: 0, rated: true, color: "white",
+                        rating_range: {min: 1320, max: 1720}}},
+            {tag: "rapid ±400", clock: "15+10", delta: 400, rated: false, color: "random",
+             expected: {type: "CreateSeek", minutes: 15, increment: 10, rated: false, color: "random",
+                        rating_range: {min: 1120, max: 1920}}},
+            {tag: "correspondence ±200", days: true, delta: 200, rated: true,
+             expected: {type: "CreateSeek", days: 3, rated: true, rating_range: {min: 1500, max: 1900}}},
+            {tag: "correspondence ±400", days: true, delta: 400, rated: false,
+             expected: {type: "CreateSeek", days: 3, rated: false, rating_range: {min: 1300, max: 2100}}}
+        ]
+    }
+
+    // Your rating at the chosen speed ± the choice, as Lichess mobile works
+    // it out; the API takes it for real-time and correspondence seeks alike.
+    function test_rangeIsSentAroundYourRating(data) {
+        seek.speedRatings = sampleRatings
+        if (data.clock) tap(findChild(seek, "timeControl_" + data.clock))
+        if (data.days) chooseDays()
+        seek.rated = data.rated
+        if (data.color) seek.selectedColor = data.color
+        chooseRange(data.delta)
+        var action = findChild(seek, "findOpponentButton")
+        verify(waitForRendering(seek))
+        verify(docked(action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        compare(seek.formError, "")
+        compare(sentMessages.length, 1)
+        compare(lastSent(), Object.assign({request_id: lastSent().request_id}, data.expected))
+    }
+
+    function test_anyOpponentSendsNoRange_data() {
+        return [
+            {tag: "by clock", days: false,
+             expected: {type: "CreateSeek", minutes: 10, increment: 0, rated: false, color: "random"}},
+            {tag: "by days", days: true, expected: {type: "CreateSeek", days: 3, rated: false}}
+        ]
+    }
+
+    // "Any" leaves the range out, as the API advises ("Better left empty").
+    function test_anyOpponentSendsNoRange(data) {
+        seek.speedRatings = sampleRatings
+        if (data.days) chooseDays()
+        chooseRange(400)
+        chooseRange(0)
+        seek.submitSeek()
+        compare(sentMessages.length, 1)
+        compare(lastSent(), Object.assign({request_id: lastSent().request_id}, data.expected))
+        verify(!("rating_range" in lastSent()))
+    }
+
+    function test_onlyAnEstablishedRatingCentresARange_data() {
+        return [
+            {tag: "provisional rating", ratings: "sample", clock: "30+0",
+             note: "Any: your rating is provisional."},
+            {tag: "no rating at this speed", ratings: [{speed: "rapid", rating: 1520}], clock: "30+0",
+             note: "Any: no Classical rating yet."},
+            {tag: "ratings not known", ratings: [], clock: "10+0", note: "Any: no Rapid rating yet."},
+            {tag: "provisional correspondence", days: true,
+             ratings: [{speed: "rapid", rating: 1520}, {speed: "correspondence", rating: 1500, provisional: true}],
+             note: "Any: your rating is provisional."},
+            {tag: "no correspondence rating", days: true, ratings: [{speed: "rapid", rating: 1520}],
+             note: "Any: no Correspondence rating yet."}
+        ]
+    }
+
+    // As in Lichess mobile, a provisional rating or none at the chosen speed
+    // offers any opponent only. A note holds the control's place and says
+    // why; the choice is kept for a speed that has a settled rating.
+    function test_onlyAnEstablishedRatingCentresARange(data) {
+        seek.speedRatings = sampleRatings
+        chooseRange(200)
+        if (data.clock) tap(findChild(seek, "timeControl_" + data.clock))
+        if (data.days) chooseDays()
+        var control = findChild(seek, "ratingRangeControl")
+        var note = findChild(seek, "seekRatingRangeNote")
+        // Where the controls below sit while this speed offers a range.
+        var speed = data.days ? "correspondence" : seek.speedKey(seek.clockMinutes, seek.clockIncrement)
+        seek.speedRatings = [{speed: speed, rating: 1600}]
+        verify(control.visible)
+        var place = placeOf("gamePreferences")
+        seek.speedRatings = data.ratings === "sample" ? sampleRatings : data.ratings
+        verify(waitForRendering(seek))
+        verify(!control.visible)
+        verify(note.visible)
+        verify(inPage(note))
+        compare(note.text, data.note)
+        verify(!note.truncated)
+        verify(note.font.pixelSize >= 30)
+        compare(note.font.family, theme.fontFamily)
+        verify(Qt.colorEqual(note.color, theme.textMuted))
+        compare(note.x, control.x)
+        compare(note.height, control.height)
+        // Swapping the control for the note never moves what is below.
+        if (data.ratings.length > 0 || data.ratings === "sample") compare(placeOf("gamePreferences"), place)
+        compare(seek.ratingRangeDelta, 200)
+
+        seek.submitSeek()
+        compare(sentMessages.length, 1)
+        verify(!("rating_range" in lastSent()))
+        seek.cancelWaiting()
+
+        // Back at a speed with a settled rating, the choice is still there.
+        seek.speedRatings = sampleRatings
+        tap(findChild(seek, "timeControl_10+0"))
+        verify(control.visible)
+        verify(!note.visible)
+        compare(control.value, "200")
+    }
+
+    function test_rangeStaysWithinLichessRatings_data() {
+        return [
+            {tag: "near the floor", rating: 520, delta: 400, range: {min: 400, max: 920}},
+            {tag: "at the floor", rating: 400, delta: 200, range: {min: 400, max: 600}},
+            {tag: "near the ceiling", rating: 3850, delta: 200, range: {min: 3650, max: 4000}},
+            {tag: "an ordinary rating", rating: 2284, delta: 400, range: {min: 1884, max: 2684}}
+        ]
+    }
+
+    // Lichess ratings run from 400 to 4000; lila reads an end at either as
+    // no limit that way, so the range is clamped there and never inverts.
+    function test_rangeStaysWithinLichessRatings(data) {
+        seek.speedRatings = [{speed: "rapid", rating: data.rating}]
+        chooseRange(data.delta)
+        compare(seek.seekRatingRange, data.range)
+        seek.submitSeek()
+        compare(lastSent().rating_range, data.range)
+    }
+
+    // The waiting panel says which opponents were asked for.
+    function test_waitingPanelNamesTheRange() {
+        seek.speedRatings = sampleRatings
+        seek.rated = true
+        chooseRange(200)
+        seek.submitSeek()
+        var panel = findChild(seek, "matchStatusPanel")
+        verify(panel.visible)
+        // A no-break space keeps "Opponents" with its numbers on one line.
+        compare(findChild(panel, "matchSummary").text, "10+0 Rapid · Rated · Random color · Opponents\u00a01320–1720")
+        seek.handleMessage({type: "SeekCreated", request_id: seek.matchRequestId})
+        compare(findChild(panel, "matchStatusText").text, "Waiting for an opponent…")
+        verify(inPage(findChild(seek, "cancelMatchButton")))
+    }
+
+    // Kept for the app session, like the rest of the setup; sign-out's
+    // reset() starts from any opponent again.
+    function test_nextVisitRemembersTheRange() {
+        seek.speedRatings = sampleRatings
+        chooseRange(400)
+        compare(SeekMemory.recall().ratingRangeDelta, 400)
+
+        var next = openAgain()
+        next.speedRatings = sampleRatings
+        compare(next.ratingRangeDelta, 400)
+        verify(waitForRendering(next))
+        compare(findChild(next, "ratingRangeControl").value, "400")
+        sentMessages = []
+        var action = findChild(next, "findOpponentButton")
+        verify(docked(action, next))
+        action.clicked()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].rating_range, {min: 1120, max: 1920})
+        next.cancelWaiting()
+
+        chooseRange(200, next)
+        compare(openAgain().ratingRangeDelta, 200)
+        SeekMemory.reset()
+        compare(openAgain().ratingRangeDelta, 0)
+    }
+
+    function test_unusableRangeMemoryMeansAnyOpponent() {
+        for (var i = 0; i < 4; ++i) {
+            var saved = [300, "200", -200, null][i]
+            SeekMemory.remember({mode: "seek", minutes: 10, increment: 0, ratingRangeDelta: saved})
+            compare(openAgain().ratingRangeDelta, 0, String(saved))
+        }
+    }
+
+    function test_opponentsFitOnOnePage_data() {
+        return [
+            {tag: "preset with a range", ratings: "sample", delta: 200},
+            {tag: "custom clock with a range", ratings: "sample", custom: true, delta: 400},
+            {tag: "custom clock while typing", ratings: "sample", custom: true, typing: true, delta: 200},
+            {tag: "days with a range", ratings: "sample", days: true, delta: 200},
+            {tag: "provisional note", ratings: "sample", clock: "30+0"},
+            {tag: "no ratings", ratings: []},
+            {tag: "days with an error", ratings: "sample", days: true, delta: 400,
+             error: "Lichess could not create the seek. You already have a game in progress."}
+        ]
+    }
+
+    // Quick pairing gains a row; on the Paper Pro Move's 954 × 1600 screen
+    // area every variant of it is still one page with its action docked.
+    function test_opponentsFitOnOnePage(data) {
+        var pager = findChild(seek, "seekFlickable")
+        screenArea.width = 954
+        try {
+            seek.speedRatings = data.ratings === "sample" ? sampleRatings : data.ratings
+            if (data.delta) chooseRange(data.delta)
+            if (data.clock) tap(findChild(seek, "timeControl_" + data.clock))
+            if (data.custom) tap(findChild(seek, "timeControlCustom"))
+            if (data.typing) findChild(seek, "minutesField").forceActiveFocus()
+            if (data.days) chooseDays()
+            if (data.error) seek.formError = data.error
+            verify(waitForRendering(seek))
+            compare(pager.pageCount, 1)
+            verify(!findChild(pager, "pageBar").visible)
+            verify(docked(findChild(seek, "findOpponentButton")))
+            verify(inPage(findChild(seek, "timeControlGrid")))
+            verify(inPage(findChild(seek, "seekRatingRange")))
+            verify(inPage(findChild(seek, "gamePreferences")))
+            if (data.custom) verify(inPage(findChild(seek, "customClockEditor")))
+            if (data.typing) verify(inPage(findChild(seek, "timeKeyboardDoneButton")))
+            if (data.days) verify(inPage(findChild(seek, "correspondenceEditor")))
+        } finally {
+            seek.dismissKeyboard()
+            screenArea.width = 960
+        }
     }
 }
