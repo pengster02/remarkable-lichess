@@ -235,9 +235,12 @@ Rectangle {
         return ""
     }
 
-    function validateTimeControl(limits, retry) {
+    // The action is docked and always in view, so a form mistake turns to
+    // what needs fixing: the clock, the opponent or the level.
+    function validateTimeControl(limits) {
         var message = timeControlError(limits)
-        if (message) showSetupError(message, retry)
+        // The typed values when Custom is open, otherwise the tiles.
+        if (message) showSetupError(message, timeGrid.customActive ? customClockEditor : timeGrid, true)
         else formError = ""
         return message.length === 0
     }
@@ -276,7 +279,7 @@ Rectangle {
         if (!canSubmit) return
         // A submitted action shows its own form, so a rejection lands next to its retry.
         mode = "seek"
-        if (!validateTimeControl(seekClockLimits, findOpponentButton)) return
+        if (!validateTimeControl(seekClockLimits)) return
         var minutes = clockMinutes
         var increment = clockIncrement
         seekPreferences = {
@@ -366,12 +369,21 @@ Rectangle {
         if (setupRetryItem) Qt.callLater(seekScreen.revealSetupRetry)
     }
 
+    // Positioners lay out before the next frame. Settle the retry's own
+    // groups, innermost first, so its position is current.
+    function settleLayout(item) {
+        for (var parentItem = item; parentItem; parentItem = parentItem.parent) {
+            if (typeof parentItem.forceLayout === "function") parentItem.forceLayout()
+            if (parentItem === seekColumn) return
+        }
+    }
+
     function revealSetupRetry() {
         var retry = setupRetryItem
         setupRetryItem = null
         if (!retry || !seekScreen.showingSetup || !seekScreen.canSubmit || !seekScreen.formError ||
                 !retry.visible) return
-        seekColumn.forceLayout()
+        settleLayout(retry)
         if (setupRetryInView(retry)) return
         var top = retry.mapToItem(seekColumn, 0, 0).y
         seekPager.showPageContaining(top, retry.height)
@@ -387,15 +399,15 @@ Rectangle {
     function submitChallenge() {
         if (!showingSetup || !canSubmit) return
         mode = "challenge"
-        if (!validateTimeControl(challengeClockLimits, challengePlayerButton)) return
+        if (!validateTimeControl(challengeClockLimits)) return
         var username = usernameField.text.trim()
         if (username.length === 0) {
-            showSetupError("Enter the Lichess username you want to challenge.", challengePlayerButton)
+            showSetupError("Enter the Lichess username you want to challenge.", playerChallengeSection, true)
             return
         }
         if (!/^[A-Za-z0-9_-]{2,30}$/.test(username)) {
             showSetupError("Enter a Lichess username with 2–30 letters, digits, underscores, or hyphens.",
-                           challengePlayerButton)
+                           playerChallengeSection, true)
             return
         }
         dismissKeyboard()
@@ -419,7 +431,7 @@ Rectangle {
     function submitOpenChallenge() {
         if (!showingSetup || !canSubmit || openChallengeUrls !== null) return
         mode = "open"
-        if (!validateTimeControl(challengeClockLimits, openChallengeButton)) return
+        if (!validateTimeControl(challengeClockLimits)) return
         dismissKeyboard()
         matchRequestId = nextRequestId()
         matchSummary = clockDescription(clockMinutes, clockIncrement) + " · " + (rated ? "Rated" : "Casual")
@@ -436,10 +448,10 @@ Rectangle {
     function submitComputerGame() {
         if (!showingSetup || !canSubmit) return
         mode = "computer"
-        if (!validateTimeControl(challengeClockLimits, computerGameButton)) return
+        if (!validateTimeControl(challengeClockLimits)) return
         var level = computerLevel
         if (!(level >= 1 && level <= 8) || level !== Math.floor(level)) {
-            showSetupError("Computer level must be a whole number from 1 to 8.", computerGameButton)
+            showSetupError("Computer level must be a whole number from 1 to 8.", computerLevelSection, true)
             return
         }
         dismissKeyboard()
@@ -710,6 +722,7 @@ Rectangle {
             }
 
             Row {
+                id: customClockEditor
                 objectName: "customClockEditor"
                 width: parent.width
                 spacing: theme.spacingSmall

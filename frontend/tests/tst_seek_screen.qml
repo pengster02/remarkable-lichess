@@ -699,6 +699,45 @@ TestCase {
         }
     }
 
+    function test_formMistakeTurnsToTheFieldToFix_data() {
+        return [
+            {tag: "missing username", mode: "challenge", target: "playerChallengeSection"},
+            {tag: "too fast for matchmaking", mode: "seek", clock: [3, 0], target: "customClockEditor"},
+            {tag: "too fast for the computer", mode: "computer", clock: [1, 0], target: "customClockEditor"},
+            {tag: "computer level", mode: "computer", level: 0, target: "computerSection"}
+        ]
+    }
+
+    // On a canvas that pages, the docked action stays in view, and a form
+    // mistake turns to the page with what needs fixing.
+    function test_formMistakeTurnsToTheFieldToFix(data) {
+        var pager = findChild(seek, "seekFlickable")
+        var target = findChild(seek, data.target)
+        seek.selectMode(data.mode)
+        if (data.clock) {
+            findChild(seek, "timeControlCustom").clicked()
+            findChild(seek, "minutesField").text = String(data.clock[0])
+            findChild(seek, "incrementField").text = String(data.clock[1])
+        }
+        if (data.level !== undefined) seek.computerLevel = data.level
+        screenArea.height = 900
+        try {
+            verify(waitForRendering(seek))
+            pager.moveTo(0)
+            verify(pager.pageCount > 1)
+            verify(!inPage(target), "starts on another page")
+            var action = primaryButton(data.mode)
+            verify(docked(action))
+            mouseClick(action, action.width / 2, action.height / 2)
+            verify(findChild(seek, "seekErrorText").visible)
+            tryVerify(function() { return inPage(target) })
+            verify(docked(action))
+            compare(sentMessages.length, 0)
+        } finally {
+            screenArea.height = 1600
+        }
+    }
+
     Component {
         id: nextVisit
         SeekScreen {
