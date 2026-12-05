@@ -459,6 +459,8 @@ The constraints that shaped this app, and that changes should respect:
 | --- | --- |
 | [`docs/DEVELOPER_HANDOFF.md`](docs/DEVELOPER_HANDOFF.md) | The fastest path to running, understanding, and extending the app |
 | [`docs/remarkable-appload-platform-notes.md`](docs/remarkable-appload-platform-notes.md) | AppLoad, XOVI, e-ink refresh, build, and deploy constraints |
+| [`docs/ui-audit.md`](docs/ui-audit.md) | The UI audit harness, its findings and their status |
+| [`docs/ui-gap-research.md`](docs/ui-gap-research.md) | What Lichess mobile, lila, chessground, KOReader and Oxide do that this app doesn't yet, with source links |
 
 Known remaining work includes a final real-device pass for ghosting, latency,
 and Paper Pro Move orientation.
