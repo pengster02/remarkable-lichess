@@ -6,6 +6,9 @@ use std::num::NonZeroU32;
 
 pub const MSG_TYPE_FRONTEND_TO_BACKEND: u32 = 1;
 pub const MSG_TYPE_BACKEND_TO_FRONTEND: u32 = 2;
+/// The backend package version, shown in Settings' About section. The frontend
+/// ships in the same bundle, so one version describes both.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn default_true() -> bool {
     true
@@ -207,8 +210,12 @@ pub enum FrontendMessage {
     },
     // Clears the saved token (see backend/src/settings.rs's sibling token file)
     // and resets to the logged-out state -- there was previously no in-app way
-    // to do this at all short of editing files on the device directly.
+    // to do this at all short of editing files on the device directly. The
+    // token is also revoked at Lichess; SignedOut reports whether that worked.
     LogOut,
+    // Settings' About section. Asked for on demand: a startup field would sit
+    // in main.qml's state only for one screen to read.
+    RequestAppInfo,
     // Match replies to one filter request. Comparing filter values fails
     // when a filter is reused, while FIFO replies can expose stale rows.
     RequestGameHistory {
@@ -708,6 +715,11 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
     },
     LogoutFailed { message: String },
+    // The local sign-in is gone either way. `token_revoked` is false only when
+    // Lichess could not confirm the revocation, so the old token may still work
+    // until it is revoked on the website.
+    SignedOut { token_revoked: bool },
+    AppInfo { version: String },
     TokenVerified {
         username: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2199,6 +2211,26 @@ mod tests {
         assert_eq!(json, r#"{"type":"AuthenticationRequired"}"#);
         let request = serde_json::from_str::<FrontendMessage>(r#"{"type":"RetryAuthentication"}"#).unwrap();
         assert_eq!(request, FrontendMessage::RetryAuthentication);
+    }
+
+    #[test]
+    fn signing_out_reports_whether_lichess_revoked_the_token() {
+        for revoked in [true, false] {
+            let json = serde_json::to_string(&BackendMessage::SignedOut { token_revoked: revoked }).unwrap();
+            assert_eq!(json, format!(r#"{{"type":"SignedOut","token_revoked":{revoked}}}"#));
+        }
+        let json = serde_json::to_string(&BackendMessage::LogoutFailed { message: "denied".into() }).unwrap();
+        assert_eq!(json, r#"{"type":"LogoutFailed","message":"denied"}"#);
+    }
+
+    #[test]
+    fn app_info_carries_the_package_version() {
+        let request = serde_json::from_str::<FrontendMessage>(r#"{"type":"RequestAppInfo"}"#).unwrap();
+        assert_eq!(request, FrontendMessage::RequestAppInfo);
+        assert!(!APP_VERSION.is_empty());
+        assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));
+        let json = serde_json::to_string(&BackendMessage::AppInfo { version: APP_VERSION.into() }).unwrap();
+        assert_eq!(json, format!(r#"{{"type":"AppInfo","version":"{APP_VERSION}"}}"#));
     }
 
     #[test]

@@ -160,4 +160,9 @@ QtObject {
     // green is 4.5:1 on the page, no margin for the panel's lower contrast;
     // this deeper green is 5.8:1. Dark mode keeps the shared value (7.7:1).
     readonly property color historyWinText: darkMode ? "#7dcc82" : "#256b2a"
+
+    // --- settings2 ---
+    // About rows only show facts, so they stay below the 96 px touch target
+    // that makes a row read as tappable.
+    readonly property int settingsInfoRowHeight: 72
 }

@@ -908,6 +908,17 @@ Rectangle {
                 screenLoader.source = "HomeScreen.qml"
             } else if (msg.type === "AuthenticationRequired") {
                 root.requireAuthentication()
+            } else if (msg.type === "SignedOut") {
+                // Settings' sign-out: the tablet no longer holds the token. A
+                // revocation Lichess did not confirm is a note, not a blocking step.
+                root.requireAuthentication()
+                if (msg.token_revoked === false && screenLoader.item &&
+                        screenLoader.item.hasOwnProperty("savedSignInError")) {
+                    screenLoader.item.savedSignInError = "Signed out. Lichess could not be reached to revoke " +
+                        "the token — revoke it at lichess.org/account/oauth/token."
+                }
+            } else if (msg.type === "AppInfo") {
+                if (screenLoader.item && screenLoader.item.handleMessage) screenLoader.item.handleMessage(msg)
             } else if (msg.type === "AuthenticationCheckFailed") {
                 if (root.authenticationState === "checking" && screenLoader.item) {
                     if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""

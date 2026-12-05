@@ -3,7 +3,8 @@ import QtTest 1.2
 
 // Settings-only screenshot states for scripts/ui-screenshots.sh (see
 // tst_capture.qml for the shared harness). Every page in light and dark, each
-// board palette and piece set, the log-out confirmation and a save failure.
+// board palette and piece set, the sign-out confirmation, the sign-in note
+// after an unconfirmed token revocation, and a save failure.
 TestCase {
     id: testCase
     name: "CaptureSettings"
@@ -41,6 +42,7 @@ TestCase {
         boot(dark)
         signIn()
         app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "AppInfo", version: "0.1.0"})
         // Page origins exist only after the first layout pass.
         tryVerify(function() { return findChild(screen.item, "settingsFlickable").pageCount > 1 })
         return screen.item
@@ -120,6 +122,10 @@ TestCase {
             endpoint.reply({type: "LogoutFailed",
                             message: "Could not remove the saved sign-in: Read-only file system (os error 30)"})
             shot("settings-logout-failed" + suffix)
+            logOutButton().clicked()
+            logOutButton().clicked()
+            endpoint.reply({type: "SignedOut", token_revoked: false})
+            shot("settings-signout-unrevoked" + suffix)
         }
     }
 

@@ -36,12 +36,28 @@ Rectangle {
     property var setHighlightLastMove: function() {}
     property bool confirmResign: false
     property var setConfirmResign: function() {}
-    // Logging out clears the saved token entirely (see backend_app.rs's
-    // handle_log_out), so it goes through the shared ConfirmAction: one tap
-    // arms it, a second sends LogOut, and Cancel disarms.
+    // Signing out clears the saved token and revokes it at Lichess (see
+    // backend_app.rs's handle_log_out). Signing in again costs a QR round
+    // trip, so it goes through the shared ConfirmAction: one tap arms it, a
+    // second sends LogOut, and Cancel disarms. main.qml leaves this screen on
+    // SignedOut; only a failure to clear the tablet comes back here.
     readonly property bool logOutArmed: logOutAction.armed
     property bool logOutPending: false
     property string logOutError: ""
+    // The backend package version, asked for once the sender is connected.
+    property string appVersion: ""
+    readonly property string sourceLink: "github.com/pengster02/remarkable-lichess"
+    // About rows: a name and a value on one line, or a name over a detail line
+    // when the value is too long to share it. Unknown values drop their row.
+    readonly property var aboutFacts: {
+        var facts = []
+        if (settingsScreen.username.length > 0)
+            facts.push({id: "account", label: "Lichess account", value: settingsScreen.username, detail: ""})
+        if (settingsScreen.appVersion.length > 0)
+            facts.push({id: "version", label: "App version", value: settingsScreen.appVersion, detail: ""})
+        facts.push({id: "source", label: "Source code", value: "", detail: settingsScreen.sourceLink})
+        return facts
+    }
     property string saveError: ""
     property var dismissSaveError: function() { settingsScreen.saveError = "" }
     // The row or tile the user changed last. A failed save restores the saved
@@ -54,6 +70,9 @@ Rectangle {
     onSaveErrorChanged: {
         if (settingsScreen.saveError.length > 0) Qt.callLater(settingsScreen.revealLastChange)
     }
+
+    // Not Component.onCompleted: main.qml assigns the sender after loading.
+    onBackendSenderChanged: if (settingsScreen.backendSender) settingsScreen.backendSender({type: "RequestAppInfo"})
 
     function change(control, apply, value) {
         settingsScreen.lastChangedControl = control
@@ -84,7 +103,7 @@ Rectangle {
     }
 
     function revealAccount() {
-        settingsScreen.showControl(accountSection)
+        settingsScreen.showControl(accountGroup)
     }
 
     // Page rows in settingsColumn coordinates. Offsets are summed from y
@@ -123,16 +142,19 @@ Rectangle {
                 header = {y: item.y, height: item.height}
                 continue
             }
-            var rows = settingsScreen.leafRows(item.content, item.y + item.contentTop, [])
+            // A card pages by its content rows; a plain group by its children.
+            var rows = item.content !== undefined
+                ? settingsScreen.leafRows(item.content, item.y + item.contentTop, [])
+                : settingsScreen.leafRows(item.children, item.y, [])
             if (rows.length === 0) rows.push({y: item.y, height: item.height})
             // The first row carries the card top and title, the last its padding.
             rows[0].height += rows[0].y - item.y
             rows[0].y = item.y
             var last = rows[rows.length - 1]
             last.height = item.y + item.height - last.y
-            // Reserve the Cancel row an armed log-out adds, so arming it never
-            // pushes the account card onto a different page.
-            if (item === accountSection && !logOutAction.armed) last.height += theme.touchTarget + theme.spacingXs
+            // Reserve the Cancel row an armed sign-out adds, so arming it never
+            // pushes the account group onto a different page.
+            if (item === accountGroup && !logOutAction.armed) last.height += theme.touchTarget + theme.spacingXs
             var group = {y: item.y, height: last.y + last.height - item.y, rows: rows}
             // The page title stays with the first section instead of being
             // left alone on a page.
@@ -518,7 +540,7 @@ Rectangle {
                     darkMode: settingsScreen.darkMode
                     divider: true
                     label: "Board coordinates"
-                    description: "Files and ranks beside the board"
+                    description: "Files and ranks along the board's edges"
                     value: settingsScreen.showCoordinates
                     onToggled: settingsScreen.change(coordinatesSetting, settingsScreen.setShowCoordinates,
                                                      !settingsScreen.showCoordinates)
@@ -624,75 +646,133 @@ Rectangle {
                 }
             }
 
-            SectionCard {
-                id: accountSection
-                objectName: "accountSection"
-                darkMode: settingsScreen.darkMode
-                compact: true
-                title: "Account"
+            // Account and app facts share one card. Signing out is a single
+            // action, so it is a plain button under that card rather than a
+            // card of its own. They page as one group: only a canvas too short
+            // for both breaks between the card and the button.
+            Column {
+                id: accountGroup
+                objectName: "accountGroup"
                 width: parent.width
+                spacing: theme.spacingSmall
 
-                Column {
+                SectionCard {
+                    id: aboutSection
+                    objectName: "aboutSection"
+                    darkMode: settingsScreen.darkMode
+                    compact: true
+                    title: "About"
                     width: parent.width
-                    spacing: 2
 
-                    Row {
-                        objectName: "settingsSignedInAs"
-                        width: parent.width
-                        visible: settingsScreen.username.length > 0
-                        spacing: 0
+                    Repeater {
+                        model: settingsScreen.aboutFacts
 
-                        Text {
-                            id: signedInLead
-                            text: "Signed in as "
-                            font.pixelSize: theme.fontLabel
-                            color: theme.text
+                        Item {
+                            id: factRow
+                            required property var modelData
+                            required property int index
+                            objectName: "aboutRow-" + modelData.id
+                            width: parent.width
+                            height: Math.max(theme.settingsInfoRowHeight, factCopy.height + theme.spacingXs * 2)
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                height: 1
+                                color: theme.divider
+                                visible: factRow.index > 0
+                            }
+
+                            Column {
+                                id: factCopy
+                                anchors.left: parent.left
+                                anchors.right: factValue.visible ? factValue.left : parent.right
+                                anchors.rightMargin: factValue.visible ? theme.spacingSmall : 0
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+
+                                Text {
+                                    objectName: "aboutLabel"
+                                    width: parent.width
+                                    text: factRow.modelData.label
+                                    font.pixelSize: theme.fontLabel
+                                    color: theme.text
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    objectName: "aboutDetail"
+                                    width: parent.width
+                                    visible: text.length > 0
+                                    text: factRow.modelData.detail
+                                    font.pixelSize: theme.fontSmall
+                                    color: theme.textMuted
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Text {
+                                id: factValue
+                                objectName: "aboutValue"
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.min(implicitWidth, parent.width * 0.55)
+                                visible: text.length > 0
+                                text: factRow.modelData.value
+                                font.pixelSize: theme.fontLabel
+                                font.bold: true
+                                horizontalAlignment: Text.AlignRight
+                                elide: Text.ElideRight
+                                color: theme.text
+                            }
                         }
+                    }
+                }
 
-                        Text {
-                            width: parent.width - signedInLead.width
-                            text: settingsScreen.username
-                            font.pixelSize: theme.fontLabel
-                            font.bold: true
-                            elide: Text.ElideRight
-                            color: theme.text
+                // One page row: the explanation never pages away from its button.
+                Column {
+                    objectName: "settingsSignOut"
+                    width: parent.width
+                    spacing: theme.spacingXs
+
+                    ConfirmAction {
+                        id: logOutAction
+                        objectName: "settingsLogOutAction"
+                        width: parent.width
+                        actionText: "Sign out"
+                        confirmText: "Tap again to sign out"
+                        busyText: "Signing out…"
+                        busy: settingsScreen.logOutPending
+                        critical: true
+                        onArmedChanged: Qt.callLater(settingsScreen.revealAccount)
+                        onConfirmed: {
+                            settingsScreen.logOutError = ""
+                            settingsScreen.logOutPending = true
+                            settingsScreen.backendSender({type: "LogOut"})
                         }
                     }
 
                     Text {
+                        objectName: "settingsSignOutDetail"
                         width: parent.width
-                        text: "Logging out removes the saved sign-in from this tablet."
+                        text: "Removes this tablet's sign-in and revokes its Lichess token."
                         font.pixelSize: theme.fontSmall
                         wrapMode: Text.WordWrap
                         color: theme.textMuted
                     }
-                }
 
-                ConfirmAction {
-                    id: logOutAction
-                    objectName: "settingsLogOutAction"
-                    width: parent.width
-                    actionText: "Log out"
-                    confirmText: "Tap again to log out"
-                    busyText: "Logging out…"
-                    busy: settingsScreen.logOutPending
-                    critical: true
-                    onArmedChanged: Qt.callLater(settingsScreen.revealAccount)
-                    onConfirmed: {
-                        settingsScreen.logOutError = ""
-                        settingsScreen.logOutPending = true
-                        settingsScreen.backendSender({type: "LogOut"})
+                    Text {
+                        objectName: "settingsLogOutError"
+                        width: parent.width
+                        visible: text.length > 0
+                        text: settingsScreen.logOutError
+                        font.pixelSize: theme.fontLabel
+                        color: theme.errorText
+                        wrapMode: Text.WordWrap
                     }
-                }
-
-                Text {
-                    objectName: "settingsLogOutError"
-                    width: parent.width
-                    visible: text.length > 0
-                    text: settingsScreen.logOutError
-                    font.pixelSize: theme.fontLabel
-                    color: theme.errorText
-                    wrapMode: Text.WordWrap
                 }
             }
         }
@@ -703,6 +783,8 @@ Rectangle {
             settingsScreen.logOutPending = false
             settingsScreen.logOutError = msg.message
             Qt.callLater(settingsScreen.revealAccount)
+        } else if (msg.type === "AppInfo") {
+            settingsScreen.appVersion = msg.version || ""
         }
     }
 }

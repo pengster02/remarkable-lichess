@@ -44,6 +44,9 @@ Item {
             text: toggleRow.label
             font.pixelSize: theme.fontLabel
             color: theme.text
+            // Narrow canvases wrap the name rather than cut it mid-word.
+            wrapMode: Text.WordWrap
+            maximumLineCount: 2
             elide: Text.ElideRight
         }
 
@@ -60,9 +63,15 @@ Item {
         }
     }
 
-    // On: accent track, solid knob right, bold "On". Off: paper track with an
-    // ink outline, hollow knob left, "Off" in body color. Position, fill, and
-    // word each carry the state, so it still reads on a grayscale refresh.
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: toggleRow.label
+    Accessible.description: toggleRow.description
+    Accessible.checked: toggleRow.value
+
+    // On: accent track with a solid knob at the right. Off: paper track with
+    // an ink outline and a hollow knob at the left. Position and fill each
+    // carry the state, so it still reads on a grayscale refresh; an On/Off
+    // word inside the pill only repeated the knob (UI audit, Settings).
     Rectangle {
         id: toggleButton
         objectName: "settingsToggleButton"
@@ -77,22 +86,9 @@ Item {
         border.width: 2
         border.color: toggleRow.pressed || !toggleRow.value ? theme.text : theme.accentBackground
 
-        Text {
-            objectName: "settingsToggleState"
-            anchors.left: toggleRow.value ? parent.left : switchKnob.right
-            anchors.right: toggleRow.value ? switchKnob.left : parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: toggleRow.value ? "On" : "Off"
-            font.pixelSize: theme.fontSmall
-            font.bold: toggleRow.value
-            horizontalAlignment: Text.AlignHCenter
-            color: toggleRow.pressed
-                ? theme.background
-                : (toggleRow.value ? theme.accentText : theme.text)
-        }
-
         Rectangle {
             id: switchKnob
+            objectName: "settingsToggleKnob"
             readonly property int inset: (parent.height - height) / 2
             width: parent.height - 16
             height: width

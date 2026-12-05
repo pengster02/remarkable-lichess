@@ -8522,6 +8522,59 @@ TestCase {
         compare(app.username, "replacement")
     }
 
+    function signOutFromSettings() {
+        app.navigateTo("SettingsScreen.qml")
+        var settings = screen.item
+        var primary = findChild(findChild(settings, "settingsLogOutAction"), "confirmActionPrimary")
+        primary.clicked()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestAppInfo")
+        primary.clicked()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "LogOut"})
+        verify(settings.logOutPending)
+        // Revocation runs before the reply; Settings stays until then.
+        verify(String(screen.source).endsWith("SettingsScreen.qml"))
+    }
+
+    function test_signOutReturnsToSignInOnceTheTokenIsRevoked() {
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        verify(!app.hasToken)
+        compare(app.username, "")
+        compare(app.authenticationState, "required")
+        verify(!findChild(screen.item, "savedSignInErrorText").visible)
+        compare(screen.item.savedSignInError, "")
+    }
+
+    function test_unrevokedTokenIsANoteOnSignInNotABlock() {
+        endpoint.reply({type: "SignInOptions", qr_available: false})
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: false})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        verify(!app.hasToken)
+        var notice = findChild(screen.item, "savedSignInErrorText")
+        verify(notice.visible)
+        compare(notice.text, "Signed out. Lichess could not be reached to revoke the token — " +
+                             "revoke it at lichess.org/account/oauth/token.")
+        // Signing in again stays available beside the note.
+        verify(screen.item.showingTokenEntry)
+        findChild(screen.item, "tokenField").text = "replacement_fixture_token"
+        screen.item.saveToken()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "SaveToken")
+    }
+
+    function test_appInfoReachesOnlyTheScreenShowing() {
+        app.navigateTo("SettingsScreen.qml")
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "RequestAppInfo"})
+        endpoint.reply({type: "AppInfo", version: "0.1.0"})
+        compare(screen.item.appVersion, "0.1.0")
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "AppInfo", version: "0.2.0"})
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        app.navigateTo("SettingsScreen.qml")
+        compare(screen.item.appVersion, "")
+    }
+
     function test_finalBoardOpensWithTheLastMoveAndFrozenClocks() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("g1")
