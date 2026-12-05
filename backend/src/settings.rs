@@ -1,19 +1,63 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::Path;
 
+/// Which moves wait for Confirm before they are sent: lichess's own
+/// "submitMove" preference (lila `Pref.SubmitMove`), which defaults to
+/// correspondence games only. Correspondence covers every game without a
+/// real-time clock, days per move or unlimited, as lichess's speed does.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmMoves {
+    Never,
+    #[default]
+    Correspondence,
+    Always,
+}
+
+impl ConfirmMoves {
+    /// The saved or requested choice, or None for anything else: a typo must
+    /// not turn confirmation on or off.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "never" => Some(Self::Never),
+            "correspondence" => Some(Self::Correspondence),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+
+    /// The single "Confirm moves" switch this choice replaced: on confirmed
+    /// every move, off none.
+    pub fn from_switch(enabled: bool) -> Self {
+        if enabled {
+            Self::Always
+        } else {
+            Self::Never
+        }
+    }
+
+    /// A valid choice wins; otherwise the old switch, when one was sent.
+    pub fn resolve(choice: Option<&str>, switch: Option<bool>) -> Option<Self> {
+        choice.and_then(Self::parse).or(switch.map(Self::from_switch))
+    }
+}
+
+// Deserialize goes through the impl below, which migrates the old
+// `move_confirmation` switch. A derived Deserialize would drop that key, and a
+// second struct listing the stored fields could drift from this one.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(remote = "Self")]
 pub struct AppSettings {
     #[serde(default)]
     pub dark_mode: bool,
     #[serde(default)]
     pub auto_queen_promotion: bool,
-    // Confirmed shipped in the official lichess-org/mobile app (its own
-    // `moveToConfirm`/`confirmMove()`/`cancelMove()`, default off there too),
-    // not a made-up setting. Default
-    // off here for the same reason: a forced second tap on every single move
-    // is a real cost, not just a safety net.
+    // Replaces the single `move_confirmation` switch (true reads as Always,
+    // false as Never). New users get lichess's default, correspondence only:
+    // a forced second tap costs real-time play, while a days-long game can
+    // afford it.
     #[serde(default)]
-    pub move_confirmation: bool,
+    pub confirm_moves: ConfirmMoves,
     // E-ink-specific: when on, a selection marks only the chosen square. It
     // defaulted on while legal destinations were full-square fills (up to ~28
     // squares repainted per tap). Destinations are now small ink marks -- a dot,
@@ -72,6 +116,25 @@ pub fn normalize_piece_set(value: &str) -> String {
     }
 }
 
+impl Serialize for AppSettings {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        AppSettings::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for AppSettings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut fields = serde_json::Map::deserialize(deserializer)?;
+        let choice = fields.remove("confirm_moves");
+        let switch = fields.remove("move_confirmation").and_then(|value| value.as_bool());
+        let mut settings =
+            AppSettings::deserialize(serde_json::Value::Object(fields)).map_err(serde::de::Error::custom)?;
+        settings.confirm_moves =
+            ConfirmMoves::resolve(choice.as_ref().and_then(|value| value.as_str()), switch).unwrap_or_default();
+        Ok(settings)
+    }
+}
+
 impl AppSettings {
     pub fn normalized(mut self) -> Self {
         self.board_theme = normalize_board_theme(&self.board_theme);
@@ -85,7 +148,7 @@ impl Default for AppSettings {
         Self {
             dark_mode: false,
             auto_queen_promotion: false,
-            move_confirmation: false,
+            confirm_moves: ConfirmMoves::Correspondence,
             minimal_highlights: false,
             premoves_enabled: false,
             live_clock_enabled: true,
@@ -125,8 +188,86 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_move_confirmation_off() {
-        assert!(!AppSettings::default().move_confirmation);
+    fn defaults_to_confirming_correspondence_moves_only() {
+        // Lichess's own default (lila Pref.SubmitMove), replacing the old
+        // off-by-default switch for new users.
+        assert_eq!(AppSettings::default().confirm_moves, ConfirmMoves::Correspondence);
+        let settings: AppSettings = serde_json::from_str(r#"{"auto_queen_promotion":true}"#).unwrap();
+        assert_eq!(settings.confirm_moves, ConfirmMoves::Correspondence);
+    }
+
+    #[test]
+    fn the_old_switch_migrates_to_always_or_never() {
+        let on: AppSettings = serde_json::from_str(r#"{"move_confirmation":true}"#).unwrap();
+        assert_eq!(on.confirm_moves, ConfirmMoves::Always);
+        let off: AppSettings = serde_json::from_str(r#"{"move_confirmation":false}"#).unwrap();
+        assert_eq!(off.confirm_moves, ConfirmMoves::Never);
+        // The rest of an old file still loads around the migrated key.
+        let old: AppSettings =
+            serde_json::from_str(r#"{"move_confirmation":true,"premoves_enabled":true,"board_theme":"blue"}"#)
+                .unwrap();
+        assert_eq!(old.confirm_moves, ConfirmMoves::Always);
+        assert!(old.premoves_enabled);
+        assert_eq!(old.board_theme, "blue");
+    }
+
+    #[test]
+    fn a_saved_choice_wins_over_the_old_switch() {
+        for (json, expected) in [
+            (r#"{"confirm_moves":"never","move_confirmation":true}"#, ConfirmMoves::Never),
+            (r#"{"confirm_moves":"correspondence","move_confirmation":false}"#, ConfirmMoves::Correspondence),
+            (r#"{"move_confirmation":false,"confirm_moves":"always"}"#, ConfirmMoves::Always),
+        ] {
+            let settings: AppSettings = serde_json::from_str(json).unwrap();
+            assert_eq!(settings.confirm_moves, expected, "{json}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_choice_is_not_trusted() {
+        // A bad value falls back to the old switch, else to the default; it
+        // never fails the whole file.
+        for (json, expected) in [
+            (r#"{"confirm_moves":"sometimes"}"#, ConfirmMoves::Correspondence),
+            (r#"{"confirm_moves":"Always"}"#, ConfirmMoves::Correspondence),
+            (r#"{"confirm_moves":true}"#, ConfirmMoves::Correspondence),
+            (r#"{"confirm_moves":null,"move_confirmation":true}"#, ConfirmMoves::Always),
+            (r#"{"confirm_moves":"bogus","move_confirmation":false,"dark_mode":true}"#, ConfirmMoves::Never),
+        ] {
+            let settings: AppSettings = serde_json::from_str(json).unwrap();
+            assert_eq!(settings.confirm_moves, expected, "{json}");
+        }
+        let settings: AppSettings = serde_json::from_str(r#"{"confirm_moves":"bogus","dark_mode":true}"#).unwrap();
+        assert!(settings.dark_mode);
+    }
+
+    #[test]
+    fn requests_resolve_a_choice_or_the_old_switch() {
+        assert_eq!(ConfirmMoves::resolve(Some("always"), None), Some(ConfirmMoves::Always));
+        assert_eq!(ConfirmMoves::resolve(Some("correspondence"), Some(true)), Some(ConfirmMoves::Correspondence));
+        assert_eq!(ConfirmMoves::resolve(Some("never"), Some(true)), Some(ConfirmMoves::Never));
+        assert_eq!(ConfirmMoves::resolve(None, Some(true)), Some(ConfirmMoves::Always));
+        assert_eq!(ConfirmMoves::resolve(Some("later"), Some(false)), Some(ConfirmMoves::Never));
+        assert_eq!(ConfirmMoves::resolve(Some("later"), None), None);
+        assert_eq!(ConfirmMoves::resolve(None, None), None);
+    }
+
+    #[test]
+    fn saving_writes_the_choice_and_drops_the_old_switch() {
+        let path = std::env::temp_dir().join(format!(
+            "remarkable-lichess-settings-test-confirm-migration-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, r#"{"move_confirmation":true,"auto_queen_promotion":true}"#).unwrap();
+        let migrated = load(&path);
+        assert_eq!(migrated.confirm_moves, ConfirmMoves::Always);
+        assert!(migrated.auto_queen_promotion);
+        save(&path, &migrated).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains(r#""confirm_moves":"always""#), "{written}");
+        assert!(!written.contains("move_confirmation"), "{written}");
+        assert_eq!(load(&path), migrated);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -185,14 +326,20 @@ mod tests {
 
     #[test]
     fn save_then_load_round_trips_move_confirmation() {
-        let path = std::env::temp_dir().join("remarkable-lichess-settings-test-move-confirmation.json");
-        let settings = AppSettings {
-            move_confirmation: true,
-            ..AppSettings::default()
-        };
-        save(&path, &settings).unwrap();
-        assert_eq!(load(&path), settings);
-        let _ = std::fs::remove_file(&path);
+        for (index, choice) in [ConfirmMoves::Never, ConfirmMoves::Correspondence, ConfirmMoves::Always]
+            .into_iter()
+            .enumerate()
+        {
+            let path = std::env::temp_dir()
+                .join(format!("remarkable-lichess-settings-test-move-confirmation-{index}.json"));
+            let settings = AppSettings {
+                confirm_moves: choice,
+                ..AppSettings::default()
+            };
+            save(&path, &settings).unwrap();
+            assert_eq!(load(&path), settings);
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     #[test]
