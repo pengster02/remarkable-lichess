@@ -226,4 +226,47 @@ TestCase {
         openTokenForm(false)
         shot("login-22-qr-unavailable-dark")
     }
+
+    // The tightest token form: the saved sign-in's notice above the steps
+    // leaves the code its smallest modules.
+    function test_23_token_saved_rejected() {
+        boot(false)
+        endpoint.reply({type: "TokenInvalid", reason: "Lichess rejected the current sign-in. Sign in again."})
+        var screenItem = login()
+        screenItem.showManualEntry()
+        findChild(screenItem, "tokenField").forceActiveFocus()
+        shot("login-23-token-saved-rejected")
+    }
+
+    function test_24_token_network_dark() {
+        boot(true)
+        var screenItem = openTokenForm(true)
+        findChild(screenItem, "tokenField").text = "lip_AbCdEfGhIjKlMnOp"
+        screenItem.saveToken()
+        endpoint.reply({type: "LoginFailed", request_id: screenItem.signInRequestId,
+                        reason: "Could not verify your sign-in. Check your connection and try again."})
+        shot("login-24-token-network-dark")
+    }
+
+    function test_25_token_rejected_editing() {
+        boot(false)
+        var screenItem = openTokenForm(true)
+        var field = findChild(screenItem, "tokenField")
+        field.text = "lip_AbCdEfGhIjKlMnOp"
+        screenItem.saveToken()
+        endpoint.reply({type: "LoginFailed", request_id: screenItem.signInRequestId,
+                        reason: "Lichess rejected this sign-in. Check the token and its permissions."})
+        field.forceActiveFocus()
+        shot("login-25-token-rejected-editing")
+    }
+
+    // In token-only mode the backend reports connectivity while the saved
+    // sign-in is still being checked, so the top bar appears over startup.
+    function test_26_startup_top_bar() {
+        boot(false)
+        endpoint.reply({type: "SignInOptions", qr_available: false})
+        endpoint.reply({type: "ConnectivityState", online: false, wifi_connected: true,
+                        message: "Can't reach Lichess"})
+        shot("login-26-startup-top-bar")
+    }
 }

@@ -1,10 +1,20 @@
 import QtQuick 2.5
 import "LoginText.js" as LoginText
 
+// Shown while the saved sign-in is checked: the mark, the app's name and one
+// status line. A failed check replaces the status line with the reason and
+// adds the two ways on beneath it; nothing above the status line moves.
+//
+// Always drawn on paper. This screen appears before the saved appearance
+// arrives, so a dark splash meant a light frame, then a full-screen
+// inversion to near-black ink, then another redraw at handover (ui-audit.md,
+// Startup). On paper the only change of palette is the handover itself,
+// which redraws the whole panel anyway.
 Rectangle {
     id: startupScreen
     anchors.fill: parent
     color: theme.background
+    // Set by main.qml like on every screen; deliberately not drawn from.
     property bool darkMode: false
     property var backendSender
     property var showSignIn
@@ -12,27 +22,34 @@ Rectangle {
     property bool signInCoolingDown: false
 
     readonly property bool checkFailed: checkError.length > 0
-    readonly property string titleMessage: !checkFailed ? "Opening your board"
-        : signInCoolingDown ? "Lichess asked to wait" : "Sign-in check failed"
-    readonly property string statusMessage: checkError || "Checking your saved Lichess sign-in…"
+    readonly property string statusMessage: checkError || "Checking your saved sign-in…"
 
-    Theme { id: theme; darkMode: startupScreen.darkMode }
+    // The Loader sits under the top bar once that bar shows, which can
+    // happen mid-check. Placing the column against the whole canvas keeps
+    // the mark and name where they are when it does.
+    readonly property real canvasTop: parent ? parent.y : 0
+    readonly property real canvasHeight: height + canvasTop
 
-    // A fixed top edge rather than centring: when the check fails, the mark
-    // and the heading stay where they were and only the copy and the actions
-    // below them redraw, instead of the whole column jumping on the panel.
+    Theme { id: theme; darkMode: false }
+
     Column {
         id: startupColumn
         objectName: "startupColumn"
+        // AppButton takes its palette from the nearest darkMode: keep the
+        // actions on paper with the rest of the screen.
+        property bool darkMode: false
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.max(theme.spacingLarge, Math.round(startupScreen.height * 0.28))
-        width: Math.min(startupScreen.width - theme.pageSideMargin * 2, 720)
+        y: Math.round(startupScreen.canvasHeight * theme.loginStartupTop) - startupScreen.canvasTop
+        // The sign-in screen's page width, so a two-line reason does not
+        // leave a one-word third line.
+        width: startupScreen.width - theme.pageSideMargin * 2
         spacing: theme.spacingSmall
 
         Image {
+            objectName: "startupMark"
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 160
-            height: 160
+            width: theme.loginStartupMarkSize
+            height: theme.loginStartupMarkSize
             source: "../assets/pieces/cburnett/wK.png"
             fillMode: Image.PreserveAspectFit
             // A 256 px source drawn at 160 px: nearest sampling left the
@@ -45,11 +62,10 @@ Rectangle {
         Text {
             objectName: "startupTitle"
             width: parent.width
-            text: LoginText.keepHyphenated(startupScreen.titleMessage)
+            text: "Lichess"
             font.pixelSize: theme.fontHeading
             font.bold: true
             horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
             color: theme.text
         }
 

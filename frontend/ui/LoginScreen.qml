@@ -39,10 +39,32 @@ Rectangle {
     readonly property bool showingLink: showingUrl && linkRequested
     readonly property bool showingTokenEntry: manualEntry
     readonly property bool showingScanAlternative: manualEntry && qrSignInAvailable
+    readonly property string tokenNoticeText: errorMessage || (signInCoolingDown ? waitMessage : "")
+    readonly property bool showingTokenNotice: manualEntry && tokenNoticeText.length > 0
     readonly property bool keyboardActive: tokenField.activeFocus
     readonly property bool manualPending: manualEntry && (phase === "verifying" || phase === "committing")
     readonly property bool signingIn: phase === "verifying" || phase === "committing"
-    readonly property var tokenScopes: ["board:play", "challenge:read", "challenge:write", "preference:read"]
+    readonly property var tokenScopes: LoginText.tokenScopes
+    // What the token code opens: Lichess's token page with the scopes and a
+    // name filled in, so the phone only has to confirm it.
+    readonly property string tokenCreateUrl: LoginText.tokenCreateUrl()
+    // Encoded the first time token entry shows; the link never changes.
+    readonly property var tokenQr: showingTokenEntry ? LoginText.tokenQr() : null
+
+    // The on-screen keyboard rises over the bottom of the canvas. Token entry
+    // keeps its field and Sign in above this line without moving them when
+    // the keyboard opens: the code beside the steps takes whatever height is
+    // left, in whole-pixel modules (8 px at most, never under 4 px).
+    readonly property real keyboardTop: height - theme.loginKeyboardHeight
+    readonly property int tokenStepsMinWidth: 400
+    readonly property real tokenQrRoom: Math.min(
+        tokenCard.width - tokenStepsMinWidth - tokenIntro.spacing,
+        keyboardTop - pager.y - topGroup.y - tokenCard.y - tokenCard.spacing * 3 -
+            tokenHelp.height - tokenFieldRow.height - saveTokenButton.height)
+    readonly property int tokenQrModuleSize: tokenQrCode.totalModules > 0
+        ? Math.max(theme.loginQrModuleMin, Math.min(theme.loginQrModuleMax,
+            Math.floor(tokenQrRoom / tokenQrCode.totalModules)))
+        : 0
 
     // The code is the one thing on this screen that has to work from across a
     // desk: whole-pixel modules up to 8 px (~0.9 mm at 229 PPI) keep a typical
@@ -60,6 +82,12 @@ Rectangle {
         tokenField.focus = false
         loginScreen.forceActiveFocus()
         Qt.inputMethod.hide()
+    }
+
+    // Something to type elsewhere, set apart from the muted sentence around
+    // it at full contrast (StyledText; the values are fixed, never escaped).
+    function literal(value) {
+        return "<b><font color=\"" + theme.text + "\">" + value + "</font></b>"
     }
 
     function codeLifetimeText() {
@@ -98,6 +126,13 @@ Rectangle {
         }
     }
     onShowingUrlChanged: if (!loginScreen.showingUrl) loginScreen.linkRequested = false
+    // A token failure that only said "wait" is spent once the wait is over;
+    // leaving it up in red would read as a new problem.
+    onSignInCoolingDownChanged: {
+        if (!loginScreen.signInCoolingDown && loginScreen.manualEntry && loginScreen.phase === "failed") {
+            loginScreen.errorMessage = ""
+        }
+    }
 
     // One full-width page, not a card: the code and the steps are the whole
     // job of this screen. Secondary paths sit at the bottom edge where they
@@ -280,74 +315,134 @@ Rectangle {
                     }
                 }
 
+                // Token entry as short steps: scan, create, type, sign in. The
+                // code sits beside the steps so the field and Sign in stay
+                // above the on-screen keyboard; only the code's size gives way.
                 Column {
+                    id: tokenCard
                     objectName: "tokenCard"
                     width: parent.width
                     spacing: theme.spacingSmall
                     visible: loginScreen.showingTokenEntry
 
-                    Column {
-                        objectName: "tokenSteps"
+                    Row {
+                        id: tokenIntro
+                        objectName: "tokenIntro"
                         width: parent.width
                         spacing: theme.spacingSmall
 
-                        LoginStep {
-                            darkMode: loginScreen.darkMode
-                            number: 1
-                            title: "On a computer or phone, open"
-                            detail: "lichess.org/account/oauth/token/create"
-                            detailIsLiteral: true
+                        Column {
+                            id: tokenSteps
+                            objectName: "tokenSteps"
+                            width: tokenIntro.width - tokenQrPlate.width - tokenIntro.spacing
+                            spacing: theme.spacingSmall
+
+                            // One line each where the column allows: at the
+                            // smallest code these three are as tall as it is.
+                            LoginStep {
+                                darkMode: loginScreen.darkMode
+                                number: 1
+                                title: "Scan with your phone"
+                            }
+
+                            LoginStep {
+                                darkMode: loginScreen.darkMode
+                                number: 2
+                                title: "Create the token"
+                            }
+
+                            LoginStep {
+                                darkMode: loginScreen.darkMode
+                                number: 3
+                                title: "Type it below"
+                            }
                         }
 
-                        LoginStep {
-                            objectName: "tokenScopes"
-                            darkMode: loginScreen.darkMode
-                            number: 2
-                            title: "Tick these four permissions"
-                            // Two per line, so no line starts with a separator.
-                            detail: loginScreen.tokenScopes.slice(0, 2).join("  ·  ") + "\n" +
-                                loginScreen.tokenScopes.slice(2).join("  ·  ")
-                            detailIsLiteral: true
-                        }
+                        // Black on white in both themes, like the sign-in code:
+                        // scanners expect dark modules on a light field.
+                        Rectangle {
+                            id: tokenQrPlate
+                            objectName: "tokenQrPlate"
+                            width: tokenQrCode.width
+                            height: tokenQrCode.height
+                            color: "#ffffff"
 
-                        // The field's lip_ placeholder already says what a
-                        // token looks like; one line less keeps Sign in clear
-                        // of the on-screen keyboard.
-                        LoginStep {
-                            darkMode: loginScreen.darkMode
-                            number: 3
-                            title: "Create it, then type it below"
+                            QrCode {
+                                id: tokenQrCode
+                                objectName: "tokenQrCode"
+                                rows: loginScreen.tokenQr ? loginScreen.tokenQr.rows : []
+                                moduleCount: loginScreen.tokenQr ? loginScreen.tokenQr.size : 0
+                                targetSize: loginScreen.tokenQrModuleSize * totalModules
+                            }
                         }
                     }
 
-                    AppTextField {
-                        id: tokenField
-                        objectName: "tokenField"
+                    // One slot under the code: the link and the scopes for a
+                    // device without a camera, or, once there is one, the
+                    // problem with the token. Sharing it keeps the form from
+                    // growing toward the keyboard.
+                    Item {
+                        id: tokenHelp
+                        objectName: "tokenHelp"
                         width: parent.width
-                        font.pixelSize: theme.fontLarge
-                        placeholderText: "lip_..."
-                        echoMode: TextInput.Password
-                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                        readOnly: loginScreen.manualPending
-                        Keys.onReturnPressed: loginScreen.saveToken()
-                        Keys.onEnterPressed: loginScreen.saveToken()
+                        height: loginScreen.showingTokenNotice ? tokenNotice.height : tokenLink.height
+
+                        Text {
+                            id: tokenLink
+                            objectName: "tokenLinkText"
+                            visible: !loginScreen.showingTokenNotice
+                            width: parent.width
+                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                            textFormat: Text.StyledText
+                            text: "No camera? Open " + loginScreen.literal(LoginText.keepWhole(LoginText.tokenCreatePath)) +
+                                " on a computer and tick " + LoginText.scopeList(loginScreen.literal) + "."
+                            font.pixelSize: theme.fontSmall
+                            color: theme.textMuted
+                        }
+
+                        LoginNotice {
+                            id: tokenNotice
+                            objectName: "tokenErrorText"
+                            darkMode: loginScreen.darkMode
+                            visible: loginScreen.showingTokenNotice
+                            text: loginScreen.tokenNoticeText
+                            tone: loginScreen.signInCoolingDown ? "wait" : "error"
+                            detail: loginScreen.signInCoolingDown ? "Sign in unlocks when the wait is over."
+                                : LoginText.tokenErrorHint(loginScreen.errorMessage)
+                        }
                     }
 
-                    KeyboardDismissButton {
-                        objectName: "tokenKeyboardDoneButton"
+                    // Done typing joins the field's row while the keyboard is
+                    // up instead of taking a row of its own above Sign in.
+                    Row {
+                        id: tokenFieldRow
                         width: parent.width
-                        editing: tokenField.activeFocus
-                        onDismissRequested: loginScreen.dismissKeyboard()
-                    }
+                        spacing: theme.spacingXs
 
-                    LoginNotice {
-                        objectName: "tokenErrorText"
-                        darkMode: loginScreen.darkMode
-                        visible: loginScreen.manualEntry && text.length > 0
-                        text: loginScreen.errorMessage || (loginScreen.signInCoolingDown ? loginScreen.waitMessage : "")
+                        AppTextField {
+                            id: tokenField
+                            objectName: "tokenField"
+                            width: tokenFieldRow.width -
+                                (tokenDoneButton.visible ? tokenDoneButton.width + tokenFieldRow.spacing : 0)
+                            font.pixelSize: theme.fontLarge
+                            placeholderText: "lip_..."
+                            echoMode: TextInput.Password
+                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                            readOnly: loginScreen.manualPending
+                            Keys.onReturnPressed: loginScreen.saveToken()
+                            Keys.onEnterPressed: loginScreen.saveToken()
+                        }
+
+                        KeyboardDismissButton {
+                            id: tokenDoneButton
+                            objectName: "tokenKeyboardDoneButton"
+                            editing: tokenField.activeFocus
+                            onDismissRequested: loginScreen.dismissKeyboard()
+                        }
                     }
 
                     AppButton {
+                        id: saveTokenButton
                         objectName: "saveTokenButton"
                         width: parent.width
                         text: loginScreen.manualPending ? "Verifying token…" : "Sign in"
@@ -407,7 +502,8 @@ Rectangle {
                 AppButton {
                     objectName: "backToScanButton"
                     width: parent.width
-                    text: "Scan a code instead"
+                    // Not "Scan a code": the token steps show a code too.
+                    text: "Sign in without a token"
                     visible: loginScreen.showingScanAlternative
                     enabled: loginScreen.phase !== "committing" && !loginScreen.signInCoolingDown
                     onClicked: loginScreen.startLogin()
@@ -526,6 +622,7 @@ Rectangle {
         if (msg.type === "TokenInvalid") {
             // An automatic QR response can clear the current attempt error.
             // A separate message survives it without blocking either sign-in option.
+            if (LoginText.isSignedOutReason(msg.reason)) return
             loginScreen.savedSignInError = msg.reason || "Lichess rejected the sign-in."
             return
         }
