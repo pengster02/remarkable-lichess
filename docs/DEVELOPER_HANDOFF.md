@@ -35,6 +35,7 @@ The current UI supports:
 | Frontend shell | `frontend/ui/main.qml` | AppLoad endpoint, message routing, navigation, shared state |
 | Live board | `frontend/ui/BoardScreen.qml` | Game interaction and live-game actions |
 | Review | `frontend/ui/GameReviewScreen.qml` | Replay navigation, clickable moves, candidate exploration |
+| Review marks | `frontend/ui/BoardArrows.qml`, `ReviewMemory.js`, `backend/src/game/replay.rs` | Best-move and cloud arrows, judgment badges, judged-move jumps; legal `best` moves only |
 | Review variations | `frontend/ui/VariationTree.js`, `backend/src/variations.rs` | Branch navigation and per-account, per-game persistence |
 | Opening explorer | `frontend/ui/OpeningExplorerDialog.qml`, `backend/src/game/replay.rs` | On-demand database results and legal continuation moves |
 | PGN export | `frontend/ui/PgnExportDialog.qml`, `backend/src/pgn_export.rs` | Scoped download, raw file validation, and atomic save |
@@ -355,6 +356,16 @@ Minimum emulator smoke test:
   the scaled canvas. Use an in-canvas, high-`z` `Item` overlay instead.
 - Keep navigation centralized through `main.qml`. Background game-stream events
   must not force a user who returned Home back onto the board.
+- Correspondence games send `days` (1, 2, 3, 5, 7, 10, 14) and no clock
+  (`GameClock` in `client.rs`); the backend rejects a request with both. A
+  correspondence seek is a one-shot POST: the app goes Home and shows
+  `PostedSeeksNotice` until dismissed, never "Waiting for an opponent…",
+  because the API documents no cancel. Link or QR code mode stays real-time.
+- Review's overlay (badge plus best-move arrow, blue first cloud move) reuses
+  the live board's `BoardArrows.qml`. Every ink is opaque: alpha brushes dither
+  on the colour panel. Only a board step pulses the overlay squares; a cloud
+  reply or the Show arrows toggle redraws without one. Judged-move jumps count
+  only the mover's own moves, read from each position's side to move.
 
 ## Build and deploy to a tablet
 
