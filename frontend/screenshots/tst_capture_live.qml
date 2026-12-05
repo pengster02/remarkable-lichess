@@ -358,4 +358,17 @@ TestCase {
         endpoint.reply({type: "GameOver", game_id: "live1", result: "draw", reason: "Agreement"})
         shot("34-game-over-draw-dark")
     }
+
+    // Resign armed into its confirm/cancel pair (README "Confirming a resignation").
+    function test_35_resign_armed() {
+        boot(false)
+        var board = openLive(snapshot())
+        board.showGameActions = true
+        var resign = findChild(board, "resignAction")
+        verify(resign && resign.visible)
+        var primary = findChild(resign, "confirmActionPrimary")
+        primary.clicked()
+        tryVerify(function() { return resign.armed })
+        shot("35-resign-armed")
+    }
 }

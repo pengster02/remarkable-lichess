@@ -103,6 +103,30 @@ Prioritized:
    - The Gallery 3 panel's real contrast is far below sRGB numbers, so use
      `textMuted` light → `#4a453b` (7.64:1 on cards, 8.43:1 on page).
 
+## 2a. Status after wave 2 (December 2026)
+
+All ten wave-2 branches (top bar, type scale and Inter, shared components and
+icon font, board marks, Home, History, New game, live game, sign-in, Settings)
+are merged on `claude/trusting-rubin-lroihp`. Rerunning the audit against the
+baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
+
+- **All 30 baseline findings are resolved.** Paging now lands on whole rows
+  and sections, the dark accent and win green pass AA, the 26 px eyebrows are
+  gone with the page headers, and History keeps the rating with the name.
+- **25 new findings, most by design:**
+  - 16 × 22 px rank/file labels on the Settings board preview. They are the
+    board's own coordinates at preview scale, not UI text.
+  - 5 × result-card buttons "covered" by `TapGuard`. The guard only takes taps
+    for the first second after the result appears, so a pen aimed at the
+    board cannot land on Review or Home; the capture runs inside that window.
+  - 1 × "Previous" elided to "Previo…" in dialog-width pagers. Fixed: the
+    chevrons stand alone when the label does not fit.
+  - 3 × Review score sheet: the last page repeats part of the one before, and
+    two 5 px move-row slivers show at a page edge. **Open.**
+- **Still open from section 3:** the live screen repeats the time control under
+  the top-bar title, and leaves about 190 px empty under Actions and Moves;
+  "Refresh screen" refreshes only the board screen's area, not the top bar.
+
 ## 3. Screen-by-screen critique
 
 References like P3 are patterns from section 5.

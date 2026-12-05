@@ -39,7 +39,8 @@ The current UI supports:
 | Opening explorer | `frontend/ui/OpeningExplorerDialog.qml`, `backend/src/game/replay.rs` | On-demand database results and legal continuation moves |
 | PGN export | `frontend/ui/PgnExportDialog.qml`, `backend/src/pgn_export.rs` | Scoped download, raw file validation, and atomic save |
 | Visual system | `frontend/ui/Theme.qml`, `BoardStyle.qml`, `BoardPreview.qml`, `ChessDisplay.qml` | App chrome, board appearance, settings preview, and API-to-display mappings |
-| Shared controls | `frontend/ui/AppButton.qml`, `AppDialog.qml`, `BoardToolButton.qml`, `ConfirmAction.qml`, `EinkRefreshArea.qml`, `MoveRequestGate.qml`, `MoveListRow.qml`, `MoveListCell.qml`, `PromotionDialog.qml`, `AppTextField.qml` | Consistent actions, confirmations, overlays, refresh policy, move submission, score-sheet rows, promotion choices, and inputs |
+| Shared controls | `frontend/ui/AppButton.qml`, `AppDialog.qml`, `BoardToolButton.qml`, `ConfirmAction.qml`, `EinkRefreshArea.qml`, `MoveRequestGate.qml`, `MoveListRow.qml`, `MoveListCell.qml`, `PromotionDialog.qml`, `AppTextField.qml`, `ListRow.qml`, `Icon.qml`, `CardAction.qml` | Consistent actions, confirmations, overlays, refresh policy, move submission, score-sheet rows, promotion choices, inputs, list rows, icons, and press-scoped card buttons |
+| App chrome | `frontend/ui/TopBar.qml`, `main.qml` | The one top bar: Back, the screen title, and connection state with the account |
 | Wire contract | `backend/src/protocol.rs` | Every frontend/backend JSON message |
 | Backend router | `backend/src/backend_app.rs` | Dispatches frontend requests and backend events |
 | Live chess state | `backend/src/game/session.rs` | Lichess game stream and authoritative board state |
@@ -150,7 +151,7 @@ git diff --check
 
 Minimum emulator smoke test:
 
-1. Home → Game history → open a game → Back to Game History → Back to Home.
+1. Home → History → open a game → top bar ‹ History → top bar ‹ Home.
 2. In review, tap moves in the score sheet and use previous/next plus first/last from Menu.
 3. Request Cloud evaluation from Menu and verify the eval and best line.
    Open Opening explorer from an early position, compare the two databases,
@@ -161,8 +162,8 @@ Minimum emulator smoke test:
    try another move, then select both lines. Reopen the review and verify the
    saved lines are listed under Lines from any move. Delete one line.
 5. Start or resume a game and verify orientation, legal targets, promotion,
-   premove behavior, fixed-width clock alignment, top status, and that Back to
-   Home appears only after GameOver.
+   premove behavior, fixed-width clock alignment, top status, and that the top
+   bar's ‹ Home appears only after GameOver.
 6. Verify abort is shown only through the first ply; after both players move,
    verify draw/takeback availability and that resign replaces abort.
 7. In a casual human clock game, verify Give opponent 15s; confirm it is absent
@@ -203,7 +204,7 @@ Minimum emulator smoke test:
   label.
 - Turn, submission, check, premove, and connection status share one compact
   Fast-refresh line in the top player bar. Live games cannot navigate Home;
-  GameOver enables and reveals the bottom navigation action.
+  GameOver reveals the top bar's Back and the result card's Home.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   Presence, streaming, patron, and flair use one asynchronous `/api/users/status`
   request after that snapshot; never block or poll the authoritative game stream.
@@ -216,8 +217,28 @@ Minimum emulator smoke test:
   every 5 seconds above 15 seconds through 60 seconds, and every second at 15
   seconds or less.
   A refresh is aligned with each transition into a faster cadence.
-- Page actions use the 144 px `AppButton`; the board strip uses the visually
+- Page actions use the 128 px `AppButton`; the board strip uses the visually
   smaller 96 px `BoardToolButton`, still about a 9 mm touch target.
+- Every screen declares the top bar instead of drawing its own header or a
+  bottom Back button: `readonly property string navigationTitle`,
+  `readonly property string navigationBackLabel` (the destination in sentence
+  case, empty for no Back) and `function navigateBack()`, which runs the
+  screen's own exit (Seek cancels its search, Review closes its session).
+  `main.qml` reads them from the loaded screen. TopBar objectNames:
+  `connectivityBar`, `topBarBackButton`, `topBarTitle`, `topBarStatusDot`,
+  `topBarAccount`, `connectivityLabel`.
+- Icons come from the bundled `AppIconGlyphs.ttf` (a Material Symbols subset,
+  rebuilt with `scripts/build-icon-font.py`). Use `Icon { name }` or a button's
+  `icon.name` with `iconOnly`; do not draw glyphs from the device font.
+- List rows use `ListRow` (whole row is the target, pressed inverts with Fast,
+  96 px minimum); group two or more inside a `SectionCard`, or use
+  `SectionCard { framed: false }` with `ListRow { flat: true }`.
+- `AppDialog` asks `EinkFlash.js` for one Content refresh of the covered area
+  when an overlay larger than a third of the screen opens or closes.
+- Buttons on Home's list cards are `CardAction`s: a press only fires for the
+  card it started on, even if the list reorders under the pen. Result and
+  offer buttons sit behind BoardScreen's inline `TapGuard` for a second after
+  they appear.
 - Type and spacing come from `Theme.qml`: five sizes (caption 30, body 36,
   title 44, heading 56, display 72) with weight, not a few pixels, carrying
   emphasis, and gaps on a 12 px unit. Text uses the bundled Inter through
@@ -225,7 +246,7 @@ Minimum emulator smoke test:
   `tst_theme_contrast.qml` holds every text color to at least 4.5:1 on the
   surfaces it sits on.
 - Overlays use `AppDialog`, promotion uses `PromotionDialog`, and live/review
-  notation uses `MoveTokenButton`. Extend these components instead of creating
+  notation uses `MoveListRow`. Extend these components instead of creating
   screen-local popup or button styles.
   Promotion Cancel discards the draft in live play and Explore. Choosing a
   promotion for a premove replaces the previous queue only after piece selection.

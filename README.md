@@ -9,7 +9,7 @@ or casual games, review finished ones, and explore candidate lines, all on a
 screen designed for paper rather than pixels.
 
 <p align="center">
-  <img src="docs/images/live-play.png" width="270" alt="A live game against Stockfish, with player bars, clocks, and last-move highlighting">
+  <img src="docs/images/live-play.png" width="270" alt="A live rated game with player cards, clocks, a selected knight and its legal-move dots">
   <img src="docs/images/review.png" width="270" alt="Reviewing a finished game with a tappable score sheet">
   <img src="docs/images/settings.png" width="270" alt="Settings with a live board preview">
 </p>
@@ -17,8 +17,9 @@ screen designed for paper rather than pixels.
 > **Status:** functional, but not a packaged release — you build and deploy it
 > yourself. See [Build and deploy](#build-and-deploy-to-a-tablet). A final
 > real-device pass for ghosting, latency, and Paper Pro Move orientation is
-> still outstanding. Screenshots below are from the AppLoad PC emulator at the
-> device's real 954×1696 canvas.
+> still outstanding. Screenshots below come from the offscreen capture harness
+> (`scripts/ui-screenshots.sh`) at the device's real 954×1696 canvas, with
+> sample data.
 
 ---
 
@@ -45,27 +46,30 @@ screen designed for paper rather than pixels.
 Scan the QR code with your phone and approve on lichess.org — an OAuth PKCE flow
 that never asks you to type a token on a tablet keyboard. The redirect comes
 straight back to the device over your local network. If you have no camera
-handy, the full URL is printed underneath, and a personal access token still
-works as a fallback. On later launches, a quiet startup screen checks the saved
+handy, the full URL is one tap away, and a personal access token still works
+as a fallback: its screen shows a second QR code that opens Lichess's token
+page with the needed permissions already ticked. On later launches, a quiet startup screen checks the saved
 sign-in first; the sign-in screen appears only when credentials are missing or
 rejected. If the check fails because Lichess is unavailable, retry with the
 saved sign-in or choose a different account.
 
-| Scan to sign in | Fallbacks |
+| Scan to sign in | Token fallback |
 | --- | --- |
-| <img src="docs/images/sign-in.png" width="330" alt="Sign-in screen showing a QR code to scan"> | <img src="docs/images/sign-in-token.png" width="330" alt="Sign-in screen scrolled down, showing Start over and Enter a token instead"> |
+| <img src="docs/images/sign-in.png" width="330" alt="Sign-in screen showing a QR code to scan and three numbered steps"> | <img src="docs/images/sign-in-token.png" width="330" alt="Token sign-in with a QR code for Lichess's token page, three steps, and the token field"> |
 
 ### Home and starting a game
 
-Your ratings and ongoing games on one screen. New games can be an auto-paired
+Your ratings and ongoing games on one screen, each game with a small board of
+the current position, whose move it is, and the time left. New games can be an auto-paired
 open seek, a direct challenge by username, a shareable open challenge link, or
 a game against Stockfish levels 1–8.
 For an open challenge, scan the QR code with your phone or share the link.
-Choose White or Black if you want the link to claim a specific side.
+Choose White or Black if you want the link to claim a specific side. New game
+remembers your last setup for the rest of the session.
 
 | Home | New game | Challenges and computer |
 | --- | --- | --- |
-| <img src="docs/images/home.png" width="250" alt="Home screen with ratings and main actions"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with time control, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge by username, open challenge link, and Play vs Computer"> |
+| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time control, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
 
 ### Live play
 
@@ -73,18 +77,19 @@ Both players' names, titles, ratings, provisional markers, and clocks sit above
 and below the board. A single non-blocking profile lookup enriches the bars with
 presence, streaming, patron, and flair labels; it never polls during play. Turn,
 submission, check, premove, and connection status share one compact line that
-refreshes on its own so the rest of the screen stays still. The rated/casual,
-speed, starting minutes, and increment description remains visible beside the
-board. Below the board, a
-fixed two-control strip: **Actions** and **Moves**.
+refreshes on its own so the rest of the screen stays still; a draw or takeback
+offer appears there with one-tap Accept and Decline. The rated/casual, speed,
+starting minutes, and increment description stays in the top bar. Move
+prompts name the move in SAN ("Confirm Rxe4"). Below the board, a fixed
+two-control strip: **Actions** and **Moves**.
 
-| Game start | Your move | Game actions |
+| Your move | Piece selected | Game actions |
 | --- | --- | --- |
-| <img src="docs/images/live-board.png" width="250" alt="A freshly started game against Stockfish level 3"> | <img src="docs/images/live-play.png" width="250" alt="Mid-game with the opponent's last move highlighted and a piece selected"> | <img src="docs/images/live-actions.png" width="250" alt="Game actions overlay with flip board, annotate, and resign"> |
+| <img src="docs/images/live-board.png" width="250" alt="A rated rapid game with the opponent's last move outlined"> | <img src="docs/images/live-play.png" width="250" alt="A knight selected with dots on its legal squares"> | <img src="docs/images/live-actions.png" width="250" alt="Game actions: offer draw or takeback, give time, flip, draw on board, refresh screen, and resign"> |
 
 | Move list | Confirming a resignation | Game over |
 | --- | --- | --- |
-| <img src="docs/images/live-moves.png" width="250" alt="Moves overlay showing the score sheet during a live game"> | <img src="docs/images/resign-confirm.png" width="250" alt="Resign armed into a confirm/cancel pair"> | <img src="docs/images/game-over.png" width="250" alt="Game over dialog offering home, review, or final board"> |
+| <img src="docs/images/live-moves.png" width="250" alt="Moves overlay showing the score sheet during a live game"> | <img src="docs/images/resign-confirm.png" width="250" alt="Resign armed into Confirm resignation and Cancel resignation"> | <img src="docs/images/game-over.png" width="250" alt="Game over card under the board offering Review game, New game, Show board, and Home"> |
 
 Destructive actions arm into an explicit confirm/cancel pair rather than firing
 on one tap. Abort only appears through the first ply; after both players move it
@@ -96,18 +101,19 @@ Finished standard games and games started from a custom position are replayable.
 Tap the score sheet to jump to a move. The board and move list stay in sync, and
 network analysis runs on request.
 
-| Game history | Replay | Board options |
+| History | Replay | Review options |
 | --- | --- | --- |
-| <img src="docs/images/game-history.png" width="250" alt="Game history with rated, speed, and color filters"> | <img src="docs/images/review.png" width="250" alt="Reviewing a game at move 12 with the score sheet in sync"> | <img src="docs/images/review-menu.png" width="250" alt="Board options with cloud evaluation, opening explorer, and Export PGN"> |
+| <img src="docs/images/game-history.png" width="250" alt="Game history with results, rating changes, openings, and a filter"> | <img src="docs/images/review.png" width="250" alt="Reviewing a game at a mistake, with the paged score sheet in sync"> | <img src="docs/images/review-menu.png" width="250" alt="Review options with the analysis summary, opening explorer, cloud evaluation, flip board, and Export PGN"> |
 
 | Cloud evaluation | Explore |
 | --- | --- |
-| <img src="docs/images/cloud-eval.png" width="330" alt="Cached Lichess cloud evaluation with score, depth, nodes, and a SAN best line"> | <img src="docs/images/explore.png" width="330" alt="Explore mode showing a candidate move"> |
+| <img src="docs/images/cloud-eval.png" width="330" alt="Cached Lichess cloud evaluation beside the move, with score, depth and best move"> | <img src="docs/images/explore.png" width="330" alt="Explore mode with a candidate line under the board"> |
 
 **Cloud evaluation** pulls Lichess's cached analysis for the current position —
 score, depth, node count, and the best line in SAN. In **Explore**, tap or drag
 to try a move. Playing the game's own move follows the game instead of saving a
-copy. Use **‹** and **›** to step through the line and back into the game.
+copy. Use **‹** and **›** to step through the line and back into the game, and
+the end buttons to jump to the line's start or end.
 **Lines** lists saved branches by move number, including those saved at other
 moves, and can delete the current move and everything after it. The app saves
 branches locally by account, game, and starting position. The score sheet keeps
@@ -137,9 +143,9 @@ docker cp remarkable-lichess-local:/var/lib/remarkable-lichess/config/exports/GA
 Board palette and piece set changes are previewed live on a real board using the
 same renderer as gameplay, so what you see in Settings is exactly what you get.
 
-| Appearance | Display and gameplay | Dark mode | Green / Chessnut |
+| Appearance | Display and gameplay | Dark mode | Green board, dark |
 | --- | --- | --- | --- |
-| <img src="docs/images/settings.png" width="200" alt="Settings with dark mode toggle and live board preview"> | <img src="docs/images/settings-gameplay.png" width="200" alt="Display toggles, gameplay options, and log out"> | <img src="docs/images/settings-dark.png" width="200" alt="Settings in dark mode"> | <img src="docs/images/settings-themes.png" width="200" alt="Green board with the Chessnut piece set in dark mode"> |
+| <img src="docs/images/settings.png" width="200" alt="Settings with dark mode toggle, board palettes, piece sets, and a live board preview"> | <img src="docs/images/settings-gameplay.png" width="200" alt="Board display and gameplay toggles"> | <img src="docs/images/settings-dark.png" width="200" alt="Settings in dark mode"> | <img src="docs/images/settings-themes.png" width="200" alt="The green board palette previewed in dark mode"> |
 
 Four board palettes (brown, blue, green, mono), three piece sets (cburnett,
 merida, chessnut), a dark-first high-contrast theme, and per-user toggles for
@@ -395,7 +401,7 @@ frontend/
     MoveRequestGate.qml    Move submission gating
     ...                    Shared controls and dialogs
   tests/                   QML interaction tests
-  assets/                  Piece sets and the Inter UI font
+  assets/                  Piece sets, the Inter UI font and the icon font
 
 scripts/
   connect-lichess.sh   Save a token and start the emulator
@@ -426,9 +432,19 @@ The constraints that shaped this app, and that changes should respect:
   setting.
 - **No cosmetic animation, and no always-on engine.** Network-heavy analysis is
   explicitly requested, never continuous.
+- **One top bar, no bottom Back buttons.** Every screen names itself, its way
+  back, and the connection state in the same 96 px bar, so screens start right
+  under it and keep the space for content.
 - **Shared components over screen-local variants.** Overlays use `AppDialog`,
-  confirmations use `ConfirmAction`, notation uses one `MoveListRow` in both live
-  and review contexts.
+  confirmations use `ConfirmAction`, list rows use `ListRow`, icons come from
+  one bundled icon font through `Icon` and button `icon.name`, and notation
+  uses one `MoveListRow` in both live and review contexts.
+- **One typeface everywhere.** UI text is set in the bundled Inter
+  (`font.family: theme.fontFamily`, weight only through `font.bold`), so the
+  tablet, the emulator and the capture harness share metrics.
+- **Large overlays clean up after themselves.** An overlay covering more than a
+  third of the screen asks for one Content refresh of that area when it opens
+  and closes, so its ghost does not linger.
 - **Avoid Qt `Popup`.** AppLoad's host scaling can place it outside the scaled
   canvas; use an in-canvas high-`z` `Item` overlay instead.
 
@@ -464,6 +480,10 @@ reMarkable.
 - **[Inter](https://github.com/rsms/inter)** by The Inter Project Authors — the
   UI typeface, bundled as a Latin subset under the SIL Open Font License 1.1.
   See [`frontend/assets/fonts/LICENSE-Inter.txt`](frontend/assets/fonts/LICENSE-Inter.txt).
+- **AppIconGlyphs.ttf** — a subset of Google's
+  [Material Symbols Rounded](https://github.com/google/material-design-icons),
+  Apache License 2.0, rebuilt with `scripts/build-icon-font.py`. See
+  [`frontend/assets/fonts/LICENSE-AppIconGlyphs.txt`](frontend/assets/fonts/LICENSE-AppIconGlyphs.txt).
 - **[shakmaty](https://github.com/niklasf/shakmaty)** — chess rules in Rust.
 
 No license has been chosen for this repository's own code yet.
