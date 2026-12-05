@@ -27,6 +27,7 @@ Item {
             width: Math.min(implicitWidth, titleRow.width - (countText.visible ? countText.width + titleRow.spacing : 0))
             text: sectionHeader.title
             elide: Text.ElideRight
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: true
             font.capitalization: Font.AllUppercase
@@ -40,6 +41,7 @@ Item {
             visible: sectionHeader.count.length > 0
             anchors.baseline: titleText.baseline
             text: sectionHeader.count
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             color: theme.textMuted
         }

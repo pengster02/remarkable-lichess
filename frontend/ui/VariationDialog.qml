@@ -30,6 +30,7 @@ AppDialog {
         width: parent.width
         text: dialog.storageError
         visible: text.length > 0
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.errorText
         wrapMode: Text.WordWrap
@@ -93,6 +94,7 @@ AppDialog {
         width: parent.width
         visible: dialog.otherLines.length > 0
         text: "Elsewhere in the game"
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         font.bold: true
         color: theme.textMuted

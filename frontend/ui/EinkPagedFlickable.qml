@@ -564,6 +564,7 @@ Item {
                 quiet: true
                 // Chevrons from the icon font, not the device font's ‹ ›:
                 // the same crisp glyph everywhere, alone beside an action.
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 icon.name: "back"
                 iconOnly: pager.hasFooterAction
@@ -588,6 +589,7 @@ Item {
                 height: parent.height
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 font.bold: true
                 color: theme.text
@@ -600,6 +602,7 @@ Item {
                 darkMode: pager.darkMode
                 compact: true
                 quiet: true
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 icon.name: "forward"
                 iconOnly: pager.hasFooterAction

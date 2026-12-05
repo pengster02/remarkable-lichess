@@ -71,6 +71,7 @@ Rectangle {
             (moveCell.glyph.length > 0
                 ? "<b><font color=\"" + moveCell.glyphColor + "\">" + moveCell.escaped(moveCell.glyph) + "</font></b>"
                 : "")
+        font.family: theme.fontFamily
         font.pixelSize: moveCell.sanPixelSize
         font.bold: moveCell.isCurrent
         // Rare long moves (Nbxd7+??) shrink instead of eliding the glyph away.
@@ -92,6 +93,7 @@ Rectangle {
             ? sanText.y + sanText.baselineOffset - baselineOffset
             : sanText.y + sanText.height
         text: moveCell.hasClock ? moveCell.moveData.clockLabel : ""
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: moveCellMouse.pressed
             ? theme.background

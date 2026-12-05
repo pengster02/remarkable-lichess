@@ -22,6 +22,7 @@ Item {
 
     TextMetrics {
         id: titleMetrics
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontHeading
         font.bold: true
         text: pageHeader.title
@@ -70,6 +71,7 @@ Item {
                     objectName: "pageHeaderTitle"
                     width: parent.width
                     text: pageHeader.title
+                    font.family: theme.fontFamily
                     font.pixelSize: pageHeader.titlePixelSize
                     font.bold: true
                     wrapMode: Text.WordWrap
@@ -80,6 +82,7 @@ Item {
                     visible: pageHeader.detail.length > 0
                     width: parent.width
                     text: pageHeader.detail
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     elide: Text.ElideRight
                     color: theme.textMuted

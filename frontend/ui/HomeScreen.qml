@@ -493,6 +493,7 @@ Rectangle {
                                 ? "\nShowing the last loaded invitations." : "")
                         visible: text.length > 0
                         wrapMode: Text.WordWrap
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontLabel
                         color: theme.text
                     }
@@ -529,6 +530,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         text: homeScreen.actionError
                         wrapMode: Text.WordWrap
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontLabel
                         color: theme.text
                     }
@@ -567,6 +569,7 @@ Rectangle {
                         ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
                         : "Lichess is limiting challenge responses. Try again shortly."
                     wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     color: theme.text
                 }
@@ -579,6 +582,7 @@ Rectangle {
                         })
                     text: "Lichess invitation details are temporarily unavailable. Try again shortly."
                     wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     color: theme.text
                 }
@@ -592,6 +596,7 @@ Rectangle {
                     text: homeScreen.pendingChallengeAction === "accept"
                         ? "Accepting challenge…" : "Declining challenge…"
                     wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     color: theme.text
                 }
@@ -709,6 +714,7 @@ Rectangle {
                         : homeScreen.ratingsLoadPending && homeScreen.ratings.length > 0
                             ? "Refreshing ratings…\nShowing the last loaded ratings." : ""
                     wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     color: theme.text
                 }
@@ -736,6 +742,7 @@ Rectangle {
                                 width: parent.width
                                 text: chessDisplay.speedLabel(modelData.speed)
                                 elide: Text.ElideRight
+                                font.family: theme.fontFamily
                                 font.pixelSize: theme.fontSmall
                                 color: theme.textMuted
                             }
@@ -743,6 +750,7 @@ Rectangle {
                                 objectName: "homeRating_" + modelData.speed
                                 width: parent.width
                                 text: modelData.rating + (modelData.provisional === true ? "?" : "")
+                                font.family: theme.fontFamily
                                 font.pixelSize: theme.fontLarge
                                 font.bold: true
                                 color: theme.text

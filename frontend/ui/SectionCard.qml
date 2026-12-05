@@ -45,6 +45,7 @@ Rectangle {
             width: parent.width
             visible: sectionCard.title.length > 0
             text: sectionCard.title
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             font.bold: true
             font.capitalization: Font.AllUppercase

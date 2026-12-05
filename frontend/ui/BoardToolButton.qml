@@ -50,6 +50,7 @@ T.Button {
         leftPadding: control.hasIcon
             ? control.iconPixelSize + (control.showsLabel ? theme.iconLabelGap / 2 : 0)
             : 0
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         font.bold: control.highlighted
         color: control.pressed

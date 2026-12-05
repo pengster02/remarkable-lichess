@@ -270,6 +270,7 @@ Rectangle {
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.WordWrap
                                     text: LoginText.keepHyphenated(loginScreen.slotHeading())
+                                    font.family: theme.fontFamily
                                     font.pixelSize: theme.fontLarge
                                     font.bold: true
                                     color: theme.text
@@ -282,6 +283,7 @@ Rectangle {
                                     wrapMode: Text.WordWrap
                                     textFormat: Text.PlainText
                                     text: LoginText.keepHyphenated(loginScreen.slotBody())
+                                    font.family: theme.fontFamily
                                     font.pixelSize: theme.fontBody
                                     color: loginScreen.phase === "failed" && !loginScreen.signInCoolingDown
                                         ? theme.errorText : theme.text
@@ -293,6 +295,7 @@ Rectangle {
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.WordWrap
                                     text: "Try again unlocks when the wait is over."
+                                    font.family: theme.fontFamily
                                     font.pixelSize: theme.fontSmall
                                     color: theme.textMuted
                                 }
@@ -399,6 +402,7 @@ Rectangle {
                             textFormat: Text.StyledText
                             text: "No camera? Open " + loginScreen.literal(LoginText.keepWhole(LoginText.tokenCreatePath)) +
                                 " on a computer and tick " + LoginText.scopeList(loginScreen.literal) + "."
+                            font.family: theme.fontFamily
                             font.pixelSize: theme.fontSmall
                             color: theme.textMuted
                         }
@@ -427,6 +431,7 @@ Rectangle {
                             objectName: "tokenField"
                             width: tokenFieldRow.width -
                                 (tokenDoneButton.visible ? tokenDoneButton.width + tokenFieldRow.spacing : 0)
+                            font.family: theme.fontFamily
                             font.pixelSize: theme.fontLarge
                             placeholderText: "lip_..."
                             echoMode: TextInput.Password
@@ -528,6 +533,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.WordWrap
             text: LoginText.keepHyphenated("On a computer or phone on the same Wi-Fi as this tablet, type this link into a browser and approve:")
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             color: theme.text
         }
@@ -538,6 +544,7 @@ Rectangle {
             wrapMode: Text.WrapAnywhere
             textFormat: Text.PlainText
             text: loginScreen.authorizeUrl
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: true
             color: theme.text
@@ -547,6 +554,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.WordWrap
             text: "That's a lot to type. A personal access token is shorter: close this and choose Enter a token instead."
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }

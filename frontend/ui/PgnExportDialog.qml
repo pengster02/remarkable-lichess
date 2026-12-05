@@ -29,6 +29,7 @@ AppDialog {
             : dialog.savedPath ? "PGN saved"
             : dialog.gameExportCoolingDown ? "Game exports are paused. Try again shortly."
             : "Save game " + dialog.gameId + " as a PGN file."
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontBody
         font.bold: dialog.saving || dialog.saved || dialog.failed
         color: dialog.failed ? theme.errorText : theme.text
@@ -46,6 +47,7 @@ AppDialog {
             : dialog.saved ? "Saved on this tablet:"
             : dialog.gameExportCoolingDown ? ""
             : "The file is saved on this tablet."
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.textMuted
         wrapMode: Text.WordWrap
@@ -67,6 +69,7 @@ AppDialog {
             y: theme.spacingXs
             width: parent.width - theme.spacingSmall * 2
             text: dialog.savedPath
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.text
             // A path has few spaces; break anywhere so it never overflows.

@@ -69,6 +69,7 @@ AppDialog {
         width: parent.width
         visible: text.length > 0
         text: opening && opening.name ? (opening.eco ? opening.eco + " · " : "") + opening.name : ""
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontBody
         font.bold: true
         color: theme.text
@@ -92,6 +93,7 @@ AppDialog {
             if (dialog.lookup && dialog.lookup.phase === "failed") return dialog.lookup.message
             return dialog.coolingDown ? "Lichess limited opening statistics requests." : ""
         }
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: dialog.lookup && dialog.lookup.phase === "failed" ? theme.errorText : theme.textMuted
         wrapMode: Text.WordWrap
@@ -117,6 +119,7 @@ AppDialog {
         Text {
             x: theme.spacingSmall
             text: "Move"
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }
@@ -126,12 +129,14 @@ AppDialog {
             rightPadding: theme.spacingSmall
             horizontalAlignment: Text.AlignRight
             text: "Games"
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }
         Text {
             x: dialog.sanColumnWidth + dialog.gamesColumnWidth
             text: "White · Draw · Black"
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }

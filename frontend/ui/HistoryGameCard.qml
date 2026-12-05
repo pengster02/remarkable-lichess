@@ -71,8 +71,8 @@ Item {
     HistoryFormat { id: historyFormat }
     readonly property ChessDisplay chessDisplay: historyFormat.chessDisplay
     // Natural single-line widths. The date is measured in its resting weight.
-    TextMetrics { id: dateMetrics; font.pixelSize: theme.fontSmall; text: gameCard.dateText }
-    TextMetrics { id: openingMetrics; font.pixelSize: theme.fontSmall; font.bold: true; text: "Opening…" }
+    TextMetrics { id: dateMetrics; font.family: theme.fontFamily; font.pixelSize: theme.fontSmall; text: gameCard.dateText }
+    TextMetrics { id: openingMetrics; font.family: theme.fontFamily; font.pixelSize: theme.fontSmall; font.bold: true; text: "Opening…" }
     TextMetrics { id: metaMetrics; font: gameMeta.font; text: gameMeta.text }
     FontMetrics { id: detailsMetrics; font: gameDetails.font }
 
@@ -152,6 +152,7 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             horizontalAlignment: Text.AlignHCenter
             text: chessDisplay.resultLabel(gameCard.modelData.result)
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: true
             wrapMode: Text.WordWrap
@@ -169,6 +170,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             text: historyFormat.ratingChangeLabel(gameCard.modelData)
             visible: text.length > 0
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: true
             color: gameCard.modelData.rating_diff > 0 ? theme.historyWinText
@@ -220,6 +222,7 @@ Item {
                 text: chessDisplay.opponentLabel(gameCard.modelData)
                 textFormat: Text.PlainText
                 maximumLineCount: 1
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontBody
                 font.bold: true
                 elide: Text.ElideRight
@@ -238,6 +241,7 @@ Item {
                 text: gameCard.modelData.opponent_rating ? "(" + gameCard.modelData.opponent_rating + ")" : ""
                 visible: text.length > 0
                 textFormat: Text.PlainText
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontBody
                 color: theme.text
             }
@@ -276,6 +280,7 @@ Item {
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 color: theme.text
             }
@@ -303,6 +308,7 @@ Item {
             wrapMode: Text.WordWrap
             maximumLineCount: lineLimit
             elide: Text.ElideRight
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }
@@ -315,6 +321,7 @@ Item {
             wrapMode: Text.WordWrap
             maximumLineCount: 2
             elide: Text.ElideRight
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }
@@ -325,6 +332,7 @@ Item {
             visible: !gameCard.canReview
             text: gameCard.canExport ? "Review unavailable · Export PGN" : "Review unavailable"
             wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             font.bold: true
             color: theme.text
@@ -384,6 +392,7 @@ Item {
         text: gameCard.opening ? "Opening…" : gameCard.dateText
         visible: text.length > 0
         textFormat: Text.PlainText
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         font.bold: gameCard.opening
         elide: Text.ElideRight

@@ -54,6 +54,7 @@ T.Button {
     }
 
     Theme { id: theme; darkMode: control.darkMode }
+    font.family: theme.fontFamily
     font.pixelSize: control.compact ? theme.fontLabel : theme.fontButton
     font.bold: (control.highlighted || control.critical) && !control.quiet
     topPadding: control.compact ? theme.spacingXs : theme.buttonPaddingV

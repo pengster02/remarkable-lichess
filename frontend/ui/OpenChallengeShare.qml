@@ -22,6 +22,7 @@ SectionCard {
         text: share.summary
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLarge
         font.bold: true
         color: theme.text
@@ -32,6 +33,7 @@ SectionCard {
         text: "Whoever opens this link plays"
         textFormat: Text.PlainText
         elide: Text.ElideRight
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLabel
         color: theme.text
     }
@@ -77,6 +79,7 @@ SectionCard {
         width: parent.width
         wrapMode: Text.WrapAnywhere
         horizontalAlignment: Text.AlignHCenter
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLabel
         font.bold: true
         color: theme.text
@@ -87,6 +90,7 @@ SectionCard {
         width: parent.width
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.textMuted
         text: (share.matrix ? "Scan with a phone or share the link. " : "Open or share the link. ") +

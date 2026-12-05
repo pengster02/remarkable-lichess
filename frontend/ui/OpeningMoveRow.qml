@@ -42,6 +42,7 @@ Rectangle {
         width: row.sanColumnWidth - theme.spacingSmall
         text: row.title
         textFormat: Text.PlainText
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontBody
         font.bold: true
         fontSizeMode: Text.HorizontalFit
@@ -60,6 +61,7 @@ Rectangle {
         horizontalAlignment: Text.AlignRight
         text: row.gamesLabel
         textFormat: Text.PlainText
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 22
@@ -90,6 +92,7 @@ Rectangle {
                         // Labels only where they fit; the segment widths still carry the split.
                         visible: parent.width >= implicitWidth + theme.spacingXs
                         text: parent.share + "%"
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontSmall
                         font.bold: true
                         color: index === 2 ? row.whiteShare : row.blackShare
@@ -113,6 +116,7 @@ Rectangle {
         anchors.rightMargin: theme.spacingSmall
         anchors.verticalCenter: parent.verticalCenter
         text: row.marker
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         font.bold: true
         font.capitalization: Font.AllUppercase

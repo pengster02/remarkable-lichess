@@ -40,6 +40,7 @@ Item {
             width: moveRow.numberColumnWidth
             height: parent.height
             text: moveRow.moveNumber + "."
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             font.bold: true
             horizontalAlignment: Text.AlignRight

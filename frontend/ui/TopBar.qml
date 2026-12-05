@@ -78,6 +78,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 text: backButton.text
                 textFormat: Text.PlainText
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 color: backButton.ink
             }
@@ -94,6 +95,7 @@ Rectangle {
         text: topBar.title
         textFormat: Text.PlainText
         elide: Text.ElideRight
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLarge
         font.bold: true
         color: theme.text
@@ -130,6 +132,7 @@ Rectangle {
         textFormat: Text.PlainText
         elide: Text.ElideRight
         horizontalAlignment: Text.AlignRight
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLabel
         color: theme.textMuted
     }
@@ -147,6 +150,7 @@ Rectangle {
         text: topBar.connectivityText
         textFormat: Text.PlainText
         elide: Text.ElideRight
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLabel
         font.bold: topBar.offline
         color: topBar.offline ? theme.errorText : theme.textMuted

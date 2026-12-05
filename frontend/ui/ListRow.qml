@@ -135,6 +135,7 @@ T.Button {
                 width: parent.width
                 text: row.title
                 textFormat: Text.PlainText
+                font.family: theme.fontFamily
                 font.pixelSize: row.titlePixelSize
                 font.bold: row.highlighted
                 elide: Text.ElideRight
@@ -148,6 +149,7 @@ T.Button {
                 width: parent.width
                 text: row.subtitle
                 textFormat: Text.PlainText
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 wrapMode: row.wrapSubtitle ? Text.WordWrap : Text.NoWrap
                 elide: row.wrapSubtitle ? Text.ElideNone : Text.ElideRight
@@ -170,6 +172,7 @@ T.Button {
                 width: Math.min(implicitWidth, row.availableWidth * 0.45)
                 text: row.value
                 textFormat: Text.PlainText
+                font.family: theme.fontFamily
                 font.pixelSize: row.titlePixelSize
                 elide: Text.ElideRight
                 color: row.mutedInk

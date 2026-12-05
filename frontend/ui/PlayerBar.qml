@@ -177,6 +177,7 @@ Item {
                         objectName: "playerTitleText"
                         anchors.centerIn: parent
                         text: playerBar.playerTitle
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontSmall
                         font.bold: true
                         font.letterSpacing: 1
@@ -194,6 +195,7 @@ Item {
                     height: parent.height
                     verticalAlignment: Text.AlignVCenter
                     text: playerBar.playerName
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontBody
                     font.bold: playerBar.opponent
                     elide: Text.ElideRight
@@ -208,6 +210,7 @@ Item {
                     height: parent.height
                     verticalAlignment: Text.AlignVCenter
                     text: playerBar.ratingText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     color: theme.textMuted
                 }
@@ -261,6 +264,7 @@ Item {
                     height: parent.height
                     verticalAlignment: Text.AlignVCenter
                     text: playerBar.materialText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     font.bold: true
                     color: theme.text
@@ -274,6 +278,7 @@ Item {
                 height: theme.fontSmall
                 verticalAlignment: Text.AlignVCenter
                 text: playerBar.profileText
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 font.bold: playerBar.presenceAlert
                 elide: Text.ElideRight
@@ -306,6 +311,7 @@ Item {
                 objectName: "playerClockText"
                 anchors.centerIn: parent
                 text: playerBar.clockLabel || playerBar.formatClock(playerBar.clockMs)
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontClock
                 font.bold: playerBar.active || playerBar.lowTime
                 color: playerBar.active
@@ -374,6 +380,7 @@ Item {
             width: Math.max(0, Math.min(Math.ceil(implicitWidth),
                 accessorySlot.x - x - (accessorySlot.width > 0 ? theme.spacingSmall : 0)))
             text: playerBar.statusText
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: playerBar.statusEmphasized
             // Long service notices step down to fontSmall before eliding.

@@ -85,6 +85,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(0, labelRow.width - radio.width - labelRow.spacing)
             text: tile.label
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: tile.selected
             elide: Text.ElideRight

@@ -1285,6 +1285,7 @@ Rectangle {
                 width: Math.max(0, parent.width - parent.compactCloseWidth - theme.spacingSmall)
                 visible: gameExportCooldown.running
                 text: "Game exports are paused. Try again shortly."
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 color: theme.textMuted
                 wrapMode: Text.WordWrap

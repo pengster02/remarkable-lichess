@@ -42,6 +42,7 @@ Item {
             objectName: "settingsToggleLabel"
             width: parent.width
             text: toggleRow.label
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             color: theme.text
             // Narrow canvases wrap the name rather than cut it mid-word.
@@ -55,6 +56,7 @@ Item {
             width: parent.width
             visible: text.length > 0
             text: toggleRow.description
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
             wrapMode: Text.WordWrap

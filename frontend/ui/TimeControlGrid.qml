@@ -106,6 +106,7 @@ Item {
                             fontSizeMode: Text.HorizontalFit
                             minimumPixelSize: theme.fontLabel
                             elide: Text.ElideRight
+                            font.family: theme.fontFamily
                             font.pixelSize: grid.clockFontSize
                             font.bold: true
                             color: tile.pressed ? theme.background : theme.text
@@ -119,6 +120,7 @@ Item {
                             fontSizeMode: Text.HorizontalFit
                             minimumPixelSize: theme.fontEyebrow
                             elide: Text.ElideRight
+                            font.family: theme.fontFamily
                             font.pixelSize: theme.fontSmall
                             font.bold: tile.selected
                             color: tile.pressed ? theme.background

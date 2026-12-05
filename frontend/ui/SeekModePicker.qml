@@ -78,6 +78,7 @@ Rectangle {
                     anchors.rightMargin: theme.spacingXs
                     text: cell.modelData.label
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     font.bold: cell.current
                     horizontalAlignment: Text.AlignHCenter

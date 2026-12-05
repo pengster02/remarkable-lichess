@@ -23,6 +23,7 @@ T.TextField {
     }
 
     Theme { id: theme; darkMode: control.darkMode }
+    font.family: theme.fontFamily
     font.pixelSize: theme.fontLarge
     color: theme.text
     placeholderTextColor: theme.textMuted

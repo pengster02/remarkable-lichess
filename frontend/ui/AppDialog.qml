@@ -195,6 +195,7 @@ Item {
                 objectName: "dialogTitle"
                 width: parent.width
                 text: dialog.title
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLarge
                 font.bold: true
                 wrapMode: Text.WordWrap
@@ -211,6 +212,7 @@ Item {
                 text: dialog.subtitle
                 textFormat: Text.PlainText
                 visible: text.length > 0
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3

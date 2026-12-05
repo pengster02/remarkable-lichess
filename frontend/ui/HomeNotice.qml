@@ -50,6 +50,7 @@ Rectangle {
             width: parent.width
             text: notice.title
             wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontBody
             font.bold: true
             color: notice.error ? theme.errorText : theme.text
@@ -61,6 +62,7 @@ Rectangle {
             width: parent.width
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
             font.pixelSize: notice.title.length > 0 ? theme.fontLabel : theme.fontBody
             color: theme.text
         }

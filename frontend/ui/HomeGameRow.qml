@@ -131,6 +131,7 @@ Rectangle {
                 text: gameRow.modelData.opponent_name || "Opponent"
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLarge
                 font.bold: gameRow.attention
                 color: gameRow.pressed ? theme.background
@@ -145,6 +146,7 @@ Rectangle {
                 anchors.leftMargin: theme.spacingXs
                 anchors.baseline: opponentText.baseline
                 text: gameRow.modelData.opponent_rating || ""
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 color: gameRow.pressed ? theme.background : theme.textMuted
             }
@@ -157,6 +159,7 @@ Rectangle {
             text: gameRow.summary
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: gameRow.attention
             color: gameRow.pressed ? theme.background
@@ -178,6 +181,7 @@ Rectangle {
         text: gameRow.modelData.board_unavailable_reason || "This variant is unavailable on the tablet."
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.textMuted
     }
@@ -189,6 +193,7 @@ Rectangle {
         anchors.rightMargin: gameRow.horizontalPadding
         anchors.verticalCenter: parent.verticalCenter
         text: "›"
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontHeading
         color: gameRow.pressed ? theme.background
             : gameRow.attention ? theme.text : theme.textMuted

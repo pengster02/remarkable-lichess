@@ -1236,6 +1236,7 @@ Rectangle {
         visible: boardScreen.awaitingBoard
         text: visible ? boardScreen.topStatusText() : ""
         textFormat: Text.PlainText
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLarge
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
@@ -1337,6 +1338,7 @@ Rectangle {
                 text: boardScreen.finalPositionUnavailable ? boardScreen.finalPositionNotice : boardScreen.gameDescription
                 // No visibility toggle: an elided Text that starts hidden keeps
                 // a zero implicitWidth in Qt 6.4. Empty text already measures 0.
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 horizontalAlignment: Text.AlignRight
                 verticalAlignment: Text.AlignVCenter
@@ -1648,6 +1650,7 @@ Rectangle {
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         horizontalAlignment: Text.AlignHCenter
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.errorText
     }
@@ -1740,6 +1743,7 @@ Rectangle {
                 text: boardScreen.loadedStreamNotice
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 color: theme.errorText
             }
@@ -1773,6 +1777,7 @@ Rectangle {
             visible: text.length > 0
             text: boardScreen.reviewOpenError
             color: theme.errorText
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             wrapMode: Text.Wrap
             maximumLineCount: finishedAction.pairActions ? 2 : 2147483647
@@ -1789,6 +1794,7 @@ Rectangle {
                 id: actionButton
                 objectName: boardScreen.finishedReviewSupported ? finishedAction.reviewButtonName : finishedAction.exportButtonName
                 width: finishedAction.paired ? actions.width - exportAction.width - actions.spacing : actions.width
+                font.family: theme.fontFamily
                 font.pixelSize: finishedAction.paired ? theme.fontEyebrow : compact ? theme.fontLabel : theme.fontButton
                 leftPadding: finishedAction.paired ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
                 rightPadding: leftPadding
@@ -1809,6 +1815,7 @@ Rectangle {
                 sourceComponent: AppButton {
                     objectName: finishedAction.exportButtonName
                     width: parent.width
+                    font.family: theme.fontFamily
                     font.pixelSize: finishedAction.paired ? theme.fontEyebrow : compact ? theme.fontLabel : theme.fontButton
                     leftPadding: finishedAction.paired ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
                     rightPadding: leftPadding
@@ -1849,6 +1856,7 @@ Rectangle {
             width: parent.width
             text: boardScreen.gameDescription
             visible: text.length > 0
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }
@@ -1860,6 +1868,7 @@ Rectangle {
                 ? "Lichess game actions are temporarily unavailable. Try again shortly."
                 : "Lichess is limiting game actions. Try again shortly."
             wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontBody
             color: theme.textMuted
         }
@@ -1922,6 +1931,7 @@ Rectangle {
             width: parent.width
             text: "Draw offer sent"
             visible: boardScreen.offerActionsAvailable && boardScreen.drawOfferedByYou
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontBody
             horizontalAlignment: Text.AlignHCenter
             color: theme.text
@@ -2164,6 +2174,7 @@ Rectangle {
                     width: parent.width
                     text: boardScreen.moveHistoryIncomplete ? "Earlier moves unavailable" : "No moves yet"
                     visible: boardScreen.moveHistory.length === 0
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontBody
                     horizontalAlignment: Text.AlignHCenter
                     color: theme.textMuted
@@ -2357,6 +2368,7 @@ Rectangle {
                     objectName: "gameOverSummary"
                     text: boardScreen.statusText
                     wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLarge
                     font.bold: true
                     color: theme.text
@@ -2367,6 +2379,7 @@ Rectangle {
                     visible: boardScreen.finalPositionUnavailable
                     text: boardScreen.finalPositionNotice
                     wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     color: theme.textMuted
                 }

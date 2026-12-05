@@ -373,6 +373,7 @@ Rectangle {
             text: detail
             textFormat: Text.PlainText
             elide: Text.ElideRight
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }
@@ -399,6 +400,7 @@ Rectangle {
                 anchors.leftMargin: theme.spacingSmall
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Showing"
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 color: filterTap.pressed ? theme.background : theme.textMuted
             }
@@ -411,6 +413,7 @@ Rectangle {
                 anchors.rightMargin: theme.spacingSmall
                 anchors.baseline: filterLabel.baseline
                 text: gameHistoryScreen.activeFilterSummary()
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 font.bold: gameHistoryScreen.filtersActive
                 elide: Text.ElideRight
@@ -426,6 +429,7 @@ Rectangle {
                 anchors.rightMargin: theme.spacingSmall
                 anchors.baseline: filterLabel.baseline
                 text: "Filter…"
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 font.bold: true
                 color: filterTap.pressed ? theme.background : theme.text
@@ -469,6 +473,7 @@ Rectangle {
                     text: gameHistoryScreen.showDraftPgnFallback ? gameHistoryScreen.errorMessage
                         : gameHistoryScreen.loadError || gameHistoryScreen.errorMessage
                     width: parent.width
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontBody
                     color: theme.errorText
                     wrapMode: Text.Wrap
@@ -505,6 +510,7 @@ Rectangle {
             width: parent.width
             wrapMode: Text.Wrap
             color: theme.text
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
         }
     }
@@ -574,6 +580,7 @@ Rectangle {
                         : emptyState.kind === "page" ? "No games to show on this page."
                         : emptyState.kind === "filtered" ? "No games match these filters."
                         : "No finished games yet."
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLarge
                     font.bold: emptyState.kind !== "loading"
                     color: theme.text
@@ -589,6 +596,7 @@ Rectangle {
                         : emptyState.kind === "empty" ? "Games you finish on Lichess appear here."
                         : ""
                     visible: text.length > 0
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontBody
                     color: theme.textMuted
                 }
@@ -682,6 +690,7 @@ Rectangle {
         Text {
             topPadding: theme.spacingXs
             text: "Game type"
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             font.bold: true
             color: theme.textMuted
@@ -702,6 +711,7 @@ Rectangle {
         Text {
             topPadding: theme.spacingSmall
             text: "Speed"
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             font.bold: true
             color: theme.textMuted
@@ -736,6 +746,7 @@ Rectangle {
         Text {
             topPadding: theme.spacingSmall
             text: "Your side"
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             font.bold: true
             color: theme.textMuted

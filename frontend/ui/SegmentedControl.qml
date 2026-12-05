@@ -68,6 +68,7 @@ Rectangle {
                     anchors.leftMargin: theme.spacingXs
                     anchors.rightMargin: theme.spacingXs
                     text: segment.modelData.label
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     font.bold: segment.isSelected
                     horizontalAlignment: Text.AlignHCenter

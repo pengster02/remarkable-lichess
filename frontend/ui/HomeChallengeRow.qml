@@ -56,6 +56,7 @@ Rectangle {
         text: challengeRow.modelData.challenger || "Opponent"
         textFormat: Text.PlainText
         elide: Text.ElideRight
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLarge
         font.bold: true
         color: theme.text
@@ -71,6 +72,7 @@ Rectangle {
         text: challengeRow.details
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLabel
         color: theme.text
     }
@@ -86,6 +88,7 @@ Rectangle {
         text: challengeRow.modelData.board_unavailable_reason || "This variant cannot be played on the tablet."
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.textMuted
     }

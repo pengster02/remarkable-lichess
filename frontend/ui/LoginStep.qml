@@ -34,6 +34,7 @@ Item {
         Text {
             anchors.centerIn: parent
             text: step.number
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: true
             color: theme.text
@@ -56,6 +57,7 @@ Item {
             text: LoginText.keepHyphenated(step.title)
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontBody
             color: theme.text
         }
@@ -69,6 +71,7 @@ Item {
             // word only where it must (a long URL).
             wrapMode: step.detailIsLiteral ? Text.WrapAtWordBoundaryOrAnywhere : Text.WordWrap
             textFormat: Text.PlainText
+            font.family: theme.fontFamily
             font.pixelSize: step.detailIsLiteral ? theme.fontLabel : theme.fontSmall
             font.bold: step.detailIsLiteral
             color: step.detailIsLiteral ? theme.text : theme.textMuted

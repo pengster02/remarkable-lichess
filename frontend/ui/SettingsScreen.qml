@@ -238,6 +238,7 @@ Rectangle {
                     objectName: "settingsSaveErrorMessage"
                     width: parent.width
                     text: settingsScreen.saveError.replace(/^failed to save settings: /, "")
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     wrapMode: Text.Wrap
                     maximumLineCount: 3
@@ -249,6 +250,7 @@ Rectangle {
                     objectName: "settingsSaveErrorDetail"
                     width: parent.width
                     text: "Your last saved settings are still in use."
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     wrapMode: Text.WordWrap
                     color: theme.textMuted
@@ -360,6 +362,7 @@ Rectangle {
                             readonly property bool keepWithNext: true
                             width: parent.width
                             text: "Board"
+                            font.family: theme.fontFamily
                             font.pixelSize: theme.fontLabel
                             font.bold: true
                             color: theme.text
@@ -421,6 +424,7 @@ Rectangle {
                     readonly property bool keepWithNext: true
                     width: parent.width
                     text: "Pieces"
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     font.bold: true
                     color: theme.text
@@ -669,6 +673,7 @@ Rectangle {
                                     objectName: "aboutLabel"
                                     width: parent.width
                                     text: factRow.modelData.label
+                                    font.family: theme.fontFamily
                                     font.pixelSize: theme.fontLabel
                                     color: theme.text
                                     elide: Text.ElideRight
@@ -679,6 +684,7 @@ Rectangle {
                                     width: parent.width
                                     visible: text.length > 0
                                     text: factRow.modelData.detail
+                                    font.family: theme.fontFamily
                                     font.pixelSize: theme.fontSmall
                                     color: theme.textMuted
                                     wrapMode: Text.Wrap
@@ -695,6 +701,7 @@ Rectangle {
                                 width: Math.min(implicitWidth, parent.width * 0.55)
                                 visible: text.length > 0
                                 text: factRow.modelData.value
+                                font.family: theme.fontFamily
                                 font.pixelSize: theme.fontLabel
                                 font.bold: true
                                 horizontalAlignment: Text.AlignRight
@@ -732,6 +739,7 @@ Rectangle {
                         objectName: "settingsSignOutDetail"
                         width: parent.width
                         text: "Removes this tablet's sign-in and revokes its Lichess token."
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontSmall
                         wrapMode: Text.WordWrap
                         color: theme.textMuted
@@ -742,6 +750,7 @@ Rectangle {
                         width: parent.width
                         visible: text.length > 0
                         text: settingsScreen.logOutError
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontLabel
                         color: theme.errorText
                         wrapMode: Text.WordWrap

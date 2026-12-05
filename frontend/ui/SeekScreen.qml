@@ -476,6 +476,7 @@ Rectangle {
         width: parent ? parent.width : implicitWidth
         textFormat: Text.PlainText
         elide: Text.ElideRight
+        font.family: style.fontFamily
         font.pixelSize: style.fontSmall
         font.bold: true
         font.capitalization: Font.AllUppercase
@@ -508,6 +509,7 @@ Rectangle {
         visible: seekScreen.setupNotice.length > 0
         text: seekScreen.setupNotice
         textFormat: Text.PlainText
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLabel
         font.bold: true
         wrapMode: Text.Wrap
@@ -642,6 +644,7 @@ Rectangle {
                     id: usernameField
                     objectName: "usernameField"
                     width: parent.width - (usernameDone.visible ? usernameDone.width + parent.spacing : 0)
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLarge
                     placeholderText: "Lichess username"
                     inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhPreferLowercase
@@ -757,6 +760,7 @@ Rectangle {
                 text: "Matchmaking from the tablet is Rapid or slower."
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 color: theme.textMuted
             }
@@ -819,6 +823,7 @@ Rectangle {
                 text: seekScreen.seekEnded ? "Search ended" : seekScreen.waitingLabel
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontTitle
                 font.bold: true
                 color: theme.text
@@ -831,6 +836,7 @@ Rectangle {
                 text: seekScreen.matchSummary
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontBody
                 color: theme.text
             }
@@ -842,6 +848,7 @@ Rectangle {
                 text: "The game opens here as soon as Lichess finds an opponent."
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 color: theme.textMuted
             }
@@ -853,6 +860,7 @@ Rectangle {
                 text: "If you stop waiting, your opponent may still accept. Check Home for the game."
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 color: theme.textMuted
             }
@@ -864,6 +872,7 @@ Rectangle {
                 text: "Lichess closed the search. If it found a match, the game is on Home."
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontLabel
                 color: theme.textMuted
             }

@@ -54,6 +54,7 @@ Column {
         text: stepper.label
         textFormat: Text.PlainText
         elide: Text.ElideRight
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLabel
         color: theme.text
     }
@@ -69,6 +70,7 @@ Column {
             compact: true
             width: theme.touchTarget
             focusPolicy: Qt.NoFocus
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLarge
             font.bold: true
             text: "−"
@@ -83,6 +85,7 @@ Column {
             darkMode: stepper.darkMode
             width: controls.width - theme.touchTarget * 2 - controls.spacing * 2
             horizontalAlignment: TextInput.AlignHCenter
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLarge
             font.bold: true
             inputMethodHints: Qt.ImhDigitsOnly
@@ -95,6 +98,7 @@ Column {
             compact: true
             width: theme.touchTarget
             focusPolicy: Qt.NoFocus
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLarge
             font.bold: true
             text: "+"

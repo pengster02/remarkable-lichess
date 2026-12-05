@@ -63,6 +63,7 @@ Rectangle {
             objectName: "startupTitle"
             width: parent.width
             text: "Lichess"
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontHeading
             font.bold: true
             horizontalAlignment: Text.AlignHCenter
@@ -76,6 +77,7 @@ Rectangle {
             width: parent.width
             text: LoginText.keepHyphenated(startupScreen.statusMessage)
             textFormat: Text.PlainText
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontBody
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
@@ -87,6 +89,7 @@ Rectangle {
             visible: startupScreen.checkFailed && startupScreen.signInCoolingDown
             width: parent.width
             text: "Try again unlocks when the wait is over."
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap

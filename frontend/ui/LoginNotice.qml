@@ -57,6 +57,7 @@ Rectangle {
             text: LoginText.keepHyphenated(notice.text)
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             color: notice.accent
         }
@@ -68,6 +69,7 @@ Rectangle {
             text: LoginText.keepHyphenated(notice.detail)
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }

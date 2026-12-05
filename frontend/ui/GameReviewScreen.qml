@@ -873,6 +873,7 @@ Rectangle {
                         id: reviewResult
                         objectName: "reviewResult"
                         text: gameReviewScreen.game ? chessDisplay.resultLabel(gameReviewScreen.game.result) : ""
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontBody
                         font.bold: true
                         color: gameReviewScreen.game ? gameReviewScreen.resultColor(gameReviewScreen.game.result) : theme.text
@@ -886,6 +887,7 @@ Rectangle {
                             gameReviewScreen.game.rated !== false &&
                             gameReviewScreen.game.rating_diff !== null && gameReviewScreen.game.rating_diff !== undefined
                         text: gameReviewScreen.game ? chessDisplay.ratingChangeLabel(gameReviewScreen.game.rating_diff) : ""
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontLabel
                         font.bold: true
                         color: !gameReviewScreen.game || !gameReviewScreen.game.rating_diff ? theme.textMuted
@@ -909,6 +911,7 @@ Rectangle {
                             textFormat: Text.PlainText
                             maximumLineCount: 1
                             elide: Text.ElideRight
+                            font.family: theme.fontFamily
                             font.pixelSize: theme.fontLabel
                             color: theme.text
                         }
@@ -919,6 +922,7 @@ Rectangle {
                             visible: text.length > 0
                             text: gameReviewScreen.game && gameReviewScreen.game.opponent_rating
                                 ? "(" + gameReviewScreen.game.opponent_rating + ")" : ""
+                            font.family: theme.fontFamily
                             font.pixelSize: theme.fontLabel
                             color: theme.textMuted
                         }
@@ -930,6 +934,7 @@ Rectangle {
                     visible: text.length > 0
                     text: chessDisplay.archiveSummaryLabel(gameReviewScreen.game)
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     maximumLineCount: 1
                     elide: Text.ElideRight
@@ -1234,6 +1239,7 @@ Rectangle {
                             text: gameReviewScreen.exploreMode
                                 ? gameReviewScreen.exploreStatus
                                 : gameReviewScreen.positionLabel()
+                            font.family: theme.fontFamily
                             font.pixelSize: theme.fontLabel
                             font.bold: true
                             textFormat: Text.PlainText
@@ -1248,6 +1254,7 @@ Rectangle {
                             text: gameReviewScreen.exploreMode ? ""
                                 : chessDisplay.judgmentSuffix(gameReviewScreen.displayedArchiveAnalysis
                                     ? gameReviewScreen.displayedArchiveAnalysis.judgment : null)
+                            font.family: theme.fontFamily
                             font.pixelSize: theme.fontLabel
                             font.bold: true
                             color: gameReviewScreen.judgmentColor(gameReviewScreen.displayedArchiveAnalysis
@@ -1264,6 +1271,7 @@ Rectangle {
                         text: positionPanel.atStart
                             ? gameReviewScreen.accuracyLabel()
                             : gameReviewScreen.evalLabel(gameReviewScreen.displayedArchiveAnalysis)
+                        font.family: theme.fontFamily
                         font.pixelSize: theme.fontLabel
                         font.bold: !positionPanel.atStart
                         color: theme.text
@@ -1279,6 +1287,7 @@ Rectangle {
                     visible: gameReviewScreen.exploreMode && !gameReviewScreen.displayedArchiveAnalysis
                     text: gameReviewScreen.exploreOriginLabel()
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     maximumLineCount: 1
                     elide: Text.ElideRight
@@ -1293,6 +1302,7 @@ Rectangle {
                         ? gameReviewScreen.displayedArchiveAnalysis.judgment_comment ||
                           gameReviewScreen.displayedArchiveAnalysis.judgment || "" : ""
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     wrapMode: Text.WordWrap
                     width: parent.width
@@ -1310,6 +1320,7 @@ Rectangle {
                     text: gameReviewScreen.game && gameReviewScreen.game.opening_name
                         ? gameReviewScreen.game.opening_name : ""
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     maximumLineCount: 1
                     elide: Text.ElideRight
@@ -1322,6 +1333,7 @@ Rectangle {
                     visible: text.length > 0
                     text: gameReviewScreen.cloudNoticeText()
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     width: parent.width
                     wrapMode: Text.Wrap
@@ -1336,6 +1348,7 @@ Rectangle {
                     visible: text.length > 0
                     text: gameReviewScreen.variationRecoveryNotice
                     color: theme.errorText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     wrapMode: Text.WordWrap
                 }
@@ -1346,6 +1359,7 @@ Rectangle {
                     visible: gameReviewScreen.exploreMode && text.length > 0
                     text: gameReviewScreen.variationStorageError
                     color: theme.errorText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     wrapMode: Text.WordWrap
                 }
@@ -1374,6 +1388,7 @@ Rectangle {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: cloudShortcut.text
+                                font.family: theme.fontFamily
                                 font.pixelSize: theme.fontSmall
                                 font.bold: gameReviewScreen.currentCloudEvaluation() !== null
                                 color: gameReviewScreen.toolInk(cloudShortcut)
@@ -1383,6 +1398,7 @@ Rectangle {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 visible: text.length > 0
                                 text: gameReviewScreen.cloudSlotDetail()
+                                font.family: theme.fontFamily
                                 font.pixelSize: theme.fontSmall
                                 color: gameReviewScreen.toolInk(cloudShortcut)
                             }
@@ -1404,6 +1420,7 @@ Rectangle {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
                                 text: cloudBestLine.text
+                                font.family: theme.fontFamily
                                 font.pixelSize: theme.fontSmall
                                 font.bold: true
                                 elide: Text.ElideRight
@@ -1414,6 +1431,7 @@ Rectangle {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
                                 text: gameReviewScreen.cloudSlotDetail()
+                                font.family: theme.fontFamily
                                 font.pixelSize: theme.fontSmall
                                 elide: Text.ElideRight
                                 color: gameReviewScreen.toolInk(cloudBestLine)
@@ -1476,6 +1494,7 @@ Rectangle {
                     visible: text.length > 0
                     text: gameReviewScreen.gameDetailsLabel()
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     wrapMode: Text.WordWrap
                     color: theme.text
@@ -1486,6 +1505,7 @@ Rectangle {
                     visible: text.length > 0
                     text: chessDisplay.playerAnalysisLabel(gameReviewScreen.game && gameReviewScreen.game.your_analysis, true)
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     wrapMode: Text.WordWrap
                     color: theme.textMuted
@@ -1623,6 +1643,7 @@ Rectangle {
                 verticalAlignment: Text.AlignVCenter
                 visible: candidateRepeater.count > 0
                 text: "Candidate line"
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 font.bold: true
                 color: theme.text
@@ -1657,6 +1678,7 @@ Rectangle {
                 bottomPadding: theme.spacingXs / 2
                 visible: candidateRepeater.count > 0 && moveRowRepeater.count > 0
                 text: "Game moves"
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 font.bold: true
                 color: theme.text
@@ -1706,6 +1728,7 @@ Rectangle {
                     width: parent.width
                     text: gameReviewScreen.cloudEvaluationDetails()
                     visible: text.length > 0
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     font.bold: true
                     color: theme.text
