@@ -72,7 +72,7 @@ rest of the session.
 
 | Home | New game | Challenges and computer |
 | --- | --- | --- |
-| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time control, your rating for that speed, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
+| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time controls including correspondence Days, your rating for that speed, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
 
 ### Live play
 
@@ -114,11 +114,11 @@ square and an arrow for Lichess's best move; **Menu → Next mistake** (and the
 
 | History | Replay | Review options |
 | --- | --- | --- |
-| <img src="docs/images/game-history.png" width="250" alt="Game history with results, rating changes, openings, and a filter"> | <img src="docs/images/review.png" width="250" alt="Reviewing a game at a mistake, with the paged score sheet in sync"> | <img src="docs/images/review-menu.png" width="250" alt="Review options with the analysis summary, opening explorer, cloud evaluation, flip board, and Export PGN"> |
+| <img src="docs/images/game-history.png" width="250" alt="Game history with results, rating changes, openings, and a filter"> | <img src="docs/images/review.png" width="250" alt="Reviewing a game at a mistake: a ? badge on the moved piece, an arrow for the better move, and the paged score sheet in sync"> | <img src="docs/images/review-menu.png" width="250" alt="Review options with accuracy, jumps to your next inaccuracy, mistake or blunder, the Show arrows toggle, opening explorer, cloud evaluation, flip board, Export PGN, and Refresh screen"> |
 
 | Cloud evaluation | Explore |
 | --- | --- |
-| <img src="docs/images/cloud-eval.png" width="330" alt="Cached Lichess cloud evaluation beside the move, with score, depth and best move"> | <img src="docs/images/explore.png" width="330" alt="Explore mode with a candidate line under the board"> |
+| <img src="docs/images/cloud-eval.png" width="330" alt="Cached Lichess cloud evaluation beside the move, with score, depth, best move, and its arrow on the board"> | <img src="docs/images/explore.png" width="330" alt="Explore mode with a candidate line under the board"> |
 
 **Cloud evaluation** pulls Lichess's cached analysis for the current position —
 score, depth, node count, and the best line in SAN. In **Explore**, tap or drag
