@@ -13,7 +13,8 @@ HTTP/streaming APIs, chess rules, persistence, and the AppLoad message protocol.
 
 The current UI supports:
 
-- token setup, home ratings, ongoing games, seeks, direct/open/AI challenges;
+- token setup, home ratings, ongoing games, seeks (optionally limited to
+  opponents near your rating), direct/open/AI challenges;
 - live games with tap or drag input, legal targets, premoves, promotion,
   move confirmation, clocks, both players' names/titles/ratings, provisional
   markers, one-shot presence/profile metadata,
@@ -361,6 +362,15 @@ Minimum emulator smoke test:
   correspondence seek is a one-shot POST: the app goes Home and shows
   `PostedSeeksNotice` until dismissed, never "Waiting for an opponent…",
   because the API documents no cancel. Link or QR code mode stays real-time.
+- Quick pairing's Opponents row (Any, ±200, ±400) sits under the rating line
+  and sends `CreateSeek.rating_range: {min, max}`: your rating at the chosen
+  speed (correspondence for Days) ± the choice, clamped to lila's Glicko
+  bounds 400–4000. "Any" leaves the field out, and so does a provisional or
+  missing rating, as in Lichess mobile; a muted note then holds the row's
+  place. The backend sends `ratingRange=min-max` for real-time and
+  correspondence seeks alike (the spec puts it in their shared part) and
+  answers min ≥ max or a bound outside 400–4000 with `SeekFailed`, never
+  posting it. The choice is kept in `SeekMemory` as `ratingRangeDelta`.
 - Swipes are judged once, on release (`SwipeGesture.js`): west/east turns one
   pager page (≥ 160 px across, more than twice the vertical travel), a short
   diagonal anywhere off the board refreshes the window (`RefreshSwipe.qml`).

@@ -7,7 +7,7 @@ use crate::game::session::GameSession;
 use crate::game::rules::{analysis_position, apply_analysis_move, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
-    http_retry_after, GameClock, LichessClient,
+    http_retry_after, seek_rating_range_error, GameClock, LichessClient,
     CORRESPONDENCE_DAYS, LICHESS_BASE_URL,
 };
 use crate::lichess::oauth;
@@ -22,7 +22,7 @@ use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
     MoveAnalysis, OngoingGameSummary,
-    OpeningExplorerRequest, RatingSummary, ReadWaitReason, ReviewGameDetails,
+    OpeningExplorerRequest, RatingRange, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
     APP_VERSION, MSG_TYPE_BACKEND_TO_FRONTEND,
 };
@@ -581,7 +581,8 @@ impl GameRequest {
 }
 
 enum MatchKind {
-    Seek { rated: bool, color: String },
+    // `rating_range` limits the opponents; None seeks anyone.
+    Seek { rated: bool, color: String, rating_range: Option<RatingRange> },
     Direct { username: String, rated: bool, color: String },
     Computer { level: u8, color: String },
     Open { rated: bool },
@@ -647,6 +648,12 @@ impl MatchRequest {
                 return Err("Choose some starting time or an increment.");
             }
         }
+        // Both kinds of seek take a range; answer a bad one before posting.
+        if let MatchKind::Seek { rating_range: Some(range), .. } = &self.kind {
+            if let Some(error) = seek_rating_range_error(*range) {
+                return Err(error);
+            }
+        }
         if let MatchKind::Computer { level, color } = &self.kind {
             if !(1..=8).contains(level) {
                 return Err("Computer level must be a whole number from 1 to 8.");
@@ -702,7 +709,7 @@ mod match_clock_tests {
 
     #[test]
     fn validates_match_clocks_using_the_selected_action() {
-        let seek = MatchKind::Seek { rated: false, color: "random".into() };
+        let seek = MatchKind::Seek { rated: false, color: "random".into(), rating_range: None };
         let direct = MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into() };
         let open = MatchKind::Open { rated: false };
         let computer = MatchKind::Computer { level: 3, color: "white".into() };
@@ -725,7 +732,7 @@ mod match_clock_tests {
 
     fn every_correspondence_kind() -> [MatchKind; 3] {
         [
-            MatchKind::Seek { rated: true, color: "random".into() },
+            MatchKind::Seek { rated: true, color: "random".into(), rating_range: None },
             MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into() },
             MatchKind::Computer { level: 3, color: "white".into() },
         ]
@@ -771,7 +778,7 @@ mod match_clock_tests {
     #[test]
     fn correspondence_seek_leaves_the_color_to_lichess() {
         for color in ["white", "black"] {
-            let seek = correspondence(MatchKind::Seek { rated: false, color: color.into() }, 3);
+            let seek = correspondence(MatchKind::Seek { rated: false, color: color.into(), rating_range: None }, 3);
             assert_eq!(seek.validate(), Err("Lichess picks your color in a correspondence seek."));
             let direct = correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: color.into() }, 3);
             assert_eq!(direct.validate(), Ok(()));
@@ -786,9 +793,9 @@ mod match_clock_tests {
     // mid-flight. A real-time seek is a held-open search that may be replaced.
     #[test]
     fn a_correspondence_seek_is_a_one_shot_creation() {
-        assert!(correspondence(MatchKind::Seek { rated: false, color: "random".into() }, 3).is_creation());
+        assert!(correspondence(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }, 3).is_creation());
         let real_time = MatchRequest {
-            kind: MatchKind::Seek { rated: false, color: "random".into() },
+            kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
             minutes: 10, increment: 0, days: None, request_id: Some(1),
         };
         assert!(!real_time.is_creation());
@@ -797,9 +804,41 @@ mod match_clock_tests {
         assert!(correspondence(MatchKind::Computer { level: 3, color: "white".into() }, 3).is_creation());
     }
 
+    fn seek_in_range(days: Option<u32>, min: u32, max: u32) -> MatchRequest {
+        MatchRequest {
+            kind: MatchKind::Seek { rated: true, color: "random".into(), rating_range: Some(RatingRange { min, max }) },
+            minutes: if days.is_some() { 0 } else { 10 }, increment: 0, days, request_id: Some(1),
+        }
+    }
+
+    // Real-time and correspondence seeks both take a range. One Lichess
+    // would refuse is answered on the form instead of being posted.
+    #[test]
+    fn seeks_check_their_rating_range_before_posting() {
+        for days in [None, Some(3)] {
+            assert_eq!(seek_in_range(days, 1320, 1720).validate(), Ok(()), "{days:?}");
+            assert_eq!(seek_in_range(days, 400, 800).validate(), Ok(()), "{days:?}");
+            for (min, max) in [(1720, 1320), (1500, 1500)] {
+                assert_eq!(seek_in_range(days, min, max).validate(),
+                    Err("Choose a lower opponent rating before a higher one."), "{days:?} {min}-{max}");
+            }
+            for (min, max) in [(0, 600), (399, 800), (3700, 4100)] {
+                assert_eq!(seek_in_range(days, min, max).validate(),
+                    Err("Opponent ratings must be between 400 and 4000."), "{days:?} {min}-{max}");
+            }
+            // The failure is the seek's own, so it lands beside Find an opponent.
+            assert!(matches!(seek_in_range(days, 1720, 1320).failure("No".into()),
+                BackendMessage::SeekFailed { request_id: 1, .. }));
+        }
+        // A seek for any opponent is unchanged.
+        let mut any = seek_in_range(None, 1320, 1720);
+        any.kind = MatchKind::Seek { rated: true, color: "random".into(), rating_range: None };
+        assert_eq!(any.validate(), Ok(()));
+    }
+
     #[test]
     fn correspondence_seek_failures_reply_as_seek_failures() {
-        let request = correspondence(MatchKind::Seek { rated: false, color: "random".into() }, 3);
+        let request = correspondence(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }, 3);
         assert!(matches!(request.failure("No".into()),
             BackendMessage::SeekFailed { request_id: 1, ref message, .. } if message == "No"));
     }
@@ -4347,9 +4386,11 @@ async fn run_match_request(
     let MatchRequest { minutes, increment, request_id, .. } = request;
     let clock = request.clock();
     let result = match (&request.kind, request.days) {
-        (MatchKind::Seek { rated, .. }, Some(days)) => client.create_correspondence_seek(days, *rated).await
+        (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
+            .create_correspondence_seek(days, *rated, *rating_range).await
             .map(|seek_id| BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
-        (MatchKind::Seek { rated, color }, None) => match client.create_seek(minutes, increment, *rated, color).await {
+        (MatchKind::Seek { rated, color, rating_range }, None) => match client
+            .create_seek(minutes, increment, *rated, color, *rating_range).await {
             Ok(mut lines) => {
                 send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
                 while let Ok(Some(_)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {}
@@ -5038,9 +5079,9 @@ impl AppLoadBackend for LichessBackend {
                     self.stop_game_stream().await;
                 }
             }
-            FrontendMessage::CreateSeek { minutes, increment, days, rated, color, request_id } => {
+            FrontendMessage::CreateSeek { minutes, increment, days, rated, color, rating_range, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Seek { rated, color }, minutes, increment, days, request_id,
+                    kind: MatchKind::Seek { rated, color, rating_range }, minutes, increment, days, request_id,
                 }).await;
             }
             FrontendMessage::CreateChallenge { username, minutes, increment, days, rated, color, request_id } => {

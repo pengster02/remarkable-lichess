@@ -7,7 +7,7 @@ use crate::lichess::models::{
 use crate::lichess::models::TokenGrant;
 use crate::lichess::stream::parse_ndjson_line;
 use crate::pgn_export::{PgnExport, PgnGameId};
-use crate::protocol::{HistoryCursor, OpeningDatabase, OpeningExplorerData};
+use crate::protocol::{HistoryCursor, OpeningDatabase, OpeningExplorerData, RatingRange};
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
 use std::collections::HashSet;
@@ -59,6 +59,34 @@ impl GameClock {
 fn checked_correspondence_days(days: u32) -> Result<u32> {
     anyhow::ensure!(CORRESPONDENCE_DAYS.contains(&days), "Choose 1, 2, 3, 5, 7, 10 or 14 days per move.");
     Ok(days)
+}
+
+/// The ratings Lichess can hold: lila's Glicko floor and ceiling
+/// (`Glicko.minRating` 400, `Glicko.maxRating` 4000). A seek's opponent range
+/// stays inside them; beyond them it would only describe nobody.
+pub const SEEK_RATING_RANGE_BOUNDS: (u32, u32) = (400, 4000);
+
+/// Why a seek's opponent range cannot be sent, if it cannot. lila's form
+/// rejects a range whose low end is not below its high end
+/// (`RatingRange.parse`, `Mappings.ratingRange`).
+pub fn seek_rating_range_error(range: RatingRange) -> Option<&'static str> {
+    let (floor, ceiling) = SEEK_RATING_RANGE_BOUNDS;
+    if range.min < floor || range.max > ceiling {
+        Some("Opponent ratings must be between 400 and 4000.")
+    } else if range.min >= range.max {
+        Some("Choose a lower opponent rating before a higher one.")
+    } else {
+        None
+    }
+}
+
+// api-board-seek.yaml's `ratingRange`: "low-high", e.g. "1500-1800".
+fn seek_rating_range_field(range: Option<RatingRange>) -> Result<Option<(&'static str, String)>> {
+    let Some(range) = range else { return Ok(None) };
+    if let Some(error) = seek_rating_range_error(range) {
+        anyhow::bail!(error);
+    }
+    Ok(Some(("ratingRange", format!("{}-{}", range.min, range.max))))
 }
 
 // api-board-seek.yaml's correspondence reply: the seek's ID, sent at once.
@@ -791,12 +819,16 @@ impl LichessClient {
     /// *content* isn't otherwise needed; the actual `gameStart` is delivered
     /// separately via the account event stream) until Lichess closes it on its own
     /// (matched, cancelled, or timed out), not drop it right after this returns.
+    /// `rating_range` limits the opponents to that rating band; `None` (any
+    /// opponent) leaves `ratingRange` out, as the spec advises ("Better left
+    /// empty").
     pub async fn create_seek(
         &self,
         minutes: u32,
         increment: u32,
         rated: bool,
         color: &str,
+        rating_range: Option<RatingRange>,
     ) -> Result<std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>> {
         let mut form = vec![
             ("rated", rated.to_string()),
@@ -809,6 +841,7 @@ impl LichessClient {
         if color != "random" {
             form.push(("color", color.to_string()));
         }
+        form.extend(seek_rating_range_field(rating_range)?);
         let resp = self
             .send_direct_authenticated_stream("create_seek", self.no_redirect_http.post(format!("{}/api/board/seek", self.base_url))
                 .form(&form))
@@ -820,13 +853,18 @@ impl LichessClient {
     /// `time`/`increment` the seek is not streamed. Lichess answers at once
     /// with the seek's `id`, and the seek stays open until someone joins; the
     /// spec documents no way to cancel it. `color` belongs to the real-time
-    /// branch of the schema only, so Lichess picks the sides.
-    pub async fn create_correspondence_seek(&self, days: u32, rated: bool) -> Result<String> {
+    /// branch of the schema only, so Lichess picks the sides. `ratingRange`
+    /// sits in the part shared by both branches, so it applies here too.
+    pub async fn create_correspondence_seek(
+        &self, days: u32, rated: bool, rating_range: Option<RatingRange>,
+    ) -> Result<String> {
         let days = checked_correspondence_days(days)?;
+        let mut form = vec![("rated", rated.to_string()), ("days", days.to_string())];
+        form.extend(seek_rating_range_field(rating_range)?);
         let resp = self
             .send_with_service_wait("create_correspondence_seek",
                 self.no_redirect_http.post(format!("{}/api/board/seek", self.base_url))
-                    .form(&[("rated", rated.to_string()), ("days", days.to_string())]))
+                    .form(&form))
             .await?;
         Ok(resp.json::<PostedSeek>().await?.id)
     }
@@ -1091,7 +1129,7 @@ mod tests {
                     "/api/cloud-eval" => client.get_cloud_evaluation("test").await.unwrap_err(),
                     "/masters" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Masters, "test", &[]).await.unwrap_err(),
                     "/lichess" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Lichess, "test", &[]).await.unwrap_err(),
-                    "/api/board/seek" => client.create_seek(10, 0, false, "random").await.err().unwrap(),
+                    "/api/board/seek" => client.create_seek(10, 0, false, "random", None).await.err().unwrap(),
                     "/api/challenge/opponent" => client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random").await.err().unwrap(),
                     "/api/challenge/ai" => client.challenge_ai(3, GameClock::RealTime { minutes: 10, increment: 0 }, "random").await.unwrap_err(),
                     "/api/challenge/open" => client.create_open_challenge(10, 0, false).await.unwrap_err(),
@@ -1138,7 +1176,7 @@ mod tests {
                 "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
                 "/api/challenge" => client.get_challenges().await.unwrap_err(),
                 "/api/account/playing" => client.get_playing().await.unwrap_err(),
-                "/api/board/seek" => client.create_seek(10, 0, false, "random").await.err().unwrap(),
+                "/api/board/seek" => client.create_seek(10, 0, false, "random", None).await.err().unwrap(),
                 _ => client.export_game("testgame").await.unwrap_err(),
             };
             assert!(error.to_string().contains("Temporarily offline"));
@@ -2547,7 +2585,7 @@ mod tests {
         // Deliberately not draining the returned stream here -- the point of this
         // test is just the request shape. Draining/holding-open behavior is covered
         // by `create_seek_keeps_the_stream_open_until_the_server_closes_it` below.
-        let _stream = client.create_seek(10, 0, false, "random").await.unwrap();
+        let _stream = client.create_seek(10, 0, false, "random", None).await.unwrap();
     }
 
     #[tokio::test]
@@ -2562,7 +2600,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let _stream = client.create_seek(10, 0, true, "white").await.unwrap();
+        let _stream = client.create_seek(10, 0, true, "white", None).await.unwrap();
     }
 
     #[tokio::test]
@@ -2578,7 +2616,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let _stream = client.create_seek(10, 0, false, "random").await.unwrap();
+        let _stream = client.create_seek(10, 0, false, "random", None).await.unwrap();
 
         let requests = server.received_requests().await.unwrap();
         let body = String::from_utf8(requests[0].body.clone()).unwrap();
@@ -2596,7 +2634,7 @@ mod tests {
         }
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for error in [
-            client.create_seek(10, 0, false, "random").await.err(),
+            client.create_seek(10, 0, false, "random", None).await.err(),
             client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random").await.err(),
             client.challenge_ai(3, GameClock::RealTime { minutes: 10, increment: 0 }, "random").await.err(),
             client.create_open_challenge(10, 0, false).await.err(),
@@ -2709,7 +2747,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let mut lines = client.create_seek(10, 0, false, "random").await.unwrap();
+        let mut lines = client.create_seek(10, 0, false, "random", None).await.unwrap();
         let mut count = 0;
         while lines.next().await.is_some() {
             count += 1;
@@ -2764,7 +2802,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let result = client.create_seek(10, 0, false, "random").await;
+        let result = client.create_seek(10, 0, false, "random", None).await;
         assert!(result.is_err());
     }
 
@@ -2804,7 +2842,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        assert_eq!(client.create_correspondence_seek(3, true).await.unwrap(), "seek0001");
+        assert_eq!(client.create_correspondence_seek(3, true, None).await.unwrap(), "seek0001");
         let body = only_request_body(&server).await;
         for field in ["time=", "increment=", "color="] {
             assert!(!body.contains(field), "unexpected {field} in {body}");
@@ -2818,14 +2856,14 @@ mod tests {
         let rejected = Mock::given(method("POST")).and(path("/api/board/seek"))
             .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "Too many seeks"})))
             .expect(1).mount_as_scoped(&server).await;
-        let error = client.create_correspondence_seek(7, false).await.unwrap_err();
+        let error = client.create_correspondence_seek(7, false, None).await.unwrap_err();
         assert!(error.to_string().contains("Too many seeks"), "{error}");
         drop(rejected);
 
         let _offline = Mock::given(method("POST")).and(path("/api/board/seek"))
             .respond_with(ResponseTemplate::new(503).insert_header("Retry-After", "120"))
             .expect(1).mount_as_scoped(&server).await;
-        let error = client.create_correspondence_seek(7, false).await.unwrap_err();
+        let error = client.create_correspondence_seek(7, false, None).await.unwrap_err();
         assert_eq!(http_retry_after(&error, reqwest::StatusCode::SERVICE_UNAVAILABLE), Some(Duration::from_secs(120)));
     }
 
@@ -2836,7 +2874,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(307).insert_header("Location", "/unexpected"))
             .expect(1).mount(&server).await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let error = client.create_correspondence_seek(3, false).await.unwrap_err();
+        let error = client.create_correspondence_seek(3, false, None).await.unwrap_err();
         assert_eq!(error.downcast_ref::<HttpResponseError>().unwrap().status, reqwest::StatusCode::TEMPORARY_REDIRECT);
     }
 
@@ -2890,7 +2928,7 @@ mod tests {
         for days in [0, 4, 15] {
             let clock = GameClock::Correspondence { days };
             for error in [
-                client.create_correspondence_seek(days, false).await.unwrap_err(),
+                client.create_correspondence_seek(days, false, None).await.unwrap_err(),
                 client.create_challenge("opponent", clock, false, "random").await.err().unwrap(),
                 client.challenge_ai(3, clock, "random").await.unwrap_err(),
             ] {
@@ -2898,6 +2936,77 @@ mod tests {
             }
         }
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    // api-board-seek.yaml: `ratingRange` is "low-high" ("1500-1800"), in the
+    // part of the schema both kinds of seek share. The whole form is pinned,
+    // field order included.
+    #[tokio::test]
+    async fn real_time_seek_sends_the_rating_range_as_low_dash_high() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/seek"))
+            .respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let range = RatingRange { min: 1320, max: 1720 };
+        let _stream = client.create_seek(10, 5, true, "white", Some(range)).await.unwrap();
+        assert_eq!(only_request_body(&server).await,
+            "rated=true&time=10&increment=5&color=white&ratingRange=1320-1720");
+    }
+
+    #[tokio::test]
+    async fn correspondence_seek_sends_the_rating_range_as_low_dash_high() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/seek"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "seek0002"})))
+            .expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let range = RatingRange { min: 1300, max: 2100 };
+        assert_eq!(client.create_correspondence_seek(5, false, Some(range)).await.unwrap(), "seek0002");
+        assert_eq!(only_request_body(&server).await, "rated=false&days=5&ratingRange=1300-2100");
+    }
+
+    // "Any" opponent: the field is left out, as the spec advises, for both kinds.
+    #[tokio::test]
+    async fn seeks_for_any_opponent_send_no_rating_range() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/seek")).and(body_string_contains("time="))
+            .respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/board/seek")).and(body_string_contains("days="))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "seek0003"})))
+            .expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let _stream = client.create_seek(10, 0, false, "random", None).await.unwrap();
+        client.create_correspondence_seek(3, true, None).await.unwrap();
+        let bodies: Vec<String> = server.received_requests().await.unwrap().iter()
+            .map(|request| String::from_utf8(request.body.clone()).unwrap()).collect();
+        assert_eq!(bodies, ["rated=false&time=10&increment=0", "rated=true&days=3"]);
+    }
+
+    // lila takes a range only with its low end below its high end; ratings
+    // run from 400 to 4000. Anything else stays on the device.
+    #[tokio::test]
+    async fn rating_ranges_lichess_would_refuse_never_leave_the_device() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        for (min, max, message) in [
+            (1700, 1300, "lower opponent rating"),
+            (1500, 1500, "lower opponent rating"),
+            (300, 700, "between 400 and 4000"),
+            (0, 1000, "between 400 and 4000"),
+            (3800, 4200, "between 400 and 4000"),
+        ] {
+            let range = Some(RatingRange { min, max });
+            for error in [
+                client.create_seek(10, 0, false, "random", range).await.err().unwrap(),
+                client.create_correspondence_seek(3, false, range).await.unwrap_err(),
+            ] {
+                assert!(error.to_string().contains(message), "{min}-{max}: {error}");
+            }
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+        // The ends themselves are ratings Lichess can hold.
+        assert_eq!(seek_rating_range_error(RatingRange { min: 400, max: 4000 }), None);
+        assert_eq!(seek_rating_range_error(RatingRange { min: 400, max: 401 }), None);
     }
 
     #[tokio::test]

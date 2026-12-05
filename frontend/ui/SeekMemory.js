@@ -1,7 +1,8 @@
 .pragma library
 
 // New game's last setup (mode, clock or days per move, rated, color, computer
-// level and opponent) for the rest of the app session. The Loader recreates
+// level, opponent, and Quick pairing's opponent rating range as ±points, 0
+// for any) for the rest of the app session. The Loader recreates
 // the screen on every visit, so its own properties start over; a library
 // script lives as long as the QML engine. Nothing is written to disk: a
 // restart, like Lichess's own setup forms, starts from the defaults again.
