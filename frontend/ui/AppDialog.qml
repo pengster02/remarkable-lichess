@@ -1,4 +1,5 @@
 import QtQuick 2.9
+import "EinkFlash.js" as EinkFlash
 
 // In-canvas modal (never a Qt Popup: AppLoad's host scaling can place one
 // outside the scaled canvas). Anatomy follows Material/Kirigami dialogs --
@@ -54,12 +55,80 @@ Item {
         dialogFlickable.showPageContaining(item.y, item.height)
     }
 
+    // --- Refresh discipline (KOReader's flashui) ---
+    // Opening or closing a dialog that covers more than a third of the
+    // screen asks for one flashing Content refresh over what it covers (the
+    // whole area behind a scrim or page cover, only the card when there is
+    // no backdrop), so the big change neither ghosts nor leaves the old
+    // screen showing through. Smaller docked cards keep the controls' own
+    // Fast/UI refreshes; page turns inside stay one Content refresh (the
+    // pager's). The flash lives in the dialog's host, created by
+    // EinkFlash.js, so a dialog that a Loader destroys still gets its flash.
+    // Share of the screen the dialog covers while open.
+    readonly property real overlayCoverage: dialog.overlayState.coverage
+    readonly property bool flashesOnToggle: dialog.overlayCoverage > theme.overlayFlashCoverage
+    // Flashes this dialog has asked for (opens plus closes); for tests.
+    property int overlayRefreshCount: 0
+    // Last open geometry: kept, because a closing Loader removes the
+    // dialog's parent before it hides it.
+    property var overlayState: ({shown: false, host: null, rect: null, coverage: 0})
+
+    function overlayHostFor(item) {
+        // A positioner would lay a flash area out like content.
+        var host = item ? item.parent : null
+        while (host && host.parent && ("populate" in host)) host = host.parent
+        return host
+    }
+
+    function trackOverlayGeometry() {
+        var host = overlayHostFor(dialog)
+        if (!host) return
+        var screen = host
+        while (screen.parent) screen = screen.parent
+        var cover = dialog.backdrop === "none"
+            ? Qt.rect(panel.x, panel.y, panel.width, panel.height)
+            : Qt.rect(0, 0, dialog.width, dialog.height)
+        var onScreen = dialog.mapToItem(screen, cover.x, cover.y, cover.width, cover.height)
+        var screenArea = screen.width * screen.height
+        dialog.overlayState = {
+            shown: dialog.overlayState.shown,
+            host: host,
+            rect: dialog.mapToItem(host, cover.x, cover.y, cover.width, cover.height),
+            coverage: screenArea > 0 ? onScreen.width * onScreen.height / screenArea : 0
+        }
+    }
+
+    function syncOverlay(destroying) {
+        var shown = !destroying && dialog.visible && dialog.parent !== null &&
+            dialog.width > 0 && dialog.height > 0
+        if (shown) trackOverlayGeometry()
+        var state = dialog.overlayState
+        if (shown === state.shown) return
+        dialog.overlayState = {shown: shown, host: state.host, rect: state.rect, coverage: state.coverage}
+        if (state.coverage > theme.overlayFlashCoverage && state.host) {
+            dialog.overlayRefreshCount++
+            EinkFlash.flash(state.host, state.rect, theme.overlayFlashMs)
+        }
+    }
+
+    function retrackOverlay() {
+        if (dialog.overlayState.shown && dialog.parent) trackOverlayGeometry()
+    }
+
     Theme { id: theme; darkMode: dialog.darkMode }
     z: 100
 
     onVisibleChanged: {
         if (visible) dialogFlickable.moveTo(0)
+        syncOverlay(false)
     }
+    onWidthChanged: syncOverlay(false)
+    onHeightChanged: syncOverlay(false)
+    onXChanged: retrackOverlay()
+    onYChanged: retrackOverlay()
+    onBackdropChanged: retrackOverlay()
+    Component.onCompleted: syncOverlay(false)
+    Component.onDestruction: syncOverlay(true)
 
     Rectangle {
         id: scrim
@@ -101,6 +170,9 @@ Item {
         border.width: theme.dialogBorderWidth
         border.color: theme.text
         radius: theme.dialogRadius
+        // Without a backdrop the card alone is what a flash must cover.
+        onYChanged: dialog.retrackOverlay()
+        onHeightChanged: dialog.retrackOverlay()
 
         MouseArea {
             anchors.fill: parent

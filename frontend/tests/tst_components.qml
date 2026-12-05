@@ -1,0 +1,483 @@
+import QtQuick 2.9
+import QtTest 1.2
+import "../ui"
+
+// Shared components added in the second UI pass: ListRow (and MenuRow on
+// top of it), the bundled icon font, icon slots on buttons, and the
+// overlay refresh rule (one flashing Content refresh on open and close).
+TestCase {
+    id: testCase
+    name: "Components"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    Theme { id: theme }
+
+    // Every name Icon.qml documents.
+    readonly property var iconNames: ["back", "forward", "first", "last", "expand", "menu", "more",
+        "flip", "takeback", "draw", "resign", "berserk", "explore", "lines", "annotate", "share",
+        "check", "close", "refresh", "dot", "ring", "offline", "add", "home", "history",
+        "settings", "logout", "previous", "next", "chevron"]
+
+    function refreshAreaIn(item) {
+        for (var i = 0; i < item.children.length; ++i) {
+            var child = item.children[i]
+            if (child.hasOwnProperty("displayMethod") && child.hasOwnProperty("platformContentMethod"))
+                return child
+        }
+        return null
+    }
+
+    function flashesIn(item) {
+        var found = []
+        for (var i = 0; i < item.children.length; ++i) {
+            if (item.children[i].objectName === "overlayFlashRefresh") found.push(item.children[i])
+        }
+        return found
+    }
+
+    Component {
+        id: rowsComponent
+        Column {
+            width: 800
+            spacing: 12
+            property int clicks: 0
+            property string currentChoice: "b"
+            ListRow { objectName: "plainRow"; title: "Board"; onClicked: parent.clicks++ }
+            ListRow {
+                objectName: "valueRow"
+                title: "Piece set"
+                value: "Merida"
+                chevron: true
+                icon.name: "settings"
+            }
+            ListRow {
+                objectName: "subtitleRow"
+                title: "Unsaved variations"
+                subtitle: "2 games · tap to reopen"
+            }
+            ListRow {
+                objectName: "choiceRow"
+                title: "Choice B"
+                checked: parent.currentChoice === "b"
+                onClicked: parent.clicks++
+            }
+            ListRow { objectName: "currentRow"; title: "7… Bb7"; highlighted: true }
+            ListRow { objectName: "disabledRow"; title: "Unavailable"; enabled: false; onClicked: parent.clicks++ }
+            ListRow { objectName: "flatRow"; title: "Inside a card"; flat: true }
+            MenuRow {
+                objectName: "menuRow"
+                title: "Filters"
+                subtitle: "All games · All speeds"
+                marker: "Change"
+                onClicked: parent.clicks++
+            }
+        }
+    }
+
+    function test_listRowIsOneTallTapTarget() {
+        var column = createTemporaryObject(rowsComponent, testCase)
+        var row = findChild(column, "plainRow")
+        compare(row.height, theme.listRowMinHeight)
+        verify(row.height >= theme.touchTarget)
+        compare(row.width, column.width)
+        compare(row.text, "Board")
+        // Whole-row tap: both ends of the row count.
+        mouseClick(row, 4, row.height / 2)
+        mouseClick(row, row.width - 4, row.height - 4)
+        compare(column.clicks, 2)
+        // A subtitle adds a second line; the row grows rather than clips.
+        var subtitled = findChild(column, "subtitleRow")
+        verify(subtitled.height >= theme.listRowMinHeight)
+        var subtitle = findChild(subtitled, "listRowSubtitle")
+        verify(subtitle.visible)
+        verify(subtitle.mapToItem(subtitled, 0, 0).y + subtitle.height <= subtitled.height - theme.listRowPaddingV + 1)
+    }
+
+    function test_listRowTrailingValueCheckAndChevron() {
+        var column = createTemporaryObject(rowsComponent, testCase)
+        var row = findChild(column, "valueRow")
+        var value = findChild(row, "listRowValue")
+        var chevron = findChild(row, "listRowChevron")
+        var title = findChild(row, "listRowTitle")
+        var icon = findChild(row, "listRowIcon")
+        verify(value.visible && chevron.visible && icon)
+        compare(value.text, "Merida")
+        compare(icon.name, "settings")
+        // Leading icon, then the title, then value and chevron at the end.
+        verify(icon.mapToItem(row, 0, 0).x < title.mapToItem(row, 0, 0).x)
+        verify(title.mapToItem(row, 0, 0).x + title.width <= value.mapToItem(row, 0, 0).x)
+        verify(value.mapToItem(row, 0, 0).x + value.width <= chevron.mapToItem(row, 0, 0).x)
+        fuzzyCompare(chevron.mapToItem(row, 0, 0).x + chevron.width, row.width - row.rightPadding, 1)
+        verify(!findChild(row, "listRowCheck").visible)
+
+        // A bound check mark survives a tap: the row is not checkable.
+        var choice = findChild(column, "choiceRow")
+        verify(findChild(choice, "listRowCheck").visible)
+        mouseClick(choice, choice.width / 2, choice.height / 2)
+        verify(choice.checked)
+        column.currentChoice = "a"
+        verify(!choice.checked)
+        verify(!findChild(choice, "listRowCheck").visible)
+    }
+
+    function test_listRowStatesUseOutlineAndWeight() {
+        var column = createTemporaryObject(rowsComponent, testCase)
+        var plain = findChild(column, "plainRow")
+        var current = findChild(column, "currentRow")
+        var disabled = findChild(column, "disabledRow")
+        var flat = findChild(column, "flatRow")
+        compare(plain.background.border.width, theme.controlBorderWidth)
+        compare(plain.background.color, theme.buttonBackground)
+        verify(!findChild(plain, "listRowTitle").font.bold)
+
+        // Current row: heavy ink outline and bold title, same paper fill.
+        compare(current.background.border.width, theme.listRowHighlightBorder)
+        compare(current.background.border.color, theme.text)
+        compare(current.background.color, theme.buttonBackground)
+        verify(findChild(current, "listRowTitle").font.bold)
+
+        // Disabled: no fill, light outline, legible muted text, no clicks.
+        compare(disabled.background.color, Qt.rgba(0, 0, 0, 0))
+        compare(disabled.background.border.color, theme.disabledBorder)
+        compare(findChild(disabled, "listRowTitle").color, theme.disabledText)
+        mouseClick(disabled, disabled.width / 2, disabled.height / 2)
+        compare(column.clicks, 0)
+
+        // Flat rows (inside a card) drop the frame and keep a rule.
+        compare(flat.background.border.width, 0)
+        compare(flat.background.color, Qt.rgba(0, 0, 0, 0))
+        verify(findChild(flat, "listRowDivider").visible)
+        verify(!findChild(plain, "listRowDivider").visible)
+    }
+
+    function test_listRowInvertsAndRefreshesFastOnlyWhilePressed() {
+        var column = createTemporaryObject(rowsComponent, testCase)
+        var row = findChild(column, "plainRow")
+        var area = refreshAreaIn(row)
+        verify(area)
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        mousePress(row, row.width / 2, row.height / 2)
+        verify(row.pressed)
+        compare(area.displayMethod, EinkRefreshArea.Fast)
+        compare(row.background.color, theme.text)
+        compare(findChild(row, "listRowTitle").color, theme.background)
+        mouseRelease(row, row.width / 2, row.height / 2)
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        compare(findChild(row, "listRowTitle").color, theme.text)
+    }
+
+    function test_menuRowKeepsItsApiOnListRow() {
+        var column = createTemporaryObject(rowsComponent, testCase)
+        var row = findChild(column, "menuRow")
+        verify(row.hasOwnProperty("marker") && row.hasOwnProperty("wrapSubtitle") &&
+               row.hasOwnProperty("minimumHeight"))
+        compare(findChild(row, "menuRowSubtitle").text, "All games · All speeds")
+        compare(findChild(row, "listRowValue").text, "Change")
+        verify(row.height >= theme.listRowMinHeight)
+        mouseClick(row, row.width / 2, row.height / 2)
+        compare(column.clicks, 1)
+        row.minimumHeight = 200
+        compare(row.height, 200)
+    }
+
+    Component {
+        id: iconComponent
+        Icon {}
+    }
+
+    function test_iconFontCoversEveryName() {
+        var icon = createTemporaryObject(iconComponent, testCase, {name: "flip"})
+        verify(icon.fontReady)
+        compare(icon.width, theme.iconSize)
+        compare(icon.height, theme.iconSize)
+        var glyph = findChild(icon, "iconGlyph")
+        compare(glyph.font.family, "AppIconGlyphs")
+        compare(glyph.text, "")
+        // The font's line box is its em box: the glyph fills the square.
+        compare(glyph.contentHeight, theme.iconSize)
+
+        // Every documented name is a real glyph, not the empty-box one.
+        var metrics = createTemporaryQmlObject("import QtQuick 2.9; TextMetrics {}", testCase)
+        metrics.font.family = glyph.font.family
+        metrics.font.pixelSize = 48
+        metrics.text = ""
+        // A copy: the property hands back a live value that follows `text`.
+        var missing = JSON.stringify(metrics.tightBoundingRect)
+        var seen = {}
+        for (var name of iconNames) {
+            icon.name = name
+            verify(icon.glyph.length === 1, name)
+            metrics.text = icon.glyph
+            var box = metrics.tightBoundingRect
+            verify(box.width > 0 && box.height > 0, name)
+            verify(JSON.stringify(box) !== missing, name + " renders the missing-glyph box")
+            fuzzyCompare(metrics.advanceWidth, 48, 0.1)
+            seen[icon.glyph] = true
+        }
+        // Aliases aside, every icon is its own glyph.
+        compare(Object.keys(seen).length, iconNames.length - 3)
+    }
+
+    function test_iconStrokesStayCrispAtTheStandardSizes() {
+        // 48 and 72 are multiples of the 24-unit design grid, so the menu
+        // glyph's bars are whole-pixel tall: 4 px and 6 px, all >= 3 px.
+        verify(theme.iconSize % 24 === 0 && theme.iconSizeLarge % 24 === 0)
+        verify(theme.iconSizeSmall * 2 / 24 >= 3)
+        var icon = createTemporaryObject(iconComponent, testCase, {name: "dot", size: 30, color: "red"})
+        compare(findChild(icon, "iconGlyph").color, Qt.color("red"))
+        compare(icon.width, 30)
+    }
+
+    Component {
+        id: buttonsComponent
+        Column {
+            width: 800
+            spacing: 12
+            AppButton { objectName: "plain"; text: "Flip board" }
+            AppButton { objectName: "withIcon"; text: "Flip board"; icon.name: "flip" }
+            AppButton { objectName: "leftIcon"; width: 600; text: "Offer draw"; icon.name: "draw"; textAlignment: Text.AlignLeft }
+            BoardToolButton { objectName: "navNext"; width: 110; text: "Next"; icon.name: "next"; icon.width: theme.iconSizeLarge; iconOnly: true }
+            BoardToolButton { objectName: "toolWithIcon"; width: 220; text: "Menu"; icon.name: "menu" }
+            BoardToolButton { objectName: "toolDisabled"; width: 220; text: "Lines"; enabled: false; icon.name: "lines" }
+            AppButton {
+                objectName: "iconAfter"
+                width: 300
+                compact: true
+                quiet: true
+                text: "Next"
+                icon.name: "forward"
+                iconAfterLabel: true
+                textAlignment: Text.AlignRight
+            }
+            ConfirmAction {
+                objectName: "confirmWithIcon"
+                width: 600
+                actionText: "Resign"
+                confirmText: "Confirm resign"
+                critical: true
+                icon: "resign"
+            }
+        }
+    }
+
+    function test_buttonsShowAnOptionalIconBeforeTheLabel() {
+        var column = createTemporaryObject(buttonsComponent, testCase)
+        var plain = findChild(column, "plain")
+        var withIcon = findChild(column, "withIcon")
+        verify(!plain.hasIcon)
+        verify(!findChild(plain, "buttonIcon").item)
+        verify(withIcon.hasIcon && withIcon.showsLabel)
+        var loader = findChild(withIcon, "buttonIcon")
+        var glyph = loader.item
+        verify(glyph)
+        compare(glyph.size, theme.iconSize)
+        compare(glyph.color, withIcon.contentItem.color)
+        // The icon widens the button's natural width by itself plus a gap.
+        compare(withIcon.naturalWidth, plain.naturalWidth + theme.iconSize + theme.iconLabelGap)
+        verify(!withIcon.contentItem.truncated)
+        // Icon and label are centered together, the icon first.
+        var label = withIcon.contentItem
+        var iconLeft = loader.mapToItem(withIcon, 0, 0).x
+        var textLeft = label.mapToItem(withIcon, 0, 0).x + label.leftPadding +
+            (label.width - label.leftPadding - label.contentWidth) / 2
+        fuzzyCompare(textLeft - (iconLeft + theme.iconSize), theme.iconLabelGap, 1)
+        fuzzyCompare(iconLeft - withIcon.leftPadding,
+                     withIcon.width - withIcon.rightPadding - (textLeft + label.contentWidth), 2)
+        // Left-aligned labels put the icon at the start.
+        var leftIcon = findChild(column, "leftIcon")
+        compare(findChild(leftIcon, "buttonIcon").mapToItem(leftIcon, 0, 0).x, leftIcon.leftPadding)
+        // "Next ›": after a right-aligned label, flush with the end.
+        var after = findChild(column, "iconAfter")
+        var afterIcon = findChild(after, "buttonIcon")
+        var afterLabel = after.contentItem
+        compare(afterLabel.leftPadding, 0)
+        compare(afterLabel.rightPadding, theme.iconSize + theme.iconLabelGap)
+        fuzzyCompare(afterIcon.mapToItem(after, 0, 0).x + theme.iconSize, after.width - after.rightPadding, 1)
+        verify(!afterLabel.truncated)
+        // A ConfirmAction passes its icon to the action in every state.
+        var confirm = findChild(column, "confirmWithIcon")
+        var primary = findChild(confirm, "confirmActionPrimary")
+        compare(primary.icon.name, "resign")
+        primary.clicked()
+        verify(confirm.armed)
+        compare(findChild(primary, "buttonIcon").item.name, "resign")
+
+        // Pressed: the icon inverts with the label.
+        mousePress(withIcon, withIcon.width / 2, withIcon.height / 2)
+        compare(glyph.color, theme.background)
+        mouseRelease(withIcon, withIcon.width / 2, withIcon.height / 2)
+        compare(glyph.color, theme.text)
+    }
+
+    function test_toolButtonsCanShowTheIconAlone() {
+        var column = createTemporaryObject(buttonsComponent, testCase)
+        var nav = findChild(column, "navNext")
+        verify(!nav.showsLabel)
+        compare(nav.text, "Next")
+        compare(nav.contentItem.text, "")
+        var loader = findChild(nav, "buttonIcon")
+        compare(loader.item.size, theme.iconSizeLarge)
+        compare(loader.item.name, "next")
+        // Centered on whole pixels.
+        var x = loader.mapToItem(nav, 0, 0).x
+        fuzzyCompare(x + theme.iconSizeLarge / 2, nav.width / 2, 1)
+        compare(x, Math.round(x))
+        compare(loader.mapToItem(nav, 0, 0).y, Math.round(loader.mapToItem(nav, 0, 0).y))
+
+        var tool = findChild(column, "toolWithIcon")
+        verify(tool.showsLabel && !tool.contentItem.truncated)
+        compare(tool.contentItem.text, "Menu")
+        // Disabled tool buttons match AppButton: no fill, light outline.
+        var disabled = findChild(column, "toolDisabled")
+        compare(disabled.background.color, Qt.rgba(0, 0, 0, 0))
+        compare(disabled.background.border.color, theme.disabledBorder)
+        compare(disabled.contentItem.color, theme.disabledText)
+        compare(findChild(disabled, "buttonIcon").item.color, theme.disabledText)
+    }
+
+    Component {
+        id: overlayComponent
+        Item {
+            id: host
+            width: 954
+            height: 1696
+            property alias dialog: overlay
+            property bool docked: false
+            AppDialog {
+                id: overlay
+                anchors.fill: parent
+                visible: false
+                title: "Game actions"
+                backdrop: host.docked ? "none" : "scrim"
+                verticalAlignment: host.docked ? Qt.AlignBottom : Qt.AlignVCenter
+                AppButton { width: parent.width; text: "Offer draw" }
+                AppButton { width: parent.width; text: "Close" }
+            }
+        }
+    }
+
+    function test_largeOverlayFlashesOnceOnOpenAndOnClose() {
+        var host = createTemporaryObject(overlayComponent, testCase)
+        var dialog = host.dialog
+        compare(dialog.overlayRefreshCount, 0)
+        compare(flashesIn(host).length, 0)
+
+        dialog.visible = true
+        verify(dialog.flashesOnToggle)
+        compare(dialog.overlayCoverage, 1)
+        compare(dialog.overlayRefreshCount, 1)
+        var flashes = flashesIn(host)
+        compare(flashes.length, 1)
+        var flash = flashes[0]
+        compare(flash.displayMethod, EinkRefreshArea.Content)
+        compare(Qt.rect(flash.x, flash.y, flash.width, flash.height), Qt.rect(0, 0, host.width, host.height))
+        // Above the dialog, so it outranks the controls' own UI areas.
+        verify(flash.z > dialog.z)
+        // One-shot: it goes away by itself, leaving the controls' own areas.
+        tryVerify(function() { return flashesIn(host).length === 0 }, 2000, "flash area removed")
+
+        // Re-laying out an open dialog is not another flash.
+        host.height = 1600
+        compare(dialog.overlayRefreshCount, 1)
+
+        dialog.visible = false
+        compare(dialog.overlayRefreshCount, 2)
+        compare(flashesIn(host).length, 1)
+        tryVerify(function() { return flashesIn(host).length === 0 }, 2000)
+    }
+
+    function test_smallDockedCardKeepsControlRefreshes() {
+        var host = createTemporaryObject(overlayComponent, testCase, {docked: true})
+        var dialog = host.dialog
+        dialog.visible = true
+        verify(dialog.overlayCoverage > 0)
+        verify(dialog.overlayCoverage < 1 / 3)
+        verify(!dialog.flashesOnToggle)
+        dialog.visible = false
+        compare(dialog.overlayRefreshCount, 0)
+        compare(flashesIn(host).length, 0)
+    }
+
+    Component {
+        id: loadedOverlayComponent
+        Item {
+            width: 954
+            height: 1696
+            property alias loader: overlayLoader
+            Loader {
+                id: overlayLoader
+                anchors.fill: parent
+                active: false
+                sourceComponent: AppDialog {
+                    anchors.fill: parent
+                    title: "Moves"
+                    AppButton { width: parent.width; text: "Close" }
+                }
+            }
+        }
+    }
+
+    // Most overlays are Loader-created: closing destroys the dialog, and
+    // its flash must outlive it.
+    function test_loaderClosedOverlayStillFlashes() {
+        var host = createTemporaryObject(loadedOverlayComponent, testCase)
+        var loader = host.loader
+        loader.active = true
+        verify(loader.item)
+        tryVerify(function() { return loader.item.overlayRefreshCount === 1 })
+        compare(flashesIn(loader).length, 1)
+        tryVerify(function() { return flashesIn(loader).length === 0 }, 2000)
+
+        loader.active = false
+        var flashes = flashesIn(loader)
+        compare(flashes.length, 1)
+        compare(flashes[0].displayMethod, EinkRefreshArea.Content)
+        compare(flashes[0].width, host.width)
+        compare(flashes[0].height, host.height)
+        // The dialog is gone; its flash still removes itself.
+        tryVerify(function() { return flashesIn(loader).length === 0 }, 2000)
+    }
+
+    Component {
+        id: pagedComponent
+        Item {
+            width: 954
+            height: 900
+            property alias pager: pagedList
+            EinkPagedFlickable {
+                id: pagedList
+                anchors.fill: parent
+                contentHeight: rows.height
+                Column {
+                    id: rows
+                    width: parent.width
+                    Repeater {
+                        model: 30
+                        ListRow { required property int index; title: "Row " + index }
+                    }
+                }
+            }
+        }
+    }
+
+    // Page turns stay one Content refresh: the viewport's own area, not a
+    // flash per turn.
+    function test_pageTurnsUseTheViewportContentArea() {
+        var host = createTemporaryObject(pagedComponent, testCase)
+        var pager = host.pager
+        tryVerify(function() { return pager.pageCount > 1 })
+        var viewport = findChild(pager, "pagedViewport")
+        var area = refreshAreaIn(viewport.parent.parent)
+        verify(area)
+        compare(area.displayMethod, EinkRefreshArea.Content)
+        compare(area.height, viewport.parent.parent.height)
+        pager.pageDown()
+        compare(pager.currentPage, 2)
+        compare(area.displayMethod, EinkRefreshArea.Content)
+        compare(flashesIn(host).length, 0)
+        compare(flashesIn(pager).length, 0)
+    }
+}
