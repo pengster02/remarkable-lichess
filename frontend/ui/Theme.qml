@@ -154,4 +154,10 @@ QtObject {
     // Chevron strokes in the review navigation strip.
     readonly property int navIconSize: 30
     readonly property int navIconStroke: 5
+
+    // --- history2 ---
+    // Win marker and rating gain on Game History rows. The shared light win
+    // green is 4.5:1 on the page, no margin for the panel's lower contrast;
+    // this deeper green is 5.8:1. Dark mode keeps the shared value (7.7:1).
+    readonly property color historyWinText: darkMode ? "#7dcc82" : "#256b2a"
 }

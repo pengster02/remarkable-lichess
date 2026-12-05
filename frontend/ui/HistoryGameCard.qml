@@ -3,8 +3,9 @@ import QtQuick 2.9
 // One finished game in Game History, laid out like a scoresheet row: a fixed
 // result column (shape, word, rating change) the eye can run down, then the
 // opponent and date, how the game was played, and how it ended.
-// Each field keeps to one line so rows share a height and pages hold whole
-// rows; Review shows the full opening name.
+// Long text gives way in a fixed order, so the opponent stays readable: the
+// date moves down a line before the name elides, and the termination and
+// opening wrap to a second line before they are cut between words.
 Item {
     id: gameCard
     objectName: "historyGameRow"
@@ -30,6 +31,34 @@ Item {
     readonly property color whiteSideColor: "#f8f4e9"
     readonly property color blackSideColor: "#1f1d19"
 
+    // --- Heading layout ---------------------------------------------------
+    // The name, its rating, and the date share the first line when they fit.
+    // Otherwise the date moves to the end of the meta line (or, if that line
+    // is full, a second heading line); a name too long for the rating beside
+    // it keeps the first line and the rating starts the second one. Only a
+    // name wider than the whole line is elided.
+    readonly property real headingGap: theme.spacingXs
+    readonly property real nameNeed: Math.ceil(opponentName.implicitWidth)
+    readonly property real ratingNeed: opponentRating.visible ? Math.ceil(opponentRating.implicitWidth) : 0
+    // Sized for the wider of the date and "Opening…", so tapping a row never
+    // moves its date to another line.
+    readonly property real dateNeed: !dateLabel.visible ? 0
+        : Math.ceil(Math.max(dateMetrics.advanceWidth, openingMetrics.advanceWidth))
+    readonly property bool ratingOnFirstLine: ratingNeed === 0 ||
+        nameNeed + headingGap + ratingNeed <= gameHeading.width
+    readonly property real firstLineUsed: Math.min(nameNeed, gameHeading.width) +
+        (ratingOnFirstLine && ratingNeed > 0 ? headingGap + ratingNeed : 0)
+    readonly property bool dateOnFirstLine: dateNeed === 0 ||
+        (ratingOnFirstLine && firstLineUsed + headingGap + dateNeed <= gameHeading.width)
+    readonly property real metaNeed: Math.ceil(metaMetrics.advanceWidth) +
+        (sideDisc.visible ? sideDisc.width + metaRow.spacing : 0)
+    readonly property bool dateOnMetaLine: !dateOnFirstLine && ratingOnFirstLine && metaRow.visible &&
+        metaNeed + headingGap + dateNeed <= metaRow.width
+    readonly property bool dateOnSecondLine: !dateOnFirstLine && !dateOnMetaLine
+    readonly property bool headingWraps: !ratingOnFirstLine || dateOnSecondLine
+    readonly property string dateText: historyFormat.dateLabel(modelData.created_at_ms,
+                                                               history ? history.referenceTimeMs : Date.now())
+
     width: parent ? parent.width : implicitWidth
     // Short rows keep the height of a typical three-line row, so pages break
     // at regular intervals; a wrapped result label can make the row taller.
@@ -41,9 +70,14 @@ Item {
     Theme { id: theme; darkMode: gameCard.darkMode }
     HistoryFormat { id: historyFormat }
     readonly property ChessDisplay chessDisplay: historyFormat.chessDisplay
+    // Natural single-line widths. The date is measured in its resting weight.
+    TextMetrics { id: dateMetrics; font.pixelSize: theme.fontSmall; text: gameCard.dateText }
+    TextMetrics { id: openingMetrics; font.pixelSize: theme.fontSmall; font.bold: true; text: "Opening…" }
+    TextMetrics { id: metaMetrics; font: gameMeta.font; text: gameMeta.text }
+    FontMetrics { id: detailsMetrics; font: gameDetails.font }
 
     function resultColor(result) {
-        if (result === "win") return theme.winText
+        if (result === "win") return theme.historyWinText
         if (result === "loss") return theme.lossText
         return theme.drawText
     }
@@ -126,6 +160,8 @@ Item {
             color: theme.text
         }
 
+        // Bold, so the sign and digits hold up at reading distance; the sign,
+        // not the color, says which way the rating moved.
         Text {
             id: ratingChange
             objectName: "historyRatingChange"
@@ -134,7 +170,8 @@ Item {
             text: historyFormat.ratingChangeLabel(gameCard.modelData)
             visible: text.length > 0
             font.pixelSize: theme.fontLabel
-            color: gameCard.modelData.rating_diff > 0 ? theme.winText
+            font.bold: true
+            color: gameCard.modelData.rating_diff > 0 ? theme.historyWinText
                 : (gameCard.modelData.rating_diff < 0 ? theme.lossText : theme.textMuted)
         }
     }
@@ -159,23 +196,27 @@ Item {
         // sixth row on a tablet page.
         spacing: 0
 
-        // Opponent on the left, date on the right: the two things a player
-        // scans for, on one line that never wraps.
+        // Opponent first, the thing a player scans for. The date normally
+        // shares this line on the right (see the heading layout above).
         Item {
             id: gameHeading
             objectName: "historyGameHeading"
             width: parent.width
-            height: Math.max(opponentName.height, dateLabel.height)
+            readonly property real firstLineHeight: Math.max(opponentName.height,
+                gameCard.dateOnFirstLine && dateLabel.visible ? dateLabel.height : 0)
+            readonly property real secondLineHeight: Math.max(
+                gameCard.ratingOnFirstLine ? 0 : opponentRating.height,
+                gameCard.dateOnSecondLine && dateLabel.visible ? dateLabel.height : 0)
+            height: firstLineHeight + (gameCard.headingWraps ? secondLineHeight : 0)
 
             Text {
                 id: opponentName
                 objectName: "historyOpponentName"
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                // Cap only the name after rounding up, so the rating stays visible.
-                width: Math.min(Math.ceil(implicitWidth), Math.max(0, gameHeading.width - dateSpace -
-                    (opponentRating.visible ? opponentRating.width + theme.spacingXs : 0)))
-                readonly property real dateSpace: dateLabel.visible ? dateLabel.width + theme.spacingXs : 0
+                x: 0
+                y: 0
+                width: Math.min(gameCard.nameNeed, Math.max(0, gameHeading.width -
+                    (gameCard.ratingOnFirstLine && opponentRating.visible ? gameCard.ratingNeed + gameCard.headingGap : 0) -
+                    (gameCard.dateOnFirstLine && dateLabel.visible ? gameCard.dateNeed + gameCard.headingGap : 0)))
                 text: chessDisplay.opponentLabel(gameCard.modelData)
                 textFormat: Text.PlainText
                 maximumLineCount: 1
@@ -188,31 +229,17 @@ Item {
             Text {
                 id: opponentRating
                 objectName: "historyOpponentRating"
-                // Follow the painted name, so an elided name keeps its rating close.
-                anchors.left: opponentName.left
-                anchors.leftMargin: Math.min(opponentName.width, Math.ceil(opponentName.contentWidth)) + theme.spacingXs
-                anchors.baseline: opponentName.baseline
+                // Follows the painted name, so an elided name keeps its rating close.
+                x: gameCard.ratingOnFirstLine
+                    ? Math.min(opponentName.width, Math.ceil(opponentName.contentWidth)) + gameCard.headingGap : 0
+                y: gameCard.ratingOnFirstLine
+                    ? opponentName.y + opponentName.baselineOffset - baselineOffset : gameHeading.firstLineHeight
                 width: Math.ceil(implicitWidth)
                 text: gameCard.modelData.opponent_rating ? "(" + gameCard.modelData.opponent_rating + ")" : ""
                 visible: text.length > 0
+                textFormat: Text.PlainText
                 font.pixelSize: theme.fontBody
                 color: theme.text
-            }
-
-            Text {
-                id: dateLabel
-                objectName: "historyGameDate"
-                anchors.right: parent.right
-                anchors.baseline: opponentName.baseline
-                width: Math.min(Math.ceil(implicitWidth), gameHeading.width / 2)
-                text: gameCard.opening ? "Opening…"
-                    : historyFormat.dateLabel(gameCard.modelData.created_at_ms,
-                                              gameCard.history ? gameCard.history.referenceTimeMs : Date.now())
-                visible: text.length > 0
-                font.pixelSize: theme.fontSmall
-                font.bold: gameCard.opening
-                elide: Text.ElideRight
-                color: gameCard.opening ? theme.text : theme.textMuted
             }
         }
 
@@ -228,7 +255,7 @@ Item {
                 objectName: "historySideMarker"
                 readonly property string side: historyFormat.verifiedSide(gameCard.modelData) || ""
                 visible: side.length > 0
-                anchors.verticalCenter: parent.verticalCenter
+                y: Math.max(0, gameMeta.baselineOffset - gameMeta.font.pixelSize * 0.36 - height / 2)
                 width: 26
                 height: 26
                 radius: 13
@@ -237,26 +264,44 @@ Item {
                 border.color: gameCard.darkMode ? gameCard.whiteSideColor : gameCard.blackSideColor
             }
 
+            // Wraps rather than elides: "Rated" at the end matters as much as
+            // the speed at the start. Lines break only between parts.
             Text {
                 id: gameMeta
                 objectName: "historyGameMeta"
-                width: metaRow.width - (sideDisc.visible ? sideDisc.width + metaRow.spacing : 0)
-                text: historyFormat.metaLabel(gameCard.modelData)
+                width: metaRow.width - (sideDisc.visible ? sideDisc.width + metaRow.spacing : 0) -
+                    (gameCard.dateOnMetaLine ? gameCard.dateNeed + gameCard.headingGap : 0)
+                text: historyFormat.wrapBetweenParts(historyFormat.metaLabel(gameCard.modelData))
                 textFormat: Text.PlainText
-                maximumLineCount: 1
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
                 elide: Text.ElideRight
                 font.pixelSize: theme.fontSmall
                 color: theme.text
             }
         }
 
+        // Termination and opening. Long openings take a second line, and only
+        // then are cut between words: "Orthodox Defense…", not "Orth…".
         Text {
+            id: gameDetails
             objectName: "historyGameDetails"
+            readonly property string fullText: historyFormat.detailsLabel(gameCard.modelData)
+            readonly property int lineLimit: 2
             width: parent.width
-            text: historyFormat.detailsLabel(gameCard.modelData)
+            text: {
+                // advanceWidth() is a call, so name the font to re-fit when it changes.
+                var metricsFont = detailsMetrics.font
+                return historyFormat.fitAtWordBoundary(fullText, function(candidate) {
+                    // A pixel of slack for rounding between metrics and layout.
+                    return historyFormat.fitsLines(candidate, gameDetails.width - 2, gameDetails.lineLimit,
+                                                   function(line) { return detailsMetrics.advanceWidth(line) })
+                })
+            }
             visible: text.length > 0
             textFormat: Text.PlainText
-            maximumLineCount: 1
+            wrapMode: Text.WordWrap
+            maximumLineCount: lineLimit
             elide: Text.ElideRight
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
@@ -303,7 +348,7 @@ Item {
                     width: (reviewActions.width - reviewActions.spacing) / 2
                     darkMode: gameCard.darkMode
                     compact: true
-                    text: "Retry Review"
+                    text: "Retry review"
                     enabled: !gameCard.history.openingReview && !gameCard.history.gameExportCoolingDown
                     onClicked: gameCard.history.retryReview(gameCard.modelData)
                 }
@@ -319,5 +364,29 @@ Item {
                 }
             }
         }
+    }
+
+    // The date sits at the right edge of whichever line holds it, aligned to
+    // that line's baseline. Outside the column so moving it adds no row.
+    Text {
+        id: dateLabel
+        objectName: "historyGameDate"
+        readonly property Item lineText: gameCard.dateOnMetaLine ? gameMeta
+            : gameCard.dateOnFirstLine ? opponentName
+            : (gameCard.ratingOnFirstLine ? null : opponentRating)
+        readonly property real lineTop: rowContent.y + (gameCard.dateOnMetaLine ? metaRow.y
+            : gameHeading.y + (gameCard.dateOnFirstLine ? 0 : gameHeading.firstLineHeight))
+        x: rowContent.x + rowContent.width - width
+        y: lineText ? lineTop + lineText.y - (lineText === opponentRating ? gameHeading.firstLineHeight : 0) +
+                      lineText.baselineOffset - baselineOffset
+                    : lineTop
+        width: Math.min(Math.ceil(implicitWidth), rowContent.width)
+        text: gameCard.opening ? "Opening…" : gameCard.dateText
+        visible: text.length > 0
+        textFormat: Text.PlainText
+        font.pixelSize: theme.fontSmall
+        font.bold: gameCard.opening
+        elide: Text.ElideRight
+        color: gameCard.opening ? theme.text : theme.textMuted
     }
 }

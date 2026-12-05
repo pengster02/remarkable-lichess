@@ -412,16 +412,17 @@ Rectangle {
                 color: filterTap.pressed ? theme.background : theme.text
             }
 
+            // Sentence case, with an ellipsis because a choice follows; the
+            // whole bar is the target.
             Text {
                 id: filterAction
+                objectName: "historyFilterAction"
                 anchors.right: parent.right
                 anchors.rightMargin: theme.spacingSmall
                 anchors.baseline: filterLabel.baseline
-                text: "Filter"
-                font.pixelSize: theme.fontSmall
+                text: "Filter…"
+                font.pixelSize: theme.fontLabel
                 font.bold: true
-                font.capitalization: Font.AllUppercase
-                font.letterSpacing: 1.5
                 color: filterTap.pressed ? theme.background : theme.text
             }
 
@@ -682,8 +683,6 @@ Rectangle {
             text: "Game type"
             font.pixelSize: theme.fontSmall
             font.bold: true
-            font.capitalization: Font.AllUppercase
-            font.letterSpacing: 1.5
             color: theme.textMuted
         }
         SegmentedControl {
@@ -704,8 +703,6 @@ Rectangle {
             text: "Speed"
             font.pixelSize: theme.fontSmall
             font.bold: true
-            font.capitalization: Font.AllUppercase
-            font.letterSpacing: 1.5
             color: theme.textMuted
         }
         AppButton {
@@ -740,8 +737,6 @@ Rectangle {
             text: "Your side"
             font.pixelSize: theme.fontSmall
             font.bold: true
-            font.capitalization: Font.AllUppercase
-            font.letterSpacing: 1.5
             color: theme.textMuted
         }
         SegmentedControl {
