@@ -5088,6 +5088,8 @@ async fn announce_game_reconnect(
     });
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) {
         session.mark_stream_disconnected();
+        // A backstop: the account event and the next open already freeze the
+        // board and apply Casual. A finish recorded any other way still must.
         if let Some(finish) = finish {
             if !session.awaiting_final_position() {
                 session.wait_for_final_position();

@@ -2878,7 +2878,12 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
     let (lichess, mut frontend) = signed_in("finish-before-board");
     lichess.push("/api/stream/event", finish_event);
     frontend.read_until("the early finish", |replies| has_type(replies, "GameFinished"));
-    resume(&lichess, &mut frontend, &["e2e4", "e7e5"], human());
+    // The board calls the game rated; the account stream's casual word wins.
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    let mut rated = game_full(&["e2e4", "e7e5"], human());
+    rated["rated"] = json!(true);
+    lichess.push(GAME, rated);
+    BoardModel::default().read(&mut frontend, "the stale board", 2);
     lichess.end_stream(GAME, 503, json!({}));
     lichess.route_with_headers(&format!("GET {GAME}"), 503, json!({}), &[("retry-after", "30")]);
     let replies = frontend.read_until("the outage wait", |replies| replies.iter().any(waiting));
@@ -2889,6 +2894,7 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
     let frozen = replies.iter().find(|reply| reply["type"] == "BoardState").unwrap();
     assert_eq!(frozen["awaiting_final_position"], true, "{frozen}");
     assert_eq!(frozen["legal_moves"].as_array().map(Vec::len), Some(0), "{frozen}");
+    assert_eq!(frozen["rated"], false, "{frozen}");
 }
 
 /// Lichess rate-limits checking a pasted token. The screen is told to wait
