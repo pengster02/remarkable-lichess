@@ -2987,8 +2987,8 @@ fn a_move_with_a_revoked_token_signs_out() {
 
 /// Whichever request first meets a revoked token signs the tablet out, once,
 /// with the same reason: a history page, a PGN export, a review, a board
-/// action, the challenge list or a challenge response. The request itself
-/// gets no reply carrying Lichess's 401 text.
+/// action, the challenge list, a challenge response, Home's games or ratings,
+/// or a seek. The request itself gets no reply carrying Lichess's 401 text.
 #[cfg(feature = "test-endpoint")]
 fn a_revoked_token_signs_out_from_any_request() {
     let cases = [
@@ -2998,6 +2998,9 @@ fn a_revoked_token_signs_out_from_any_request() {
         ("revoked-resign", "POST /api/board/game/g1/resign", json!({"type": "Resign", "request_id": 743, "expected_game_id": "g1"})),
         ("revoked-challenges", "GET /api/challenge", json!({"type": "RequestChallenges"})),
         ("revoked-decline", "POST /api/challenge/c9/decline", json!({"type": "DeclineChallenge", "id": "c9", "request_id": 745})),
+        ("revoked-home", "GET /api/account/playing", json!({"type": "RequestHome", "request_id": 746})),
+        ("revoked-ratings", "GET /api/account", json!({"type": "RequestHome", "request_id": 747})),
+        ("revoked-seek", "POST /api/board/seek", json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 748})),
     ];
     for (name, route, request) in cases {
         let (lichess, mut frontend) = signed_in(name);
