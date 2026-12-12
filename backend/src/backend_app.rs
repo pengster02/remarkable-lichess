@@ -769,6 +769,28 @@ mod match_clock_tests {
         }
     }
 
+    // Lichess's own clock limits: 180 minutes, and an increment of 180 s for
+    // a seek or 60 s for a challenge; a clock needs some time on it.
+    #[test]
+    fn real_time_clocks_stay_within_lichess_limits() {
+        let seek = || MatchKind::Seek { rated: false, color: "random".into(), rating_range: None };
+        let direct = || MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into(), fen: None };
+        let request = |kind, minutes, increment| MatchRequest { kind, minutes, increment, days: None, request_id: Some(1) };
+        for (kind, minutes, increment, expected) in [
+            (seek(), 180, 180, Ok(())),
+            (seek(), 181, 0, Err("Time control is outside the allowed range.")),
+            (seek(), 10, 181, Err("Time control is outside the allowed range.")),
+            (direct(), 180, 60, Ok(())),
+            (direct(), 10, 61, Err("Time control is outside the allowed range.")),
+            (direct(), 0, 0, Err("Choose some starting time or an increment.")),
+        ] {
+            assert_eq!(request(kind, minutes, increment).validate(), expected, "{minutes}+{increment}");
+        }
+        let computer = |color: &str| request(MatchKind::Computer { level: 3, color: color.into(), fen: None }, 10, 0);
+        assert_eq!(computer("random").validate(), Ok(()));
+        assert_eq!(computer("purple").validate(), Err("Choose White, Black, or Random."));
+    }
+
     fn correspondence(kind: MatchKind, days: u32) -> MatchRequest {
         MatchRequest { kind, minutes: 0, increment: 0, days: Some(days), request_id: Some(1) }
     }
