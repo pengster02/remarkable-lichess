@@ -2309,8 +2309,12 @@ TestCase {
         var timer = findChild(home, "homeRatingsCooldown")
         var before = endpoint.sentMessages.length
         compare(timer.interval, 2147483647)
+        var deadline = timer.retryAt
+        // As when it fires at Qt's limit, that long after it was armed.
+        timer.sampledAt -= timer.interval
         timer.triggered()
         verify(timer.running)
+        compare(timer.retryAt, deadline)
         compare(endpoint.sentMessages.length, before)
         verify(home.canRefreshGames && home.refreshGames(true))
         var latest = latestHomeRequest()
@@ -2959,8 +2963,12 @@ TestCase {
         endpoint.reply({type: "PgnExportFailed", request_id: 1, game_id: "archive1", retry_after_ms: 3000000000})
         verify(app.gameExportRetryAt >= before + 3000000000)
         compare(timer.interval, 2147483647)
+        var deadline = timer.retryAt
+        // As when it fires at Qt's limit, that long after it was armed.
+        timer.sampledAt -= timer.interval
         timer.triggered()
         verify(timer.running)
+        compare(timer.retryAt, deadline)
         compare(gameMoveRequests().length, 0)
         choose("archive1")
         compare(gameMoveRequests().length, 0)
@@ -9254,8 +9262,12 @@ TestCase {
         auth.reply({type: "AuthenticationCheckFailed", message: message, retry_after_ms: 5000000000})
         compare(loader.item.checkError, message)
         compare(timer.interval, 2147483647)
+        var deadline = timer.retryAt
+        // As when it fires at Qt's limit, that long after it was armed.
+        timer.sampledAt -= timer.interval
         timer.triggered()
         verify(timer.running)
+        compare(timer.retryAt, deadline)
         var retry = findChild(loader.item, "retryAuthenticationButton")
         verify(retry.visible && !retry.enabled)
         retry.clicked()
