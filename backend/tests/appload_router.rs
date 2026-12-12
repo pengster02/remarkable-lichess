@@ -2984,7 +2984,7 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
 
 /// A History page whose names alone overflow one AppLoad record is refused
 /// plainly instead of breaking the connection, which still answers the next
-/// page.
+/// page. A game too long for one Review reply points at its PGN instead.
 #[cfg(feature = "test-endpoint")]
 fn an_oversized_history_page_is_refused_plainly() {
     const HISTORY: &str = "GET /api/games/user/me";
@@ -3009,6 +3009,22 @@ fn an_oversized_history_page_is_refused_plainly() {
     let page = replies.iter().find(|reply| reply["request_id"] == 317).unwrap();
     assert_eq!(page["type"], "GameHistory", "{page}");
     assert!(page.to_string().contains("hist0001"), "{page}");
+
+    // A game whose every position cannot fit one reply opens no Review: the
+    // screen is pointed at the PGN instead, with no retry offered.
+    let shuffles = ["Nf3 Nf6 Ng1 Ng8"; 1500].join(" ");
+    lichess.route("GET /game/export/hist0001", 200, json!({
+        "id": "hist0001", "rated": false, "variant": "standard", "speed": "rapid", "status": "draw",
+        "players": {"white": {"user": {"id": "me", "name": "Me"}}, "black": {"user": {"id": "opp", "name": "Opp"}}},
+        "moves": shuffles,
+    }));
+    frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": 318}));
+    let replies = frontend.read_until("the oversized game", |replies| answered(replies, 318));
+    let failed = replies.iter().find(|reply| reply["request_id"] == 318).unwrap();
+    assert_eq!(failed["type"], "GameMovesFailed", "{failed}");
+    assert_eq!(failed["message"], "This game is too large for Review. Export its PGN instead.", "{failed}");
+    assert_eq!(failed["review_supported"], false, "{failed}");
+    assert!(failed.get("retry_after_ms").is_none(), "{failed}");
 }
 
 /// Lichess rate-limits checking a pasted token. The screen is told to wait

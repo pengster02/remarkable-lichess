@@ -427,10 +427,10 @@ lichess.org and its opening explorer:
   before accepting, a token without challenge permission, real-time and
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload.
-- History and review: history paging and filters, a page too large to send,
-  PGN export, failed and rate-limited loads, cancelled loads, review with
-  cloud evaluations, a set-position review proven by the board, the opening
-  explorer and saved variations.
+- History and review: history paging and filters, a page or a game too
+  large to send, PGN export, failed and rate-limited loads, cancelled loads,
+  review with cloud evaluations and a full evaluation queue, a set-position
+  review proven by the board, the opening explorer and saved variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`
