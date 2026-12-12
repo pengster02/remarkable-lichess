@@ -142,8 +142,9 @@ lichess.org and its opening explorer:
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion, a game against Stockfish, draw offers,
   takebacks, abort, time gifts and a second action while one posts, resigning,
-  an arena berserk, a refused draw claim, chat and a claimed win, leaving a
-  board, switching between two games, the Chess960 refusal.
+  an arena berserk, a Swiss game's mandatory rules, a refused draw claim, chat
+  and a claimed win, leaving a board, switching between two games, the
+  Chess960 refusal.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move,
   replies that overtake a slow move or resignation, garbled stream lines, an

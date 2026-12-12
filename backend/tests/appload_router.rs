@@ -82,6 +82,7 @@ fn main() {
             invitations_outside_the_list_are_checked_before_accepting,
             an_invitation_lichess_no_longer_has_leaves_the_list,
             an_opponents_rematch_offer_is_listed_and_accepted,
+            a_swiss_game_keeps_lichess_mandatory_rules,
             action_waits_reach_a_reloaded_screen,
             a_tablet_that_cannot_save_says_so,
             account_events_withdraw_invitations_finish_casually_and_wait_out_outages,
@@ -2841,6 +2842,42 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
         let now = lichess.requests().iter().filter(|request| request.starts_with(&export_route)).count();
         assert_eq!(now, asked, "the retry stays on the tablet");
     }
+    drop((frontend, lichess));
+}
+
+/// A Swiss pairing, known from its start (the game's own snapshot names only
+/// an arena), offers no abort, takeback or extra time, and no draw before
+/// ply 60, as Lichess allows none of them there.
+#[cfg(feature = "test-endpoint")]
+fn a_swiss_game_keeps_lichess_mandatory_rules() {
+    const SWISS: &str = "/api/board/game/stream/sw000001";
+    let (lichess, mut frontend) = signed_in("swiss-game");
+    lichess.stream(SWISS);
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "sw000001", "gameId": "sw000001", "fullId": "sw000001abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "swiss", "speed": "rapid", "rated": true, "secondsLeft": 600,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    frontend.read_until("the Swiss start", |replies| replies.iter().any(|reply| reply["type"] == "GameStarted" && reply["game_id"] == "sw000001"));
+    frontend.send(json!({"type": "ResumeGame", "game_id": "sw000001"}));
+    let mut full = game_full(&[], human());
+    full["id"] = json!("sw000001");
+    full["rated"] = json!(true);
+    lichess.push(SWISS, full);
+    let board = |frontend: &mut Frontend, what: &str, plies: usize| {
+        let at = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "sw000001" &&
+            reply["move_history"].as_array().map_or(plies == 0, |history| history.len() == plies);
+        let replies = frontend.read_until(what, |replies| replies.iter().any(at));
+        replies.into_iter().rfind(at).unwrap()
+    };
+    let opened = board(&mut frontend, "the Swiss board", 0);
+    assert_eq!((&opened["can_abort"], &opened["can_give_time"]), (&json!(false), &json!(false)), "{opened}");
+    lichess.push(SWISS, game_state(&["e2e4", "e7e5"], "started", None));
+    let played = board(&mut frontend, "two plies in", 2);
+    assert_eq!((&played["can_offer_draw"], &played["can_offer_takeback"], &played["can_give_time"]),
+        (&json!(false), &json!(false), &json!(false)), "{played}");
     drop((frontend, lichess));
 }
 

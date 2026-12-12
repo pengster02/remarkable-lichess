@@ -4,7 +4,7 @@ use crate::game::outcome::outcome;
 use crate::game::replay::{
     cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
 };
-use crate::game::session::GameSession;
+use crate::game::session::{GameSession, PairedEvent};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
@@ -316,6 +316,7 @@ struct HomeGameList {
     // card's New opponent. gameFull has no source; the account's list and
     // gameStart do, and a resumed game may have only one of them.
     seek_games: VecDeque<String>,
+    event_games: VecDeque<(String, PairedEvent)>,
 }
 
 struct FinishedHomeGame {
@@ -430,6 +431,15 @@ impl HomeGameList {
     }
 
     fn note_source(&mut self, id: &str, source: Option<&str>) {
+        if let Some(event) = source.and_then(PairedEvent::from_source) {
+            if self.paired_event(id).is_none() {
+                if self.event_games.len() == 128 {
+                    self.event_games.pop_front();
+                }
+                self.event_games.push_back((id.to_owned(), event));
+            }
+            return;
+        }
         if !matches!(source, Some("lobby" | "pool")) || self.paired_by_seek(id) {
             return;
         }
@@ -442,6 +452,10 @@ impl HomeGameList {
 
     fn paired_by_seek(&self, id: &str) -> bool {
         self.seek_games.iter().any(|known| known == id)
+    }
+
+    fn paired_event(&self, id: &str) -> Option<PairedEvent> {
+        self.event_games.iter().find(|(known, _)| known == id).map(|(_, event)| *event)
     }
 
     fn finished_game(&self, id: &str) -> Option<&FinishedHomeGame> {
@@ -5476,10 +5490,13 @@ fn spawn_game_stream(
                                             Some("rapid" | "classical" | "correspondence")) &&
                                         account.home_games.list.lock()
                                             .expect("home game list lock poisoned").paired_by_seek(&game_id);
+                                    let paired_event = account.home_games.list.lock()
+                                        .expect("home game list lock poisoned").paired_event(&game_id);
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, mut board_msg)) => {
                                             readiness.accept_state(full.state.awaiting_start(), Instant::now());
                                             s.from_seek = from_seek;
+                                            s.paired_event = paired_event;
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
                                             }) {
@@ -5496,7 +5513,7 @@ fn spawn_game_stream(
                                                 s.wait_for_final_position();
                                             }
                                             // A finished snapshot's terms name the seek it came from.
-                                            if s.berserked || opponent_departure.is_some() || s.awaiting_final_position() ||
+                                            if s.berserked || s.paired_event.is_some() || opponent_departure.is_some() || s.awaiting_final_position() ||
                                                     (is_over && s.from_seek) {
                                                 board_msg = s.board_state();
                                             }

@@ -106,7 +106,31 @@ pub struct GameSession {
     // gameFull has no source. The account's game list and gameStart do, so
     // the stream sets this when it builds the session.
     pub from_seek: bool,
+    // A Swiss or simul pairing, known the same way (gameFull names only an
+    // arena's tournamentId).
+    pub paired_event: Option<PairedEvent>,
 }
+
+// Lichess's other mandatory games besides arenas (Game.isMandatory): no
+// abort, takeback or extra time, and a Swiss allows no draw before ply 60.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairedEvent {
+    Swiss,
+    Simul,
+}
+
+impl PairedEvent {
+    pub fn from_source(source: &str) -> Option<Self> {
+        match source {
+            "swiss" => Some(Self::Swiss),
+            "simul" => Some(Self::Simul),
+            _ => None,
+        }
+    }
+}
+
+// lila Game.swissPreventsDraw.
+const SWISS_DRAW_MIN_PLIES: usize = 60;
 
 fn next_position_id() -> PositionId {
     // Keep the sequence across attachments. A per-session counter can be
@@ -370,7 +394,7 @@ fn to_board_state(
         takeback_offered_by_opponent: offers.takeback.by_opponent,
         draw_offered_by_you: offers.draw.by_you,
         takeback_offered_by_you: offers.takeback.by_you,
-        can_abort: active && move_count < 2 && !session.is_tournament,
+        can_abort: active && move_count < 2 && !session.is_mandatory(),
         // As Lichess (Game.berserkable, ui berserkableBy): until both players
         // have moved, whichever side the start position gives the move.
         can_berserk: active && session.is_tournament && !session.berserked && move_count < 2,
@@ -380,8 +404,10 @@ fn to_board_state(
         draw_claim: (offers.draw.can_offer && is_threefold(&session.position, &session.position_history))
             .then_some("threefold"),
         can_offer_takeback: offers.takeback.can_offer,
-        can_give_time: active && !session.rated
-            && !session.is_tournament
+        // Lichess's add-time endpoint forces past the opponent's preference
+        // (Round.apiAddTime), so rated games allow it too.
+        can_give_time: active
+            && !session.is_mandatory()
             && session.opponent_is_human
             && session.initial_clock_ms.is_some(),
         capture_update: capture_update.map(Box::new),
@@ -484,7 +510,8 @@ impl GameSession {
             rated: full.rated,
             is_tournament: full.tournament_id.is_some(),
             berserked: false,
-            opponent_is_human: opp.ai_level.is_none() && opp.id.is_some(),
+            // An anonymous player has no id (BotJsonView.playerJson) but is human.
+            opponent_is_human: opp.ai_level.is_none(),
             opponent_is_ai: opp.ai_level.is_some(),
             state: GameState { moves, ..full.state.clone() },
             initial_clock_ms: full.clock.as_ref().map(|c| c.initial),
@@ -498,6 +525,7 @@ impl GameSession {
             own_draw_offer_ply: None,
             rematch: rematch_terms(full, known_color),
             from_seek: false,
+            paired_event: None,
         };
         session.note_own_draw_offer();
         let msg = session.board_state();
@@ -654,6 +682,10 @@ impl GameSession {
         self.cancel_game_action();
     }
 
+    fn is_mandatory(&self) -> bool {
+        self.is_tournament || self.paired_event.is_some()
+    }
+
     fn game_offers(&self) -> GameOffers {
         let state = &self.state;
         let (wdraw, bdraw) = self.draw_flags();
@@ -665,11 +697,14 @@ impl GameSession {
             };
         let playable = state.status == "started" && !self.awaiting_final_position
             && self.move_history.len() >= 2;
-        // Lichess ignores draw offers to Stockfish (playerCanOfferDraw).
-        let eligible = playable && self.opponent_is_human;
+        // Lichess ignores draw offers to Stockfish, and in a Swiss before ply
+        // 60 (playerCanOfferDraw).
+        let swiss_prevents_draw = self.paired_event == Some(PairedEvent::Swiss) &&
+            self.move_history.len() < SWISS_DRAW_MIN_PLIES;
+        let eligible = playable && self.opponent_is_human && !swiss_prevents_draw;
         // A human opponent's preference can refuse a rated takeback, and the
         // Board API would drop that offer silently, so rated games stay out.
-        let takeback_eligible = playable && !self.is_tournament &&
+        let takeback_eligible = playable && !self.is_mandatory() &&
             (self.opponent_is_ai || (self.opponent_is_human && !self.rated));
         // Lichess drops a repeated offer silently (Game.playerHasOfferedDrawRecently).
         let draw_rested = self.own_draw_offer_ply.is_none_or(|ply| ply + 20 < self.move_history.len());
@@ -2394,25 +2429,63 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rated_games_hide_takeback_and_time_gifts() {
-        let mut full = sample_full("e2e4 e7e5");
-        full.rated = true;
-        let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
-        match msg {
-            BackendMessage::BoardState { can_offer_takeback, can_give_time, can_offer_draw, .. } => {
-                assert!(!can_offer_takeback);
-                assert!(!can_give_time);
-                assert!(can_offer_draw);
-            }
+    // (can_abort, can_offer_draw, can_offer_takeback, can_give_time)
+    fn actions(session: &GameSession) -> (bool, bool, bool, bool) {
+        match session.board_state() {
+            BackendMessage::BoardState { can_abort, can_offer_draw, can_offer_takeback, can_give_time, .. } =>
+                (can_abort, can_offer_draw, can_offer_takeback, can_give_time),
             _ => panic!("expected BoardState"),
         }
+    }
+
+    #[test]
+    fn rated_games_hide_takeback_but_allow_time_gifts() {
+        let mut full = sample_full("e2e4 e7e5");
+        full.rated = true;
+        let (session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        // Lichess's add-time endpoint forces past preferences (Round.apiAddTime).
+        assert_eq!(actions(&session), (false, true, false, true));
+    }
+
+    #[test]
+    fn an_anonymous_opponent_is_a_human_one() {
+        // BotJsonView.playerJson names no id for a player who isn't signed in.
+        let mut full = sample_full("e2e4 e7e5");
+        full.black.id = None;
+        full.black.name = None;
+        let (session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        assert_eq!(actions(&session), (false, true, true, true));
+    }
+
+    #[test]
+    fn swiss_and_simul_games_follow_lichess_mandatory_rules() {
+        // Game.isMandatory: no abort, takeback or extra time; a Swiss also
+        // allows no draw before ply 60 (swissPreventsDraw).
+        let opened = |moves: &str, event: PairedEvent| {
+            let (mut session, _) = GameSession::from_game_full(&sample_full(moves), "my-id").unwrap();
+            session.paired_event = Some(event);
+            actions(&session)
+        };
+        assert_eq!(opened("", PairedEvent::Swiss), (false, false, false, false));
+        assert_eq!(opened("e2e4 e7e5", PairedEvent::Swiss), (false, false, false, false));
+        assert_eq!(opened("", PairedEvent::Simul), (false, false, false, false));
+        assert_eq!(opened("e2e4 e7e5", PairedEvent::Simul), (false, true, false, false));
+        let sixty = ["g1f3", "g8f6", "f3g1", "f6g8"].iter().cycle().take(60).copied().collect::<Vec<_>>().join(" ");
+        assert!(!opened(&sixty[..sixty.len() - 5], PairedEvent::Swiss).1, "59 plies");
+        assert!(opened(&sixty, PairedEvent::Swiss).1, "60 plies");
+        // The same game without an event offers them all.
+        let (session, _) = GameSession::from_game_full(&sample_full(""), "my-id").unwrap();
+        assert!(actions(&session).0);
+        assert_eq!(PairedEvent::from_source("swiss"), Some(PairedEvent::Swiss));
+        assert_eq!(PairedEvent::from_source("simul"), Some(PairedEvent::Simul));
+        assert_eq!(PairedEvent::from_source("arena"), None);
     }
 
     #[test]
     fn ai_games_hide_negotiation_actions() {
         let mut full = sample_full("e2e4 e7e5");
         full.black.id = None;
+        full.black.ai_level = Some(3);
         let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         match msg {
             BackendMessage::BoardState {
@@ -2422,7 +2495,8 @@ mod tests {
                 ..
             } => {
                 assert!(!can_offer_draw);
-                assert!(!can_offer_takeback);
+                // Lichess takes a move back against Stockfish at once.
+                assert!(can_offer_takeback);
                 assert!(!can_give_time);
             }
             _ => panic!("expected BoardState"),
