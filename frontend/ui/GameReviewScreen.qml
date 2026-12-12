@@ -921,18 +921,18 @@ Rectangle {
         return "Line from " + origin + (count === 0 ? "" : " · " + count + (count === 1 ? " move" : " moves"))
     }
 
-    // Centipawns (from White's perspective) -> "+0.85"/"-1.20", or "M3"/"-M2"
-    // once one side has a forced mate on the board -- same eval-bar convention
-    // as Lichess's own analysis board, just as plain text (no bar here).
+    // From White's side, written as Lichess's analysis board writes it
+    // (lila renderEval): pawns to one decimal, capped at 99 ("+0.9",
+    // "-1.2"), or "#3"/"#-2" once one side has a forced mate.
     function evalLabel(entry) {
         if (!entry) return ""
         if (entry.mate_in !== null && entry.mate_in !== undefined) {
             // Lichess exports mate zero when the side to move is already mated.
-            return (entry.mate_in < 0 ? "-M" : "M") + Math.abs(entry.mate_in)
+            return "#" + entry.mate_in
         }
         if (entry.eval_cp === null || entry.eval_cp === undefined) return ""
-        var pawns = entry.eval_cp / 100
-        return (pawns > 0 ? "+" : "") + pawns.toFixed(2)
+        var pawns = Math.max(Math.min(Math.round(entry.eval_cp / 10) / 10, 99), -99)
+        return (pawns > 0 ? "+" : "") + pawns.toFixed(1)
     }
 
     function currentCloudEvaluation() {

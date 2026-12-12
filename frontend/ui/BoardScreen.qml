@@ -109,7 +109,6 @@ Rectangle {
     property string liveFen: ""
     property var livePositionId
     property string previewFen: ""
-    property string previewCapturedPiece: ""
     property string turn: "white"
     property string liveTurn: "white"
     readonly property string activeTurnColor: !boardScreen.gameplayAvailable || boardScreen.awaitingBoard ||
@@ -248,8 +247,6 @@ Rectangle {
             return "Last position"
         return boardScreen.gameOver ? "Final board" : "Return to live"
     }
-    property var capturedByWhite: []
-    property var capturedByBlack: []
     // Fixed for the game's lifetime (see game::session::GameSession) -- an AI
     // opponent has no rating, only a name/level, hence the Option on the
     // backend and the "" / null fallback here.
@@ -312,7 +309,7 @@ Rectangle {
     // involved, matching the official app's own ordering.
     property var pendingMoveConfirmation: null
     // The parked move played on the board, as lichess mobile draws it:
-    // {fen, from, to, inCheck, capturedPiece} from the backend's stateless
+    // {fen, from, to, inCheck} from the backend's stateless
     // MakeAnalysisMove (the rules stay in Rust: castling, en passant and the
     // chosen promotion piece come out right). It stays up after Confirm
     // until the backend's MovePreview or a rollback replaces it, so
@@ -325,9 +322,10 @@ Rectangle {
     // MoveRequestGate are never involved. Clocks, offers and the player bars
     // stay live; the game's own position returns on Back to game.
     property bool exploring: false
-    // {fen, legalMoves, inCheck, lastMove, capturedByWhite, capturedByBlack}
+    // {fen, legalMoves, inCheck, lastMove}: the game's own position, which
+    // an ongoing game cannot have ended.
     property var exploreRoot: null
-    // Steps after the root: {fen, san, lastMove, inCheck, legalMoves, capturedPiece}
+    // Steps after the root: {fen, san, lastMove, inCheck, legalMoves, status}
     property var exploreLine: []
     property int exploreIndex: 0
     // {id, from, to} while the backend works out a position, else null.
@@ -547,8 +545,7 @@ Rectangle {
                 boardScreen.viewingHistory || boardScreen.fen !== boardScreen.liveFen ||
                 boardScreen.confirmationPreview !== null) return
         var previous = boardScreen.captureBoardAppearance()
-        boardScreen.confirmationPreview = {fen: msg.fen, from: move.from, to: move.to, inCheck: msg.in_check === true,
-                                           capturedPiece: msg.captured_piece || ""}
+        boardScreen.confirmationPreview = {fen: msg.fen, from: move.from, to: move.to, inCheck: msg.in_check === true}
         // The moved piece and the last-move marks now show the move, so the
         // source frame and target mark go with the repaint of those squares.
         boardScreen.selectedSquare = ""
@@ -571,7 +568,6 @@ Rectangle {
         if (boardScreen.previewFen.length === 0) return
         var previous = deferRefresh ? null : boardScreen.captureBoardAppearance()
         boardScreen.previewFen = ""
-        boardScreen.previewCapturedPiece = ""
         boardScreen.confirmationPreview = null
         boardScreen.fen = boardScreen.liveFen
         boardScreen.turn = boardScreen.liveTurn
@@ -641,10 +637,7 @@ Rectangle {
         if (boardScreen.submitMove(move.from, move.to, move.promotion)) {
             // The played position stays up: the backend's MovePreview repeats
             // it, and MoveRejected rolls it back through previewFen.
-            if (preview !== null) {
-                boardScreen.previewFen = preview.fen
-                boardScreen.previewCapturedPiece = preview.capturedPiece
-            }
+            if (preview !== null) boardScreen.previewFen = preview.fen
         } else if (preview !== null) {
             boardScreen.restoreLiveFromConfirmation(false)
         }
@@ -957,12 +950,22 @@ Rectangle {
     }
 
     // The line for the game as it stands, when no notice takes it.
+    // How the explored position ends the line, as Review's Explore names it.
+    function exploreEndText() {
+        var status = boardScreen.exploreStep ? boardScreen.exploreStep.status : ""
+        if (status === "checkmate") return "Exploring · checkmate, line ends"
+        if (status === "stalemate") return "Exploring · stalemate, line ends"
+        if (status === "insufficient_material") return "Exploring · drawn, insufficient material"
+        if (status === "fifty_moves") return "Exploring · drawn, fifty-move rule"
+        return ""
+    }
+
     function liveStatusText() {
         if (boardScreen.awaitingBoard) return "Loading game…"
         if (boardScreen.gameOver) return "Game over"
         // Says that nothing here is sent, and what the game did meanwhile.
         if (boardScreen.exploring)
-            return boardScreen.exploreGameChange || "Exploring · moves are not sent"
+            return boardScreen.exploreGameChange || boardScreen.exploreEndText() || "Exploring · moves are not sent"
         if (boardScreen.viewingHistory) {
             if (boardScreen.historyIndex === 0) return "Viewing starting position"
             // Numbered like the Moves sheet. A ply count contradicts it after
@@ -1201,52 +1204,26 @@ Rectangle {
         return Math.max(0, color === "white" ? boardScreen.materialBalance : -boardScreen.materialBalance)
     }
 
-    function capturedPiecesFor(color) {
-        var capturedColor = color === "white" ? "b" : "w"
-        if (boardScreen.exploreStep) {
-            // The game's captures when Explore began, then the explored line's.
-            var root = boardScreen.exploreRoot
-            var explored = (color === "white" ? root.capturedByWhite : root.capturedByBlack) || []
-            for (var step = 0; step < boardScreen.exploreIndex; step++) {
-                var taken = boardScreen.exploreLine[step].capturedPiece
-                if (taken && taken.charAt(0) === capturedColor) explored = explored.concat([taken])
-            }
-            return explored
-        }
-        if (!boardScreen.viewingHistory) {
-            var confirmed = color === "white" ? boardScreen.capturedByWhite : boardScreen.capturedByBlack
-            var preview = boardScreen.previewCapturedPiece ||
-                (boardScreen.confirmationPreview ? boardScreen.confirmationPreview.capturedPiece : "")
-            // Mutating live totals would require undo, and cached preview totals could miss new snapshots.
-            return preview.charAt(0) === capturedColor ? confirmed.concat([preview]) : confirmed
-        }
-        var pieces = []
-        if (boardScreen.captureHistory === null) return pieces
-        for (var i = 0; i < boardScreen.captureHistory.length; i++) {
-            var capture = boardScreen.captureHistory[i]
-            if (capture.ply > boardScreen.historyIndex) break
-            if (capture.piece.charAt(0) === capturedColor) pieces.push(capture.piece)
-        }
-        return pieces
-    }
-
-    // Captures this side is ahead by: a capture the other side matched with
-    // the same role is a trade and drops out of both trays, as on Lichess.
-    // Listing every capture showed equal trays for equal material, and each
-    // traded pawn repainted both cards.
+    // What this side is ahead by on the board shown, role by role, as on
+    // Lichess: pieces the other side matches cancel out, a promoted queen
+    // counts as a queen, and a piece missing from a custom start counts as
+    // missing. The trays then agree with the score beside them, and follow
+    // the board through history, previews and Explore.
     function materialDiffPiecesFor(color) {
-        var own = boardScreen.capturedPiecesFor(color)
-        var other = boardScreen.capturedPiecesFor(color === "white" ? "black" : "white")
-        var traded = {}
-        for (var i = 0; i < other.length; i++) {
-            var role = other[i].charAt(1)
-            traded[role] = (traded[role] || 0) + 1
+        var counts = {w: {}, b: {}}
+        var map = boardScreen.pieceMap
+        for (var squareName in map) {
+            var piece = map[squareName]
+            var side = piece === piece.toUpperCase() ? "w" : "b"
+            var role = piece.toUpperCase()
+            counts[side][role] = (counts[side][role] || 0) + 1
         }
+        var own = color === "white" ? "w" : "b"
+        var other = own === "w" ? "b" : "w"
         var out = []
-        for (var j = 0; j < own.length; j++) {
-            var ownRole = own[j].charAt(1)
-            if (traded[ownRole] > 0) traded[ownRole] -= 1
-            else out.push(own[j])
+        for (var role of ["Q", "R", "B", "N", "P"]) {
+            for (var surplus = (counts[own][role] || 0) - (counts[other][role] || 0); surplus > 0; surplus--)
+                out.push(other + role)
         }
         return out
     }
@@ -1421,9 +1398,7 @@ Rectangle {
         boardScreen.boardNotice = null
         // The game's own marks stay: entering Explore repaints no square.
         boardScreen.exploreRoot = {fen: boardScreen.liveFen, legalMoves: [], inCheck: boardScreen.liveInCheck,
-                                   lastMove: boardScreen.liveLastMove,
-                                   capturedByWhite: boardScreen.capturedByWhite,
-                                   capturedByBlack: boardScreen.capturedByBlack}
+                                   lastMove: boardScreen.liveLastMove}
         boardScreen.exploreLine = []
         boardScreen.exploreIndex = 0
         boardScreen.exploreGameChange = ""
@@ -1541,7 +1516,7 @@ Rectangle {
             var previous = boardScreen.captureBoardAppearance()
             boardScreen.exploreLine = boardScreen.exploreLine.slice(0, boardScreen.exploreIndex).concat([{
                 fen: msg.fen, san: msg.san, lastMove: [request.from, request.to], inCheck: msg.in_check === true,
-                legalMoves: msg.legal_moves || [], capturedPiece: msg.captured_piece || ""
+                legalMoves: msg.legal_moves || [], status: msg.status || ""
             }])
             boardScreen.selectedSquare = ""
             boardScreen.exploreIndex = boardScreen.exploreLine.length
@@ -3592,7 +3567,6 @@ Rectangle {
             if (boardChanged) {
                 boardScreen.liveFen = msg.fen
                 boardScreen.previewFen = ""
-                boardScreen.previewCapturedPiece = ""
                 boardScreen.confirmationPreview = null
                 boardScreen.previewClock = null
                 // Full sync (game load/resume/takeback) carries the whole line and
@@ -3638,8 +3612,6 @@ Rectangle {
                 boardScreen.liveLastMove = nextLastMove
                 boardScreen.inCheck = msg.in_check || false
                 boardScreen.liveInCheck = msg.in_check || false
-                boardScreen.capturedByWhite = msg.captured_by_white || []
-                boardScreen.capturedByBlack = msg.captured_by_black || []
             }
             if (followNewestMove) moveHistoryLoader.item.focusDisplayedMove()
             if (previous) boardScreen.refreshBoard(previous)
@@ -3774,7 +3746,6 @@ Rectangle {
             var previousPreview = boardScreen.captureBoardAppearance()
             boardScreen.confirmationPreview = null
             boardScreen.previewFen = msg.fen
-            boardScreen.previewCapturedPiece = msg.captured_piece || ""
             boardScreen.fen = msg.fen
             boardScreen.turn = msg.turn
             boardScreen.previewClock = {

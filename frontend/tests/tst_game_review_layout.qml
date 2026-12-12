@@ -271,7 +271,7 @@ TestCase {
         }
         compare(status.text, "2. Ng1")
         compare(findChild(review, "reviewPositionGlyph").text, "??")
-        compare(findChild(review, "reviewArchiveEval").text, "+3.00")
+        compare(findChild(review, "reviewArchiveEval").text, "+3.0")
         compare(findChild(review, "reviewMoveJudgment").text, "Blunder. Nc6 was best.")
         verify(!findChild(review, "reviewOpeningName").visible)
         review.currentIndex = 2
@@ -321,13 +321,13 @@ TestCase {
         endpoint.reply({type: "CloudEvaluation", request_id: request.request_id, requested_fen: startFen,
                         evaluation: {depth: 31, knodes: 9000, eval_cp: 18, best_line: ["e4", "e5", "Nf3"]}})
         verify(!shortcut.visible && bestLine.visible)
-        compare(bestLine.text, "Cloud +0.18")
+        compare(bestLine.text, "Cloud +0.2")
         compare(findChild(bestLine, "cloudBestLineDetail").text, "best 1. e4")
         verify(!notice.visible)
         click(bestLine)
         var dialog = findChild(review, "cloudBestLineDialog")
         verify(dialog && dialog.visible)
-        compare(findChild(dialog, "cloudBestLineDetails").text, "+0.18 · depth 31 · 9.0M nodes")
+        compare(findChild(dialog, "cloudBestLineDetails").text, "+0.2 · depth 31 · 9.0M nodes")
         review.showCloudLine = false
         review.goNext()
         verify(shortcut.visible && shortcut.enabled)

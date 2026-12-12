@@ -87,6 +87,10 @@ TestCase {
         return findChild(board, "boardSquare-" + square).pieceCode
     }
 
+    // The pieces each side's card shows it is ahead by.
+    function whiteTray() { return findChild(board, "bottomPlayerBar").capturedPieces }
+    function blackTray() { return findChild(board, "topPlayerBar").capturedPieces }
+
     function marked(square) {
         return findChild(board, "boardSquare-" + square).isLastMove
     }
@@ -138,7 +142,7 @@ TestCase {
         // target mark is left on top of them.
         compare(board.selectedSquare, "")
         verify(!findChild(board, "boardSquare-e4").isLegalDestination)
-        compare(board.capturedPiecesFor("white"), ["bP", "bN"])
+        compare(blackTray(), ["wB"])
         compare(findChild(board, "moveConfirmationLoader").item.title, "Confirm Rxe4")
         // Only the squares that changed refresh.
         compare(sorted(board.flashSquares), ["e1", "e4", "f6"])
@@ -152,7 +156,7 @@ TestCase {
         compare(board.pendingMoveConfirmation, null)
         compare([piece("e1"), piece("e4")], ["wR", "bN"])
         verify(marked("f6") && marked("e4") && !marked("e1"))
-        compare(board.capturedPiecesFor("white"), ["bP"])
+        compare(blackTray(), ["wB", "wN"])
         compare(sorted(board.flashSquares), ["e1", "e4", "f6"])
         compare(sent("MakeMove").length, 0)
         compare(gate().pending, null)
@@ -183,7 +187,7 @@ TestCase {
         // Still the played position, its marks and captures: nothing to repaint.
         compare([piece("e1"), piece("e4")], ["", "wR"])
         verify(marked("e1") && marked("e4"))
-        compare(board.capturedPiecesFor("white"), ["bP", "bN"])
+        compare(blackTray(), ["wB"])
         compare(board.flashSquares, [])
         // The backend's own preview repeats it.
         endpoint.reply({type: "MovePreview", game_id: "game", request_id: move.request_id, fen: rookTook,
@@ -206,7 +210,7 @@ TestCase {
         endpoint.reply({type: "MoveRejected", game_id: "game", request_id: move.request_id, reason: "Board changed."})
         compare([piece("e1"), piece("e4")], ["wR", "bN"])
         verify(marked("f6") && !marked("e1"))
-        compare(board.capturedPiecesFor("white"), ["bP"])
+        compare(blackTray(), ["wB", "wN"])
         compare(board.confirmationPreview, null)
         compare(gate().pending, null)
     }
@@ -217,18 +221,18 @@ TestCase {
                 legal: [{from: "e1", to: "g1", promotion: null, san: "O-O"}],
                 taps: ["e1", "h1"], from: "e1", to: "g1", promotion: null, title: "Confirm O-O",
                 after: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 b kq - 1 1", san: "O-O",
-                pieces: {e1: "", f1: "wR", g1: "wK", h1: ""}},
+                pieces: {e1: "", f1: "wR", g1: "wK", h1: ""}, trays: [[], []]},
             {tag: "promotion to the chosen piece", fen: "3r3k/4P3/8/8/8/8/8/K7 w - - 0 1",
                 legal: [{from: "e7", to: "d8", promotion: "q", san: "exd8=Q+"},
                         {from: "e7", to: "d8", promotion: "n", san: "exd8=N"}],
                 taps: ["e7", "d8"], choose: "n", from: "e7", to: "d8", promotion: "n", title: "Confirm exd8=N",
                 after: "3N3k/8/8/8/8/8/8/K7 b - - 0 1", san: "exd8=N", captured: "bR",
-                pieces: {e7: "", d8: "wN"}},
+                pieces: {e7: "", d8: "wN"}, trays: [["bN"], []]},
             {tag: "check on the other king", fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
                 legal: [{from: "a1", to: "a8", promotion: null, san: "Ra8+"}],
                 taps: ["a1", "a8"], from: "a1", to: "a8", promotion: null, title: "Confirm Ra8+",
                 after: "R3k3/8/8/8/8/8/8/4K3 b - - 1 1", san: "Ra8+", check: "e8",
-                pieces: {a1: "", a8: "wR"}}
+                pieces: {a1: "", a8: "wR"}, trays: [["bR"], []]}
         ]
     }
 
@@ -247,7 +251,7 @@ TestCase {
         verify(marked(data.from) && marked(data.to))
         compare(board.checkedSquare, data.check || "")
         compare(findChild(board, "moveConfirmationLoader").item.title, data.title)
-        if (data.captured) compare(board.capturedPiecesFor("white"), [data.captured])
+        compare([whiteTray(), blackTray()], data.trays)
         compare(sent("MakeMove").length, 0)
 
         board.cancelPendingMove()
@@ -451,6 +455,44 @@ TestCase {
         board.onSquareTapped("g1")
         board.onSquareTapped("f3")
         compare(sent("MakeMove").length, 1)
+    }
+
+    // A line that ends the game says how, as Review's Explore does; going
+    // back along the line puts "Exploring" back.
+    function test_anExploredLineThatEndsTheGameSaysHow_data() {
+        return [
+            {tag: "checkmate", fen: "7k/8/5KQ1/8/8/8/8/8 w - - 0 60", to: "g7", san: "Qg7#",
+                after: "7k/6Q1/5K2/8/8/8/8/8 b - - 1 60", check: true, text: "Exploring · checkmate, line ends"},
+            {tag: "stalemate", fen: "7k/8/5KQ1/8/8/8/8/8 w - - 0 60", to: "f7", san: "Qf7",
+                after: "7k/5Q2/5K2/8/8/8/8/8 b - - 1 60", check: false, text: "Exploring · stalemate, line ends"},
+            {tag: "insufficient material", fen: "7k/8/5K2/8/8/8/6q1/4N3 w - - 0 60", from: "e1", to: "g2",
+                san: "Nxg2", after: "7k/8/5K2/8/8/8/6N1/8 b - - 0 60", check: false,
+                status: "insufficient_material", text: "Exploring · drawn, insufficient material"},
+            {tag: "fifty-move rule", fen: "7k/8/5KQ1/8/8/8/8/8 w - - 99 60", to: "e8", san: "Qe8+",
+                after: "4Q2k/8/5K2/8/8/8/8/8 b - - 100 60", check: true,
+                status: "fifty_moves", text: "Exploring · drawn, fifty-move rule"}
+        ]
+    }
+
+    function test_anExploredLineThatEndsTheGameSaysHow(data) {
+        var from = data.from || "g6"
+        open(correspondence({fen: data.fen, position_history: [data.fen], move_history: [], last_move: null,
+                             legal_moves: [{from: from, to: data.to, promotion: null, san: data.san}]}))
+        startExploring([{from: from, to: data.to, promotion: null, san: data.san}])
+        compare(board.topStatusText(), "Exploring · moves are not sent")
+        board.onSquareTapped(from)
+        board.onSquareTapped(data.to)
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), data.after, data.san,
+                                    {in_check: data.check, status: data.status || data.tag}))
+        compare(board.fen, data.after)
+        compare(board.topStatusText(), data.text)
+        board.showExploreStep(0)
+        compare(board.topStatusText(), "Exploring · moves are not sent")
+        board.showExploreStep(1)
+        compare(board.topStatusText(), data.text)
+        // What the game did meanwhile comes first.
+        board.exploreGameChange = "Opponent played 60… Kh7"
+        compare(board.topStatusText(), "Opponent played 60… Kh7")
     }
 
     // The game moves on while you explore: the board stays on your line, the

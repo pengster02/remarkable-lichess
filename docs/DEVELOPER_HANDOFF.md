@@ -463,9 +463,9 @@ Minimum emulator smoke test:
   that opens a three-row chooser.
 - A move parked for Confirm is shown played. `BoardScreen.requestMove` sends
   the stateless `MakeAnalysisMove` from the live FEN, and its `AnalysisMove`
-  reply (`fen`, `in_check`, `captured_piece`) becomes `confirmationPreview`:
-  the board shows that FEN, marks from and to whatever the highlight setting,
-  and adds the capture to the tray. Only the changed squares clear. Confirm
+  reply (`fen`, `in_check`) becomes `confirmationPreview`: the board shows
+  that FEN and marks from and to whatever the highlight setting. Only the
+  changed squares clear. Confirm
   keeps it on screen until the backend's `MovePreview` or a rollback, so
   confirming repaints nothing. Cancel, a new position, a history tap or a
   rejection restores the live position. If the reply fails or is stale, the
@@ -480,8 +480,17 @@ Minimum emulator smoke test:
   move prompts and annotations. If a `BoardState` arrives while exploring,
   the board stays on the explored position; the live snapshot, player bars
   and clocks keep updating, and the status line names the change ("Opponent
-  played 15… Qe7"). Back to game shows the real position. Game over, a stream
-  failure or another game ends Explore.
+  played 15… Qe7"). A line that ends the game says how ("Exploring ·
+  checkmate, line ends") from the reply's `status`. Back to game shows the
+  real position. Game over, a stream failure or another game ends Explore.
+- The captured-piece trays come from the board on screen
+  (`materialDiffPiecesFor` over `pieceMap`), as Lichess's `getMaterialDiff`
+  does: each card lists the roles its side has more of, so a promoted queen
+  counts as a queen and a piece a custom start leaves out counts as missing.
+  They follow history, previews and Explore with the board and always agree
+  with the "+N" beside them. The backend's capture lists are not read.
+- Review writes evaluations as Lichess's `renderEval` does: pawns to one
+  decimal, capped at 99 ("+0.9"), and mates as "#3" or "#-2".
 - `Premove.js` follows chessground's premove geometry, ignoring other pieces.
   An own piece is a premove target only when the opponent attacks it now (a
   recapture), so tapping it still selects it. Castling premoves need the FEN

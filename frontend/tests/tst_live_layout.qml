@@ -532,21 +532,36 @@ TestCase {
         compare(rectIn(drawOffer, board).y, drawTop)
     }
 
-    // A trade drops out of both trays: each card lists only the captures its
-    // side is ahead by, so equal material shows empty trays.
+    // Each card lists what its side is ahead by on the board, role by role,
+    // as on Lichess: a trade drops out of both trays, a promoted queen
+    // counts as a queen, and a piece a custom start left out counts as
+    // missing. The trays agree with the score beside them.
     function test_captureTraysShowOnlyTheMaterialDifference_data() {
         return [
-            {tag: "white ahead", white: ["bP", "bP", "bN", "bQ"], black: ["wP", "wB", "wQ"],
-                bottom: ["bP", "bN"], top: ["wB"]},
-            {tag: "even trades", white: ["bP", "bB"], black: ["wB", "wP"], bottom: [], top: []},
-            {tag: "black ahead", white: [], black: ["wR"], bottom: [], top: ["wR"]}
+            {tag: "white ahead", fen: "4k3/8/8/1b6/8/8/4P3/3NK3 w - - 0 1",
+                bottom: ["bN", "bP"], top: ["wB"], bottomScore: "+1", topScore: ""},
+            {tag: "even trades", fen: "rnbqkbnr/pppp1ppp/8/8/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3",
+                bottom: [], top: [], bottomScore: "", topScore: ""},
+            {tag: "black ahead", fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/1NBQKBNR w Kkq - 0 1",
+                bottom: [], top: ["wR"], bottomScore: "", topScore: "+5"},
+            {tag: "a promoted queen taken back", fen: "q3kbnr/2pppppp/2n5/8/8/8/1PPPPPPP/RNBQKBNR w KQk - 0 6",
+                bottom: ["bR", "bB", "bP"], top: [], bottomScore: "+9", topScore: ""},
+            {tag: "a promotion", fen: "Q3k3/8/8/8/8/8/8/4K3 b - - 0 1",
+                bottom: ["bQ"], top: [], bottomScore: "+9", topScore: ""},
+            {tag: "queen odds", fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w KQkq - 0 1",
+                bottom: [], top: ["wQ"], bottomScore: "", topScore: "+9"}
         ]
     }
 
     function test_captureTraysShowOnlyTheMaterialDifference(data) {
-        open({captured_by_white: data.white, captured_by_black: data.black})
-        compare(findChild(board, "bottomPlayerBar").capturedPieces, data.bottom)
-        compare(findChild(board, "topPlayerBar").capturedPieces, data.top)
+        open({fen: data.fen, position_history: [data.fen], move_history: [], last_move: null,
+              turn: data.fen.split(" ")[1] === "w" ? "white" : "black"})
+        var bottom = findChild(board, "bottomPlayerBar")
+        var top = findChild(board, "topPlayerBar")
+        compare(bottom.capturedPieces, data.bottom)
+        compare(top.capturedPieces, data.top)
+        compare(bottom.materialText, data.bottomScore)
+        compare(top.materialText, data.topScore)
     }
 
     function test_lowTimeClockCarriesANonColorCue_data() {

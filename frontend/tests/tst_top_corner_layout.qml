@@ -52,8 +52,6 @@ TestCase {
         board.legalMoves = []
         board.moveHistory = []
         board.positionHistory = []
-        board.capturedByWhite = []
-        board.capturedByBlack = []
         board.yourName = ""
         board.yourRating = null
         board.yourId = ""
