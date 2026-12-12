@@ -2497,7 +2497,7 @@ impl LichessBackend {
         let revocation = self.client.clone().or_else(|| {
             let saved = std::fs::read_to_string(&self.token_path).ok()?;
             let token = saved.trim();
-            (!token.is_empty()).then(|| LichessClient::new(token.to_owned()))
+            (!token.is_empty()).then(|| LichessClient::for_router(token.to_owned()))
         });
         if let Err(error) = std::fs::remove_file(&self.token_path) {
             if error.kind() != std::io::ErrorKind::NotFound {
