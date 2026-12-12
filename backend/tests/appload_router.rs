@@ -81,13 +81,14 @@ fn main() {
         account_events_withdraw_invitations_finish_casually_and_wait_out_outages();
         the_emulator_signs_in_with_a_token_while_lichess_is_unreachable();
         a_move_with_a_revoked_token_signs_out();
+        a_revoked_token_signs_out_from_any_request();
         game_creation_waits_out_maintenance_and_rate_limits();
         a_rate_limited_sign_in_is_waited_out_on_the_tablet();
         a_finish_heard_while_the_board_reconnects_is_carried_through();
         an_oversized_history_page_is_refused_plainly();
         switching_between_two_games_follows_the_open_one();
         a_home_with_several_games_shows_each_as_it_stands();
-        println!("appload_router: 50 scenarios passed in {:?}", started.elapsed());
+        println!("appload_router: 51 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -2982,6 +2983,39 @@ fn a_move_with_a_revoked_token_signs_out() {
     let moves: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(moves, ["POST /api/board/game/g1/move/g1f3"], "nothing posted after the sign-out");
     drop((frontend, lichess));
+}
+
+/// Whichever request first meets a revoked token signs the tablet out, once,
+/// with the same reason: a history page, a PGN export, a review, a board
+/// action, the challenge list or a challenge response. The request itself
+/// gets no reply carrying Lichess's 401 text.
+#[cfg(feature = "test-endpoint")]
+fn a_revoked_token_signs_out_from_any_request() {
+    let cases = [
+        ("revoked-history", "GET /api/games/user/me", json!({"type": "RequestGameHistory", "request_id": 740})),
+        ("revoked-pgn", "GET /game/export/abcd1234", json!({"type": "RequestPgnExport", "game_id": "abcd1234", "request_id": 741})),
+        ("revoked-review", "GET /game/export/abcd1234", json!({"type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 742})),
+        ("revoked-resign", "POST /api/board/game/g1/resign", json!({"type": "Resign", "request_id": 743, "expected_game_id": "g1"})),
+        ("revoked-challenges", "GET /api/challenge", json!({"type": "RequestChallenges"})),
+        ("revoked-decline", "POST /api/challenge/c9/decline", json!({"type": "DeclineChallenge", "id": "c9", "request_id": 745})),
+    ];
+    for (name, route, request) in cases {
+        let (lichess, mut frontend) = signed_in(name);
+        if request["type"] == "Resign" {
+            resume(&lichess, &mut frontend, &["e2e4"], human());
+        }
+        lichess.route(route, 401, json!({"error": "No such token"}));
+        frontend.send(request);
+        let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "TokenInvalid"));
+        let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+        assert_eq!(invalid["reason"], "Lichess rejected the current sign-in. Sign in again.", "{name}: {invalid}");
+        let settle = Instant::now() + Duration::from_millis(300);
+        let later = frontend.read_until("the sign-out to settle", |_| Instant::now() >= settle);
+        let all: Vec<&Value> = replies.iter().chain(&later).collect();
+        assert!(!all.iter().any(|reply| reply.to_string().contains("No such token")), "{name}: {all:#?}");
+        assert_eq!(all.iter().filter(|reply| reply["type"] == "TokenInvalid").count(), 1, "{name}: signed out once: {all:#?}");
+        drop((frontend, lichess));
+    }
 }
 
 /// Lichess turns away a seek while it is down for maintenance and names a

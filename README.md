@@ -417,13 +417,14 @@ lichess.org and its opening explorer:
   takebacks, abort, time gifts and a second action while one posts, resigning,
   an arena berserk, a refused draw claim, chat and a claimed win, leaving a
   board, switching between two games, the Chess960 refusal.
-- Unreliable connections: a dropped game stream, a dropped account stream, a
-  reload mid-game, a rate-limited move, replies that overtake a slow move or
-  resignation, garbled stream lines, an unknown ending, Home and game-stream
-  outages that are waited out, an account-stream outage and a token revoked
-  while it reconnects or before a move, a game that ended while the board was
-  away or that the account stream reported as over while the board reconnects,
-  and action and Home waits that a reloaded screen is told about.
+- Unreliable connections: a dropped game stream, a dropped account stream that
+  repeats the games in progress, a reload mid-game, a rate-limited move,
+  replies that overtake a slow move or resignation, garbled stream lines, an
+  unknown ending, Home and game-stream outages that are waited out, an
+  account-stream outage and a token revoked while it reconnects or before a
+  move or any other request, a game that ended while the board was away or
+  that the account stream reported as over while the board reconnects, and
+  action and Home waits that a reloaded screen is told about.
 - Home and challenges: several games in progress at once, rating and challenge
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
