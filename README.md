@@ -406,9 +406,9 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
 lichess.org (a game to mate, a dropped stream, a revoked token, Stockfish,
 an incoming challenge, a rate-limited move, seeks, history paging, PGN export,
-review with cloud evaluations). It lets an environment variable redirect the
-router, so it never goes into a device build and refuses to compile with
-`production`:
+review with cloud evaluations, chat and a claimed win). It lets an environment
+variable redirect the router, so it never goes into a device build and
+refuses to compile with `production`:
 
 ```bash
 cargo test --features transport,test-endpoint
