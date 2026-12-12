@@ -158,8 +158,8 @@ Rectangle {
         onExpired: homeScreen.refreshRatings()
     }
     // The saved waits end Home's when their counts run out, which they
-    // count alongside Home's own: a restored wait shows only a deadline no
-    // earlier than its end.
+    // count alongside Home's own. A restored wait runs for as long as the
+    // saved one can have left, so it ends with it, not before.
     Connections {
         target: homeScreen.readState.gamesHold
         function onExpired() {
@@ -226,7 +226,8 @@ Rectangle {
     }
 
     // A saved wait is shown until its own count ends (see the Connections
-    // below); retryAt is only the latest that can be.
+    // above). Time slept since it was saved leaves the wall clock ahead of
+    // it, so no deadline read there says when that is.
     function restoreReadWaits() {
         var games = readState.gamesWait
         if (games) {
@@ -237,7 +238,7 @@ Rectangle {
             correspondenceNowMs = SteadyClock.now()
             finishedGameIds = games.finished
             if (readState.gamesHold.running) {
-                gameRetryDelay.retryAt = readState.gamesHold.latestDeadline()
+                gameRetryDelay.extend(Math.max(1, readState.gamesHold.longestLeft()))
                 gamesRefreshQueued = true
             }
         }
@@ -245,7 +246,7 @@ Rectangle {
         if (savedRatings) {
             ratings = savedRatings.ratings
             ratingsNotice = savedRatings.message
-            if (readState.ratingsHold.running) ratingsRetryDelay.retryAt = readState.ratingsHold.latestDeadline()
+            if (readState.ratingsHold.running) ratingsRetryDelay.extend(Math.max(1, readState.ratingsHold.longestLeft()))
         }
     }
 

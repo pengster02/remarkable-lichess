@@ -2184,8 +2184,9 @@ TestCase {
         compare(home.correspondenceClocks.continuing, originalClock)
         compare(home.correspondenceClocks.new.remainingMs, 40000)
         compare(home.ratings, cachedRatings)
-        compare(findChild(home, "homeGamesCooldown").retryAt, gamesDeadline)
-        compare(findChild(home, "homeRatingsCooldown").retryAt, ratingsDeadline)
+        // Restored, each wait ends no earlier than it would have.
+        verify(findChild(home, "homeGamesCooldown").retryAt >= gamesDeadline)
+        verify(findChild(home, "homeRatingsCooldown").retryAt >= ratingsDeadline)
         compare(home.loadError, "Games paused")
         compare(home.ratingsNotice, "Ratings paused")
         compare(latestHomeRequest(), request)
@@ -2675,8 +2676,8 @@ TestCase {
     }
 
     // A saved wait runs its own time, which a clock set back since it began
-    // does not stretch: once it has, a board rereads the account games and
-    // Home reopens without it.
+    // does not stretch: once it has, a board makes the reread it put off, and
+    // Home reopens without the wait.
     function test_aSavedHomeWaitEndsOnTimeAfterAClockSetBack() {
         app.navigateTo("HomeScreen.qml")
         var readState = screen.item.readState
@@ -2697,13 +2698,52 @@ TestCase {
         var waiting = reads()
         endpoint.reply({type: "AccountEventsResumed"})
         compare(reads(), waiting)
-        tryVerify(function() { return !readState.gamesHold.running && !readState.ratingsHold.running }, 3000)
         endpoint.reply({type: "AccountEventsResumed"})
+        compare(reads(), waiting)
+        tryVerify(function() { return !readState.gamesHold.running && !readState.ratingsHold.running }, 3000)
+        compare(reads(), waiting + 1)
+        verify(endpoint.sentMessages[endpoint.sentMessages.length - 1].games_only)
+        wait(300)
         compare(reads(), waiting + 1)
 
         app.navigateTo("HomeScreen.qml")
         verify(!findChild(screen.item, "homeGamesCooldown").running)
         verify(!findChild(screen.item, "homeRatingsCooldown").running)
+    }
+
+    // Waits saved before the tablet slept (their counts read on a clock that
+    // far behind) still run what was left of them when Home reopens, and
+    // Home reads again once they end, not before.
+    function test_aRestoredHomeWaitOutlastsSleepUntilTheSavedOneEnds() {
+        app.navigateTo("HomeScreen.qml")
+        var readState = screen.item.readState
+        var holds = [readState.gamesHold, readState.ratingsHold]
+        holds.forEach(function(hold) { hold.wallClock = function() { return Date.now() - 600000 } })
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 1500,
+                        message: "Lichess is limiting requests.", cached_games: {games: [], age_ms: 0}})
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [], retry_after_ms: 1500,
+                        message: "Ratings will refresh shortly."})
+        holds.forEach(function(hold) { hold.wallClock = function() { return Date.now() } })
+        app.navigateTo("SettingsScreen.qml")
+        var before = endpoint.sentMessages.length
+        var reads = function(type) {
+            return endpoint.sentMessages.slice(before).filter(function(message) { return message.type === type }).length
+        }
+        app.navigateTo("HomeScreen.qml")
+        var games = findChild(screen.item, "homeGamesCooldown")
+        var ratings = findChild(screen.item, "homeRatingsCooldown")
+        wait(500)
+        verify(games.running)
+        verify(ratings.running)
+        compare(reads("RequestHome"), 0)
+        compare(reads("RequestHomeRatings"), 0)
+        tryVerify(function() { return !games.running && !ratings.running }, 3000)
+        verify(!readState.gamesHold.running && !readState.ratingsHold.running)
+        tryVerify(function() { return reads("RequestHome") === 1 && reads("RequestHomeRatings") === 1 }, 1000)
+        wait(300)
+        compare(reads("RequestHome"), 1)
+        compare(reads("RequestHomeRatings"), 1)
     }
 
     // Home's restored waits end with the saved ones, even shown as ending

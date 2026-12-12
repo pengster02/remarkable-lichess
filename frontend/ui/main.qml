@@ -725,9 +725,14 @@ Rectangle {
     }
 
     // A games-only read for the account list alone. Not during a games wait
-    // Home saved: that read would only be refused.
+    // Home saved: that read would only be refused, so it waits for the end.
     function rereadAccountGames() {
-        if (!root.hasToken || (homeReadState.gamesWait && homeReadState.gamesHold.running)) return
+        if (!root.hasToken) return
+        if (homeReadState.gamesWait && homeReadState.gamesHold.running) {
+            homeReadState.boardRereadDue = true
+            return
+        }
+        homeReadState.boardRereadDue = false
         root.sendToBackend({type: "RequestHome", request_id: root.nextRequestId(), games_only: true})
     }
 
@@ -1095,6 +1100,17 @@ Rectangle {
     }
 
     HomeReadState { id: homeReadState }
+    // A reread a board put off is made when the saved wait ends, if a board
+    // still shows the list: Home reads on its own, other screens leave it.
+    Connections {
+        target: homeReadState.gamesHold
+        function onExpired() {
+            if (!homeReadState.boardRereadDue) return
+            homeReadState.boardRereadDue = false
+            var accountScreen = screenLoader.item
+            if (accountScreen && accountScreen.hasOwnProperty("accountOngoingGames")) root.rereadAccountGames()
+        }
+    }
 
     AppLoad {
         id: endpoint

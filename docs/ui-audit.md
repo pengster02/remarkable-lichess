@@ -189,7 +189,8 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   a wait early, never late. A Home wait saved for later keeps time on
   counts of its own (`HomeReadState`'s holds), so it ends on time whatever
   the clock did meanwhile: Home reopens without it once it has run, a board
-  may read the game list again, and Home's restored wait ends with it.
+  then reads the game list it put off reading, and Home's restored wait ends
+  with it, not before, even after the tablet slept.
   A board reads the game list again when the account
   stream reconnects, so Next game drops a game that finished while the
   tablet slept; and the backend ages cached Home games and board clocks by

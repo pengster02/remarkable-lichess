@@ -16,6 +16,9 @@ QtObject {
     // clears them along with its own waits.
     property RequestCooldown gamesHold: RequestCooldown { objectName: "savedGamesWait" }
     property RequestCooldown ratingsHold: RequestCooldown { objectName: "savedRatingsWait" }
+    // A board's reread of the account games put off by the saved games
+    // wait, to be made when it ends.
+    property bool boardRereadDue: false
 
     function reset() {
         gamesWait = null
@@ -24,6 +27,7 @@ QtObject {
         ratingsSeenGameIds = []
         gamesHold.retryAt = 0
         ratingsHold.retryAt = 0
+        boardRereadDue = false
     }
 
     function rememberRatingGame(gameId) {
