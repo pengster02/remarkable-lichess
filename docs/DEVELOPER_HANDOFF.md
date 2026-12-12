@@ -192,8 +192,8 @@ Minimum emulator smoke test:
 7. In a casual human clock game, verify Give opponent 15s; confirm it is absent
    for rated, AI, tournament, and untimed games.
 8. Verify incoming draw/takeback accept and decline, outgoing takeback cancel,
-   and opponent-left claim actions. Against Stockfish, verify a takeback is
-   offered after two plies, rewinds the board without a pending offer, and that
+   and opponent-left claim actions. Against Stockfish, verify Take back move
+   appears after two plies, rewinds the board without a pending offer, and that
    no draw offer appears.
 9. Open Actions, Moves, move confirmation, and review Menu;
    verify each shared in-canvas dialog fits and scrolls.
@@ -214,6 +214,25 @@ Minimum emulator smoke test:
 14. Check both light and dark modes.
 15. In Settings, select every board palette and piece set; verify the mini board,
     live board, review board, captured pieces, and promotion picker stay in sync.
+16. In New game, choose Days and post a Quick pairing seek: the action reads
+    `Posting seek…`, then Home shows `Seek posted: N days per move` until
+    Dismiss. Post another and tap Back while it is posting: the notice still
+    appears once Lichess answers. Challenge a friend by Days and verify the
+    usual wait.
+17. With an established rating at the chosen speed, choose Opponents ±200 and
+    find an opponent: the waiting panel names the range (one reaching 2900
+    reads `Opponents N+`). A provisional rating shows the note instead.
+18. After a seek game, verify the result card's Rematch challenges the same
+    opponent with the same terms and colors swapped, and New opponent seeks the
+    same clock. Tap one during Lichess's game-creation cooldown: the terms wait
+    in New game's form. Send a chat preset from Actions and from the result
+    card, and verify the opponent's line shows on the status line.
+19. In an analysed review, use Next inaccuracy/mistake/blunder in Review
+    options and Next › in the judgment line; verify the best-move arrow and the
+    judgment badge on the board, and Refresh screen in Review options.
+20. On Home, New game, Settings, Game History and a paged dialog, swipe
+    left/right (at least 160 px, away from the screen edges) to turn one page
+    each way; a swipe on the board or a text field must not turn a page.
 
 ## UI rules that matter
 

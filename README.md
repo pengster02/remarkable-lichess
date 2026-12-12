@@ -440,7 +440,7 @@ docker exec remarkable-lichess-local sh -lc \
    -input frontend/tests -import frontend/ui -import frontend/tests/imports'
 ```
 
-[`docs/DEVELOPER_HANDOFF.md`](docs/DEVELOPER_HANDOFF.md) carries a 14-step
+[`docs/DEVELOPER_HANDOFF.md`](docs/DEVELOPER_HANDOFF.md) carries a 20-step
 emulator smoke test for changes that touch live play.
 
 ---
