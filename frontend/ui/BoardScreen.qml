@@ -42,9 +42,12 @@ Rectangle {
 
     // Player chat: the opponent's newest line on the status line, and lila's
     // one-tap presets (Actions, and the status band beside the result).
+    // main.qml's record of presets sent per game, which outlives this board.
+    property var chatMemory: null
     GameChat {
         id: gameChat
         objectName: "gameChat"
+        memory: boardScreen.chatMemory
         gameId: boardScreen.gameId
         available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified
         onSendRequested: (message) => { if (boardScreen.backendSender) boardScreen.backendSender(message) }

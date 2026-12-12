@@ -75,12 +75,17 @@ fn one_line(text: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.chars().take(LINE_LIMIT).collect())
 }
 
-/// Presets already sent, or on their way, in the newest game that sent one.
-/// Kept in the backend so a reloaded frontend cannot send one twice.
+/// Presets already sent, or on their way, in the games that sent one most
+/// recently. Kept in the backend so a reloaded frontend cannot send one twice,
+/// and per game so going to another game (Next game, Back then Resume) and
+/// returning cannot either.
 #[derive(Clone, Default)]
-pub struct SentPresets(Arc<Mutex<SentLog>>);
+pub struct SentPresets(Arc<Mutex<Vec<SentLog>>>);
 
-#[derive(Default)]
+/// How many games' presets are kept; the oldest goes first. Far more games
+/// than anyone switches between while chatting.
+const SENT_LOG_GAMES: usize = 32;
+
 struct SentLog {
     game_id: String,
     // true once Lichess has accepted the line; false while it is on its way.
@@ -100,10 +105,17 @@ pub enum PresetClaim {
 
 impl SentPresets {
     pub fn claim(&self, game_id: &str, preset: ChatPreset) -> PresetClaim {
-        let mut log = self.0.lock().expect("chat preset log poisoned");
-        if log.game_id != game_id {
-            *log = SentLog { game_id: game_id.to_owned(), presets: BTreeMap::new() };
+        let mut logs = self.0.lock().expect("chat preset log poisoned");
+        // The game claimed last stays newest, so a game in use is never dropped.
+        let log = match logs.iter().position(|log| log.game_id == game_id) {
+            Some(index) => logs.remove(index),
+            None => SentLog { game_id: game_id.to_owned(), presets: BTreeMap::new() },
+        };
+        if logs.len() >= SENT_LOG_GAMES {
+            logs.remove(0);
         }
+        logs.push(log);
+        let log = logs.last_mut().expect("just pushed");
         match log.presets.get(&preset) {
             Some(true) => PresetClaim::Sent,
             Some(false) => PresetClaim::InFlight,
@@ -116,10 +128,10 @@ impl SentPresets {
 
     /// Settles a claimed preset: kept as sent, or released so it can be retried.
     pub fn settle(&self, game_id: &str, preset: ChatPreset, sent: bool) {
-        let mut log = self.0.lock().expect("chat preset log poisoned");
-        if log.game_id != game_id {
+        let mut logs = self.0.lock().expect("chat preset log poisoned");
+        let Some(log) = logs.iter_mut().find(|log| log.game_id == game_id) else {
             return;
-        }
+        };
         if sent {
             log.presets.insert(preset, true);
         } else {
@@ -198,5 +210,43 @@ mod tests {
         assert_eq!(sent.claim("g2", hello), PresetClaim::Post);
         sent.settle("g1", gg, true);
         assert_eq!(sent.claim("g2", gg), PresetClaim::Post);
+    }
+
+    // Next game, or Back then Resume, opens a fresh board: going to another
+    // game and back must not let the first game's preset go again.
+    #[test]
+    fn a_preset_stays_sent_after_visiting_another_game() {
+        let sent = SentPresets::default();
+        let hello = ChatPreset::parse("Hello").unwrap();
+        assert_eq!(sent.claim("a", hello), PresetClaim::Post);
+        sent.settle("a", hello, true);
+        assert_eq!(sent.claim("b", hello), PresetClaim::Post);
+        sent.settle("b", hello, true);
+        assert_eq!(sent.claim("a", hello), PresetClaim::Sent);
+        assert_eq!(sent.claim("b", hello), PresetClaim::Sent);
+        // A reply for a game claimed earlier still settles that game.
+        let gg = ChatPreset::parse("Good game").unwrap();
+        assert_eq!(sent.claim("a", gg), PresetClaim::Post);
+        assert_eq!(sent.claim("b", gg), PresetClaim::Post);
+        sent.settle("a", gg, true);
+        assert_eq!(sent.claim("a", gg), PresetClaim::Sent);
+        assert_eq!(sent.claim("b", gg), PresetClaim::InFlight);
+    }
+
+    #[test]
+    fn the_log_keeps_the_most_recently_used_games() {
+        let sent = SentPresets::default();
+        let hello = ChatPreset::parse("Hello").unwrap();
+        for game in 0..SENT_LOG_GAMES {
+            let id = format!("g{game}");
+            assert_eq!(sent.claim(&id, hello), PresetClaim::Post);
+            sent.settle(&id, hello, true);
+        }
+        // g0 is used again, so g1 is now the oldest and goes first.
+        assert_eq!(sent.claim("g0", hello), PresetClaim::Sent);
+        assert_eq!(sent.claim("new", hello), PresetClaim::Post);
+        assert_eq!(sent.claim("g0", hello), PresetClaim::Sent);
+        assert_eq!(sent.claim("g2", hello), PresetClaim::Sent);
+        assert_eq!(sent.claim("g1", hello), PresetClaim::Post);
     }
 }

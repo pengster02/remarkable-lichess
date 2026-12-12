@@ -189,6 +189,47 @@ TestCase {
         verify(preset("Hello").enabled)
     }
 
+    // Each visit is a new board (Next game, Back then Resume), but a preset
+    // goes once per game: back in the first game it still shows as sent.
+    function test_aPresetStaysSentAfterVisitingAnotherGame() {
+        open()
+        board.showGameActions = true
+        preset("Hello").clicked()
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Hello"})
+        compare(preset("Hello").icon.name, "check")
+
+        app.openGame("next")
+        board = findChild(app, "screenLoader").item
+        endpoint.reply(snapshot({game_id: "next"}))
+        board.showGameActions = true
+        verify(preset("Hello").enabled)
+        preset("Hello").clicked()
+        endpoint.reply({type: "ChatSent", game_id: "next", text: "Hello"})
+
+        app.openGame("chat")
+        board = findChild(app, "screenLoader").item
+        endpoint.reply(snapshot())
+        board.showGameActions = true
+        var hello = preset("Hello")
+        verify(!hello.enabled)
+        compare(hello.icon.name, "check")
+        verify(preset("Good luck").enabled)
+        var count = sentChat().length
+        hello.clicked()
+        compare(sentChat().length, count)
+    }
+
+    // A preset sent before signing out names nothing for the next account.
+    function test_signingOutForgetsSentPresets() {
+        open()
+        board.showGameActions = true
+        preset("Hello").clicked()
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Hello"})
+        compare(app.chatMemory.sentIn("chat"), ["Hello"])
+        app.requireAuthentication()
+        compare(app.chatMemory.sentIn("chat"), [])
+    }
+
     // Start presets live in Actions, so the board and the move strip keep
     // their places; each sends its exact text once, then stays disabled.
     function test_startPresetsSendOncePerGame() {

@@ -34,6 +34,26 @@ Rectangle {
     // only the newest games read Home sends (RequestHome) may set them.
     // Finishes drop a row, and the board's own snapshots keep its turn current.
     property var accountOngoingGames: []
+    // Chat presets Lichess took, per game, for this app session. Every visit
+    // to a game is a new board (Next game, Back then Resume), and each preset
+    // goes once per game: a revisited board shows it sent, not ready again.
+    // The backend refuses a second post either way (backend/src/chat.rs).
+    readonly property QtObject chatMemory: QtObject {
+        property var sent: ({})
+        function sentIn(gameId) {
+            return (sent[gameId] || []).slice()
+        }
+        function remember(gameId, preset) {
+            var known = sent[gameId] || []
+            if (known.indexOf(preset) !== -1) return
+            var next = Object.assign({}, sent)
+            next[gameId] = known.concat([preset])
+            sent = next
+        }
+        function reset() {
+            sent = ({})
+        }
+    }
     property int accountGamesRequestId: 0
     property bool accountGamesReadOpen: false
     // A read lands after it was sent, so what happened in between is newer:
@@ -769,6 +789,7 @@ Rectangle {
         // New game remembers its last setup, including a challenged username;
         // the next account to sign in starts from the defaults.
         SeekMemory.reset()
+        root.chatMemory.reset()
         root.forgetSpeedRatings()
         root.forgetAccountGames()
         root.hasToken = false
@@ -1689,6 +1710,9 @@ Rectangle {
             }
             if (item.hasOwnProperty("accountOngoingGames")) {
                 item.accountOngoingGames = Qt.binding(function() { return root.accountOngoingGames })
+            }
+            if (item.hasOwnProperty("chatMemory")) {
+                item.chatMemory = root.chatMemory
             }
             if (item.hasOwnProperty("openGame")) {
                 item.openGame = root.openGame
