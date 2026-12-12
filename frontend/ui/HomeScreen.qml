@@ -946,6 +946,8 @@ Rectangle {
                 : null
             homeScreen.ratingsLoadPending = false
         } else if (msg.type === "GameStarted") {
+            // main.qml retires a joined seek before Home hears the start.
+            postedSeeksNotice.refresh()
             var alreadyListed = homeScreen.ongoingGames.some(function(game) { return game.game_id === msg.game_id })
             // A known game can first be announced on reconnect. Waiting for the list delays
             // its turn; inserting every new start would change the normal list order.

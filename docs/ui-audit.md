@@ -218,7 +218,11 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   the outcome stands alone ("Draw by agreement"); rating changes read
   "−5" and "±0"; Game actions reads "Claim victory" once the claim is
   open; and a seek's failure note never says "Try again" before "Post it
-  again". In the backend, a saved token is revoked through the router's
+  again". Home's "Seek posted" note drops a seek once someone joins it: a
+  lobby correspondence game this session has neither seen start nor
+  listed retires the posted seek whose days are the fewest that hold the
+  new game's clock (Lichess's gameStart names no days), so a reconnect's
+  replay of older games leaves the note alone. In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on
