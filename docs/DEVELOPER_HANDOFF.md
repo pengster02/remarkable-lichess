@@ -249,7 +249,10 @@ Minimum emulator smoke test:
   names, and omit the analysis line when the game has no analysis.
 - `EinkPagedFlickable` uses the same page starts for navigation and numbering.
   It keeps supplied section starts, adds pages across gaps, and reaches the
-  final content. Review can still reveal a particular row between starts.
+  final content. A page never starts in the spacing above a block, and in the
+  default mode a card taller than a page breaks between its own rows (also for
+  `rowPageStops(items, true)`, which `pageByRow` dialogs use). Review can
+  still reveal a particular row between starts.
 - Live play keeps a fixed two-control strip below the board: Actions and Moves.
   Draw/takeback offers and disconnect claims change and highlight the Actions
   label. A correspondence or untimed game adds a third equal slot, Next game
@@ -271,11 +274,14 @@ Minimum emulator smoke test:
   games never arrive. The status line's right slot shows it, plain and elided
   at 30 px in its own UI refresh area, until your next move lands; the
   final-position notice outranks it. `SendChat` accepts only lila's presets
-  (`START_PRESETS`, `END_PRESETS`) and keeps a per-game sent log outside the
-  game stream, so a reloaded frontend cannot send one twice. Start presets sit
-  in Actions until your second move (the strip slot holds the recent moves);
-  end presets take the blank status band beside the result card, above the
-  result dock and behind the same `TapGuard`, so the card is not changed.
+  (`START_PRESETS`, `END_PRESETS`) and keeps a sent log for the 32 games used
+  most recently, outside the game stream, so neither a reloaded frontend nor a
+  return from another game (each visit is a new board) can send one twice;
+  main.qml's `chatMemory` shows those presets sent on the new board. Start
+  presets sit in Actions until your second move (the strip slot holds the
+  recent moves); end presets take the blank status band beside the result
+  card, above the result dock and behind the same `TapGuard`, so the card is
+  not changed.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   Presence, streaming, patron, and flair use one asynchronous `/api/users/status`
   request after that snapshot; never block or poll the authoritative game stream.
@@ -448,7 +454,11 @@ Minimum emulator smoke test:
   (`GameClock` in `client.rs`); the backend rejects a request with both. A
   correspondence seek is a one-shot POST: the app goes Home and shows
   `PostedSeeksNotice` until dismissed, never "Waiting for an opponent…",
-  because the API documents no cancel. Link or QR code mode stays real-time.
+  because the API documents no cancel. Back or closing New game while it is
+  posted sends no `CancelMatch` (that would abort a POST Lichess may already
+  have): `SeekMemory` keeps the posts in flight and `main.qml` records a late
+  `CorrespondenceSeekPosted` for Home's notice. Link or QR code mode stays
+  real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch
@@ -460,7 +470,9 @@ Minimum emulator smoke test:
   sent for arena games, unlimited or part-minute clocks, or an unverified side.
   BoardScreen queues the request in `SeekMemory.js` and opens New game, which
   takes it once (after `main.qml` connects the screen) and submits it through
-  its own form. Waiting, Stop waiting, a decline and a retry then work as for
+  its own form; during Lichess's game-creation cooldown it only fills the
+  form, which waits for the player's tap. Waiting, Stop waiting, a decline and
+  a retry then work as for
   Challenge a friend. A kept position start shows as a note, and another mode
   or Rated drops it. The card's two rows go three-up at `fontSmall` instead of
   gaining a third row, which would push the card over the board.
@@ -472,7 +484,9 @@ Minimum emulator smoke test:
   place. The backend sends `ratingRange=min-max` for real-time and
   correspondence seeks alike (the spec puts it in their shared part) and
   answers min ≥ max or a bound outside 400–4000 with `SeekFailed`, never
-  posting it. The choice is kept in `SeekMemory` as `ratingRangeDelta`.
+  posting it. lila reads a high end of 2900 or more (`RatingRange.max`) as no
+  upper limit, so the summary names such a range `Opponents N+`. The choice
+  is kept in `SeekMemory` as `ratingRangeDelta`.
 - Swipes are judged once, on release (`SwipeGesture.js`): west/east turns one
   pager page (≥ 160 px across, more than twice the vertical travel), a short
   diagonal anywhere off the board refreshes the window (`RefreshSwipe.qml`).
