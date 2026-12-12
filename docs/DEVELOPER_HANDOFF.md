@@ -218,8 +218,9 @@ Minimum emulator smoke test:
 16. In New game, choose Days and post a Quick pairing seek: the action reads
     `Posting seek…`, then Home shows `Seek posted: N days per move` until
     Dismiss. Post another and tap Back while it is posting: the notice still
-    appears once Lichess answers. Challenge a friend by Days and verify the
-    usual wait.
+    appears once Lichess answers (or `Seek not posted` if Lichess refuses it),
+    and New game says the seek is still being posted until then. Challenge a
+    friend by Days and verify the usual wait.
 17. With an established rating at the chosen speed, choose Opponents ±200 and
     find an opponent: the waiting panel names the range (one reaching 2900
     reads `Opponents N+`). A provisional rating shows the note instead.
@@ -458,8 +459,11 @@ Minimum emulator smoke test:
   because the API documents no cancel. Back or closing New game while it is
   posted sends no `CancelMatch` (that would abort a POST Lichess may already
   have): `SeekMemory` keeps the posts in flight and `main.qml` records a late
-  `CorrespondenceSeekPosted` for Home's notice. Link or QR code mode stays
-  real-time.
+  `CorrespondenceSeekPosted` for Home's notice, or a late `SeekFailed` for
+  Home's "Seek not posted" note. Lichess takes no other game while a post is
+  sent, so New game refuses to submit meanwhile and says why; an entry older
+  than 45 s (the POST times out after 20 s) stops counting. Link or QR code
+  mode stays real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch

@@ -144,7 +144,8 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   during the game-creation cooldown waits in New game's form; the pager no
   longer opens a page in the spacing above a block, nor hides rows of an
   oversized card in a paged dialog; a correspondence seek finishes posting
-  when New game closes; a rating range reaching 2900 reads `Opponents N+`;
+  when New game closes, and Home says whether it was posted; a rating range
+  reaching 2900 reads `Opponents N+`;
   the takeback against Stockfish reads `Take back move`; and a chat preset
   stays sent across visits to other games. The audit still reports 50
   states, 0 findings.
