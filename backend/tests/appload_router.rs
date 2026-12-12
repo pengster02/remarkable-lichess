@@ -1474,7 +1474,8 @@ fn the_account_stream_reconnects_and_catches_up() {
     assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
 }
 
-/// A withdrawn invitation leaves the list as soon as Lichess says so. A finish
+/// A withdrawn invitation, or one accepted on the phone, leaves the list as
+/// soon as Lichess says so. A finish
 /// event that calls the game rated cannot override the casual board. The
 /// account stream waits out an outage, says when it is back, and a revoked
 /// token on reconnecting signs the tablet out once.
@@ -1505,6 +1506,27 @@ fn account_events_withdraw_invitations_finish_casually_and_wait_out_outages() {
     let settle = Instant::now() + Duration::from_millis(400);
     let replies = frontend.read_until("the stale list", |_| Instant::now() >= settle);
     assert!(!replies.iter().any(listed), "a stale read does not bring it back: {replies:#?}");
+
+    // An invitation accepted on the phone starts its game, which takes it off too.
+    let mut accepted = challenge.clone();
+    accepted["id"] = json!("inv00002");
+    lichess.route("GET /api/challenge", 200, json!({"in": [accepted.clone()], "out": []}));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let second = |reply: &Value| reply["type"] == "PendingChallenges" && reply.to_string().contains("inv00002");
+    frontend.read_until("the second invitation listed", |replies| replies.iter().any(second));
+    lichess.hold("GET /api/challenge");
+    lichess.push(EVENTS, json!({"type": "gameStart", "game": {
+        "id": "inv00002", "gameId": "inv00002", "fullId": "inv00002full", "color": "black",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": false,
+        "lastMove": "", "source": "friend", "speed": "rapid", "rated": false, "secondsLeft": 600,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }}));
+    let replies = frontend.read_until("the accepted invitation gone", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && !second(reply))
+    });
+    assert!(!replies.iter().any(second), "{replies:#?}");
+    lichess.release("GET /api/challenge");
 
     lichess.push(EVENTS, json!({"type": "gameFinish", "game": {
         "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "status": {"id": 31, "name": "resign"}, "winner": "white",
