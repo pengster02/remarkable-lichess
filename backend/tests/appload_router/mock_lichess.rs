@@ -81,6 +81,13 @@ impl MockLichess {
         }
     }
 
+    /// Ends the open stream and answers the path as a plain route from now on.
+    pub fn end_stream(&self, path: &str, status: u16, body: serde_json::Value) {
+        let mut state = self.state.lock().unwrap();
+        state.streams.remove(&format!("GET {path}"));
+        state.routes.insert(format!("GET {path}"), (status, body.to_string()));
+    }
+
     pub fn requests(&self) -> Vec<String> {
         self.state.lock().unwrap().requests.clone()
     }

@@ -6,7 +6,7 @@
 //! SOCK_SEQPACKET socket, starts itself again as the real backend on that
 //! socket, and speaks the wire protocol. Nothing here reaches the network:
 //! without a saved token the router answers locally, and the signed-in
-//! scenario (built only with the test-endpoint feature) talks to a local mock
+//! scenarios (built only with the test-endpoint feature) talk to a local mock
 //! of lichess.org.
 //!
 //! Each scenario checks that the backend stays up, answers every request that
@@ -42,11 +42,13 @@ fn main() {
     #[cfg(feature = "test-endpoint")]
     {
         a_signed_in_game_is_played_to_the_end();
-        println!("appload_router: 5 scenarios passed in {:?}", started.elapsed());
+        a_dropped_game_stream_catches_up_after_reconnecting();
+        a_revoked_token_signs_the_board_out_once();
+        println!("appload_router: 7 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
-        "appload_router: 4 scenarios passed in {:?} (add --features test-endpoint for the signed-in game)",
+        "appload_router: 4 scenarios passed in {:?} (add --features test-endpoint for the signed-in games)",
         started.elapsed(),
     );
 }
@@ -287,8 +289,12 @@ fn a_closed_frontend_stops_the_backend_cleanly() {
 }
 
 #[cfg(feature = "test-endpoint")]
-fn a_signed_in_game_is_played_to_the_end() {
-    const GAME: &str = "/api/board/game/stream/g1";
+const GAME: &str = "/api/board/game/stream/g1";
+
+/// Signs in with a saved token against a mock Lichess, opens Home, and resumes
+/// game g1 (white, against a human) from a snapshot after `moves`.
+#[cfg(feature = "test-endpoint")]
+fn signed_in_board(name: &str, moves: &[&str]) -> (mock_lichess::MockLichess, Frontend, BoardModel) {
     let lichess = mock_lichess::MockLichess::start();
     lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
     lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
@@ -300,14 +306,11 @@ fn a_signed_in_game_is_played_to_the_end() {
     }]}));
     lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
     lichess.route("GET /api/users/status", 200, json!([]));
-    for uci in ["f2f3", "g2g4"] {
-        lichess.route(&format!("POST /api/board/game/g1/move/{uci}"), 200, json!({"ok": true}));
-    }
     lichess.stream("/api/stream/event");
     lichess.stream(GAME);
 
     let url = lichess.url();
-    let mut frontend = Frontend::start_with("signed-in", |dir| {
+    let mut frontend = Frontend::start_with(name, |dir| {
         std::fs::write(dir.join("token"), "saved-token").unwrap();
         vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
     });
@@ -322,18 +325,31 @@ fn a_signed_in_game_is_played_to_the_end() {
     assert!(home.to_string().contains(r#""game_id":"g1""#), "Home lists the game: {home}");
 
     frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
-    lichess.push(GAME, json!({
+    lichess.push(GAME, game_full(moves));
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the resumed board", moves.len());
+    assert_eq!(board.last["your_color"], "white");
+    (lichess, frontend, board)
+}
+
+#[cfg(feature = "test-endpoint")]
+fn game_full(moves: &[&str]) -> Value {
+    json!({
         "type": "gameFull", "id": "g1", "rated": false, "variant": {"key": "standard", "name": "Standard"},
         "speed": "rapid", "perf": {"name": "Rapid"}, "createdAt": 1_700_000_000_000u64,
         "clock": {"initial": 600_000, "increment": 0},
         "white": {"id": "me", "name": "Me", "rating": 1500}, "black": {"id": "opp", "name": "Opp", "rating": 1500},
-        "initialFen": "startpos",
-        "state": {"type": "gameState", "moves": "", "wtime": 600_000, "btime": 600_000, "winc": 0, "binc": 0, "status": "started"},
-    }));
-    let mut board = BoardModel::default();
-    board.read(&mut frontend, "the opening board", 0);
-    assert_eq!(board.last["your_color"], "white");
+        "initialFen": "startpos", "state": game_state(moves, "started", None),
+    })
+}
+
+#[cfg(feature = "test-endpoint")]
+fn a_signed_in_game_is_played_to_the_end() {
+    let (lichess, mut frontend, mut board) = signed_in_board("signed-in", &[]);
     assert_eq!(board.last["legal_moves"].as_array().unwrap().len(), 20);
+    for uci in ["f2f3", "g2g4"] {
+        lichess.route(&format!("POST /api/board/game/g1/move/{uci}"), 200, json!({"ok": true}));
+    }
 
     // Each of our moves is posted once, then Lichess echoes it and the opponent answers.
     let line = ["f2f3", "e7e5", "g2g4", "d8h4"];
@@ -377,6 +393,85 @@ fn a_signed_in_game_is_played_to_the_end() {
     let moves: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(moves, ["POST /api/board/game/g1/move/f2f3", "POST /api/board/game/g1/move/g2g4"], "each move posted once");
     assert!(!board.urls_shown, "no request URLs on screen");
+}
+
+/// Wi-Fi drops after a move is posted and before Lichess echoes it; the
+/// opponent answers while the board is away. Lichess also refuses one move.
+#[cfg(feature = "test-endpoint")]
+fn a_dropped_game_stream_catches_up_after_reconnecting() {
+    let (lichess, mut frontend, mut board) = signed_in_board("reconnect", &["e2e4", "e7e5"]);
+    lichess.route("POST /api/board/game/g1/move/d2d4", 400, json!({"error": "Not your turn, or game already over"}));
+    lichess.route("POST /api/board/game/g1/move/g1f3", 200, json!({"ok": true}));
+
+    // A refused move is answered with Lichess's own reason and leaves the board as it was.
+    frontend.send(json!({
+        "type": "MakeMove", "from": "d2", "to": "d4", "request_id": 50,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let is_refusal = |reply: &Value| reply["type"] == "MoveRejected" && reply["request_id"] == 50;
+    let replies = frontend.read_until("the refusal", |replies| replies.iter().any(is_refusal));
+    let refusal = replies.iter().find(|reply| is_refusal(reply)).unwrap();
+    assert_eq!(refusal["reason"], "Not your turn, or game already over", "{refusal}");
+    for reply in &replies {
+        if reply["type"] == "BoardState" {
+            assert_eq!(reply["position_history"].as_array().map(Vec::len).unwrap_or(3), 3, "the board keeps its position: {reply}");
+        }
+    }
+
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 51,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    frontend.read_until("the move to be submitted", |replies| has_type(replies, "MoveSubmitted"));
+    lichess.wait_for_request("POST /api/board/game/g1/move/g1f3");
+    lichess.close(GAME);
+    let reconnecting = frontend.read_until("the board to report the lost stream", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameStreamReconnecting" ||
+            (reply["type"] == "BoardState" && reply["game_stream_connected"] == false))
+    });
+    board.others.extend(reconnecting.iter().filter(|reply| reply["type"] != "BoardState").cloned());
+
+    // The router opens the stream again; Lichess sends the game as it now stands.
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    lichess.push(GAME, game_full(&moves));
+    board.read(&mut frontend, "the board after reconnecting", moves.len());
+    assert_eq!(board.sans, ["e4", "e5", "Nf3", "Nc6"]);
+    assert_eq!(board.last["turn"], "white");
+    assert_eq!(board.last["game_stream_connected"], true, "{}", board.last);
+    assert!(!board.last["legal_moves"].as_array().unwrap().is_empty(), "it is our move again");
+    let streams = lichess.requests().iter().filter(|request| request.starts_with("GET /api/board/game/stream/g1")).count();
+    assert_eq!(streams, 2, "one reconnect: {:#?}", lichess.requests());
+    let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
+    assert_eq!(posted, ["POST /api/board/game/g1/move/d2d4", "POST /api/board/game/g1/move/g1f3"], "nothing was posted again");
+    assert!(!board.urls_shown, "no request URLs on screen");
+}
+
+/// The token is revoked while the game stream is down: the reconnect gets a
+/// 401. The router signs the player out once, stops calling Lichess, and
+/// refuses board commands locally.
+#[cfg(feature = "test-endpoint")]
+fn a_revoked_token_signs_the_board_out_once() {
+    let (lichess, mut frontend, _board) = signed_in_board("revoked", &["e2e4", "e7e5"]);
+    lichess.end_stream(GAME, 401, json!({"error": "No such token"}));
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "TokenInvalid"));
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    assert_eq!(invalid["reason"], "Lichess rejected the current sign-in. Sign in again.");
+
+    let after_sign_out = lichess.requests().len();
+    let settle = Instant::now() + Duration::from_millis(1500);
+    let later = frontend.read_until("the backend to settle", |_| Instant::now() >= settle);
+    assert!(!has_type(&later, "TokenInvalid"), "one sign-out: {later:#?}");
+    assert_eq!(lichess.requests()[after_sign_out..], [] as [String; 0], "no calls after the sign-out");
+
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 60, "expected_game_id": "g1",
+    }));
+    let replies = frontend.read_until("the refused move", |replies| {
+        replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == 60)
+    });
+    let refusal = replies.iter().find(|reply| reply["type"] == "MoveRejected").unwrap();
+    assert_eq!(refusal["reason"], "Not connected to Lichess", "{refusal}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/move/")), "nothing posted after the sign-out");
 }
 
 #[cfg(feature = "test-endpoint")]
