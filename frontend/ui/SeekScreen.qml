@@ -200,7 +200,7 @@ Rectangle {
     // opens a matching start that follows (SeekMemory.closedSeek).
     Component.onDestruction: {
         if (seekScreen.matchRequestId > 0 && seekScreen.postingSeekDays === 0 && seekScreen.backendSender) {
-            SeekMemory.rememberClosedSeek(seekScreen.seekPreferences)
+            seekScreen.rememberClosedSeek()
             seekScreen.backendSender({type: "CancelMatch", request_id: seekScreen.matchRequestId})
         }
     }
@@ -295,7 +295,7 @@ Rectangle {
                 return
             }
             // A match announced later still opens (main.qml).
-            SeekMemory.rememberClosedSeek(seekScreen.seekPreferences)
+            seekScreen.rememberClosedSeek()
             seekScreen.clearWaiting()
             seekScreen.seekEnded = true
         }
@@ -524,19 +524,39 @@ Rectangle {
         }
     }
 
-    function cancelWaiting() {
+    // A real-time seek that closes may have been paired already: main.qml
+    // opens a matching start that follows (SeekMemory.closedSeek). Only a
+    // seek has terms to match; another request leaves the window alone.
+    function rememberClosedSeek() {
+        if (seekPreferences) SeekMemory.rememberClosedSeek(seekPreferences)
+    }
+
+    function stopWaiting() {
         var requestId = matchRequestId
         var posting = postingSeekDays > 0
-        // Lichess may pair a real-time seek before the cancel lands; main.qml
-        // then opens that game, as Lichess's site does.
-        if (requestId > 0 && !posting) SeekMemory.rememberClosedSeek(seekPreferences)
+        if (requestId > 0 && !posting) rememberClosedSeek()
         pendingAction = ""
         clearWaiting()
         if (requestId > 0 && !posting) backendSender({type: "CancelMatch", request_id: requestId})
     }
 
+    // Cancel or Back. Lichess may pair a real-time seek before the cancel
+    // lands, as on Lichess's site the game then opens: one announced before
+    // the seek's acknowledgement opens now (it is already known, so the
+    // closed seek's window would not take it); a later one, through
+    // main.qml. Returns whether a game opened.
+    function cancelWaiting() {
+        var matched = postingSeekDays === 0 ? seekMatchBeforeAckId : ""
+        if (matched) {
+            openMatchedGame(matched)
+            return true
+        }
+        stopWaiting()
+        return false
+    }
+
     function openMatchedGame(gameId) {
-        cancelWaiting()
+        stopWaiting()
         SeekMemory.rememberClosedSeek(null)
         openGame(gameId)
     }
@@ -745,8 +765,7 @@ Rectangle {
 
     function navigateBack() {
         seekScreen.dismissKeyboard()
-        seekScreen.cancelWaiting()
-        seekScreen.navigateTo("HomeScreen.qml")
+        if (!seekScreen.cancelWaiting()) seekScreen.navigateTo("HomeScreen.qml")
     }
 
     // Keep one error outside the pager. Inline feedback can be clipped, while a dialog blocks correction.

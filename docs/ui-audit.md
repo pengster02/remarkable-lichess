@@ -228,7 +228,9 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   the same days. A real-time seek cancelled, left or ended that Lichess
   paired first opens its game, as Lichess's site does: a matching lobby
   start within 20 s of the close, taken once, unless a board is showing
-  or New game is waiting on a seek again. New game's "still being
+  or New game is busy with a request of its own (a seek, the computer, a
+  challenge or a link to share); a match announced before Lichess
+  acknowledged the seek opens on Cancel or Back. New game's "still being
   posted" message goes when that post's hold ends, not at the next tap.
   In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
