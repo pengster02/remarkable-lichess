@@ -1619,6 +1619,8 @@ fn account_events_withdraw_invitations_finish_casually_and_wait_out_outages() {
         replies.iter().any(|reply| reply["type"] == "PendingChallenges" && !listed(reply))
     });
     assert!(!replies.iter().any(listed), "{replies:#?}");
+    let trimmed = replies.iter().find(|reply| reply["type"] == "PendingChallenges").unwrap();
+    assert_eq!(trimmed["cached"], true, "the kept list trimmed, not a read: {trimmed}");
     lichess.release("GET /api/challenge");
     let settle = Instant::now() + Duration::from_millis(400);
     let replies = frontend.read_until("the stale list", |_| Instant::now() >= settle);
@@ -1643,6 +1645,8 @@ fn account_events_withdraw_invitations_finish_casually_and_wait_out_outages() {
         replies.iter().any(|reply| reply["type"] == "PendingChallenges" && !second(reply))
     });
     assert!(!replies.iter().any(second), "{replies:#?}");
+    let trimmed = replies.iter().find(|reply| reply["type"] == "PendingChallenges").unwrap();
+    assert_eq!(trimmed["cached"], true, "the kept list trimmed, not a read: {trimmed}");
     lichess.release("GET /api/challenge");
 
     lichess.push(EVENTS, json!({"type": "gameFinish", "game": {
@@ -2865,7 +2869,7 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
     let refused = replies.iter().find(|reply| reply["request_id"] == 760).unwrap();
     assert_eq!((&refused["type"], &refused["message"]), (&json!("ChallengeActionFailed"), &json!("This challenge is no longer available.")), "{refused}");
     let changed = replies.iter().find(|reply| without(reply)).unwrap();
-    assert!(changed.get("cached").is_none(), "a fresh change, not a replay: {changed}");
+    assert_eq!(changed["cached"], true, "the kept list trimmed, not a read: {changed}");
     lichess.release(LIST);
     // The held read, then the one the refusal asked for.
     wait_for_reads(&lichess, before + 2);
@@ -2874,6 +2878,7 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
     let lists: Vec<&Value> = replies.iter().filter(|reply| reply["type"] == "PendingChallenges").collect();
     assert!(lists.iter().all(|reply| without(reply)), "the invitation stays off: {lists:#?}");
     assert_eq!(lists.last().and_then(|reply| ids(reply)).map(|ids| ids.len()), Some(3), "{lists:#?}");
+    assert!(lists.last().unwrap().get("cached").is_none(), "the reread's own list: {lists:#?}");
 
     // Any other refusal from Lichess rereads the list, and keeps the row.
     let before = reads(&lichess);
@@ -2890,11 +2895,32 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
         let route = format!("POST /api/challenge/{id}/decline");
         lichess.route(&route, 200, json!({"ok": true}));
         frontend.send(json!({"type": "DeclineChallenge", "id": id, "request_id": request_id}));
-        let replies = frontend.read_until("the decline", |replies| answered(replies, request_id));
+        // Each decline rereads the list; a request during that read joins it.
+        let reread = |replies: &[Value]| replies.iter().position(|reply| reply["request_id"] == request_id)
+            .is_some_and(|at| replies[at..].iter().any(|reply| reply["type"] == "PendingChallenges"));
+        let replies = frontend.read_until("the decline and its reread", reread);
         let declined = replies.iter().find(|reply| reply["request_id"] == request_id).unwrap();
         assert_eq!(declined["type"], "ChallengeDeclined", "{declined}");
         assert_eq!(lichess.body_of(&route).as_deref(), reason, "{id}");
     }
+
+    // Declining one Lichess no longer has is a decline all the same.
+    lichess.route(LIST, 200, json!({"in": [invitation("expired2", standard, "rapid", 600)], "out": []}));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    frontend.read_until("the next invitation", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply) == Some(vec!["expired2".to_owned()]))
+    });
+    lichess.route("POST /api/challenge/expired2/decline", 404, json!({"error": "Not found"}));
+    let before = reads(&lichess);
+    frontend.send(json!({"type": "DeclineChallenge", "id": "expired2", "request_id": 765}));
+    let replies = frontend.read_until("the gone decline and its reread", |replies| {
+        answered(replies, 765) && replies.iter().any(|reply| reply["type"] == "PendingChallenges")
+    });
+    let declined = replies.iter().find(|reply| reply["request_id"] == 765).unwrap();
+    assert_eq!((&declined["type"], &declined["challenge_id"]), (&json!("ChallengeDeclined"), &json!("expired2")), "{declined}");
+    assert_eq!(reads(&lichess), before + 1, "{:#?}", lichess.requests());
+    let listed = replies.iter().find(|reply| reply["type"] == "PendingChallenges").unwrap();
+    assert_eq!(ids(listed), Some(vec![]), "a read that still lists it leaves it off: {listed}");
     drop((frontend, lichess));
 }
 
