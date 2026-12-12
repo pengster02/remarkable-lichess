@@ -9211,6 +9211,113 @@ TestCase {
         compare(SeekMemory.postedSeeks(), [])
     }
 
+    function lobbyStart(gameId, secondsLeft, extra) {
+        var start = {type: "GameStarted", game_id: gameId, from_realtime_lobby: false, from_lobby: true,
+                     speed: "correspondence",
+                     home_game: {game_id: gameId, opponent_name: "Rival", is_my_turn: true}}
+        if (secondsLeft !== undefined) start.home_game.correspondence_seconds_left = secondsLeft
+        return Object.assign(start, extra || {})
+    }
+
+    // Someone joining a posted correspondence seek uses it up on Lichess, so
+    // Home's note stops naming it. A reconnect's replay of an older game's
+    // start, or a start not from the lobby, leaves the note as it was.
+    function test_aJoinedSeekLeavesHomesNote() {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply(lobbyStart("old00001", 3 * 86400))
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "seek0001", days: 3})
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        var notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 3 days per move")
+        // A reconnect replays every ongoing game's start, old ones included.
+        endpoint.reply({type: "AccountEventsResumed"})
+        endpoint.reply(lobbyStart("old00001", 3 * 86400))
+        verify(notice.visible)
+        // An accepted challenge is not a lobby start.
+        var challenge = lobbyStart("friend01", 3 * 86400)
+        delete challenge.from_lobby
+        endpoint.reply(challenge)
+        verify(notice.visible)
+        endpoint.reply(lobbyStart("joined01", 3 * 86400 - 40))
+        verify(!notice.visible)
+        compare(SeekMemory.postedSeeks(), [])
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+    }
+
+    // Lichess's gameStart names no days per move; the new game's clock picks
+    // the seek: the fewest days that hold it, and of those the oldest.
+    function test_aJoinRetiresTheSeekItsClockFits() {
+        SeekMemory.rememberPostedSeek({id: "one00001", days: 1})
+        SeekMemory.rememberPostedSeek({id: "three001", days: 3})
+        SeekMemory.rememberPostedSeek({id: "three002", days: 3})
+        app.navigateTo("HomeScreen.qml")
+        var notice = postedSeeksNotice()
+        compare(notice.title, "3 seeks posted: 1 and 3 days per move")
+        function ids() { return SeekMemory.postedSeeks().map(function(seek) { return seek.id }) }
+        // Over a day left: only a 3-day seek holds it.
+        endpoint.reply(lobbyStart("joined01", 2 * 86400 + 5))
+        compare(ids(), ["one00001", "three002"])
+        // A day fits both; the 1-day seek is the closer fit.
+        endpoint.reply(lobbyStart("joined02", 86400))
+        compare(ids(), ["three002"])
+        compare(notice.title, "Seek posted: 3 days per move")
+        // No clock to match, or more time than any seek offers: not a join
+        // of these.
+        endpoint.reply(lobbyStart("joined03", undefined))
+        endpoint.reply(lobbyStart("joined04", 5 * 86400))
+        compare(ids(), ["three002"])
+        verify(notice.visible)
+    }
+
+    // Either record keeps an old game's start from reading as a join: a
+    // game the list showed before the stream replayed it, and a start seen
+    // before a games read that began earlier left it out.
+    function test_anOldGameKnownEitherWayRetiresNoSeek_data() {
+        return [{tag: "listed before its start replays", listed: true},
+                {tag: "seen before a read that left it out", listed: false}]
+    }
+
+    function test_anOldGameKnownEitherWayRetiresNoSeek(data) {
+        app.navigateTo("HomeScreen.qml")
+        var read = latestHomeRequest()
+        if (!data.listed) endpoint.reply(lobbyStart("old00001", 3 * 86400))
+        endpoint.reply({type: "HomeState", request_id: read, wifi_connected: true,
+                        ongoing_games: data.listed ? [{game_id: "old00001", is_my_turn: true,
+                                                       correspondence_seconds_left: 3 * 86400}] : []})
+        compare(app.accountOngoingGames.some(function(game) { return game.game_id === "old00001" }), data.listed)
+        SeekMemory.rememberPostedSeek({id: "seek0001", days: 3})
+        var notice = postedSeeksNotice()
+        notice.refresh()
+        verify(notice.visible)
+        endpoint.reply({type: "AccountEventsResumed"})
+        endpoint.reply(lobbyStart("old00001", 3 * 86400))
+        verify(notice.visible)
+        compare(SeekMemory.postedSeeks().length, 1)
+    }
+
+    // Joined before Lichess's answer to the post arrived: the answer then
+    // records nothing, so Home never names a seek that is already a game.
+    function test_aSeekJoinedBeforeItsAnswerIsNeverNamed() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        endpoint.reply(lobbyStart("joined01", 3 * 86400))
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "seek0001", days: 3})
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        verify(!postedSeeksNotice().visible)
+        compare(SeekMemory.postedSeeks(), [])
+    }
+
     function test_aWaitOnALeftSeekNamesOnlyItsCauseOnHome_data() {
         return [
             {tag: "rate limited", reason: undefined,

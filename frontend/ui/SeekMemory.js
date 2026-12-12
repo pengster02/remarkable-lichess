@@ -60,6 +60,33 @@ function forgetPostedSeeks() {
     posted = []
 }
 
+// Someone joined a correspondence seek: Lichess has used it up, so Home
+// stops naming it. Lichess's gameStart names no days per move, but the new
+// game's clock does: its days are the fewest that a posted seek offers and
+// that hold secondsLeft (a minute of slack for rounding). The oldest such
+// seek goes. One still being sent is marked, so its answer records nothing.
+// Returns whether a seek was retired.
+function retireJoinedSeek(secondsLeft) {
+    if (typeof secondsLeft !== "number" || !(secondsLeft > 0)) return false
+    function holds(days) { return days * 86400 + 60 >= secondsLeft }
+    var fewest = -1
+    posted.forEach(function(seek) {
+        if (holds(seek.days) && (fewest === -1 || seek.days < fewest)) fewest = seek.days
+    })
+    if (fewest !== -1) {
+        var index = posted.findIndex(function(seek) { return seek.days === fewest })
+        posted = posted.slice(0, index).concat(posted.slice(index + 1))
+        return true
+    }
+    var sending = null
+    posting.forEach(function(known) {
+        if (!known.joined && holds(known.days) && (sending === null || known.days < sending.days)) sending = known
+    })
+    if (sending === null) return false
+    sending.joined = true
+    return true
+}
+
 function rememberPostingSeek(requestId, days, now) {
     posting = posting.filter(function(known) { return known.requestId !== requestId })
         .concat([{requestId: requestId, days: days, sentAt: now === undefined ? Date.now() : now}])
@@ -102,6 +129,7 @@ function takePostingSeek(requestId) {
     posting = posting.filter(function(known) {
         if (known.requestId !== requestId) return true
         found = {requestId: known.requestId, days: known.days}
+        if (known.joined) found.joined = true
         return false
     })
     return found
@@ -112,6 +140,7 @@ function takePostingSeek(requestId) {
 function recordPostedSeek(requestId, seekId, days) {
     var sent = takePostingSeek(requestId)
     if (!sent || !seekId) return false
+    if (sent.joined) return true
     rememberPostedSeek({id: seekId, days: correspondenceDays.indexOf(days) !== -1 ? days : sent.days})
     return true
 }

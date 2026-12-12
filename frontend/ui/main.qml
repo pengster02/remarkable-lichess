@@ -35,6 +35,10 @@ Rectangle {
     // only the newest games read Home sends (RequestHome) may set them.
     // Finishes drop a row, and the board's own snapshots keep its turn current.
     property var accountOngoingGames: []
+    // Games whose start this session has seen. The account stream replays
+    // every ongoing game's start when it reconnects; only a start not seen
+    // before can be the join of a seek posted since.
+    property var accountStartsSeen: []
     // Chat presets Lichess took, per game, for this app session. Every visit
     // to a game is a new board (Next game, Back then Resume), and each preset
     // goes once per game: a revisited board shows it sent, not ready again.
@@ -968,7 +972,21 @@ Rectangle {
             root.applyConnectivity({type: "ConnectivityState", online: true})
     }
 
+    // A correspondence game from the lobby that this session has not seen
+    // start before, nor listed, is most likely the join of a seek posted
+    // here. A seek joined on lichess.org with the same days retires one too:
+    // the note is a reminder, and its Dismiss stays.
+    function retireJoinedSeek(msg) {
+        var seen = root.accountStartsSeen.indexOf(msg.game_id) !== -1 ||
+            root.accountOngoingGames.some(function(game) { return game.game_id === msg.game_id })
+        if (root.accountStartsSeen.indexOf(msg.game_id) === -1)
+            root.accountStartsSeen = root.accountStartsSeen.concat([msg.game_id]).slice(-200)
+        if (seen || msg.from_lobby !== true || msg.speed !== "correspondence" || !msg.home_game) return
+        SeekMemory.retireJoinedSeek(msg.home_game.correspondence_seconds_left)
+    }
+
     function forgetAccountGames() {
+        root.accountStartsSeen = []
         accountRereadSpacing.stop()
         accountRereadSpacing.queued = false
         root.accountOngoingGames = []
@@ -1387,6 +1405,7 @@ Rectangle {
                 // In SteadyClock's frame, like every clock receipt.
                 var receivedAtMs = SteadyClock.now()
                 var accountScreen = screenLoader.item
+                if (msg.type === "GameStarted") root.retireJoinedSeek(msg)
                 if (msg.type !== "AccountEventsResumed") {
                     homeReadState.applyGameEvent(msg, receivedAtMs)
                     root.applyAccountGameEvent(msg)
