@@ -184,6 +184,13 @@ random games by default. Raise `SCENARIO_CASES` for a longer run:
 SCENARIO_CASES=5000 cargo test --release --lib scenarios
 ```
 
+Check the lockfile against the RustSec advisory database before a release
+(install the tool once with `cargo install cargo-audit --locked`):
+
+```bash
+cargo audit
+```
+
 If the host toolchain has no Clippy component, run the same Clippy command
 inside `remarkable-lichess-local`.
 

@@ -447,6 +447,13 @@ random games by default. Raise `SCENARIO_CASES` for a longer run:
 SCENARIO_CASES=5000 cargo test --release --lib scenarios
 ```
 
+Check the lockfile against the RustSec advisory database before a release
+(install the tool once with `cargo install cargo-audit --locked`):
+
+```bash
+cargo audit
+```
+
 `cargo test` on macOS skips the transport-gated streaming code, so borrow and
 move errors in it only surface when you compile for the device. A plain
 `cargo check --target aarch64-unknown-linux-gnu` won't do it on macOS — there is
