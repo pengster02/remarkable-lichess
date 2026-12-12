@@ -406,8 +406,9 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
 lichess.org and its opening explorer:
 
-- Signing in: a pasted token, settings kept across a restart, an outage at
-  start-up, a reload during the sign-in check, a revoked token.
+- Signing in: a QR sign-in from the phone, a pasted token, settings kept
+  across a restart, an outage at start-up, a reload during the sign-in check, a
+  revoked token.
 - Playing: a game to mate, castling, a correspondence promotion, a game
   against Stockfish, draw offers, takebacks, abort, time gifts, resigning, an
   arena berserk, a refused draw claim, chat and a claimed win, leaving a board,

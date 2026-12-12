@@ -7,9 +7,9 @@ use crate::game::replay::{
 use crate::game::session::GameSession;
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
-    board_stream_rejection, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
-    http_retry_after, seek_rating_range_error, user_facing_reason, GameClock, LichessClient,
-    CORRESPONDENCE_DAYS, LICHESS_BASE_URL,
+    board_stream_rejection, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
+    is_rate_limited, is_unauthorized, http_retry_after, router_base_url, seek_rating_range_error,
+    user_facing_reason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
@@ -1547,7 +1547,7 @@ impl LichessBackend {
             // No point probing Lichess when the link itself is down, and the
             // wait would be a timeout rather than an answer.
             let online = wifi_connected != Some(false)
-                && crate::lichess::client::is_reachable(&crate::lichess::client::router_base_url()).await;
+                && crate::lichess::client::is_reachable(&router_base_url()).await;
             let message = if online {
                 None
             } else if wifi_connected == Some(false) {
@@ -1581,7 +1581,8 @@ impl LichessBackend {
             return;
         }
         self.spawn_connectivity_report(replier);
-        let pending = match oauth::begin(LICHESS_BASE_URL).await {
+        let base_url = router_base_url();
+        let pending = match oauth::begin(&base_url).await {
             Ok(pending) => pending,
             Err(e) => {
                 log::warn!("start_login: {e}");
@@ -1612,7 +1613,7 @@ impl LichessBackend {
         let write_lock = Arc::clone(&self.write_lock);
         let profile = self.account_profile.clone();
         self.spawn_sign_in(replier, request, async move {
-            let token = match tokio::time::timeout(oauth::LOGIN_TIMEOUT, pending.complete(LICHESS_BASE_URL)).await {
+            let token = match tokio::time::timeout(oauth::LOGIN_TIMEOUT, pending.complete(&base_url)).await {
                 Ok(Ok(token)) => token,
                 Ok(Err(error)) => return Err(RetryWait::after_error(&error)
                     .map(SignInError::CredentialCoolingDown)

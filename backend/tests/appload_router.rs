@@ -69,7 +69,8 @@ fn main() {
         a_challenge_withdrawn_while_we_accept();
         a_reload_during_the_saved_sign_in_check();
         an_arena_game_berserks_claims_a_draw_and_is_left();
-        println!("appload_router: 32 scenarios passed in {:?}", started.elapsed());
+        a_qr_sign_in_from_the_phone();
+        println!("appload_router: 33 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1524,6 +1525,117 @@ fn an_arena_game_berserks_claims_a_draw_and_is_left() {
     assert!(again.position_id > board.position_id, "a new position for the new attachment");
     let streams = lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {GAME}"))).count();
     assert_eq!(streams, 2, "{:#?}", lichess.requests());
+}
+
+#[cfg(feature = "test-endpoint")]
+fn query_value(url: &str, name: &str) -> String {
+    let raw = url.split(['?', '&']).find_map(|pair| pair.strip_prefix(&format!("{name}="))).unwrap_or_else(|| panic!("{name} in {url}"));
+    let mut bytes = Vec::new();
+    let mut iter = raw.bytes();
+    while let Some(byte) = iter.next() {
+        if byte == b'%' {
+            let hex: String = [iter.next().unwrap() as char, iter.next().unwrap() as char].into_iter().collect();
+            bytes.push(u8::from_str_radix(&hex, 16).unwrap());
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+#[cfg(feature = "test-endpoint")]
+fn phone_visits(redirect_uri: &str, query: &str) -> String {
+    use std::io::{Read, Write};
+    let address = redirect_uri.trim_start_matches("http://").trim_end_matches('/');
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(stream, "GET /?{query} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    response
+}
+
+/// Signing in with the QR code, the phone played by the test: a cancelled
+/// code stops listening; a code Lichess refuses is reported; a visit with the
+/// wrong state is turned away and trades nothing; the right one trades the
+/// code for a token, which is saved only once the player continues.
+#[cfg(feature = "test-endpoint")]
+fn a_qr_sign_in_from_the_phone() {
+    const TOKEN: &str = "POST /api/token";
+    // The code names the tablet's LAN address, found as the backend finds it.
+    let routable = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| socket.connect("1.1.1.1:80").and_then(|()| socket.local_addr()))
+        .is_ok_and(|address| !address.ip().is_loopback() && !address.ip().is_unspecified());
+    if !routable {
+        println!("appload_router: QR sign-in skipped, this machine has no routable address");
+        return;
+    }
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.route("POST /api/token/test", 200, json!({"lio_qr": {"userId": "me", "scopes": "board:play,challenge:read,challenge:write"}}));
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": []}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.stream("/api/stream/event");
+    let url = lichess.url();
+    let base = url.clone();
+    let mut frontend = Frontend::start_with("qr", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the signed-out screen", |replies| has_type(replies, "AuthenticationRequired"));
+    let settle = |frontend: &mut Frontend, what: &str| {
+        let until = Instant::now() + Duration::from_millis(400);
+        frontend.read_until(what, |_| Instant::now() >= until)
+    };
+    let start = |frontend: &mut Frontend, request_id: u64| {
+        frontend.send(json!({"type": "StartLogin", "request_id": request_id}));
+        let replies = frontend.read_until("the sign-in code", |replies| {
+            replies.iter().any(|reply| reply["type"] == "LoginChallenge" && reply["request_id"] == request_id)
+        });
+        let challenge = replies.into_iter().find(|reply| reply["type"] == "LoginChallenge").unwrap();
+        let authorize = challenge["authorize_url"].as_str().unwrap().to_owned();
+        assert!(authorize.starts_with(&format!("{base}/oauth?response_type=code&client_id=remarkable-lichess&")), "{authorize}");
+        assert!(authorize.contains("scope=board%3Aplay") && authorize.contains("code_challenge_method=S256"), "{authorize}");
+        assert!(challenge["qr_size"].as_u64().is_some_and(|size| size >= 21), "{challenge}");
+        assert_eq!(challenge["expires_in_secs"], 300, "{challenge}");
+        (query_value(&authorize, "redirect_uri"), query_value(&authorize, "state"))
+    };
+    let exchanges = || lichess.requests().iter().filter(|request| *request == TOKEN).count();
+
+    let (redirect, _) = start(&mut frontend, 401);
+    frontend.send(json!({"type": "StartLogin", "request_id": 401}));
+    let replies = settle(&mut frontend, "a repeated start");
+    assert!(!has_type(&replies, "LoginChallenge"), "the same request keeps its code: {replies:#?}");
+    frontend.send(json!({"type": "CancelLogin", "request_id": 401}));
+    let address = redirect.trim_start_matches("http://").trim_end_matches('/').to_owned();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::net::TcpStream::connect(&address).is_ok() {
+        assert!(Instant::now() < deadline, "a cancelled code still listens at {address}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    lichess.route(TOKEN, 400, json!({"error": "invalid_grant", "error_description": "The code has expired"}));
+    let (redirect, state) = start(&mut frontend, 402);
+    assert!(phone_visits(&redirect, &format!("code=abc&state={state}")).starts_with("HTTP/1.1 200"));
+    let failed = |reply: &Value| reply["type"] == "LoginFailed" && reply["request_id"] == 402;
+    let replies = frontend.read_until("the refused code", |replies| replies.iter().any(failed));
+    assert_eq!(replies.iter().find(|reply| failed(reply)).unwrap()["reason"], "Lichess rejected the sign-in: The code has expired");
+    assert!(!frontend.config_dir().join("token").exists());
+
+    lichess.route(TOKEN, 200, json!({"token_type": "Bearer", "access_token": "lio_qr", "expires_in": 31_536_000}));
+    let (redirect, state) = start(&mut frontend, 403);
+    let before = exchanges();
+    assert!(phone_visits(&redirect, "code=abc&state=forged").starts_with("HTTP/1.1 404"), "a forged visit is turned away");
+    let replies = settle(&mut frontend, "the forged visit");
+    assert!(!has_type(&replies, "LoginVerifying") && !has_type(&replies, "LoginFailed"), "{replies:#?}");
+    assert_eq!(exchanges(), before, "nothing is traded for a forged visit");
+    assert!(phone_visits(&redirect, &format!("code=abc&state={state}")).starts_with("HTTP/1.1 200"));
+    let replies = frontend.read_until("the verified code", |replies| has_type(replies, "SignInReady"));
+    assert!(replies.iter().any(|reply| reply["type"] == "LoginVerifying" && reply["request_id"] == 403), "{replies:#?}");
+    assert_eq!(exchanges(), before + 1);
+    assert!(!frontend.config_dir().join("token").exists(), "saved only once the player continues");
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 403}));
+    let replies = frontend.read_until("the sign-in", |replies| has_type(replies, "TokenVerified"));
+    assert_eq!(replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap()["username"], "Me");
+    assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap().trim(), "lio_qr");
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the
