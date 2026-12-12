@@ -70,7 +70,9 @@ fn main() {
         a_reload_during_the_saved_sign_in_check();
         an_arena_game_berserks_claims_a_draw_and_is_left();
         a_qr_sign_in_from_the_phone();
-        println!("appload_router: 33 scenarios passed in {:?}", started.elapsed());
+        history_and_exports_recheck_filters_and_wait_out_limits();
+        home_and_board_failures_read_plainly_and_wait_out_outages();
+        println!("appload_router: 35 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -218,9 +220,26 @@ impl Frontend {
 }
 
 impl Drop for Frontend {
+    /// Closes the socket and waits for the backend to stop: whatever a scenario
+    /// left running (a game stream, a seek, a sign-in), closing the tablet's end
+    /// still ends the process cleanly.
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                _ => break None,
+            }
+        };
+        if status.is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        if !std::thread::panicking() {
+            assert!(status.is_some_and(|status| status.success()), "{}: the backend exits cleanly when the frontend closes: {status:?}\nbackend log:\n{}", self.name, self.backend_log());
+        }
     }
 }
 
@@ -1574,9 +1593,13 @@ fn phone_visits(redirect_uri: &str, query: &str) -> String {
     let address = redirect_uri.trim_start_matches("http://").trim_end_matches('/');
     let mut stream = std::net::TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    write!(stream, "GET /?{query} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").unwrap();
+    // The headers trail the request line, as they can over a slow network:
+    // the page must still arrive whole.
+    write!(stream, "GET /?{query} HTTP/1.1\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    write!(stream, "Host: {address}\r\nConnection: close\r\n\r\n").unwrap();
     let mut response = String::new();
-    let _ = stream.read_to_string(&mut response);
+    stream.read_to_string(&mut response).expect("the page arrives whole");
     response
 }
 
@@ -1957,6 +1980,191 @@ fn slow_history_and_exports_can_be_cancelled() {
     let exported = replies.iter().find(|reply| reply["request_id"] == 193).unwrap();
     assert_eq!(exported["type"], "PgnExported", "{exported}");
     assert_eq!(std::fs::read(exported["path"].as_str().unwrap()).unwrap(), pgn.as_bytes());
+}
+
+/// History with filters drops rows that contradict them, lists a game once
+/// and flags the user's games Lichess hides. Failures read plainly. A rate
+/// limit, or an outage with a retry time, makes the next request wait without
+/// asking Lichess again. PGN exports fail and wait the same way; an id that is
+/// not a Lichess id is refused without a request.
+#[cfg(feature = "test-endpoint")]
+fn history_and_exports_recheck_filters_and_wait_out_limits() {
+    const HISTORY: &str = "GET /api/games/user/me";
+    const EXPORT: &str = "GET /game/export/hist0001";
+    let (lichess, mut frontend) = signed_in("history-limits");
+    let row = |id: Option<&str>, rated: bool, my_color: &str| {
+        let (white, black) = if my_color == "white" { ("me", "opp") } else { ("opp", "me") };
+        let mut game = json!({
+            "rated": rated, "variant": "standard", "speed": "rapid", "status": "resign",
+            "createdAt": 1_700_000_000_000u64, "lastMoveAt": 1_700_000_600_000u64, "winner": "white",
+            "players": {
+                "white": {"user": {"id": white, "name": white}, "rating": 1500},
+                "black": {"user": {"id": black, "name": black}, "rating": 1500},
+            },
+            "clock": {"initial": 600, "increment": 0, "totalTime": 600},
+        });
+        if let Some(id) = id {
+            game["id"] = json!(id);
+        }
+        format!("{game}\n")
+    };
+    let ndjson = [("content-type", "application/x-ndjson")];
+    // Lichess's filter let through a black game and a casual one; one game has
+    // no id to open, and the first game comes round again.
+    let page = [
+        row(Some("hist0001"), true, "white"), row(Some("hist0002"), true, "black"),
+        row(Some("hist0003"), false, "white"), row(None, true, "white"), row(Some("hist0001"), true, "white"),
+    ].concat();
+    lichess.route_raw(HISTORY, 200, page, &ndjson);
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 300, "rated": true, "color": "white"}));
+    let replies = frontend.read_until("the filtered page", |replies| answered(replies, 300));
+    let reply = replies.iter().find(|reply| reply["request_id"] == 300).unwrap();
+    assert_eq!(reply["type"], "GameHistory", "{reply}");
+    let ids: Vec<&str> = reply["games"].as_array().unwrap().iter().map(|game| game["game_id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["hist0001"], "only rated white games, once: {reply}");
+    assert_eq!(reply["has_unavailable_games"], true, "a game without an id is flagged: {reply}");
+    let read = lichess.requests().into_iter().rfind(|request| request.starts_with(HISTORY)).unwrap();
+    assert!(read.contains("rated=true") && read.contains("color=white"), "the filters go to Lichess: {read}");
+
+    let history_reply = |frontend: &mut Frontend, request_id: u64| {
+        frontend.send(json!({"type": "RequestGameHistory", "request_id": request_id}));
+        let replies = frontend.read_until("the history reply", |replies| answered(replies, request_id));
+        replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+    };
+    let history_reads = || lichess.requests().iter().filter(|request| request.starts_with(HISTORY)).count();
+    lichess.route(HISTORY, 500, json!({"error": "boom"}));
+    let reply = history_reply(&mut frontend, 301);
+    assert_eq!(reply["type"], "GameHistoryFailed", "{reply}");
+    assert_eq!(reply["message"], "Could not load games from Lichess. Try again.", "no HTTP details: {reply}");
+    assert!(reply["retry_after_ms"].is_null(), "a plain failure can be retried at once: {reply}");
+
+    lichess.route(HISTORY, 429, json!({}));
+    let reply = history_reply(&mut frontend, 302);
+    assert_eq!(reply["message"], "Lichess limited game history requests.", "{reply}");
+    assert!(reply["retry_after_ms"].as_u64().is_some_and(|wait| wait > 1_000), "{reply}");
+    let reads = history_reads();
+    lichess.route_raw(HISTORY, 200, row(Some("hist0001"), true, "white"), &ndjson);
+    let reply = history_reply(&mut frontend, 303);
+    assert_eq!(reply["type"], "GameHistoryFailed", "still waiting: {reply}");
+    assert_eq!(reply["message"], "Lichess limited game history requests.", "{reply}");
+    assert_eq!(history_reads(), reads, "the wait is kept without asking Lichess");
+
+    let export_reply = |frontend: &mut Frontend, game_id: &str, request_id: u64| {
+        frontend.send(json!({"type": "RequestPgnExport", "game_id": game_id, "request_id": request_id}));
+        let replies = frontend.read_until("the export reply", |replies| answered(replies, request_id));
+        replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+    };
+    let export_reads = || lichess.requests().iter().filter(|request| request.starts_with("GET /game/export/")).count();
+    let reply = export_reply(&mut frontend, "../token", 310);
+    assert_eq!(reply["type"], "PgnExportFailed", "{reply}");
+    assert_eq!(reply["message"], "This game does not have a valid Lichess ID.", "{reply}");
+    assert_eq!(export_reads(), 0, "nothing is fetched for an id that is not Lichess's");
+
+    lichess.route(EXPORT, 500, json!({"error": "boom"}));
+    let reply = export_reply(&mut frontend, "hist0001", 311);
+    assert_eq!(reply["message"], "Could not download the game's PGN from Lichess.", "{reply}");
+    assert!(reply["retry_after_ms"].is_null(), "{reply}");
+
+    lichess.route_with_headers(EXPORT, 503, json!({}), &[("retry-after", "30")]);
+    let reply = export_reply(&mut frontend, "hist0001", 312);
+    assert_eq!(reply["message"], "Lichess game exports are temporarily unavailable. Try again shortly.", "{reply}");
+    assert!(reply["retry_after_ms"].as_u64().is_some_and(|wait| (25_000..=30_000).contains(&wait)), "Lichess's retry time: {reply}");
+    let reads = export_reads();
+    lichess.route_raw(EXPORT, 200, "[Event \"x\"]\n\n1. e4 *\n".to_owned(), &[("content-type", "application/x-chess-pgn")]);
+    let reply = export_reply(&mut frontend, "hist0001", 313);
+    assert_eq!(reply["type"], "PgnExportFailed", "still waiting: {reply}");
+    assert!(reply["retry_after_ms"].as_u64().is_some_and(|wait| wait <= 30_000), "{reply}");
+    assert_eq!(export_reads(), reads, "the outage wait is kept without asking Lichess");
+    assert!(!frontend.config_dir().join("exports").join("hist0001.pgn").exists(), "no file from a failed export");
+    drop((frontend, lichess));
+}
+
+/// Home shows its last games at once, then reads plainly when Lichess fails
+/// and waits out an outage without asking again. A game Lichess cannot find
+/// fails to open with its reason. The opponent's status badges reach the
+/// board. The game stream waits out an outage, says so, and comes back to a
+/// game that ended meanwhile, which is reported finished once.
+#[cfg(feature = "test-endpoint")]
+fn home_and_board_failures_read_plainly_and_wait_out_outages() {
+    const PLAYING: &str = "GET /api/account/playing";
+    let (lichess, mut frontend) = signed_in("board-edges");
+    let home_reply = |frontend: &mut Frontend, request_id: u64, replay_cached: bool| {
+        frontend.send(json!({"type": "RequestHome", "request_id": request_id, "games_only": true, "replay_cached": replay_cached}));
+        frontend.read_until("the Home reply", |replies| {
+            replies.iter().any(|reply| reply["request_id"] == request_id && (reply["type"] == "HomeState" || reply["type"] == "HomeLoadFailed"))
+        })
+    };
+    let reads = || lichess.requests().iter().filter(|request| request.starts_with(PLAYING)).count();
+    lichess.route(PLAYING, 500, json!({"error": "boom"}));
+    let replies = home_reply(&mut frontend, 2, true);
+    let cached = replies.iter().find(|reply| reply["type"] == "HomeGamesCached" && reply["request_id"] == 2);
+    assert!(cached.is_some_and(|cached| cached.to_string().contains(r#""game_id":"g1""#)), "the last list first: {replies:#?}");
+    let failed = replies.iter().find(|reply| reply["type"] == "HomeLoadFailed").unwrap();
+    assert!(failed["message"].as_str().unwrap().starts_with("Couldn't load your games. "), "{failed}");
+    assert!(!failed["message"].as_str().unwrap().contains("500"), "no HTTP details: {failed}");
+    assert_eq!(failed["lichess_answered"], true, "{failed}");
+    assert!(failed["retry_after_ms"].is_null(), "{failed}");
+    assert!(failed.to_string().contains(r#""game_id":"g1""#), "the games stay listed: {failed}");
+
+    lichess.route_with_headers(PLAYING, 503, json!({}), &[("retry-after", "30")]);
+    let replies = home_reply(&mut frontend, 3, false);
+    let failed = replies.iter().find(|reply| reply["type"] == "HomeLoadFailed").unwrap();
+    assert_eq!(failed["message"], "Lichess game-list updates are temporarily unavailable. Retrying automatically.", "{failed}");
+    assert!(failed["retry_after_ms"].as_u64().is_some_and(|wait| (25_000..=30_000).contains(&wait)), "{failed}");
+    let before = reads();
+    let replies = home_reply(&mut frontend, 4, true);
+    let failed = replies.iter().find(|reply| reply["type"] == "HomeLoadFailed").unwrap();
+    assert!(failed["retry_after_ms"].as_u64().is_some_and(|wait| wait <= 30_000), "still waiting: {failed}");
+    assert!(failed.to_string().contains(r#""game_id":"g1""#), "{failed}");
+    assert!(!has_type(&replies, "HomeGamesCached"), "the wait replies with the list itself: {replies:#?}");
+    assert_eq!(reads(), before, "the wait is kept without asking Lichess");
+
+    lichess.route("GET /api/board/game/stream/g7", 404, json!({"error": "No such game"}));
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g7"}));
+    let replies = frontend.read_until("the refusal", |replies| has_type(replies, "GameStreamFailed"));
+    let refused = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
+    assert_eq!(refused["game_id"], "g7", "{refused}");
+    assert_eq!(refused["message"], "No such game", "Lichess's reason: {refused}");
+
+    lichess.route("GET /api/users/status", 200, json!([
+        {"id": "opp", "name": "Opp", "title": "FM", "online": true, "playing": true, "patronColor": 4},
+    ]));
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, game_full(&["e2e4", "e7e5"], human()));
+    let replies = frontend.read_until("the status badges", |replies| has_type(replies, "PlayerStatuses"));
+    let statuses = replies.iter().find(|reply| reply["type"] == "PlayerStatuses").unwrap();
+    assert_eq!(statuses["players"], json!([{
+        "id": "opp", "title": "FM", "online": true, "playing": true, "streaming": false, "patron": true, "flair": null,
+    }]), "{statuses}");
+
+    // Lichess is down for a second: the board says how long it waits, then that it is retrying.
+    lichess.end_stream(GAME, 503, json!({}));
+    lichess.route_with_headers(&format!("GET {GAME}"), 503, json!({}), &[("retry-after", "1")]);
+    let replies = frontend.read_until("the outage wait", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameStreamReconnecting" && reply["retry_after_ms"].is_u64())
+    });
+    let waiting = replies.iter().find(|reply| reply["type"] == "GameStreamReconnecting" && reply["retry_after_ms"].is_u64()).unwrap();
+    assert!(waiting["retry_after_ms"].as_u64().unwrap() <= 1_000, "{waiting}");
+    assert_eq!(waiting["wait_reason"], "unavailable", "{waiting}");
+    lichess.stream(GAME);
+    frontend.read_until("the retry", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameStreamReconnecting" && reply["retry_after_ms"].is_null())
+    });
+    // The game ended while the board was away.
+    let mut over = game_full(&["f2f3", "e7e5", "g2g4", "d8h4"], human());
+    over["state"] = game_state(&["f2f3", "e7e5", "g2g4", "d8h4"], "mate", Some("black"));
+    lichess.push(GAME, over);
+    let replies = frontend.read_until("the finished board", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["outcome"].is_object())
+    });
+    let board = replies.iter().rfind(|reply| reply["type"] == "BoardState").unwrap();
+    assert_eq!(board["move_history"], json!(["f3", "e5", "g4", "Qh4#"]), "{board}");
+    assert_eq!(board["legal_moves"].as_array().map(Vec::len), Some(0), "{board}");
+    let settle = Instant::now() + Duration::from_millis(500);
+    let later = frontend.read_until("the finish to settle", |_| Instant::now() >= settle);
+    let finishes = replies.iter().chain(&later).filter(|reply| reply["type"] == "GameFinished").count();
+    assert_eq!(finishes, 1, "{replies:#?}\n{later:#?}");
+    drop((frontend, lichess));
 }
 
 /// AppLoad reopens the app while a game is on: the backend keeps the sign-in
