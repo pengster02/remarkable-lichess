@@ -2836,6 +2836,52 @@ TestCase {
         verify(lastHomeRead().games_only)
     }
 
+    // Home's saved list is older than a board's later answers: a fresh one
+    // or a refusal with another wait. Home then reads on opening and shows
+    // the list as it is now, not the saved one for the new wait.
+    function test_aBoardsLaterReadsSupersedeHomesSavedList() {
+        var putOff = putOffBoardReread(300)
+        var readState = putOff.readState
+        tryVerify(function() { return homeReads() === putOff.before + 1 }, 3000)
+        endpoint.reply({type: "HomeState", request_id: lastHomeRead().request_id,
+                        ongoing_games: [{game_id: "corrA", is_my_turn: true}]})
+        verify(!readState.gamesWait)
+        endpoint.reply({type: "AccountEventsResumed"})
+        var refused = lastHomeRead()
+        endpoint.reply({type: "HomeLoadFailed", request_id: refused.request_id, retry_after_ms: 20000,
+                        message: "Lichess game-list updates are temporarily unavailable.",
+                        cached_games: {games: [{game_id: "corrA", is_my_turn: true}], age_ms: 0}})
+        verify(readState.gamesHold.running)
+        verify(!readState.gamesWait)
+        var before = homeReads()
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        compare(homeReads(), before + 1)
+        endpoint.reply({type: "HomeLoadFailed", request_id: lastHomeRead().request_id, retry_after_ms: 19000,
+                        message: "Lichess game-list updates are temporarily unavailable.",
+                        cached_games: {games: [{game_id: "corrA", is_my_turn: true}], age_ms: 0}})
+        compare(home.ongoingGames.map(function(game) { return game.game_id }), ["corrA"])
+        compare(home.loadError, "Lichess game-list updates are temporarily unavailable.")
+        verify(readState.gamesWait)
+    }
+
+    // The same with no answer between: the board's reread at the wait's end
+    // is refused with another, and Home reads rather than restore its list.
+    function test_aRefusedBoardRereadSupersedesHomesSavedList() {
+        var putOff = putOffBoardReread(300)
+        var readState = putOff.readState
+        tryVerify(function() { return homeReads() === putOff.before + 1 }, 3000)
+        verify(readState.gamesWait)
+        endpoint.reply({type: "HomeLoadFailed", request_id: lastHomeRead().request_id, retry_after_ms: 20000,
+                        message: "Lichess game-list updates are temporarily unavailable.",
+                        cached_games: {games: [{game_id: "corrA", is_my_turn: true}], age_ms: 0}})
+        verify(!readState.gamesWait)
+        var before = homeReads()
+        app.navigateTo("HomeScreen.qml")
+        compare(homeReads(), before + 1)
+        verify(!findChild(screen.item, "homeGamesCooldown").running)
+    }
+
     // Home's restored waits end with the saved ones, even shown as ending
     // later, and then read again.
     function test_aRestoredHomeWaitEndsWithTheSavedOne() {

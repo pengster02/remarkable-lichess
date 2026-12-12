@@ -784,9 +784,17 @@ Rectangle {
         }
         root.accountGamesReadOpen = false
         // A refused read waits as Home's do, so a board's reread waits too.
-        if (msg.type === "HomeLoadFailed" && msg.retry_after_ms > 0) homeReadState.gamesHold.extend(msg.retry_after_ms)
+        // The list Home saved is older than any answer here: Home reads on
+        // opening (and is refused with the list as it is now), or saves
+        // the answer itself when it is Home's.
+        if (msg.type === "HomeLoadFailed" && msg.retry_after_ms > 0) {
+            homeReadState.gamesHold.extend(msg.retry_after_ms)
+            homeReadState.gamesWait = null
+        }
         if (msg.type === "HomeState") {
             homeReadState.boardRereadDue = false
+            homeReadState.gamesHold.retryAt = 0
+            homeReadState.gamesWait = null
             root.accountOngoingGames = root.accountGameRows(msg.ongoing_games, true)
             // The fresh read has the turns seen before it was requested.
             var newer = {}
