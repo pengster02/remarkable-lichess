@@ -150,12 +150,12 @@ lichess.org and its opening explorer:
   while it reconnects or before a move, a game that ended while the board was
   away or that the account stream reported as over while the board reconnects,
   and action and Home waits that a reloaded screen is told about.
-- Home and challenges: rating and challenge refreshes, overlapping Home
-  refreshes, incoming and outgoing challenges, open challenge links, a
-  challenge withdrawn while accepting or while listed, invitations checked
-  before accepting, a token without challenge permission, real-time and
-  correspondence seeks, and game creation that waits out maintenance and rate
-  limits, even across a reload.
+- Home and challenges: several games in progress at once, rating and
+  challenge refreshes, overlapping Home refreshes, incoming and outgoing
+  challenges, open challenge links, a challenge withdrawn while accepting or
+  while listed, invitations checked before accepting, a token without
+  challenge permission, real-time and correspondence seeks, and game creation
+  that waits out maintenance and rate limits, even across a reload.
 - History and review: history paging and filters, a page or a game too
   large to send, PGN export, failed and rate-limited loads, cancelled loads,
   review with cloud evaluations and a full evaluation queue, a set-position

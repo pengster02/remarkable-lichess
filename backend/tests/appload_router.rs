@@ -85,7 +85,8 @@ fn main() {
         a_finish_heard_while_the_board_reconnects_is_carried_through();
         an_oversized_history_page_is_refused_plainly();
         switching_between_two_games_follows_the_open_one();
-        println!("appload_router: 48 scenarios passed in {:?}", started.elapsed());
+        a_home_with_several_games_shows_each_as_it_stands();
+        println!("appload_router: 49 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -3391,6 +3392,60 @@ fn garbled_stream_lines_leave_the_game_playable() {
     let ended = replies.iter().find(|reply| finished(reply)).unwrap();
     assert_eq!(ended["outcome"]["reason"], "Some New Ending", "{ended}");
     assert_eq!(ended["legal_moves"], json!([]), "no moves in an ended game");
+}
+
+/// Home lists every game in progress as Lichess has it: a correspondence
+/// game on the player's move shows its time left, a game against Stockfish
+/// on its own move names the level and shows no clock, and a variant the
+/// board cannot play is listed with why, so it is never opened.
+#[cfg(feature = "test-endpoint")]
+fn a_home_with_several_games_shows_each_as_it_stands() {
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play"}}));
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    let game = |id: &str, speed: &str, variant: &str, my_turn: bool, opponent: Value| json!({
+        "gameId": id, "fullId": format!("{id}full"), "color": "white", "fen": start, "hasMoved": true,
+        "isMyTurn": my_turn, "lastMove": "e7e5", "speed": speed, "perf": speed, "rated": false,
+        "secondsLeft": 172_800, "source": "friend",
+        "variant": {"key": variant, "name": if variant == "atomic" { "Atomic" } else { "Standard" }},
+        "opponent": opponent,
+    });
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": [
+        game("corr0001", "correspondence", "standard", true, json!({"id": "pen", "username": "Penpal", "rating": 1600})),
+        game("ai000001", "rapid", "standard", false, json!({"id": null, "username": null, "ai": 3})),
+        game("atom0001", "rapid", "atomic", true, json!({"id": "boom", "username": "Boom", "rating": 1400})),
+    ]}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.route("GET /api/users/status", 200, json!([]));
+    lichess.stream("/api/stream/event");
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("several-games", |dir| {
+        std::fs::write(dir.join("token"), "saved-token").unwrap();
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the saved sign-in", |replies| has_type(replies, "TokenVerified"));
+    frontend.send(json!({"type": "RequestHome", "request_id": 1}));
+    let replies = frontend.read_until("Home", |replies| has_type(replies, "HomeState"));
+    let home = replies.iter().find(|reply| reply["type"] == "HomeState").unwrap();
+    let games = home["ongoing_games"].as_array().unwrap_or_else(|| panic!("{home}"));
+    let ids: Vec<&str> = games.iter().map(|game| game["game_id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["corr0001", "ai000001", "atom0001"], "{home}");
+
+    let (correspondence, computer, atomic) = (&games[0], &games[1], &games[2]);
+    assert_eq!((&correspondence["is_my_turn"], &correspondence["correspondence_seconds_left"]),
+        (&json!(true), &json!(172_800)), "{correspondence}");
+    assert!(correspondence.get("clock_seconds_left").is_none(), "{correspondence}");
+    assert_eq!(correspondence["opponent_name"], "Penpal", "{correspondence}");
+    assert_eq!(correspondence["last_move"], "e7e5", "{correspondence}");
+    assert_eq!(computer["opponent_name"], "Stockfish level 3", "{computer}");
+    assert_eq!(computer["is_my_turn"], false, "{computer}");
+    assert!(computer.get("clock_seconds_left").is_none() && computer.get("correspondence_seconds_left").is_none(),
+        "only the player's own running time is shown: {computer}");
+    assert_eq!(atomic["board_supported"], false, "{atomic}");
+    assert_eq!(atomic["board_unavailable_reason"], "Atomic games are not supported on this board.", "{atomic}");
+    drop((frontend, lichess));
 }
 
 /// Two games at once, as correspondence players keep them: leaving the
