@@ -6,7 +6,8 @@ import "SeekMemory.js" as SeekMemory
 // it, so the note says where to do that and stays until it is dismissed.
 HomeNotice {
     id: notice
-    // Read when Home opens; New game records each seek before it goes there.
+    // Read when Home opens; New game records each seek before it goes there,
+    // and Home refreshes it for one posted after New game closed.
     property var seeks: SeekMemory.postedSeeks()
     readonly property var days: seeks.map(function(seek) { return seek.days })
 
@@ -18,6 +19,11 @@ HomeNotice {
         ? "The game appears here when someone joins. Cancel it on lichess.org."
         : "Each game appears here when someone joins. Cancel them on lichess.org."
     actionText: "Dismiss"
+
+    function refresh() {
+        notice.seeks = SeekMemory.postedSeeks()
+    }
+
     onActionClicked: {
         SeekMemory.forgetPostedSeeks()
         notice.seeks = []

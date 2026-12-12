@@ -8130,6 +8130,53 @@ TestCase {
         verify(!postedSeeksNotice().visible)
     }
 
+    // Back while a correspondence seek is sent leaves it to finish: Lichess
+    // may already have it, and only its answer gives Home something to name.
+    function test_aSeekPostedAfterLeavingNewGameStillReachesHome() {
+        app.navigateTo("HomeScreen.qml")
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "CreateSeek")
+        var sent = endpoint.sentMessages.length
+        findChild(app, "topBarBackButton").clicked()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        verify(!postedSeeksNotice().visible)
+        var after = endpoint.sentMessages.slice(sent)
+        verify(!after.some(function(message) { return message.type === "CancelMatch" }), JSON.stringify(after))
+
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "late0001", days: 3})
+        var notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 3 days per move")
+        compare(SeekMemory.postedSeeks(), [{id: "late0001", days: 3}])
+        // An answer to no seek this session sent names nothing.
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request + 50, seek_id: "stray", days: 3})
+        compare(SeekMemory.postedSeeks(), [{id: "late0001", days: 3}])
+        compare(postedSeeksNotice().title, "Seek posted: 3 days per move")
+    }
+
+    // A post that fails after New game closed leaves no note, and its id
+    // cannot be answered again.
+    function test_aSeekFailingAfterLeavingNewGameLeavesNoNote() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        findChild(app, "topBarBackButton").clicked()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        endpoint.reply({type: "SeekFailed", request_id: request, message: "Too many seeks"})
+        verify(!postedSeeksNotice().visible)
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "stale", days: 3})
+        verify(!postedSeeksNotice().visible)
+        compare(SeekMemory.postedSeeks(), [])
+    }
+
     // The note names a seek of this account; the next one to sign in must not see it.
     function test_signOutForgetsPostedSeeks() {
         app.navigateTo("SeekScreen.qml")

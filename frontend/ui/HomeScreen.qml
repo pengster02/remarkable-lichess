@@ -648,6 +648,7 @@ Rectangle {
                 }
                 // A correspondence seek from New game waits on Lichess, not on a screen.
                 PostedSeeksNotice {
+                    id: postedSeeksNotice
                     objectName: "postedSeeksNotice"
                     darkMode: homeScreen.darkMode
                 }
@@ -838,7 +839,10 @@ Rectangle {
     }
 
     function handleMessage(msg, receivedAtMs) {
-        if (msg.type === "HomeGamesCached") {
+        if (msg.type === "CorrespondenceSeekPosted") {
+            // A seek New game was still sending when it closed.
+            postedSeeksNotice.refresh()
+        } else if (msg.type === "HomeGamesCached") {
             if (!homeScreen.gamesLoadPending || !homeScreen.acceptsHomeReply(msg)) return
             homeScreen.displayingGamesCache = true
             homeScreen.updateGames(msg.cached_games.games, msg.cached_games.age_ms)

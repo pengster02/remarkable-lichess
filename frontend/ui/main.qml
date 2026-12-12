@@ -1163,6 +1163,13 @@ Rectangle {
                 if (msg.type === "GameHistoryFailed") {
                     historyCooldown.record(msg)
                 }
+                // A correspondence seek is posted even if New game closed
+                // while it was sent: Home's notice must still name it.
+                if (msg.type === "CorrespondenceSeekPosted") {
+                    SeekMemory.recordPostedSeek(msg.request_id, msg.seek_id, msg.days)
+                } else if (msg.type === "SeekFailed") {
+                    SeekMemory.takePostingSeek(msg.request_id)
+                }
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""
                 }

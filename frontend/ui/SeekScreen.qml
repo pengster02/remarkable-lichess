@@ -112,7 +112,7 @@ Rectangle {
     readonly property var incrementSteps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
         18, 19, 20, 25, 30, 35, 40, 45, 60, 90, 120, 150, 180]
     // The API's `days` choices for seeks and challenges alike.
-    readonly property var daySteps: [1, 2, 3, 5, 7, 10, 14]
+    readonly property var daySteps: SeekMemory.correspondenceDays
     readonly property var modeOptions: [
         {id: "seek", label: "Quick pairing"},
         {id: "challenge", label: "Challenge a friend"},
@@ -194,8 +194,10 @@ Rectangle {
         // main.qml connects the backend just after the screen is created.
         if (queuedGame) Qt.callLater(seekScreen.startQueuedGame)
     }
+    // A correspondence seek being posted is left to finish: Lichess may
+    // already have it, and the app records its answer for Home's notice.
     Component.onDestruction: {
-        if (seekScreen.matchRequestId > 0 && seekScreen.backendSender)
+        if (seekScreen.matchRequestId > 0 && seekScreen.postingSeekDays === 0 && seekScreen.backendSender)
             seekScreen.backendSender({type: "CancelMatch", request_id: seekScreen.matchRequestId})
     }
 
@@ -451,7 +453,9 @@ Rectangle {
     }
 
     // Sent once; CorrespondenceSeekPosted takes it to Home. No color: the
-    // API offers it to real-time seeks only, and Lichess picks.
+    // API offers it to real-time seeks only, and Lichess picks. Leaving
+    // meanwhile does not cancel it (cancelWaiting): main.qml records a late
+    // answer in SeekMemory instead.
     function postCorrespondenceSeek() {
         var range = seekRatingRange
         dismissKeyboard()
@@ -461,6 +465,7 @@ Rectangle {
         postingSeekDays = clockDays
         formError = ""
         pendingAction = "seek"
+        SeekMemory.rememberPostingSeek(matchRequestId, postingSeekDays)
         backendSender(withRatingRange({type: "CreateSeek", request_id: matchRequestId, days: postingSeekDays,
                                        rated: rated}, range))
     }
@@ -479,9 +484,10 @@ Rectangle {
 
     function cancelWaiting() {
         var requestId = matchRequestId
+        var posting = postingSeekDays > 0
         pendingAction = ""
         clearWaiting()
-        if (requestId > 0) backendSender({type: "CancelMatch", request_id: requestId})
+        if (requestId > 0 && !posting) backendSender({type: "CancelMatch", request_id: requestId})
     }
 
     function openMatchedGame(gameId) {
@@ -1268,11 +1274,11 @@ Rectangle {
                                       findOpponentButton, true)
         } else if (msg.type === "CorrespondenceSeekPosted") {
             if (seekScreen.postingSeekDays === 0 || msg.request_id !== seekScreen.matchRequestId) return
-            var days = seekScreen.daySteps.indexOf(msg.days) !== -1 ? msg.days : seekScreen.postingSeekDays
             seekScreen.pendingAction = ""
             seekScreen.clearWaiting()
-            // Home says the seek is out there until someone joins.
-            SeekMemory.rememberPostedSeek({id: msg.seek_id, days: days})
+            // Home says the seek is out there until someone joins. main.qml
+            // may have recorded it already; recording it twice keeps one.
+            SeekMemory.recordPostedSeek(msg.request_id, msg.seek_id, msg.days)
             seekScreen.navigateTo("HomeScreen.qml")
         } else if (msg.type === "SeekEnded") {
             if (!seekScreen.waiting || msg.request_id !== seekScreen.matchRequestId) return

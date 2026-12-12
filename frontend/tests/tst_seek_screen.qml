@@ -1317,6 +1317,37 @@ TestCase {
         }
     }
 
+    // Back while a correspondence seek is sent does not cancel it: Lichess
+    // may already have it, and main.qml records its answer for Home.
+    function test_leavingWhileASeekIsPostedLeavesItToFinish() {
+        var navigated = []
+        seek.navigateTo = function(screen) { navigated.push(screen) }
+        try {
+            chooseDays()
+            seek.submitSeek()
+            compare(sentMessages.length, 1)
+            var requestId = sentMessages[0].request_id
+            seek.navigateBack()
+            compare(navigated, ["HomeScreen.qml"])
+            compare(sentMessages.length, 1)
+            compare(SeekMemory.recordPostedSeek(requestId, "seek0002", 3), true)
+            compare(SeekMemory.postedSeeks(), [{id: "seek0002", days: 3}])
+            // Taken once: a repeated answer records nothing more.
+            compare(SeekMemory.recordPostedSeek(requestId, "seek0003", 3), false)
+        } finally {
+            seek.navigateTo = function() {}
+        }
+    }
+
+    // A real-time search still ends with the screen, as before.
+    function test_leavingWhileSearchingStillCancelsTheSearch() {
+        tap(findChild(seek, "timeControl_10+0"))
+        seek.submitSeek()
+        var requestId = sentMessages[0].request_id
+        seek.navigateBack()
+        compare(lastSent(), {type: "CancelMatch", request_id: requestId})
+    }
+
     function test_correspondenceSeekFailureReturnsToItsSetup() {
         chooseDays()
         seek.submitSeek()

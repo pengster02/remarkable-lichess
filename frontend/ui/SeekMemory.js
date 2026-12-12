@@ -8,10 +8,18 @@
 // restart, like Lichess's own setup forms, starts from the defaults again.
 var saved = null
 
+// Lichess's days per move for correspondence (lila's DaysPerTurn options).
+var correspondenceDays = [1, 2, 3, 5, 7, 10, 14]
+
 // Correspondence seeks posted this session, [{id, days}], for Home's notice.
 // They stay open on Lichess until someone joins, and the app cannot cancel
 // them, so the notice lasts until it is dismissed or the account changes.
 var posted = []
+
+// Correspondence seeks sent but not yet answered, [{requestId, days}]. New
+// game can close while one is sent, and Lichess may still post it; the app
+// then records the answer here so Home's notice names it.
+var posting = []
 
 // The game a result card's Rematch or New opponent asked for, until the New
 // game screen it opens takes it. Board and New game are separate Loader
@@ -40,6 +48,31 @@ function forgetPostedSeeks() {
     posted = []
 }
 
+function rememberPostingSeek(requestId, days) {
+    posting = posting.filter(function(known) { return known.requestId !== requestId })
+        .concat([{requestId: requestId, days: days}])
+}
+
+// Taken once, by whichever answer arrives first: {requestId, days} or null.
+function takePostingSeek(requestId) {
+    var found = null
+    posting = posting.filter(function(known) {
+        if (known.requestId !== requestId) return true
+        found = Object.assign({}, known)
+        return false
+    })
+    return found
+}
+
+// The answer to a seek this session sent: records it as posted, and says
+// whether it was one. Days Lichess does not offer keep the days sent.
+function recordPostedSeek(requestId, seekId, days) {
+    var sent = takePostingSeek(requestId)
+    if (!sent || !seekId) return false
+    rememberPostedSeek({id: seekId, days: correspondenceDays.indexOf(days) !== -1 ? days : sent.days})
+    return true
+}
+
 function queueGame(request) {
     queued = Object.assign({}, request)
 }
@@ -59,5 +92,6 @@ function takeQueuedGame() {
 function reset() {
     saved = null
     posted = []
+    posting = []
     queued = null
 }
