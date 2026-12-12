@@ -167,4 +167,82 @@ TestCase {
         tryCompare(cooldown, "running", false, 1000)
         compare(expiredCount, 2)
     }
+
+    // A wait turned down after a set-back, and so still running once the
+    // first ends, is not replaced by a shorter one reported meanwhile.
+    function test_aShorterWaitDoesNotReplaceOneTurnedDown() {
+        var cooldown = shiftedCooldown()
+        var start = Date.now()
+        verify(cooldown.extend(6000))
+        wait(3500)
+        clockOffset = -3000
+        verify(!cooldown.extend(5000))
+        wait(3000)
+        verify(cooldown.running, "the wait ended at the first wait's deadline")
+        verify(!cooldown.extend(100), "a shorter wait replaced the one turned down")
+        tryCompare(cooldown, "running", false, 3000)
+        verify(Date.now() - start >= 8300, "the wait ended early")
+        compare(expiredCount, 1)
+        compare(runningChanges, [true, false])
+    }
+
+    // Each wait turned down is kept: one reported after a set-back can end
+    // after an earlier one turned down too (the same wait reported twice).
+    function test_everyWaitTurnedDownIsHonoured() {
+        var cooldown = shiftedCooldown()
+        var start = Date.now()
+        verify(cooldown.extend(6000))
+        wait(100)
+        verify(!cooldown.extend(5850))
+        wait(2900)
+        clockOffset = -2500
+        wait(100)
+        verify(!cooldown.extend(5300))
+        wait(4500)
+        verify(cooldown.running, "the last wait turned down was dropped")
+        tryCompare(cooldown, "running", false, 2500)
+        verify(Date.now() - start >= 8300, "the wait ended early")
+        compare(expiredCount, 1)
+    }
+
+    // A screen reacting to a new deadline may extend or clear the wait from
+    // its handler: the extension runs in full, and a cleared wait does not
+    // report that it ran out.
+    function test_aChangeHandlerCanExtendOrClearTheWait() {
+        var action = ""
+        var actedAt = 0
+        function reacting() {
+            var cooldown = shiftedCooldown()
+            cooldown.retryAtChanged.connect(function() {
+                if (action === "" || !(cooldown.retryAt > 0)) return
+                actedAt = Date.now()
+                if (action === "extend") verify(cooldown.extend(3000))
+                else cooldown.retryAt = 0
+                action = ""
+            })
+            // Two waits, the second turned down after a set-back: when the
+            // first ends, the deadline moves to the second's.
+            verify(cooldown.extend(3000))
+            wait(1500)
+            clockOffset = -1000
+            verify(!cooldown.extend(2000))
+            actedAt = 0
+            return cooldown
+        }
+
+        var extended = reacting()
+        action = "extend"
+        tryVerify(function() { return actedAt > 0 }, 3000)
+        tryCompare(extended, "running", false, 5000)
+        verify(Date.now() >= actedAt + 2900, "the extension ended early")
+        compare(expiredCount, 1)
+
+        var cleared = reacting()
+        action = "clear"
+        tryVerify(function() { return actedAt > 0 }, 3000)
+        verify(!cleared.running)
+        wait(1500)
+        compare(expiredCount, 0)
+        compare(runningChanges, [true, false])
+    }
 }
