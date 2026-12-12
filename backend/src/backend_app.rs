@@ -7,9 +7,9 @@ use crate::game::replay::{
 use crate::game::session::GameSession;
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
-    board_stream_rejection, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
+    board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
     is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
-    seek_rating_range_error, user_facing_reason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
+    seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
@@ -185,6 +185,68 @@ struct AccountStream {
     // Each sign-in owns its own flag. A shared flag can invalidate a replacement,
     // and a username cannot distinguish successive sign-ins to the same account.
     credential_rejected: Arc<AtomicBool>,
+    challenge_declines: Arc<ChallengeDeclines>,
+}
+
+// Lichess names a decline's reason on the account stream, not on the
+// challenge's own stream, and either can arrive first. The latest few wait
+// here for the challenge that is awaiting its answer.
+#[derive(Default)]
+struct ChallengeDeclines {
+    reasons: std::sync::Mutex<VecDeque<(String, String)>>,
+    recorded: Notify,
+}
+
+const KEPT_DECLINE_REASONS: usize = 8;
+const MAX_DECLINE_REASON_CHARS: usize = 200;
+// A challenge's own stream ends first when the account stream is slower, or down.
+const DECLINE_REASON_WAIT: Duration = Duration::from_secs(1);
+
+impl ChallengeDeclines {
+    fn record(&self, id: &str, reason: &str) {
+        let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+        if reason.is_empty() {
+            return;
+        }
+        let reason: String = reason.chars().take(MAX_DECLINE_REASON_CHARS).collect();
+        let mut reasons = self.reasons.lock().expect("decline reasons lock poisoned");
+        reasons.retain(|(kept, _)| kept != id);
+        if reasons.len() == KEPT_DECLINE_REASONS {
+            reasons.pop_front();
+        }
+        reasons.push_back((id.to_owned(), reason));
+        drop(reasons);
+        self.recorded.notify_waiters();
+    }
+
+    fn take(&self, id: &str) -> Option<String> {
+        let mut reasons = self.reasons.lock().expect("decline reasons lock poisoned");
+        let index = reasons.iter().position(|(kept, _)| kept == id)?;
+        reasons.remove(index).map(|(_, reason)| reason)
+    }
+
+    async fn wait_for(&self, id: &str, wait: Duration) -> Option<String> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            // Registered before looking, so a reason recorded in between still wakes us.
+            let recorded = self.recorded.notified();
+            tokio::pin!(recorded);
+            recorded.as_mut().enable();
+            if let Some(reason) = self.take(id) {
+                return Some(reason);
+            }
+            if tokio::time::timeout_at(deadline, recorded).await.is_err() {
+                return self.take(id);
+            }
+        }
+    }
+}
+
+fn declined_message(reason: Option<String>) -> String {
+    match reason {
+        Some(reason) => format!("Challenge declined: {reason}"),
+        None => "Challenge declined.".into(),
+    }
 }
 
 // Capture the sign-in's shared state. Looking up the current account can mutate
@@ -437,9 +499,23 @@ impl ChallengeList {
         })
     }
 
-    fn resolve(&mut self, id: &str) {
-        self.remove(id);
+    // Kept resolved, so a read already under way cannot bring the row back.
+    fn resolve(&mut self, id: &str) -> bool {
+        let removed = self.remove(id);
         self.resolved.insert(id.to_owned());
+        removed
+    }
+
+    // Tells the challenger why the board cannot take a listed invitation.
+    fn decline_reason(&self, id: &str) -> Option<DeclineReason> {
+        let challenge = self.snapshot.as_ref()?.iter().find(|challenge| challenge.id == id)?;
+        (challenge.board_supported == Some(false)).then(|| {
+            if challenge.variant.as_deref().is_some_and(|key| !supports_variant(key)) {
+                DeclineReason::Variant
+            } else {
+                DeclineReason::TooFast
+            }
+        })
     }
 
     fn observe_resolution(&mut self, id: &str) -> Option<Vec<ChallengeInfo>> {
@@ -505,6 +581,7 @@ const POSTED_SEEK_REPLAY_WINDOW: Duration = Duration::from_secs(30);
 struct MatchCompletion {
     creation_done: Option<oneshot::Sender<()>>,
     correspondence_post: Arc<std::sync::Mutex<Option<CorrespondencePost>>>,
+    challenge_declines: Option<Arc<ChallengeDeclines>>,
 }
 
 struct GameRequest {
@@ -2511,7 +2588,10 @@ impl LichessBackend {
         };
         let task = tokio::spawn(run_match_request(
             client, replier.clone(), self.write_lock.clone(), request,
-            MatchCompletion { creation_done, correspondence_post: self.correspondence_post.clone() },
+            MatchCompletion {
+                creation_done, correspondence_post: self.correspondence_post.clone(),
+                challenge_declines: self.account_stream.as_ref().map(|account| account.challenge_declines.clone()),
+            },
             self.match_creation_cooldown.clone(), credential_rejected,
         ));
         self.pending_match = Some(GameRequest { request_id, task, completion });
@@ -2929,6 +3009,8 @@ impl LichessBackend {
         let denied = challenge_read_denied.clone();
         let credential_rejected = Arc::new(AtomicBool::new(false));
         let rejected = credential_rejected.clone();
+        let challenge_declines = Arc::new(ChallengeDeclines::default());
+        let declines = challenge_declines.clone();
         let cooldown = self.account_stream_cooldown.clone();
         let list_cooldown = self.challenge_list_cooldown.clone();
         let task = tokio::spawn(async move {
@@ -2992,7 +3074,7 @@ impl LichessBackend {
             tokio::join!(
                 read_account_events(&client, &replier, &write_lock, &event_refresh, AccountEventScope {
                     games: &games, challenges: &list, board_session: &board_session,
-                    credential_rejected: &rejected, cooldown: &cooldown,
+                    credential_rejected: &rejected, cooldown: &cooldown, declines: &declines,
                 }),
                 refresh,
             );
@@ -3001,7 +3083,7 @@ impl LichessBackend {
             task, challenge_refresh, challenge_list, challenge_read_denied, home_games,
             // The verified profile can cover a first Home failure. A screen
             // cache misses reloads, and a process cache can leak across accounts.
-            ratings: Arc::new(std::sync::Mutex::new(ratings)), credential_rejected,
+            ratings: Arc::new(std::sync::Mutex::new(ratings)), credential_rejected, challenge_declines,
         });
     }
 
@@ -3066,26 +3148,42 @@ impl LichessBackend {
                 ChallengeAction::Accept => {
                     accept_playable_challenge(&client, &list, &request.challenge_id, &details_cooldown).await
                 }
-                ChallengeAction::Decline => client.decline_challenge(&request.challenge_id).await
-                    .map_err(ChallengeResponseError::Request),
+                ChallengeAction::Decline => {
+                    let reason = list.lock().expect("challenge list lock poisoned").decline_reason(&request.challenge_id);
+                    client.decline_challenge(&request.challenge_id, reason).await.map_err(ChallengeResponseError::Request)
+                }
             };
-            let failure = match result {
-                Ok(()) => None,
+            // An invitation Lichess no longer has may never get a cancel event.
+            let gone = matches!(&result, Err(ChallengeResponseError::Request(error)) if challenge_gone(error));
+            let (failure, reread) = match result {
+                Ok(()) => (None, false),
                 Err(ChallengeResponseError::Request(error)) if is_unauthorized(&error) => {
                     report_account_rejection(&replier, &credential_rejected);
                     return;
                 }
-                Err(ChallengeResponseError::Request(error)) => Some(match cooldown.start_wait(&error) {
-                    Some((remaining, reason)) => request.cooling_down(remaining, reason),
-                    None => request.failure(challenge_response_reason(&error)),
-                }),
+                Err(ChallengeResponseError::Request(error)) => match cooldown.start_wait(&error) {
+                    Some((remaining, reason)) => (Some(request.cooling_down(remaining, reason)), false),
+                    // Lichess's refusal may mean the list is stale; a local one does not.
+                    None => (Some(request.failure(challenge_response_reason(&error))), lichess_answered(&error)),
+                },
                 Err(ChallengeResponseError::DetailsCoolingDown(remaining)) => {
-                    Some(request.details_cooling_down(remaining))
+                    (Some(request.details_cooling_down(remaining)), false)
                 }
             };
             if let Some(reply) = failure {
                 drop(done);
                 send_locked(&replier, &write_lock, &reply);
+                if gone {
+                    let mut list = list.lock().expect("challenge list lock poisoned");
+                    if list.resolve(&request.challenge_id) {
+                        if let Some(challenges) = list.snapshot.clone() {
+                            send_locked(&replier, &write_lock, &BackendMessage::PendingChallenges { challenges, cached: false });
+                        }
+                    }
+                }
+                if reread {
+                    let _ = refresh.try_send(());
+                }
                 return;
             }
             let challenge_id = request.challenge_id;
@@ -3246,6 +3344,7 @@ struct AccountEventScope<'a> {
     board_session: &'a Mutex<Option<GameSession>>,
     credential_rejected: &'a Arc<AtomicBool>,
     cooldown: &'a HeaderRetryCooldown,
+    declines: &'a ChallengeDeclines,
 }
 
 async fn read_account_events(
@@ -3255,7 +3354,7 @@ async fn read_account_events(
     refresh_challenges: &mpsc::Sender<()>,
     scope: AccountEventScope<'_>,
 ) {
-    let AccountEventScope { games, challenges, board_session, credential_rejected, cooldown } = scope;
+    let AccountEventScope { games, challenges, board_session, credential_rejected, cooldown, declines } = scope;
     let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(30));
     let mut reconnecting = false;
     loop {
@@ -3312,12 +3411,13 @@ async fn read_account_events(
                         // Real-time seeks return no game ID. Match lobby/pool
                         // events, since using any start can open a challenge
                         // and requiring all seekers to Resume adds a tap.
-                        let from_realtime_lobby =
-                            matches!(game.source.as_deref(), Some("lobby" | "pool")) &&
+                        let from_lobby = matches!(game.source.as_deref(), Some("lobby" | "pool"));
+                        let from_realtime_lobby = from_lobby &&
                             game.speed.as_deref().is_some_and(|speed| speed != "correspondence");
                         send_locked(replier, write_lock, &BackendMessage::GameStarted {
                             game_id: game.id,
                             from_realtime_lobby,
+                            from_lobby,
                             board_supported,
                             speed: game.speed.filter(|speed| matches!(speed.as_str(),
                                 "ultraBullet" | "bullet" | "blitz" | "rapid" | "classical" | "correspondence"
@@ -3333,6 +3433,9 @@ async fn read_account_events(
                     Some(EventStreamMessage::ChallengeCanceled { challenge })
                     | Some(EventStreamMessage::ChallengeDeclined { challenge }) => {
                         if let Some(challenge) = challenge.filter(|challenge| !challenge.id.trim().is_empty()) {
+                            if let Some(reason) = &challenge.decline_reason {
+                                declines.record(&challenge.id, reason);
+                            }
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             if let Some(challenges) = list.observe_resolution(&challenge.id) {
                                 send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: false });
@@ -3721,6 +3824,111 @@ mod challenge_list_tests {
         list.announced_games.remove("newgame1");
         assert!(matches!(challenge_list_reply(late(), &mut list, &games),
             BackendMessage::PendingChallenges { challenges, .. } if challenges.is_empty()));
+    }
+
+    #[test]
+    fn an_invitation_lichess_no_longer_has_stays_out_of_an_older_read() {
+        let mut list = ChallengeList::default();
+        let games = AccountGames::default();
+        let response = || serde_json::from_value(serde_json::json!([
+            {"id": "expired1", "challenger": {"id": "visitor", "name": "Visitor"}},
+            {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
+        ])).map_err(anyhow::Error::from);
+        assert!(matches!(challenge_list_reply(response(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 2));
+        assert!(list.resolve("expired1"), "a listed invitation is taken off");
+        assert!(!list.resolve("expired1"), "and is not listed twice");
+        // A read that started before the refusal still lists it.
+        assert!(matches!(challenge_list_reply(response(), &mut list, &games),
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 1 && challenges[0].id == "another1"));
+        assert!(list.resolved.contains("expired1"));
+        // Once Lichess's list leaves it out, nothing more is kept.
+        let fresh = serde_json::from_value(serde_json::json!([
+            {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
+        ])).map_err(anyhow::Error::from);
+        assert!(matches!(challenge_list_reply(fresh, &mut list, &games), BackendMessage::PendingChallenges { .. }));
+        assert!(list.resolved.is_empty());
+    }
+
+    #[test]
+    fn a_decline_names_why_the_board_cannot_take_the_invitation() {
+        use crate::lichess::client::DeclineReason;
+        let mut list = ChallengeList::default();
+        assert_eq!(list.decline_reason("anything"), None, "no list, no reason");
+        let response = serde_json::from_value(serde_json::json!([
+            {"id": "bullet01", "challenger": {"id": "a", "name": "A"}, "speed": "bullet",
+             "variant": {"key": "standard", "name": "Standard"}, "timeControl": {"type": "clock", "limit": 60, "increment": 0}},
+            {"id": "atomic01", "challenger": {"id": "b", "name": "B"}, "speed": "rapid",
+             "variant": {"key": "atomic", "name": "Atomic"}, "timeControl": {"type": "clock", "limit": 600, "increment": 0}},
+            {"id": "fastatom", "challenger": {"id": "c", "name": "C"}, "speed": "bullet",
+             "variant": {"key": "atomic", "name": "Atomic"}, "timeControl": {"type": "clock", "limit": 60, "increment": 0}},
+            {"id": "rapid001", "challenger": {"id": "d", "name": "D"}, "speed": "rapid",
+             "variant": {"key": "standard", "name": "Standard"}, "timeControl": {"type": "clock", "limit": 600, "increment": 0}},
+            {"id": "unknown1", "challenger": {"id": "e", "name": "E"}}
+        ])).map_err(anyhow::Error::from);
+        assert!(matches!(challenge_list_reply(response, &mut list, &AccountGames::default()),
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 5));
+        for (id, reason) in [
+            ("bullet01", Some(DeclineReason::TooFast)), ("atomic01", Some(DeclineReason::Variant)),
+            ("fastatom", Some(DeclineReason::Variant)), ("rapid001", None), ("unknown1", None), ("missing1", None),
+        ] {
+            assert_eq!(list.decline_reason(id), reason, "{id}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod challenge_decline_tests {
+    use super::{declined_message, ChallengeDeclines};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn decline_reasons_are_tidied_kept_briefly_and_taken_once() {
+        let declines = ChallengeDeclines::default();
+        declines.record("blank001", "  \n ");
+        assert_eq!(declines.take("blank001"), None);
+        declines.record("spaced01", "  Not\nnow,\tthanks. ");
+        assert_eq!(declines.take("spaced01").as_deref(), Some("Not now, thanks."));
+        assert_eq!(declines.take("spaced01"), None, "taken once");
+        declines.record("long0001", &"é".repeat(500));
+        assert_eq!(declines.take("long0001").map(|reason| reason.chars().count()), Some(200));
+        for index in 0..10 {
+            declines.record(&format!("chal{index:04}"), "Later.");
+        }
+        assert_eq!(declines.take("chal0001"), None, "only the latest few are kept");
+        assert_eq!(declines.take("chal0009").as_deref(), Some("Later."));
+        declines.record("again001", "First.");
+        declines.record("again001", "Second.");
+        assert_eq!(declines.take("again001").as_deref(), Some("Second."));
+        assert_eq!(declines.take("again001"), None, "a repeated decline is kept once");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_decline_waits_briefly_for_its_reason_from_either_side() {
+        let declines = Arc::new(ChallengeDeclines::default());
+        declines.record("early001", "Too fast.");
+        assert_eq!(declines.wait_for("early001", Duration::from_secs(1)).await.as_deref(), Some("Too fast."));
+
+        let later = tokio::spawn({
+            let declines = declines.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                declines.record("other001", "Not this one.");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                declines.record("late0001", "Later, please.");
+            }
+        });
+        let started = tokio::time::Instant::now();
+        assert_eq!(declines.wait_for("late0001", Duration::from_secs(1)).await.as_deref(), Some("Later, please."));
+        assert_eq!(started.elapsed(), Duration::from_millis(500));
+        later.await.unwrap();
+
+        let started = tokio::time::Instant::now();
+        assert_eq!(declines.wait_for("never001", Duration::from_secs(1)).await, None);
+        assert_eq!(started.elapsed(), Duration::from_secs(1), "the wait is bounded");
+        assert_eq!(declined_message(None), "Challenge declined.");
+        assert_eq!(declined_message(Some("Later, please.".into())), "Challenge declined: Later, please.");
     }
 }
 
@@ -4776,7 +4984,7 @@ async fn run_match_request(
     cooldown: HeaderRetryCooldown,
     credential_rejected: Arc<AtomicBool>,
 ) {
-    let MatchCompletion { creation_done, correspondence_post } = completion;
+    let MatchCompletion { creation_done, correspondence_post, challenge_declines } = completion;
     let MatchRequest { minutes, increment, request_id, .. } = request;
     let clock = request.clock();
     let result = match (&request.kind, request.days) {
@@ -4802,7 +5010,10 @@ async fn run_match_request(
                 let resolution = read_challenge_result(lines).await;
                 let error = match resolution {
                     Some(ChallengeResolution::Accepted) => None,
-                    Some(ChallengeResolution::Declined) => Some("Challenge declined.".into()),
+                    Some(ChallengeResolution::Declined) => Some(declined_message(match &challenge_declines {
+                        Some(declines) => declines.wait_for(&game_id, DECLINE_REASON_WAIT).await,
+                        None => None,
+                    })),
                     Some(ChallengeResolution::Canceled) => Some("Challenge canceled.".into()),
                     None => Some("Lost the challenge connection. Check Home if the game started.".into()),
                 };

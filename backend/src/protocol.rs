@@ -1050,6 +1050,10 @@ pub enum BackendMessage {
     GameStarted {
         game_id: String,
         from_realtime_lobby: bool,
+        // Any lobby or pool start, correspondence included: once someone
+        // joins a posted correspondence seek, Lichess has used it up.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_lobby: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         board_supported: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2420,6 +2424,16 @@ mod tests {
             retry_after_ms: 4000, message: "Lichess limited sign-in requests.".into(),
         }).unwrap();
         assert_eq!(wait, r#"{"type":"SignInCooldown","retry_after_ms":4000,"message":"Lichess limited sign-in requests."}"#);
+    }
+
+    #[test]
+    fn a_lobby_start_is_named_only_when_it_came_from_the_lobby() {
+        let started = |from_lobby| serde_json::to_string(&BackendMessage::GameStarted {
+            game_id: "g1".into(), from_realtime_lobby: false, from_lobby, board_supported: None,
+            speed: Some("correspondence".into()), rated: None, color: None, home_game: None,
+        }).unwrap();
+        assert_eq!(started(true), r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"from_lobby":true,"speed":"correspondence"}"#);
+        assert_eq!(started(false), r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"speed":"correspondence"}"#);
     }
 
     #[test]

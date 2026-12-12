@@ -35,65 +35,72 @@ fn main() {
         return;
     }
     let started = Instant::now();
-    signed_out_requests_are_answered_without_the_network();
-    malformed_and_unknown_messages_get_an_error_and_the_backend_keeps_running();
-    settings_survive_a_frontend_reload();
-    a_closed_frontend_stops_the_backend_cleanly();
-    the_installed_backend_starts_and_stops();
+    let signed_out: &[fn()] = &[
+        signed_out_requests_are_answered_without_the_network,
+        malformed_and_unknown_messages_get_an_error_and_the_backend_keeps_running,
+        settings_survive_a_frontend_reload,
+        a_closed_frontend_stops_the_backend_cleanly,
+        the_installed_backend_starts_and_stops,
+    ];
+    signed_out.iter().for_each(|scenario| scenario());
     #[cfg(feature = "test-endpoint")]
     {
-        a_signed_in_game_is_played_to_the_end();
-        a_dropped_game_stream_catches_up_after_reconnecting();
-        a_revoked_token_signs_the_board_out_once();
-        a_computer_game_takes_back_but_offers_no_draw();
-        an_incoming_challenge_is_accepted_and_starts_a_game();
-        a_rate_limited_move_says_to_wait_and_is_not_retried();
-        a_seek_is_matched_and_a_cancelled_seek_is_withdrawn();
-        history_pages_without_repeats_and_exports_pgn_unchanged();
-        a_finished_game_opens_in_review_with_cloud_evaluations();
-        chat_presets_opponent_lines_and_a_claimed_win();
-        draw_offers_are_declined_and_accepted_with_a_human();
-        abort_add_time_takeback_and_resign_with_a_human();
-        castling_posts_the_kings_move_and_chess960_is_refused();
-        a_correspondence_promotion_from_a_set_position();
-        garbled_stream_lines_leave_the_game_playable();
-        challenges_to_a_friend_by_link_and_declined();
-        a_pasted_token_signs_in_and_settings_survive_a_restart();
-        a_reloaded_frontend_picks_the_game_up_again();
-        slow_history_and_exports_can_be_cancelled();
-        a_saved_sign_in_waits_out_lichess_being_down();
-        the_opening_explorer_answers_refuses_and_waits();
-        the_account_stream_reconnects_and_catches_up();
-        home_ratings_and_the_challenge_list_refresh_on_request();
-        a_reply_that_overtakes_our_slow_move();
-        overlapping_home_refreshes_answer_the_newest();
-        a_challenge_withdrawn_while_we_accept();
-        a_reload_during_the_saved_sign_in_check();
-        an_arena_game_berserks_claims_a_draw_and_is_left();
-        a_qr_sign_in_from_the_phone();
-        history_and_exports_recheck_filters_and_wait_out_limits();
-        home_and_board_failures_read_plainly_and_wait_out_outages();
-        a_set_position_review_is_proven_by_the_board();
-        a_review_left_for_the_board_keeps_its_export_when_asked();
-        invitations_outside_the_list_are_checked_before_accepting();
-        action_waits_reach_a_reloaded_screen();
-        a_tablet_that_cannot_save_says_so();
-        account_events_withdraw_invitations_finish_casually_and_wait_out_outages();
-        the_emulator_signs_in_with_a_token_while_lichess_is_unreachable();
-        a_move_with_a_revoked_token_signs_out();
-        a_revoked_token_signs_out_from_any_request();
-        game_creation_waits_out_maintenance_and_rate_limits();
-        a_rate_limited_sign_in_is_waited_out_on_the_tablet();
-        a_finish_heard_while_the_board_reconnects_is_carried_through();
-        an_oversized_history_page_is_refused_plainly();
-        switching_between_two_games_follows_the_open_one();
-        a_home_with_several_games_shows_each_as_it_stands();
-        println!("appload_router: 51 scenarios passed in {:?}", started.elapsed());
+        let signed_in: &[fn()] = &[
+            a_signed_in_game_is_played_to_the_end,
+            a_dropped_game_stream_catches_up_after_reconnecting,
+            a_revoked_token_signs_the_board_out_once,
+            a_computer_game_takes_back_but_offers_no_draw,
+            an_incoming_challenge_is_accepted_and_starts_a_game,
+            a_rate_limited_move_says_to_wait_and_is_not_retried,
+            a_seek_is_matched_and_a_cancelled_seek_is_withdrawn,
+            history_pages_without_repeats_and_exports_pgn_unchanged,
+            a_finished_game_opens_in_review_with_cloud_evaluations,
+            chat_presets_opponent_lines_and_a_claimed_win,
+            draw_offers_are_declined_and_accepted_with_a_human,
+            abort_add_time_takeback_and_resign_with_a_human,
+            castling_posts_the_kings_move_and_chess960_is_refused,
+            a_correspondence_promotion_from_a_set_position,
+            garbled_stream_lines_leave_the_game_playable,
+            challenges_to_a_friend_by_link_and_declined,
+            a_pasted_token_signs_in_and_settings_survive_a_restart,
+            a_reloaded_frontend_picks_the_game_up_again,
+            slow_history_and_exports_can_be_cancelled,
+            a_saved_sign_in_waits_out_lichess_being_down,
+            the_opening_explorer_answers_refuses_and_waits,
+            the_account_stream_reconnects_and_catches_up,
+            home_ratings_and_the_challenge_list_refresh_on_request,
+            a_reply_that_overtakes_our_slow_move,
+            overlapping_home_refreshes_answer_the_newest,
+            a_challenge_withdrawn_while_we_accept,
+            a_reload_during_the_saved_sign_in_check,
+            an_arena_game_berserks_claims_a_draw_and_is_left,
+            a_qr_sign_in_from_the_phone,
+            history_and_exports_recheck_filters_and_wait_out_limits,
+            home_and_board_failures_read_plainly_and_wait_out_outages,
+            a_set_position_review_is_proven_by_the_board,
+            a_review_left_for_the_board_keeps_its_export_when_asked,
+            invitations_outside_the_list_are_checked_before_accepting,
+            an_invitation_lichess_no_longer_has_leaves_the_list,
+            action_waits_reach_a_reloaded_screen,
+            a_tablet_that_cannot_save_says_so,
+            account_events_withdraw_invitations_finish_casually_and_wait_out_outages,
+            the_emulator_signs_in_with_a_token_while_lichess_is_unreachable,
+            a_move_with_a_revoked_token_signs_out,
+            a_revoked_token_signs_out_from_any_request,
+            game_creation_waits_out_maintenance_and_rate_limits,
+            a_rate_limited_sign_in_is_waited_out_on_the_tablet,
+            a_finish_heard_while_the_board_reconnects_is_carried_through,
+            an_oversized_history_page_is_refused_plainly,
+            switching_between_two_games_follows_the_open_one,
+            a_home_with_several_games_shows_each_as_it_stands,
+        ];
+        signed_in.iter().for_each(|scenario| scenario());
+        println!("appload_router: {} scenarios passed in {:?}", signed_out.len() + signed_in.len(), started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
-        "appload_router: 5 scenarios passed in {:?} (add --features test-endpoint for the signed-in games)",
-        started.elapsed(),
+        "appload_router: {} scenarios passed in {:?} (add --features test-endpoint for the signed-in games)",
+        signed_out.len(), started.elapsed(),
     );
 }
 
@@ -903,6 +910,7 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
     assert_eq!(started["game_id"], "s1", "{started}");
     assert_eq!(started["from_realtime_lobby"], true, "a lobby game opens without a Resume tap: {started}");
+    assert_eq!(started["from_lobby"], true, "{started}");
     assert_eq!(started["color"], "black", "{started}");
     lichess.close(SEEK);
     frontend.read_until("the ended seek", |replies| {
@@ -986,6 +994,20 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     assert!(verified < announcement && announcement < outcome, "{replies:#?}");
     assert_eq!(replies[outcome.unwrap()]["seek_id"], "cs2", "{replies:#?}");
     assert_eq!(posted_seeks(), before + 1, "nothing is posted again: {:#?}", lichess.requests());
+
+    // Someone joins the posted seek: a lobby start, though it waits for Resume.
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "cs2game1", "gameId": "cs2game1", "fullId": "cs2game1abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "lobby", "speed": "correspondence", "rated": false, "secondsLeft": 432_000,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let replies = frontend.read_until("the joined seek", |replies| has_type(replies, "GameStarted"));
+    let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
+    assert_eq!((&started["game_id"], &started["speed"]), (&json!("cs2game1"), &json!("correspondence")), "{started}");
+    assert_eq!((&started["from_lobby"], &started["from_realtime_lobby"]), (&json!(true), &json!(false)), "{started}");
+    assert_eq!(started["home_game"]["correspondence_seconds_left"], 432_000, "{started}");
 }
 
 /// Game history pages through the router, with the cursor carried by the
@@ -1045,6 +1067,15 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
     assert_eq!(exported["type"], "PgnExported", "{exported}");
     let saved = std::fs::read(exported["path"].as_str().unwrap()).expect("the export is on disk");
     assert_eq!(saved, pgn.as_bytes(), "saved byte for byte");
+    // A tablet that cannot write the file says so instead of naming a path.
+    let exports = frontend.config_dir().join("exports");
+    std::fs::remove_dir_all(&exports).unwrap();
+    std::fs::write(&exports, "").unwrap();
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "hist0001", "request_id": 121}));
+    let replies = frontend.read_until("the unsaved PGN", |replies| answered(replies, 121));
+    let unsaved = replies.iter().find(|reply| reply["request_id"] == 121).unwrap();
+    assert_eq!((&unsaved["type"], &unsaved["message"]), (&json!("PgnExportFailed"), &json!("Could not save the PGN file.")), "{unsaved}");
+    std::fs::remove_file(&exports).unwrap();
 }
 
 /// A finished game opens in review: its moves are replayed into positions
@@ -1500,6 +1531,7 @@ fn the_account_stream_reconnects_and_catches_up() {
     assert_eq!(started["game_id"], "g2", "{started}");
     assert_eq!(started["speed"], "correspondence", "{started}");
     assert_eq!(started["from_realtime_lobby"], false, "a friend's game waits for Resume: {started}");
+    assert!(started.get("from_lobby").is_none(), "a friend's game is not from the lobby: {started}");
     let resumed = replies.iter().position(|reply| reply["type"] == "AccountEventsResumed").unwrap();
     assert!(resumed < replies.iter().position(listed).unwrap(), "events are back before the reloaded list: {replies:#?}");
     assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
@@ -2136,7 +2168,8 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
 
 /// The opening explorer beside a review: statistics come back with readable
 /// moves; a refused rated-games database is an explorer answer, not a reason
-/// to sign out; inconsistent counts are not shown; a slow lookup is cancelled;
+/// to sign out; inconsistent counts, a line that does not reach the position
+/// and a plain failure read plainly; a slow lookup is cancelled;
 /// a rate limit is waited out on the tablet. A lookup for a review that is not
 /// open gets no answer.
 #[cfg(feature = "test-endpoint")]
@@ -2195,11 +2228,25 @@ fn the_opening_explorer_answers_refuses_and_waits() {
     let inconsistent = answer(&mut frontend, 205);
     assert_eq!(inconsistent["message"], "Lichess returned inconsistent opening statistics. Try again.", "{inconsistent}");
 
+    // A line that does not reach the position shown is refused without a lookup.
+    let asked = lichess.requests().iter().filter(|request| request.starts_with("GET /explorer/")).count();
+    let mut astray = lookup(211, 200, "lichess");
+    astray["played_san"] = json!(["e4", "e6"]);
+    frontend.send(astray);
+    let astray = answer(&mut frontend, 211);
+    assert_eq!((&astray["type"], &astray["message"]), (&json!("OpeningExplorerFailed"), &json!("Could not reconstruct this position.")), "{astray}");
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with("GET /explorer/")).count(), asked);
+    // Lichess failing without a wait reads plainly and sets none.
+    lichess.route(&format!("GET {RATED}"), 500, json!({"error": "boom"}));
+    frontend.send(lookup(212, 200, "lichess"));
+    let failed = answer(&mut frontend, 212);
+    assert_eq!((&failed["message"], &failed.get("retry_after_ms")), (&json!("Could not load opening statistics."), &None), "{failed}");
+
     lichess.stream_as(RATED, "application/json");
     frontend.send(lookup(206, 200, "lichess"));
-    // Two earlier lookups reached the rated database; wait for this third.
+    // Three earlier lookups reached the rated database; wait for this fourth.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {RATED}"))).count() < 3 {
+    while lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {RATED}"))).count() < 4 {
         assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -2734,10 +2781,95 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
     drop((frontend, lichess));
 }
 
+/// An invitation Lichess no longer has (withdrawn or expired without a cancel
+/// event) leaves the list when a response to it is refused, and a list read
+/// already under way does not bring it back. Another refusal rereads the list.
+/// Declining an invitation the board cannot play tells the challenger why.
+#[cfg(feature = "test-endpoint")]
+fn an_invitation_lichess_no_longer_has_leaves_the_list() {
+    const LIST: &str = "GET /api/challenge";
+    let (lichess, mut frontend) = signed_in("gone-invitations");
+    let invitation = |id: &str, variant: (&str, &str), speed: &str, limit: u32| json!({
+        "id": id, "url": format!("https://lichess.org/{id}"), "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": variant.0, "name": variant.1}, "rated": false, "speed": speed,
+        "timeControl": {"type": "clock", "limit": limit, "increment": 0},
+        "color": "random", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    let standard = ("standard", "Standard");
+    lichess.route(LIST, 200, json!({"in": [
+        invitation("expired1", standard, "rapid", 600), invitation("atomic01", ("atomic", "Atomic"), "rapid", 600),
+        invitation("bullet01", standard, "bullet", 60), invitation("rapid001", standard, "rapid", 600),
+    ], "out": []}));
+    let ids = |reply: &Value| reply["challenges"].as_array().map(|list| {
+        list.iter().map(|challenge| challenge["id"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    });
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let replies = frontend.read_until("the invitations", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply).is_some_and(|ids| ids.len() == 4))
+    });
+    let listed = replies.iter().rfind(|reply| reply["type"] == "PendingChallenges").unwrap();
+    let unplayable: Vec<&Value> = listed["challenges"].as_array().unwrap().iter().filter(|row| row["board_supported"] == false).collect();
+    assert_eq!(unplayable.len(), 2, "{listed}");
+
+    let reads = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| request.starts_with(LIST)).count();
+    let wait_for_reads = |lichess: &mock_lichess::MockLichess, count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while reads(lichess) < count {
+            assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // A read that is under way, and will still list the invitation.
+    lichess.hold(LIST);
+    let before = reads(&lichess);
+    frontend.send(json!({"type": "RequestChallenges"}));
+    wait_for_reads(&lichess, before + 1);
+    lichess.route("POST /api/challenge/expired1/accept", 404, json!({"error": "Not found"}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "expired1", "request_id": 760}));
+    let without = |reply: &Value| reply["type"] == "PendingChallenges" && ids(reply).is_some_and(|ids| !ids.contains(&"expired1".to_owned()));
+    let mut replies = frontend.read_until("the refused accept", |replies| answered(replies, 760) && replies.iter().any(without));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 760).unwrap();
+    assert_eq!((&refused["type"], &refused["message"]), (&json!("ChallengeActionFailed"), &json!("This challenge is no longer available.")), "{refused}");
+    let changed = replies.iter().find(|reply| without(reply)).unwrap();
+    assert!(changed.get("cached").is_none(), "a fresh change, not a replay: {changed}");
+    lichess.release(LIST);
+    // The held read, then the one the refusal asked for.
+    wait_for_reads(&lichess, before + 2);
+    let settle = Instant::now() + Duration::from_millis(400);
+    replies.extend(frontend.read_until("the rereads to settle", |_| Instant::now() >= settle));
+    let lists: Vec<&Value> = replies.iter().filter(|reply| reply["type"] == "PendingChallenges").collect();
+    assert!(lists.iter().all(|reply| without(reply)), "the invitation stays off: {lists:#?}");
+    assert_eq!(lists.last().and_then(|reply| ids(reply)).map(|ids| ids.len()), Some(3), "{lists:#?}");
+
+    // Any other refusal from Lichess rereads the list, and keeps the row.
+    let before = reads(&lichess);
+    lichess.route("POST /api/challenge/rapid001/accept", 400, json!({"error": "This challenge is not for you"}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "rapid001", "request_id": 761}));
+    let replies = frontend.read_until("the other refusal", |replies| answered(replies, 761));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 761).unwrap();
+    assert_eq!(refused["message"], "This challenge is not for you", "{refused}");
+    wait_for_reads(&lichess, before + 1);
+
+    for (id, request_id, reason) in [
+        ("atomic01", 762, Some("reason=variant")), ("bullet01", 763, Some("reason=tooFast")), ("rapid001", 764, None),
+    ] {
+        let route = format!("POST /api/challenge/{id}/decline");
+        lichess.route(&route, 200, json!({"ok": true}));
+        frontend.send(json!({"type": "DeclineChallenge", "id": id, "request_id": request_id}));
+        let replies = frontend.read_until("the decline", |replies| answered(replies, request_id));
+        let declined = replies.iter().find(|reply| reply["request_id"] == request_id).unwrap();
+        assert_eq!(declined["type"], "ChallengeDeclined", "{declined}");
+        assert_eq!(lichess.body_of(&route).as_deref(), reason, "{id}");
+    }
+    drop((frontend, lichess));
+}
+
 /// The challenge list reads plainly when the token lacks the permission or
 /// Lichess fails. An invitation that is not in the list has its terms read
 /// before it is accepted: a bullet game is refused without accepting, a rapid
-/// one is accepted. When Lichess cannot show terms, the tablet waits it out
+/// one is accepted, and terms that are gone, unreadable or too vague to judge
+/// are refused plainly. When Lichess cannot show terms, the tablet waits it out
 /// for every invitation without asking again; declining needs no terms.
 #[cfg(feature = "test-endpoint")]
 fn invitations_outside_the_list_are_checked_before_accepting() {
@@ -2789,6 +2921,23 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     let accepted = act(&mut frontend, "AcceptChallenge", "rapid001", 601);
     assert_eq!((&accepted["type"], &accepted["game_id"]), (&json!("ChallengeAccepted"), &json!("rapid001")), "{accepted}");
     assert_eq!(posts("rapid001"), 1);
+
+    // Terms that cannot be read, or say too little to judge, are never accepted.
+    let mut vague = terms("vague001", "rapid", 600);
+    vague.as_object_mut().unwrap().remove("speed");
+    vague.as_object_mut().unwrap().remove("timeControl");
+    lichess.route("GET /api/challenge/vague001/show", 200, vague);
+    lichess.route("GET /api/challenge/gone0001/show", 404, json!({"error": "Not found"}));
+    lichess.route("GET /api/challenge/fail0001/show", 500, json!({"error": "boom"}));
+    for (id, request_id, message) in [
+        ("vague001", 605, "Couldn't verify that this invitation can be played on the tablet."),
+        ("gone0001", 606, "This challenge is no longer available."),
+        ("fail0001", 607, "Lichess is having trouble. Try again shortly."),
+    ] {
+        let refused = act(&mut frontend, "AcceptChallenge", id, request_id);
+        assert_eq!((&refused["type"], &refused["message"]), (&json!("ChallengeActionFailed"), &json!(message)), "{refused}");
+        assert_eq!(posts(id), 0, "{id}");
+    }
 
     lichess.route_with_headers("GET /api/challenge/slow0001/show", 503, json!({}), &[("retry-after", "20")]);
     let waiting = act(&mut frontend, "AcceptChallenge", "slow0001", 602);
@@ -2847,6 +2996,16 @@ fn action_waits_reach_a_reloaded_screen() {
     assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting challenge responses. Try again in "), "{limited}");
     assert!(limited["retry_after_ms"].as_u64().is_some_and(|ms| ms >= 59_000), "at least Lichess's minute: {limited}");
     assert!(limited.get("wait_reason").is_none(), "a rate limit is not an outage: {limited}");
+    // Accepting meanwhile waits too, without asking Lichess.
+    let responses = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/c9/")).count();
+    let asked = responses(&lichess);
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c9", "request_id": 704}));
+    let replies = frontend.read_until("the waiting accept", |replies| answered(replies, 704));
+    let waiting = replies.iter().find(|reply| reply["request_id"] == 704).unwrap();
+    assert_eq!(waiting["type"], "ChallengeActionFailed", "{waiting}");
+    assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting challenge responses. Try again in "), "{waiting}");
+    assert!(waiting["retry_after_ms"].as_u64().is_some_and(|ms| ms <= limited["retry_after_ms"].as_u64().unwrap()), "{waiting}");
+    assert_eq!(responses(&lichess), asked, "{:#?}", lichess.requests());
 
     lichess.push("/api/stream/event", json!({"type": "gameFinish", "game": {
         "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "status": {"id": 31, "name": "resign"}, "winner": "white",
@@ -2993,8 +3152,8 @@ fn a_move_with_a_revoked_token_signs_out() {
 
 /// Whichever request first meets a revoked token signs the tablet out, once,
 /// with the same reason: a history page, a PGN export, a review, a board
-/// action, the challenge list or a challenge response. The request itself
-/// gets no reply carrying Lichess's 401 text.
+/// action, the challenge list, a challenge response, Home's games or ratings,
+/// or a seek. The request itself gets no reply carrying Lichess's 401 text.
 #[cfg(feature = "test-endpoint")]
 fn a_revoked_token_signs_out_from_any_request() {
     let cases = [
@@ -3004,6 +3163,9 @@ fn a_revoked_token_signs_out_from_any_request() {
         ("revoked-resign", "POST /api/board/game/g1/resign", json!({"type": "Resign", "request_id": 743, "expected_game_id": "g1"})),
         ("revoked-challenges", "GET /api/challenge", json!({"type": "RequestChallenges"})),
         ("revoked-decline", "POST /api/challenge/c9/decline", json!({"type": "DeclineChallenge", "id": "c9", "request_id": 745})),
+        ("revoked-home", "GET /api/account/playing", json!({"type": "RequestHome", "request_id": 746})),
+        ("revoked-ratings", "GET /api/account", json!({"type": "RequestHome", "request_id": 747})),
+        ("revoked-seek", "POST /api/board/seek", json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 748})),
     ];
     for (name, route, request) in cases {
         let (lichess, mut frontend) = signed_in(name);
@@ -3495,8 +3657,9 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
     assert_eq!(reloaded, saved, "settings survive a restart");
 }
 
-/// Challenges made from the tablet: one to a friend is declined, the next is
-/// accepted, and a third loses its connection; a bad name, a rated game from
+/// Challenges made from the tablet: one to a friend is declined, with the
+/// friend's reason when Lichess names it, the next is accepted, and a third
+/// loses its connection; a bad name, a rated game from
 /// a position and a broken position are refused before anything is posted.
 /// An open challenge hands back its links, and an incoming challenge is
 /// declined.
@@ -3529,6 +3692,31 @@ fn challenges_to_a_friend_by_link_and_declined() {
         assert_eq!(ended["game_id"], id, "{ended}");
         assert_eq!(ended["error"], error, "{ended}");
         assert!(ended.get("connection_lost").is_none(), "{ended}");
+        lichess.close(FRIEND);
+    }
+
+    // The friend's reason comes on the account stream, before or after the
+    // challenge's own stream ends.
+    for (request_id, id, reason_first) in [(116, "fc4", true), (117, "fc5", false)] {
+        lichess.stream(FRIEND);
+        frontend.send(challenge(request_id));
+        lichess.push(FRIEND, json!({"id": id, "url": format!("https://lichess.org/{id}"), "status": "created"}));
+        frontend.read_until("the challenge to be sent", |replies| {
+            replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == id)
+        });
+        let declined = json!({"type": "challengeDeclined", "challenge": {
+            "id": id, "declineReason": "I'm not accepting challenges at the moment.", "declineReasonKey": "generic",
+        }});
+        if reason_first {
+            lichess.push("/api/stream/event", declined);
+            lichess.push(FRIEND, json!({"done": "declined"}));
+        } else {
+            lichess.push(FRIEND, json!({"done": "declined"}));
+            std::thread::sleep(Duration::from_millis(200));
+            lichess.push("/api/stream/event", declined);
+        }
+        let (_, ended) = resolved(&mut frontend, "the declined challenge", request_id);
+        assert_eq!(ended["error"], "Challenge declined: I'm not accepting challenges at the moment.", "{ended}");
         lichess.close(FRIEND);
     }
 
