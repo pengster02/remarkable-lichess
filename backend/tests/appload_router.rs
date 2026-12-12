@@ -43,7 +43,8 @@ fn main() {
     {
         a_signed_in_game_is_played_to_the_end();
         a_dropped_game_stream_catches_up_after_reconnecting();
-        println!("appload_router: 6 scenarios passed in {:?}", started.elapsed());
+        a_revoked_token_signs_the_board_out_once();
+        println!("appload_router: 7 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -443,6 +444,34 @@ fn a_dropped_game_stream_catches_up_after_reconnecting() {
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/d2d4", "POST /api/board/game/g1/move/g1f3"], "nothing was posted again");
     assert!(!board.urls_shown, "no request URLs on screen");
+}
+
+/// The token is revoked while the game stream is down: the reconnect gets a
+/// 401. The router signs the player out once, stops calling Lichess, and
+/// refuses board commands locally.
+#[cfg(feature = "test-endpoint")]
+fn a_revoked_token_signs_the_board_out_once() {
+    let (lichess, mut frontend, _board) = signed_in_board("revoked", &["e2e4", "e7e5"]);
+    lichess.end_stream(GAME, 401, json!({"error": "No such token"}));
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "TokenInvalid"));
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    assert_eq!(invalid["reason"], "Lichess rejected the current sign-in. Sign in again.");
+
+    let after_sign_out = lichess.requests().len();
+    let settle = Instant::now() + Duration::from_millis(1500);
+    let later = frontend.read_until("the backend to settle", |_| Instant::now() >= settle);
+    assert!(!has_type(&later, "TokenInvalid"), "one sign-out: {later:#?}");
+    assert_eq!(lichess.requests()[after_sign_out..], [] as [String; 0], "no calls after the sign-out");
+
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 60, "expected_game_id": "g1",
+    }));
+    let replies = frontend.read_until("the refused move", |replies| {
+        replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == 60)
+    });
+    let refusal = replies.iter().find(|reply| reply["type"] == "MoveRejected").unwrap();
+    assert_eq!(refusal["reason"], "Not connected to Lichess", "{refusal}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/move/")), "nothing posted after the sign-out");
 }
 
 #[cfg(feature = "test-endpoint")]
