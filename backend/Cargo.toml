@@ -50,6 +50,14 @@ env_logger = { version = "0.11", optional = true }
 [dev-dependencies]
 tokio = { version = "1.42.0", features = ["test-util"] }
 wiremock = "0.6"
+# SOCK_SEQPACKET for the AppLoad router scenarios; already locked through tokio and appload-client.
+libc = "0.2"
+
+# Plays the tablet's end of the AppLoad socket against a second copy of itself.
+[[test]]
+name = "appload_router"
+harness = false
+required-features = ["transport"]
 
 [features]
 transport = ["dep:appload-client", "dep:async-trait"]
