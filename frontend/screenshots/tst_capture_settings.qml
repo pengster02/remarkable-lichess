@@ -120,7 +120,7 @@ TestCase {
             logOutButton().clicked()
             shot("settings-logout-pending" + suffix)
             endpoint.reply({type: "LogoutFailed",
-                            message: "Could not remove the saved sign-in: Read-only file system (os error 30)"})
+                            message: "The tablet would not let the app remove its saved sign-in."})
             shot("settings-logout-failed" + suffix)
             logOutButton().clicked()
             logOutButton().clicked()
