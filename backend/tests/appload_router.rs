@@ -2662,7 +2662,7 @@ fn action_waits_reach_a_reloaded_screen() {
 /// The tablet's storage fails. A saved token that cannot be read is reported,
 /// not taken for a sign-out. A token Lichess accepts is still not installed
 /// when it cannot be saved, so the next start is not signed out by surprise. A settings change that cannot be saved answers with the settings
-/// as they stand on disk.
+/// as they stand on disk, and a sign-out that cannot remove the token says so.
 #[cfg(feature = "test-endpoint")]
 fn a_tablet_that_cannot_save_says_so() {
     let lichess = mock_lichess::MockLichess::start();
@@ -2704,6 +2704,13 @@ fn a_tablet_that_cannot_save_says_so() {
     assert!(failed["message"].as_str().unwrap().starts_with("failed to save settings: "), "the prefix the screen strips: {failed}");
     // The settings are flattened into the reply.
     assert_eq!((&failed["dark_mode"], &failed["board_theme"]), (&json!(false), &json!("brown")), "the settings on disk, not the unsaved change: {failed}");
+
+    // Signing out cannot remove the saved token either, and says so plainly.
+    frontend.send(json!({"type": "LogOut"}));
+    let replies = frontend.read_until("the failed sign-out", |replies| has_type(replies, "LogoutFailed"));
+    let failed = replies.iter().find(|reply| reply["type"] == "LogoutFailed").unwrap();
+    assert_eq!(failed["message"], "Could not remove the saved sign-in from this tablet.", "{failed}");
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
     drop((frontend, lichess));
 }
 
