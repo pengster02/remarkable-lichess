@@ -52,7 +52,8 @@ fn main() {
         a_finished_game_opens_in_review_with_cloud_evaluations();
         chat_presets_opponent_lines_and_a_claimed_win();
         draw_offers_are_declined_and_accepted_with_a_human();
-        println!("appload_router: 15 scenarios passed in {:?}", started.elapsed());
+        abort_add_time_takeback_and_resign_with_a_human();
+        println!("appload_router: 16 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -892,6 +893,67 @@ fn draw_offers_are_declined_and_accepted_with_a_human() {
     assert_eq!(drawn["can_offer_draw"], false, "{drawn}");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/draw/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/draw/false", "POST /api/board/game/g1/draw/true"]);
+}
+
+/// The other board actions with a human: abort before the second move; then,
+/// in another game, give time, offer a takeback in a casual game, and resign.
+#[cfg(feature = "test-endpoint")]
+fn abort_add_time_takeback_and_resign_with_a_human() {
+    let finished_board = |frontend: &mut Frontend, what: &str| {
+        let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
+        let replies = frontend.read_until(what, |replies| replies.iter().any(finished));
+        replies.into_iter().find(finished).unwrap()
+    };
+    let completed = |frontend: &mut Frontend, what: &str, id: u64| {
+        let replies = frontend.read_until(what, |replies| answered(replies, id));
+        let reply = replies.into_iter().find(|reply| answered(std::slice::from_ref(reply), id)).unwrap();
+        assert_eq!(reply["type"], "GameActionCompleted", "{reply}");
+    };
+
+    let (lichess, mut frontend, board) = signed_in_board("abort", &["e2e4"], human());
+    assert_eq!(board.last["can_abort"], true, "{}", board.last);
+    lichess.route("POST /api/board/game/g1/abort", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "Abort", "request_id": 160, "expected_game_id": "g1"}));
+    completed(&mut frontend, "the abort", 160);
+    lichess.push(GAME, game_state(&["e2e4"], "aborted", None));
+    let aborted = finished_board(&mut frontend, "the aborted game");
+    assert_eq!(aborted["outcome"]["reason"], "Aborted", "{aborted}");
+    drop((lichess, frontend));
+
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    let (lichess, mut frontend, board) = signed_in_board("resign", &moves, human());
+    assert_eq!(board.last["can_abort"], false);
+    assert_eq!(board.last["can_give_time"], true);
+    assert_eq!(board.last["can_offer_takeback"], true, "a casual game with a human: {}", board.last);
+    lichess.route("POST /api/round/g1/add-time/15", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "AddTime", "seconds": 15, "request_id": 161, "expected_game_id": "g1"}));
+    completed(&mut frontend, "the time gift", 161);
+    lichess.route("POST /api/board/game/g1/takeback/true", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 162,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    completed(&mut frontend, "the takeback offer", 162);
+    let mut offered = game_state(&moves, "started", None);
+    offered["wtakeback"] = json!(true);
+    lichess.push(GAME, offered);
+    let replies = frontend.read_until("our takeback offer", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["takeback_offered_by_you"] == true)
+    });
+    assert!(!has_type(&replies, "GameActionFailed"), "{replies:#?}");
+
+    lichess.route("POST /api/board/game/g1/resign", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "Resign", "request_id": 163, "expected_game_id": "g1"}));
+    completed(&mut frontend, "the resignation", 163);
+    lichess.push(GAME, game_state(&moves, "resign", Some("black")));
+    let resigned = finished_board(&mut frontend, "the resigned game");
+    assert_eq!(resigned["outcome"]["result"], "black", "{resigned}");
+    assert_eq!(resigned["outcome"]["reason"], "Resignation", "{resigned}");
+    let actions: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("POST /api/")).collect();
+    assert_eq!(actions, [
+        "POST /api/token/test", "POST /api/round/g1/add-time/15", "POST /api/board/game/g1/takeback/true",
+        "POST /api/board/game/g1/resign",
+    ], "each action posted once");
 }
 
 #[cfg(feature = "test-endpoint")]
