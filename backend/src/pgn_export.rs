@@ -205,4 +205,73 @@ mod tests {
             assert_eq!(PgnExport::from_response(game(), bytes.clone()).unwrap().bytes, bytes);
         }
     }
+
+    /// Backtest: Lichess-shaped exports of random finished games, with clock and
+    /// evaluation comments, NAGs, side lines, wrapped lines and either line ending.
+    #[test]
+    fn accepts_lichess_shaped_exports_of_random_games() {
+        use shakmaty::{san::SanPlus, Chess, Position};
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for case in 0..300 {
+            let mut position = Chess::default();
+            let mut sans = Vec::new();
+            while sans.len() < 10 + next(150) && !position.is_game_over() {
+                let moves = position.legal_moves();
+                let chosen = moves[next(moves.len())];
+                sans.push(SanPlus::from_move_and_play_unchecked(&mut position, chosen).to_string());
+            }
+            let result = ["1-0", "0-1", "1/2-1/2", "*"][next(4)];
+            let mut tokens = Vec::new();
+            for (ply, san) in sans.iter().enumerate() {
+                if ply % 2 == 0 {
+                    tokens.push(format!("{}.", ply / 2 + 1));
+                } else if next(3) == 0 {
+                    tokens.push(format!("{}...", ply / 2 + 1));
+                }
+                tokens.push(san.clone());
+                match next(6) {
+                    0 => tokens.push("$1".into()),
+                    1 => tokens.push(format!("{{ [%eval {}.{}] [%clk 0:0{}:{:02}] }}", next(3), next(10), next(5), next(60))),
+                    2 => tokens.push("{ Inaccuracy. Better was 1-0 style play (see [%eval #3]) }".into()),
+                    3 if ply > 0 => tokens.push(format!("( {}. {} {{ A side line ; with text }} )", ply / 2 + 1, sans[ply - 1])),
+                    _ => tokens.push(format!("{{ [%clk 0:0{}:{:02}] }}", next(5), next(60))),
+                }
+            }
+            tokens.push(result.into());
+            let newline = if next(2) == 0 { "\n" } else { "\r\n" };
+            let width = [usize::MAX, 80, 40, 20][next(4)];
+            let mut movetext = String::new();
+            let mut line_length = 0;
+            // Wrap between words, inside comments too, as PGN writers do.
+            for token in tokens.join(" ").split(' ') {
+                if line_length > 0 && line_length + token.len() + 1 > width {
+                    movetext.push_str(newline);
+                    line_length = 0;
+                } else if line_length > 0 {
+                    movetext.push(' ');
+                    line_length += 1;
+                }
+                line_length += token.len();
+                movetext.push_str(token);
+            }
+            let headers = [
+                "[Event \"Rated blitz game\"]".to_owned(), "[Site \"https://lichess.org/abcd1234\"]".into(),
+                "[Date \"2026.12.12\"]".into(), "[White \"O'Brien [bot]\"]".into(), "[Black \"them\"]".into(),
+                format!("[Result \"{result}\"]"), "[GameId \"abcd1234\"]".into(), "[WhiteElo \"1500\"]".into(),
+                "[TimeControl \"300+2\"]".into(), "[Opening \"Sicilian Defense: Najdorf Variation, English Attack\"]".into(),
+                "[Termination \"Normal\"]".into(), "[Annotator \"lichess.org\"]".into(),
+            ];
+            let pgn = format!("{}{newline}{newline}{movetext}{newline}{newline}{newline}", headers.join(newline));
+            let game = PgnGameId::parse("abcd1234".into()).unwrap();
+            let export = PgnExport::from_response(game, pgn.clone().into_bytes())
+                .unwrap_or_else(|error| panic!("case {case}: {error:#}\n{pgn}"));
+            assert_eq!(export.bytes, pgn.as_bytes());
+        }
+    }
 }
