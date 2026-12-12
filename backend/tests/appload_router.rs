@@ -55,7 +55,8 @@ fn main() {
         abort_add_time_takeback_and_resign_with_a_human();
         castling_posts_the_kings_move_and_chess960_is_refused();
         a_correspondence_promotion_from_a_set_position();
-        println!("appload_router: 18 scenarios passed in {:?}", started.elapsed());
+        garbled_stream_lines_leave_the_game_playable();
+        println!("appload_router: 19 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1036,6 +1037,71 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// Garbled and hostile stream lines: none may crash the backend (any panic
+/// aborts it here), put an impossible position on the board, or stop the
+/// game from going on once Lichess makes sense again. An unknown status
+/// then ends the game with a readable reason.
+#[cfg(feature = "test-endpoint")]
+fn garbled_stream_lines_leave_the_game_playable() {
+    let moves = ["e2e4", "e7e5"];
+    let (lichess, mut frontend, mut board) = signed_in_board("garbled", &moves, human());
+    let lines = [
+        json!("not an object"),
+        json!({"type": "gameState"}),
+        json!({"type": "gameState", "moves": 42, "status": "started"}),
+        json!({"type": "gameState", "moves": "e2e4 e7e5 e1e8", "wtime": 1, "btime": 1, "winc": 0, "binc": 0, "status": "started"}),
+        json!({"type": "gameState", "moves": "e2e4 e7e5 zz99", "wtime": 1, "btime": 1, "winc": 0, "binc": 0, "status": "started"}),
+        json!({"type": "gameState", "moves": "e2e4 e7e5", "wtime": -5, "btime": 1e300, "winc": 0, "binc": 0, "status": "started"}),
+        json!({"type": "chatLine", "room": "player", "username": "Opp", "text": "x".repeat(200_000)}),
+        json!({"type": "opponentGone", "gone": "yes"}),
+        json!({"type": "somethingNew", "payload": [1, 2, 3]}),
+        json!({"type": "gameFull", "id": "other123", "state": {"type": "gameState", "moves": ""}}),
+    ];
+    for line in lines {
+        lichess.push(GAME, line);
+    }
+    // Lines that are not JSON at all.
+    lichess.push(GAME, json!(null));
+    let settle = Instant::now() + Duration::from_millis(1500);
+    let replies = frontend.read_until("the garbled lines to settle", |_| Instant::now() >= settle);
+    for reply in replies.iter().filter(|reply| reply["type"] == "BoardState") {
+        let fen = reply["fen"].as_str().unwrap_or_default();
+        assert!(fen.is_empty() || fen.starts_with("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR"),
+            "no impossible position reaches the board: {reply}");
+    }
+    for reply in replies.iter().filter(|reply| reply["type"] == "ChatLine") {
+        assert!(reply["text"].as_str().unwrap().chars().count() <= 140, "an overlong line is cut");
+    }
+
+    // Lichess makes sense again: a snapshot, then play goes on.
+    lichess.push(GAME, game_full(&moves, human()));
+    lichess.route("POST /api/board/game/g1/move/g1f3", 200, json!({"ok": true}));
+    let settle = Instant::now() + Duration::from_millis(300);
+    let replies = frontend.read_until("the resync", |_| Instant::now() >= settle);
+    if let Some(latest) = replies.iter().rev().find(|reply| reply["type"] == "BoardState") {
+        board.position_id = latest["position_id"].as_u64().unwrap();
+        board.last = latest.clone();
+    }
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 190,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let answer = |reply: &Value| reply["type"] == "MoveSubmitted" || (reply["type"] == "MoveRejected" && reply["request_id"] == 190);
+    let replies = frontend.read_until("the move after the noise", |replies| replies.iter().any(answer));
+    let answer = replies.iter().find(|reply| answer(reply)).unwrap();
+    assert_eq!(answer["type"], "MoveSubmitted", "the game is still playable: {answer}");
+    lichess.wait_for_request("POST /api/board/game/g1/move/g1f3");
+
+    // A status this app has never heard of is a new kind of ending: the game
+    // ends with a readable reason instead of freezing as if still in play.
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "someNewEnding", None));
+    let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
+    let replies = frontend.read_until("the unknown ending", |replies| replies.iter().any(finished) && has_type(replies, "GameFinished"));
+    let ended = replies.iter().find(|reply| finished(reply)).unwrap();
+    assert_eq!(ended["outcome"]["reason"], "Some New Ending", "{ended}");
+    assert_eq!(ended["legal_moves"], json!([]), "no moves in an ended game");
 }
 
 #[cfg(feature = "test-endpoint")]
