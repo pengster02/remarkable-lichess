@@ -130,6 +130,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "httpdate",
+ "libc",
  "log",
  "qrcode",
  "reqwest",
