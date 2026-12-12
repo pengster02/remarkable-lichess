@@ -2695,7 +2695,7 @@ impl LichessBackend {
             };
             send_locked(&replier, &write_lock, &reply);
             if let Some(board) = board {
-                send_locked(&replier, &write_lock, &board);
+                send_board_update_locked(&replier, &write_lock, board);
             }
         }));
     }
