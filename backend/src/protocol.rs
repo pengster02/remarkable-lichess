@@ -1194,6 +1194,8 @@ pub enum BackendMessage {
         // boxing unrelated fields would change existing callers.
         #[serde(flatten, skip_serializing_if = "Option::is_none")]
         capture_update: Option<Box<CaptureHistoryUpdate>>,
+        // Totals per side. The frontend's trays now come from the displayed
+        // position (lila getMaterialDiff), so only capture_history is read.
         captured_by_white: Box<[String]>,
         captured_by_black: Box<[String]>,
         // Confirmed against lichess-org/api's GameEventPlayer.yaml. Fixed for the
@@ -1275,7 +1277,8 @@ pub enum BackendMessage {
         black_time_ms: u64,
         last_move: Option<Box<(String, String)>>,
         in_check: bool,
-        // A single victim fits one pending move. Full trays repeat confirmed totals, while FEN diffs need special-move rules.
+        // The piece the pending move takes. The frontend derives its trays
+        // from the position (lila getMaterialDiff) and no longer reads this.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         captured_piece: Option<String>,
     },
@@ -1532,8 +1535,9 @@ pub enum BackendMessage {
         legal_moves: Box<[LegalMove]>,
         in_check: bool,
         status: String,
-        // The piece this move takes ("bN"), as MovePreview names it, so a
-        // board showing the move can add it to the captured pieces.
+        // The piece this move takes ("bN"), as MovePreview names it. The
+        // frontend now derives its trays from the position, as lila's
+        // getMaterialDiff does, and no longer reads this.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         captured_piece: Option<String>,
     },
