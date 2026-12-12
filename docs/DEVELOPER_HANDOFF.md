@@ -133,8 +133,8 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
 lichess.org (a pasted token, settings kept across a restart, a game to mate,
 a dropped stream, a revoked token, Stockfish, incoming and outgoing
-challenges, open challenge links, a rate-limited move,
-seeks, history paging, PGN export, review with cloud evaluations, chat and a
+challenges, open challenge links, a rate-limited move, seeks, history paging,
+PGN export, review with cloud evaluations and saved variations, chat and a
 claimed win, draw offers, abort, time gifts, takebacks, resigning, castling,
 the Chess960 refusal, a correspondence promotion, garbled stream lines and an
 unknown ending). It lets an environment variable redirect the router, so it
@@ -143,6 +143,16 @@ never goes into a device build and refuses to compile with `production`:
 ```bash
 cargo test --features transport,test-endpoint
 cargo clippy --features transport,test-endpoint --all-targets -- -D warnings
+```
+
+A scenario that times out prints the backend's log and the mock's requests.
+Races in the HTTP stack show up only under load, so after touching the client
+or the router, run several copies of the scenario binary at once (from
+`backend/`, after the `cargo test` above); none should fail:
+
+```bash
+bin=$(ls -t target/debug/deps/appload_router-* | grep -v '\.d$' | head -1)
+for copy in 1 2 3 4 5; do (for run in $(seq 30); do "$bin" >/dev/null 2>&1 || echo "copy $copy run $run failed"; done) & done; wait
 ```
 
 The live-session scenario backtest (`game/session_scenarios.rs`) runs 120
