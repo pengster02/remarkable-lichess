@@ -72,7 +72,9 @@ fn main() {
         a_qr_sign_in_from_the_phone();
         history_and_exports_recheck_filters_and_wait_out_limits();
         home_and_board_failures_read_plainly_and_wait_out_outages();
-        println!("appload_router: 35 scenarios passed in {:?}", started.elapsed());
+        a_set_position_review_is_proven_by_the_board();
+        invitations_outside_the_list_are_checked_before_accepting();
+        println!("appload_router: 37 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -2164,6 +2166,183 @@ fn home_and_board_failures_read_plainly_and_wait_out_outages() {
     let later = frontend.read_until("the finish to settle", |_| Instant::now() >= settle);
     let finishes = replies.iter().chain(&later).filter(|reply| reply["type"] == "GameFinished").count();
     assert_eq!(finishes, 1, "{replies:#?}\n{later:#?}");
+    drop((frontend, lichess));
+}
+
+/// A game from a set position ends on the board, and Lichess's export leaves
+/// out the starting position. The review fails but keeps the export; the
+/// retry carries the board's start and line digest and opens from the kept
+/// export without asking Lichess, once. Exports that disagree with the board,
+/// or that Lichess is still writing, are refused with the reason.
+#[cfg(feature = "test-endpoint")]
+fn a_set_position_review_is_proven_by_the_board() {
+    // Exports take a full Lichess id, which g1 is not.
+    const STREAM: &str = "/api/board/game/stream/set00001";
+    const EXPORT: &str = "GET /game/export/set00001";
+    const START: &str = "8/4P1k1/8/8/8/8/6K1/8 w - - 0 1";
+    let (lichess, mut frontend) = signed_in("set-review");
+    lichess.stream(STREAM);
+    let mut full = game_full(&[], human());
+    full["id"] = json!("set00001");
+    full["variant"] = json!({"key": "fromPosition", "name": "From Position"});
+    full["initialFen"] = json!(START);
+    full["state"] = game_state(&["e7e8q"], "resign", Some("white"));
+    frontend.send(json!({"type": "ResumeGame", "game_id": "set00001"}));
+    lichess.push(STREAM, full);
+    let replies = frontend.read_until("the finished board", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["terminal_line_hash"].is_string())
+    });
+    let board = replies.iter().find(|reply| reply["type"] == "BoardState" && reply["terminal_line_hash"].is_string()).unwrap();
+    assert_eq!(board["review_requires_initial_fen"], true, "{board}");
+    let line_hash = board["terminal_line_hash"].as_str().unwrap().to_owned();
+
+    let export = |initial_fen: Option<&str>, moves: &str, status: &str| {
+        let mut export = json!({
+            "id": "set00001", "rated": false, "variant": "fromPosition", "speed": "rapid", "status": status, "winner": "white",
+            "createdAt": 1_700_000_000_000u64,
+            "players": {
+                "white": {"user": {"id": "me", "name": "Me"}, "rating": 1500},
+                "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500},
+            },
+            "moves": moves, "clock": {"initial": 600, "increment": 0, "totalTime": 600},
+        });
+        if let Some(fen) = initial_fen {
+            export["initialFen"] = json!(fen);
+        }
+        export
+    };
+    let review = |frontend: &mut Frontend, request: Value| {
+        let request_id = request["request_id"].as_u64().unwrap();
+        frontend.send(request);
+        let replies = frontend.read_until("the review reply", |replies| {
+            replies.iter().any(|reply| reply["request_id"] == request_id && reply["type"].as_str().is_some_and(|kind| kind.starts_with("GameMoves")))
+        });
+        replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+    };
+    let exports = || lichess.requests().iter().filter(|request| request.starts_with(EXPORT)).count();
+    let proven = |request_id: u64| json!({
+        "type": "RequestGameMoves", "game_id": "set00001", "request_id": request_id, "requires_initial_fen": true,
+        "expected_initial_fen": START, "expected_line_hash": line_hash,
+    });
+
+    lichess.route(EXPORT, 200, export(None, "e8=Q", "resign"));
+    let failed = review(&mut frontend, json!({"type": "RequestGameMoves", "game_id": "set00001", "request_id": 500, "requires_initial_fen": true}));
+    assert_eq!(failed["type"], "GameMovesFailed", "{failed}");
+    assert_eq!(failed["message"], "Lichess did not provide this game's starting position. Try again or export its PGN.");
+    assert_eq!((&failed["missing_initial_fen"], &failed["archive_retained"], &failed["pgn_fallback"]), (&json!(true), &json!(true), &json!(true)), "{failed}");
+    assert_eq!(exports(), 1);
+
+    // Lichess is failing now; the kept export answers the proven retry.
+    lichess.route(EXPORT, 500, json!({"error": "boom"}));
+    let mut retry = proven(501);
+    retry["retry_from_request_id"] = json!(500);
+    retry["local_archive_only"] = json!(true);
+    let opened = review(&mut frontend, retry);
+    assert_eq!(opened["type"], "GameMoves", "{opened}");
+    assert_eq!(opened["moves"], json!(["e8=Q"]), "{opened}");
+    assert_eq!(opened["fens"][0], START, "{opened}");
+    assert_eq!(opened["line_hash"], line_hash.as_str(), "{opened}");
+    assert_ne!(opened["initial_fen_inferred"], true, "the start came from the board: {opened}");
+    assert_eq!(exports(), 1, "the kept export, not another request");
+
+    let mut again = proven(502);
+    again["retry_from_request_id"] = json!(500);
+    again["local_archive_only"] = json!(true);
+    let failed = review(&mut frontend, again);
+    assert_eq!(failed["message"], "Could not verify the saved replay. Try again.", "the export is kept once: {failed}");
+    assert_eq!(exports(), 1);
+
+    let failed = review(&mut frontend, proven(503));
+    assert_eq!(failed["message"], "Could not open this game. Try again.", "no HTTP details: {failed}");
+    assert_eq!(exports(), 2);
+
+    for (request_id, initial_fen, moves, status, message, pgn_fallback) in [
+        (504, START, "e8=Q Kh6", "resign", "The export's moves differ from the finished Board. Try again or export its PGN.", json!(true)),
+        (505, START, "e8=Q Kh6", "started", "Lichess is still updating this game's replay. Try again shortly.", Value::Null),
+        (506, "8/4P1k1/8/8/8/8/5K2/8 w - - 0 1", "e8=Q", "resign",
+            "The export's starting position differs from the Board. Try again or export its PGN.", json!(true)),
+        (507, START, "e8=Q Kf7", "resign", "Could not replay this game. Try again or export its PGN.", json!(true)),
+    ] {
+        lichess.route(EXPORT, 200, export(Some(initial_fen), moves, status));
+        let failed = review(&mut frontend, proven(request_id));
+        assert_eq!(failed["type"], "GameMovesFailed", "{failed}");
+        assert_eq!(failed["message"], message, "{failed}");
+        assert_eq!(failed["pgn_fallback"], pgn_fallback, "{failed}");
+        assert!(failed.get("missing_initial_fen").is_none(), "{failed}");
+    }
+    drop((frontend, lichess));
+}
+
+/// The challenge list reads plainly when the token lacks the permission or
+/// Lichess fails. An invitation that is not in the list has its terms read
+/// before it is accepted: a bullet game is refused without accepting, a rapid
+/// one is accepted. When Lichess cannot show terms, the tablet waits it out
+/// for every invitation without asking again; declining needs no terms.
+#[cfg(feature = "test-endpoint")]
+fn invitations_outside_the_list_are_checked_before_accepting() {
+    const LIST: &str = "GET /api/challenge";
+    let (lichess, mut frontend) = signed_in("invitations");
+    let list_failure = |frontend: &mut Frontend| {
+        frontend.send(json!({"type": "RequestChallenges"}));
+        let replies = frontend.read_until("the list failure", |replies| has_type(replies, "ChallengesLoadFailed"));
+        replies.into_iter().find(|reply| reply["type"] == "ChallengesLoadFailed").unwrap()
+    };
+    lichess.route(LIST, 500, json!({"error": "boom"}));
+    let failed = list_failure(&mut frontend);
+    assert!(failed["message"].as_str().unwrap().starts_with("Couldn't load challenges. "), "{failed}");
+    assert!(!failed["message"].as_str().unwrap().contains("500"), "{failed}");
+    assert!(failed.get("retryable").is_none(), "{failed}");
+    lichess.route(LIST, 403, json!({"error": "Missing scope: challenge:read"}));
+    let denial = "To see incoming challenges, sign in with a token that has Read challenges (challenge:read) permission.";
+    let failed = list_failure(&mut frontend);
+    assert_eq!(failed["message"], denial);
+    assert_eq!(failed["retryable"], false, "retrying cannot help: {failed}");
+    // The token's permissions hold for the session: asking again cannot help.
+    let lists = || lichess.requests().iter().filter(|request| request.as_str() == LIST).count();
+    let before = lists();
+    lichess.route(LIST, 200, json!({"in": [], "out": []}));
+    assert_eq!(list_failure(&mut frontend)["message"], denial);
+    assert_eq!(lists(), before, "the denial is not asked again");
+
+    let terms = |id: &str, speed: &str, limit: u32| json!({
+        "id": id, "status": "created", "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": speed,
+        "timeControl": {"type": "clock", "limit": limit, "increment": 0},
+        "challenger": {"id": "opp", "name": "Opp"}, "destUser": {"id": "me", "name": "Me"}, "color": "random", "direction": "in",
+    });
+    let act = |frontend: &mut Frontend, kind: &str, id: &str, request_id: u64| {
+        frontend.send(json!({"type": kind, "id": id, "request_id": request_id}));
+        let replies = frontend.read_until("the invitation reply", |replies| answered(replies, request_id));
+        replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+    };
+    let posts = |id: &str| lichess.requests().iter().filter(|request| request.starts_with(&format!("POST /api/challenge/{id}/"))).count();
+    let shows = || lichess.requests().iter().filter(|request| request.ends_with("/show")).count();
+
+    lichess.route("GET /api/challenge/bullet01/show", 200, terms("bullet01", "bullet", 60));
+    let refused = act(&mut frontend, "AcceptChallenge", "bullet01", 600);
+    assert_eq!(refused["type"], "ChallengeActionFailed", "{refused}");
+    assert_eq!(refused["message"], "Lichess allows Blitz or slower for invitations played on the tablet.", "{refused}");
+    assert_eq!(posts("bullet01"), 0, "a game the board cannot play is not accepted");
+
+    lichess.route("GET /api/challenge/rapid001/show", 200, terms("rapid001", "rapid", 600));
+    lichess.route("POST /api/challenge/rapid001/accept", 200, json!({"ok": true}));
+    let accepted = act(&mut frontend, "AcceptChallenge", "rapid001", 601);
+    assert_eq!((&accepted["type"], &accepted["game_id"]), (&json!("ChallengeAccepted"), &json!("rapid001")), "{accepted}");
+    assert_eq!(posts("rapid001"), 1);
+
+    lichess.route_with_headers("GET /api/challenge/slow0001/show", 503, json!({}), &[("retry-after", "20")]);
+    let waiting = act(&mut frontend, "AcceptChallenge", "slow0001", 602);
+    assert_eq!(waiting["message"], "Lichess invitation details are temporarily unavailable. Try again in 20s.", "{waiting}");
+    assert!(waiting["details_retry_after_ms"].as_u64().is_some_and(|wait| (15_000..=20_000).contains(&wait)), "{waiting}");
+    assert!(waiting.get("retry_after_ms").is_none(), "declining stays open: {waiting}");
+    let before = shows();
+    lichess.route("GET /api/challenge/slow0002/show", 200, terms("slow0002", "rapid", 600));
+    let waiting = act(&mut frontend, "AcceptChallenge", "slow0002", 603);
+    assert!(waiting["details_retry_after_ms"].as_u64().is_some_and(|wait| wait <= 20_000), "{waiting}");
+    assert_eq!((shows(), posts("slow0002")), (before, 0), "the wait holds for every invitation");
+    lichess.route("POST /api/challenge/slow0002/decline", 200, json!({"ok": true}));
+    let declined = act(&mut frontend, "DeclineChallenge", "slow0002", 604);
+    assert_eq!(declined["type"], "ChallengeDeclined", "{declined}");
+    assert_eq!(posts("slow0002"), 1);
     drop((frontend, lichess));
 }
 

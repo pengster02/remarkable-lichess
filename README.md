@@ -419,10 +419,12 @@ lichess.org and its opening explorer:
   outages that are waited out, and a game that ended while the board was away.
 - Home and challenges: rating and challenge refreshes, overlapping Home
   refreshes, incoming and outgoing challenges, open challenge links, a
-  challenge withdrawn while accepting, real-time and correspondence seeks.
+  challenge withdrawn while accepting, invitations checked before accepting, a
+  token without challenge permission, real-time and correspondence seeks.
 - History and review: history paging and filters, PGN export, failed and
-  rate-limited loads, cancelled loads, review with cloud evaluations, the
-  opening explorer and saved variations.
+  rate-limited loads, cancelled loads, review with cloud evaluations, a
+  set-position review proven by the board, the opening explorer and saved
+  variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open.
