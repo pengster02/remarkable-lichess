@@ -56,6 +56,9 @@ const MAX_CALLBACK_CONNECTIONS: usize = 4;
 const MAX_REQUEST_BYTES: usize = 8192;
 /// How long an answered connection may keep sending before it is closed.
 const CALLBACK_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Answered connections drained at once. More are closed at once, so a
+/// flood of visits on the network cannot pile up open sockets.
+static CALLBACK_DRAINS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 pub struct PendingLogin {
     pub authorize_url: String,
@@ -317,7 +320,9 @@ async fn respond(mut stream: TcpStream, status: &str, message: &str) {
     // the page. Half-close, then drain what the browser still sends, without
     // holding up the sign-in.
     let _ = stream.shutdown().await;
+    let Ok(permit) = CALLBACK_DRAINS.try_acquire() else { return };
     tokio::spawn(async move {
+        let _permit = permit;
         let mut sink = [0; 4096];
         let _ = tokio::time::timeout(CALLBACK_DRAIN_TIMEOUT, async {
             while let Ok(1..) = stream.read(&mut sink).await {}

@@ -135,7 +135,8 @@ lichess.org and its opening explorer:
 
 - Signing in: a QR sign-in from the phone, a pasted token, settings kept
   across a restart, an outage at start-up, a reload during the sign-in check, a
-  revoked token.
+  revoked token, storage that cannot be read or written, the emulator's
+  token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate, castling, a correspondence promotion, a game
   against Stockfish, draw offers, takebacks, abort, time gifts, resigning, an
   arena berserk, a refused draw claim, chat and a claimed win, leaving a board,
@@ -143,13 +144,18 @@ lichess.org and its opening explorer:
 - Unreliable connections: a dropped game stream, a dropped account stream, a
   reload mid-game, a rate-limited move, replies that overtake a slow move or
   resignation, garbled stream lines, an unknown ending, Home and game-stream
-  outages that are waited out, and a game that ended while the board was away.
+  outages that are waited out, an account-stream outage and a token revoked
+  while it reconnects, a game that ended while the board was away, and action
+  waits that a reloaded screen is told about.
 - Home and challenges: rating and challenge refreshes, overlapping Home
   refreshes, incoming and outgoing challenges, open challenge links, a
-  challenge withdrawn while accepting, real-time and correspondence seeks.
+  challenge withdrawn while accepting or while listed, invitations checked
+  before accepting, a token without challenge permission, real-time and
+  correspondence seeks.
 - History and review: history paging and filters, PGN export, failed and
-  rate-limited loads, cancelled loads, review with cloud evaluations, the
-  opening explorer and saved variations.
+  rate-limited loads, cancelled loads, review with cloud evaluations, a
+  set-position review proven by the board, the opening explorer and saved
+  variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open.
@@ -177,6 +183,13 @@ random games by default. Raise `SCENARIO_CASES` for a longer run:
 
 ```bash
 SCENARIO_CASES=5000 cargo test --release --lib scenarios
+```
+
+Check the lockfile against the RustSec advisory database before a release
+(install the tool once with `cargo install cargo-audit --locked`):
+
+```bash
+cargo audit
 ```
 
 If the host toolchain has no Clippy component, run the same Clippy command
