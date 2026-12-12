@@ -61,7 +61,8 @@ fn main() {
         a_reloaded_frontend_picks_the_game_up_again();
         slow_history_and_exports_can_be_cancelled();
         a_saved_sign_in_waits_out_lichess_being_down();
-        println!("appload_router: 24 scenarios passed in {:?}", started.elapsed());
+        the_opening_explorer_answers_refuses_and_waits();
+        println!("appload_router: 25 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1116,6 +1117,98 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// The opening explorer beside a review: statistics come back with readable
+/// moves; a refused rated-games database is an explorer answer, not a reason
+/// to sign out; inconsistent counts are not shown; a slow lookup is cancelled;
+/// a rate limit is waited out on the tablet. A lookup for a review that is not
+/// open gets no answer.
+#[cfg(feature = "test-endpoint")]
+fn the_opening_explorer_answers_refuses_and_waits() {
+    const MASTERS: &str = "/explorer/masters";
+    const RATED: &str = "/explorer/lichess";
+    let (lichess, mut frontend) = signed_in("explorer");
+    lichess.route("GET /game/export/hist0001", 200, json!({
+        "id": "hist0001", "rated": false, "variant": "standard", "speed": "rapid", "status": "resign", "winner": "white",
+        "createdAt": 1_700_000_000_000u64,
+        "players": {"white": {"user": {"id": "me", "name": "Me"}, "rating": 1500}, "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500}},
+        "moves": "e4 e5 Nf3", "clock": {"initial": 600, "increment": 0, "totalTime": 600},
+    }));
+    frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": 200}));
+    let replies = frontend.read_until("the review", |replies| answered(replies, 200));
+    let review = replies.into_iter().find(|reply| reply["request_id"] == 200).unwrap();
+    let (start, after_e5) = (review["fens"][0].clone(), review["fens"][2].clone());
+    let lookup = |request_id: u32, review_id: u32, database: &str| json!({
+        "type": "RequestOpeningExplorer", "request_id": request_id, "review_id": review_id, "database": database,
+        "fen": after_e5, "root_fen": start, "played_san": ["e4", "e5"],
+    });
+    let answer = |frontend: &mut Frontend, request_id: u32| {
+        let replies = frontend.read_until("an explorer answer", |replies| {
+            replies.iter().any(|reply| reply["request_id"] == request_id && reply["type"].as_str().is_some_and(|kind| kind.starts_with("OpeningExplorer")))
+        });
+        assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+        replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+    };
+
+    frontend.send(lookup(201, 999, "masters"));
+    lichess.route(&format!("GET {MASTERS}"), 200, json!({
+        "white": 100, "draws": 50, "black": 30, "opening": {"eco": "C40", "name": "King's Knight Opening"},
+        "moves": [{"uci": "g1f3", "white": 60, "draws": 30, "black": 20}, {"uci": "f1c4", "white": 30, "draws": 15, "black": 8}],
+    }));
+    frontend.send(lookup(202, 200, "masters"));
+    let stats = answer(&mut frontend, 202);
+    assert_eq!(stats["type"], "OpeningExplorer", "{stats}");
+    assert_eq!(stats["data"]["opening"]["name"], "King's Knight Opening", "{stats}");
+    let sans = stats["data"]["moves"].as_array().unwrap().iter().map(|row| row["san"].clone()).collect::<Vec<_>>();
+    assert_eq!(sans, [json!("Nf3"), json!("Bc4")], "{stats}");
+    let asked = lichess.requests().into_iter().filter(|request| request.starts_with(&format!("GET {MASTERS}"))).collect::<Vec<_>>();
+    assert_eq!(asked.len(), 1, "the closed review's lookup was never sent: {asked:#?}");
+    assert!(asked[0].contains("play=e2e4%2Ce7e5"), "the line is sent from the start position: {asked:#?}");
+
+    lichess.route(&format!("GET {RATED}"), 401, json!({"error": "No such token"}));
+    frontend.send(lookup(203, 200, "lichess"));
+    let denied = answer(&mut frontend, 203);
+    assert_eq!(denied["message"], "Lichess denied access to this opening database.", "{denied}");
+    frontend.send(json!({"type": "RequestHome", "request_id": 204}));
+    frontend.read_until("Home after the refusal", |replies| has_type(replies, "HomeState"));
+
+    lichess.route(&format!("GET {RATED}"), 200, json!({
+        "white": 10, "draws": 0, "black": 0, "moves": [{"uci": "g1f3", "white": 60, "draws": 0, "black": 0}],
+    }));
+    frontend.send(lookup(205, 200, "lichess"));
+    let inconsistent = answer(&mut frontend, 205);
+    assert_eq!(inconsistent["message"], "Lichess returned inconsistent opening statistics. Try again.", "{inconsistent}");
+
+    lichess.stream_as(RATED, "application/json");
+    frontend.send(lookup(206, 200, "lichess"));
+    // Two earlier lookups reached the rated database; wait for this third.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {RATED}"))).count() < 3 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    frontend.send(json!({"type": "CancelOpeningExplorer", "review_id": 200}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {RATED}")) {
+        assert!(Instant::now() < deadline, "the slow lookup was never hung up: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    lichess.end_stream(RATED, 429, json!({"error": "Too many requests"}));
+    frontend.send(lookup(207, 200, "lichess"));
+    let limited = answer(&mut frontend, 207);
+    let wait = limited["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {limited}"));
+    assert!(wait >= 59_000, "at least Lichess's minute: {limited}");
+    let settle = Instant::now() + Duration::from_millis(300);
+    let replies = frontend.read_until("the cancel to settle", |_| Instant::now() >= settle);
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 206 || reply["request_id"] == 201), "{replies:#?}");
+    let sent = lichess.requests().iter().filter(|request| request.starts_with("GET /explorer/")).count();
+    frontend.send(lookup(208, 200, "masters"));
+    let waiting = answer(&mut frontend, 208);
+    assert!(waiting["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "the wait covers both databases: {waiting}");
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with("GET /explorer/")).count(), sent,
+        "the wait is kept on the tablet: {:#?}", lichess.requests());
 }
 
 /// The tablet starts while Lichess is failing. The saved sign-in is kept, not

@@ -27,6 +27,8 @@ pub struct LichessClient {
     // stream gains nothing from a pool: it holds its connection to the end.
     stream_http: reqwest::Client,
     base_url: String,
+    // The opening explorer has its own host.
+    explorer_url: String,
     token: String,
     request_timeout: std::time::Duration,
 }
@@ -234,16 +236,21 @@ pub const LICHESS_BASE_URL: &str = "https://lichess.org";
 #[cfg(all(feature = "test-endpoint", feature = "production"))]
 compile_error!("test-endpoint lets the environment redirect the Lichess token; never build it into production");
 
-/// The host the AppLoad router talks to: always Lichess, except in a build with
-/// the test-only `test-endpoint` feature, where the router harness can name a
-/// local mock server.
+/// The local mock server the router harness names, in a build with the
+/// test-only `test-endpoint` feature; never in any other build.
+#[cfg(feature = "transport")]
+fn test_base_url() -> Option<String> {
+    #[cfg(feature = "test-endpoint")]
+    return std::env::var_os("REMARKABLE_LICHESS_TEST_BASE_URL").and_then(|url| url.into_string().ok());
+    #[cfg(not(feature = "test-endpoint"))]
+    None
+}
+
+/// The host the AppLoad router talks to: always Lichess, except for the
+/// router harness's mock (see `test_base_url`).
 #[cfg(feature = "transport")]
 pub(crate) fn router_base_url() -> String {
-    #[cfg(feature = "test-endpoint")]
-    if let Some(url) = std::env::var_os("REMARKABLE_LICHESS_TEST_BASE_URL").and_then(|url| url.into_string().ok()) {
-        return url;
-    }
-    LICHESS_BASE_URL.to_owned()
+    test_base_url().unwrap_or_else(|| LICHESS_BASE_URL.to_owned())
 }
 pub(super) const LICHESS_USER_AGENT: &str = "remarkable-lichess";
 const OPENING_EXPLORER_URL: &str = "https://explorer.lichess.org";
@@ -392,7 +399,12 @@ impl LichessClient {
 
     #[cfg(feature = "transport")]
     pub(crate) fn for_router(token: String) -> Self {
-        Self::with_base_url(token, router_base_url())
+        let mut client = Self::with_base_url(token, router_base_url());
+        // The harness's mock answers the explorer too, under its own prefix.
+        if let Some(url) = test_base_url() {
+            client.explorer_url = format!("{url}/explorer");
+        }
+        client
     }
 
     pub fn with_base_url(token: String, base_url: String) -> Self {
@@ -426,6 +438,7 @@ impl LichessClient {
                 .build()
                 .expect("stream HTTP client always builds"),
             base_url,
+            explorer_url: OPENING_EXPLORER_URL.to_owned(),
             token,
             request_timeout: ONE_SHOT_REQUEST_TIMEOUT,
         }
@@ -795,7 +808,7 @@ impl LichessClient {
     pub async fn get_opening_explorer(
         &self, database: OpeningDatabase, root_fen: &str, play: &[String],
     ) -> Result<OpeningExplorerData<OpeningExplorerSourceMove>> {
-        self.get_opening_explorer_at(OPENING_EXPLORER_URL, database, root_fen, play).await
+        self.get_opening_explorer_at(&self.explorer_url, database, root_fen, play).await
     }
 
     async fn get_opening_explorer_at(
