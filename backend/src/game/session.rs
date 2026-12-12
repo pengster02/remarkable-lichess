@@ -420,11 +420,9 @@ fn to_board_state(
 }
 
 fn last_move_from_uci_list(moves: &str) -> Option<(String, String)> {
-    let last = moves.split_whitespace().last()?;
-    if last.len() < 4 {
-        return None;
-    }
-    Some((last[0..2].to_string(), last[2..4].to_string()))
+    // Squares are ASCII; a byte range in anything else can split a character.
+    let last = moves.split_whitespace().last().filter(|uci| uci.len() >= 4 && uci.is_ascii())?;
+    Some((last[0..2].to_owned(), last[2..4].to_owned()))
 }
 
 fn single_appended_move<'a>(previous: &str, next: &'a str) -> Option<&'a str> {
@@ -1015,6 +1013,17 @@ mod tests {
     use super::*;
     use crate::lichess::models::GameWinner;
     use shakmaty::Color;
+
+    #[test]
+    fn last_move_squares_come_from_the_final_move_only() {
+        let squares = |moves| last_move_from_uci_list(moves);
+        assert_eq!(squares("e2e4 e7e8q"), Some(("e7".into(), "e8".into())));
+        assert_eq!(squares("e2e4  "), Some(("e2".into(), "e4".into())));
+        assert_eq!(squares(""), None);
+        assert_eq!(squares("e2e"), None, "too short");
+        assert_eq!(squares("e2e4 eé24"), None, "a split character is not a square");
+        assert_eq!(squares("e2e4 e2é4"), None, "nor is a whole one");
+    }
 
     fn sample_full(moves: &str) -> GameFull {
         serde_json::from_value(serde_json::json!({

@@ -110,19 +110,28 @@ impl MockLichess {
         }
     }
 
-    /// Ends the open stream, as Lichess does when a game is over.
+    /// Ends the open stream, as Lichess does when a game is over. Waits for
+    /// the router to open it: a request is logged before its stream is.
     pub fn close(&self, path: &str) {
-        if let Some(slot) = self.state.lock().unwrap().streams.get_mut(&stream_key(path)) {
-            *slot = None;
+        let key = stream_key(path);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(slot @ Some(_)) = self.state.lock().unwrap().streams.get_mut(&key) {
+                *slot = None;
+                return;
+            }
+            assert!(Instant::now() < deadline, "the router never opened {path}; requests: {:#?}", self.requests());
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
     /// Ends the open stream and answers the path as a plain route from now on.
     pub fn end_stream(&self, path: &str, status: u16, body: serde_json::Value) {
+        let key = stream_key(path);
         let mut state = self.state.lock().unwrap();
-        state.streams.remove(&format!("GET {path}"));
-        state.stream_types.remove(&format!("GET {path}"));
-        state.routes.insert(format!("GET {path}"), (status, body.to_string(), "content-type: application/json\r\n".to_owned()));
+        state.streams.remove(&key);
+        state.stream_types.remove(&key);
+        state.routes.insert(key, (status, body.to_string(), "content-type: application/json\r\n".to_owned()));
     }
 
     /// Holds back the answer to a route until `release`, as a slow Lichess would.
