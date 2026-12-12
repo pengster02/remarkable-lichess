@@ -51,7 +51,8 @@ fn main() {
         history_pages_without_repeats_and_exports_pgn_unchanged();
         a_finished_game_opens_in_review_with_cloud_evaluations();
         chat_presets_opponent_lines_and_a_claimed_win();
-        println!("appload_router: 14 scenarios passed in {:?}", started.elapsed());
+        draw_offers_are_declined_and_accepted_with_a_human();
+        println!("appload_router: 15 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -61,6 +62,13 @@ fn main() {
 }
 
 fn run_backend() {
+    // A panic in any backend task fails the scenario: tokio would otherwise
+    // drop the task and the router would carry on without its reply.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        std::process::abort();
+    }));
     let config = PathBuf::from(std::env::var_os("REMARKABLE_LICHESS_CONFIG_DIR").expect("config dir"));
     let backend = LichessBackend::new(config.join("token"));
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
@@ -836,6 +844,54 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     assert_eq!(last["outcome"]["result"], "white", "{last}");
     assert_eq!(last["outcome"]["reason"], "Black left the game", "{last}");
     assert!(!board.others.iter().chain(&replies).any(|reply| reply["type"] == "GameActionFailed"), "the claim went through");
+}
+
+/// Draw offers with a human: the opponent's offer shows on the board and is
+/// declined, then our offer is posted, shown as ours, and accepted.
+#[cfg(feature = "test-endpoint")]
+fn draw_offers_are_declined_and_accepted_with_a_human() {
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    let (lichess, mut frontend, board) = signed_in_board("draws", &moves, human());
+    assert_eq!(board.last["can_offer_draw"], true, "{}", board.last);
+    let state = |extra: Value| {
+        let mut state = game_state(&moves, "started", None);
+        for (key, value) in extra.as_object().unwrap() {
+            state[key] = value.clone();
+        }
+        state
+    };
+    let board_where = |frontend: &mut Frontend, what: &str, test: &dyn Fn(&Value) -> bool| {
+        let replies = frontend.read_until(what, |replies| replies.iter().any(|reply| reply["type"] == "BoardState" && test(reply)));
+        replies.into_iter().find(|reply| reply["type"] == "BoardState" && test(reply)).unwrap()
+    };
+
+    lichess.push(GAME, state(json!({"bdraw": true})));
+    let offered = board_where(&mut frontend, "the opponent's offer", &|reply| reply["draw_offered_by_opponent"] == true);
+    lichess.route("POST /api/board/game/g1/draw/false", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "DrawAction", "accept": false, "offer_intent": "decline", "request_id": 150,
+        "expected_game_id": "g1", "expected_position_id": offered["position_id"],
+    }));
+    // Lichess doesn't stream a declined offer; the board updates from the backend's record.
+    lichess.wait_for_request("POST /api/board/game/g1/draw/false");
+    board_where(&mut frontend, "the declined offer", &|reply| reply["draw_offered_by_opponent"] == false);
+
+    lichess.route("POST /api/board/game/g1/draw/true", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "DrawAction", "accept": true, "offer_intent": "offer", "request_id": 151,
+        "expected_game_id": "g1", "expected_position_id": offered["position_id"],
+    }));
+    lichess.wait_for_request("POST /api/board/game/g1/draw/true");
+    // Lichess keeps no streamed record of when we offered; the backend rests the button itself.
+    board_where(&mut frontend, "the rested offer button", &|reply| reply["can_offer_draw"] == false);
+    lichess.push(GAME, state(json!({"wdraw": true})));
+    board_where(&mut frontend, "our offer", &|reply| reply["draw_offered_by_you"] == true);
+    lichess.push(GAME, game_state(&moves, "draw", None));
+    let drawn = board_where(&mut frontend, "the agreed draw", &|reply| reply["outcome"].is_object());
+    assert_eq!(drawn["outcome"]["result"], "draw", "{drawn}");
+    assert_eq!(drawn["can_offer_draw"], false, "{drawn}");
+    let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/draw/")).collect();
+    assert_eq!(posted, ["POST /api/board/game/g1/draw/false", "POST /api/board/game/g1/draw/true"]);
 }
 
 #[cfg(feature = "test-endpoint")]
