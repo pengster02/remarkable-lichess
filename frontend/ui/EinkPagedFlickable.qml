@@ -185,12 +185,23 @@ Item {
         return column ? {items: column.children, offset: column.y} : null
     }
 
+    // A row marked keepWithNext (a heading) starts the block of the row after
+    // it, so no page shows it without the first row it heads.
     function appendBlocks(items, offset, depth, blocks) {
+        var heading = null
         for (var i = 0; i < items.length; ++i) {
             var item = items[i]
             if (!item.visible || item.height <= 0) continue
             var top = offset + item.y
             var bottom = top + item.height
+            if (item.keepWithNext === true) {
+                heading = {top: heading ? heading.top : top, bottom: bottom}
+                continue
+            }
+            if (heading) {
+                top = heading.top
+                heading = null
+            }
             if (item.height > pager.pageHeight + positionTolerance && depth < 6) {
                 var inner = stackedChildren(item)
                 if (inner) {
@@ -209,6 +220,7 @@ Item {
             }
             blocks.push({top: top, bottom: bottom})
         }
+        if (heading) blocks.push(heading)
     }
 
     function contentBlocks() {

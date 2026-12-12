@@ -792,6 +792,32 @@ Rectangle {
         root.sendToBackend({type: "RequestHome", request_id: root.nextRequestId(), games_only: true})
     }
 
+    // Lichess's account stream says nothing of an opponent's move in another
+    // game, so a correspondence board reads the list again once the player's
+    // move goes through, for Next game: at most once a minute, the last move
+    // in a minute read when it ends if a board still shows the list.
+    function rereadAccountGamesAfterMove() {
+        if (accountRereadSpacing.running) {
+            accountRereadSpacing.queued = true
+            return
+        }
+        root.rereadAccountGames()
+        accountRereadSpacing.start()
+    }
+
+    Timer {
+        id: accountRereadSpacing
+        objectName: "accountRereadSpacing"
+        property bool queued: false
+        interval: 60000
+        onTriggered: {
+            if (!queued) return
+            queued = false
+            var board = screenLoader.item
+            if (board && board.hasOwnProperty("accountOngoingGames")) root.rereadAccountGamesAfterMove()
+        }
+    }
+
     function trackAccountGamesRequest(message) {
         if (message.type !== "RequestHome") return
         root.accountGamesRequestId = message.request_id || 0
@@ -812,6 +838,20 @@ Rectangle {
             return {game_id: game.game_id, is_my_turn: applies ? seen.myTurn : game.is_my_turn === true,
                     board_supported: game.board_supported}
         })
+    }
+
+    // A cached list is the backend's last games read: turns seen on a board
+    // or in an account event since that read was requested outrank it, as
+    // for the account list, so Home does not offer a move already made.
+    function cachedGamesWithTurns(cached) {
+        if (!cached || !Array.isArray(cached.games)) return cached
+        var games = cached.games.map(function(game) {
+            var seen = game && root.accountTurnsSinceRead[game.game_id]
+            if (seen === undefined || seen.request < root.accountGamesCachedThrough ||
+                    (game.is_my_turn === true) === seen.myTurn) return game
+            return Object.assign({}, game, {is_my_turn: seen.myTurn})
+        })
+        return Object.assign({}, cached, {games: games})
     }
 
     // As on Home: a cache replay only stands in while its read is open, and
@@ -877,6 +917,8 @@ Rectangle {
             var seen = Object.assign({}, root.accountTurnsSinceRead)
             seen[gameId] = {myTurn: myTurn, request: root.accountGamesRequestId}
             root.accountTurnsSinceRead = seen
+            // Home's saved list too, restored while a games wait runs.
+            if (msg.type === "BoardState") homeReadState.applyBoardTurn(gameId, myTurn)
         }
         var index = root.accountOngoingGames.findIndex(function(game) { return game.game_id === gameId })
         if (index === -1) {
@@ -927,6 +969,8 @@ Rectangle {
     }
 
     function forgetAccountGames() {
+        accountRereadSpacing.stop()
+        accountRereadSpacing.queued = false
         root.accountOngoingGames = []
         root.accountGamesRequestId = 0
         root.accountGamesReadOpen = false
@@ -1310,7 +1354,10 @@ Rectangle {
                        msg.type === "HomeRatings" || msg.type === "HomeGamesCached" ||
                        msg.type === "HomeRatingsCached") {
                 if (msg.type === "HomeRatings" || msg.type === "HomeRatingsCached") root.applySpeedRatings(msg)
-                else root.applyAccountGames(msg)
+                else {
+                    if (root.hasToken && msg.cached_games) msg.cached_games = root.cachedGamesWithTurns(msg.cached_games)
+                    root.applyAccountGames(msg)
+                }
                 var home = screenLoader.item
                 if (!root.hasToken || !home || !home.acceptsHomeReply || !home.acceptsHomeReply(msg)) return
                 if (msg.type === "HomeState" || (msg.type === "HomeLoadFailed" && !msg.retry_after_ms)) {
@@ -1358,6 +1405,14 @@ Rectangle {
                     // Elsewhere the next board reads it, unless a games read
                     // (Home's own, say) answers first.
                     else homeReadState.boardRereadDue = true
+                    // Nor are a missed finish's ratings: with games listed,
+                    // one may have ended rated while the stream was down.
+                    // Home reads them on its own.
+                    if (root.accountOngoingGames.length > 0 &&
+                            !(accountScreen && accountScreen.readState === homeReadState)) {
+                        homeReadState.ratingsReadDue = true
+                        root.readDueRatings()
+                    }
                 }
                 if (accountScreen && accountScreen.handleMessage && (accountScreen.acceptsHomeReply ||
                         msg.type === "GameStarted" ||
@@ -1577,6 +1632,11 @@ Rectangle {
                     screenLoader.item.handleMessage(msg)
                     if (hasBoardOutcome) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
                 }
+                var moveBoard = screenLoader.item
+                if (msg.type === "BoardState" && typeof msg.resolved_move_request_id === "number" &&
+                        !msg.outcome && msg.turn !== msg.your_color && moveBoard &&
+                        moveBoard.hasOwnProperty("accountOngoingGames") && moveBoard.noRealtimeClock === true)
+                    root.rereadAccountGamesAfterMove()
             } else if (msg.type === "ChatLine" || msg.type === "ChatSent" || msg.type === "ChatFailed") {
                 // A preset Lichess took is that game's, even when its answer
                 // lands after the player moved on (Next game, Back): a later

@@ -2100,12 +2100,17 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     assert!(replies.iter().any(|reply| reply["type"] == "ChallengesLoading" && reply["loading"] == true), "{replies:#?}");
     let row = &replies.iter().find(|reply| listed(reply)).unwrap()["challenges"][0];
     assert_eq!((&row["challenger"], &row["days_per_turn"], &row["board_supported"]), (&json!("Opp"), &json!(3), &json!(true)), "{row}");
+    assert!(replies.iter().find(|reply| listed(reply)).unwrap().get("cached").is_none(), "a read's own list: {replies:#?}");
+    // A replayed list says it is the kept one, so Home keeps a list error
+    // shown through it.
+    let replayed = |replies: &[Value]| replies.iter().filter(|reply| listed(reply)).all(|reply| reply["cached"] == true);
 
     lichess.route("GET /api/challenge", 429, json!({"error": "Too many requests"}));
     frontend.send(json!({"type": "RequestChallenges", "replay_cached": true}));
     let replies = frontend.read_until("the limited challenges", |replies| has_type(replies, "ChallengesLoadFailed"));
     let failed = replies.iter().position(|reply| reply["type"] == "ChallengesLoadFailed").unwrap();
     assert!(replies[..failed].iter().any(listed), "the replayed list stays on Home: {replies:#?}");
+    assert!(replayed(&replies[..failed]), "{replies:#?}");
     assert_eq!(replies[failed]["message"], "Lichess is limiting challenge updates. The list will refresh shortly.", "{replies:#?}");
     assert!(replies[failed]["retry_after_ms"].as_u64().is_some_and(|wait| wait >= 59_000), "{replies:#?}");
     let replies = frontend.read_until("the retry flag", |replies| has_type(replies, "ChallengeRetryPending"));
@@ -2114,6 +2119,7 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     frontend.send(json!({"type": "RequestChallenges", "replay_cached": true}));
     let replies = frontend.read_until("the challenges during the wait", |replies| has_type(replies, "ChallengesLoadFailed"));
     assert!(replies.iter().any(listed), "{replies:#?}");
+    assert!(replayed(&replies), "{replies:#?}");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(challenge_reads(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
     // A reloaded Home is told the list is waiting to refresh, before the

@@ -965,9 +965,14 @@ Rectangle {
             homeScreen.queueGamesRefresh()
         } else if (msg.type === "AccountEventsResumed") {
             homeScreen.queueGamesRefresh()
+            // A reconnect replays starts, not finishes: with games listed,
+            // one may have ended rated while the stream was down.
+            if (homeScreen.ongoingGames.length > 0) homeScreen.queueRatingsRefresh()
         } else if (msg.type === "PendingChallenges") {
             homeScreen.challengesRetryable = true
-            homeScreen.challengesError = ""
+            // A list kept from an earlier read, replayed before a read or a
+            // failure, proves nothing: the failure's card stays through it.
+            if (msg.cached !== true) homeScreen.challengesError = ""
             homeScreen.pendingChallenges = msg.challenges || []
         } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined") {
             var id = msg.game_id || msg.challenge_id

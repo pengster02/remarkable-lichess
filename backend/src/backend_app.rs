@@ -3289,7 +3289,7 @@ async fn read_account_events(
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             let (first, changed) = list.observe_start(&game.id);
                             if let Some(challenges) = changed {
-                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges });
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: false });
                             }
                             first
                         };
@@ -3335,7 +3335,7 @@ async fn read_account_events(
                         if let Some(challenge) = challenge.filter(|challenge| !challenge.id.trim().is_empty()) {
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             if let Some(challenges) = list.observe_resolution(&challenge.id) {
-                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges });
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: false });
                             }
                         }
                         let _ = refresh_challenges.try_send(());
@@ -3630,7 +3630,7 @@ fn challenge_list_reply(
             known_support.retain(|id, _| pending(id));
             list.support = known_support;
             list.snapshot = Some(challenges.clone());
-            BackendMessage::PendingChallenges { challenges }
+            BackendMessage::PendingChallenges { challenges, cached: false }
         }
         Err(error) if is_challenge_read_denial(&error) => {
             list.snapshot = None;
@@ -3682,7 +3682,7 @@ mod challenge_list_tests {
             {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
         ])).map_err(anyhow::Error::from);
         assert!(matches!(challenge_list_reply(stale, &mut list, &AccountGames::default()),
-            BackendMessage::PendingChallenges { challenges } if challenges.len() == 1 && challenges[0].id == "another1"));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 1 && challenges[0].id == "another1"));
         assert_eq!(list.observe_resolution("another1"), Some(Vec::new()));
         assert_eq!(list.observe_resolution("another1"), None);
     }
@@ -3699,7 +3699,7 @@ mod challenge_list_tests {
         ])).map_err(anyhow::Error::from);
 
         assert!(matches!(challenge_list_reply(response(), &mut list, &games),
-            BackendMessage::PendingChallenges { challenges } if challenges.len() == 2));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 2));
         assert!(list.support.contains_key("invite01"));
         let (first, updated) = list.observe_start("invite01");
         assert!(first);
@@ -3710,17 +3710,17 @@ mod challenge_list_tests {
         assert_eq!(list.observe_start("invite01"), (false, None));
 
         assert!(matches!(challenge_list_reply(response(), &mut list, &games),
-            BackendMessage::PendingChallenges { challenges } if challenges == updated));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges == updated));
         let late = || serde_json::from_value(serde_json::json!([
             {"id": "newgame1", "challenger": {"id": "visitor", "name": "Visitor"}}
         ])).map_err(anyhow::Error::from);
         assert_eq!(list.observe_start("newgame1"), (true, None));
         assert!(matches!(challenge_list_reply(late(), &mut list, &games),
-            BackendMessage::PendingChallenges { challenges } if challenges.is_empty()));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.is_empty()));
         games.list.lock().unwrap().finish("newgame1", None, false);
         list.announced_games.remove("newgame1");
         assert!(matches!(challenge_list_reply(late(), &mut list, &games),
-            BackendMessage::PendingChallenges { challenges } if challenges.is_empty()));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.is_empty()));
     }
 }
 
@@ -3743,7 +3743,7 @@ fn send_cached_challenges(
 ) {
     // A screen copy misses reloads. A failure alone hides rows on a fresh Home.
     if let Some(challenges) = &list.snapshot {
-        send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges: challenges.clone() });
+        send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges: challenges.clone(), cached: true });
     }
 }
 

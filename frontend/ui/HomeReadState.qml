@@ -101,6 +101,23 @@ QtObject {
         }
     }
 
+    // A board's snapshot settles a listed game's turn, so the list saved for
+    // a wait does not offer a move already made. The saved time left was the
+    // other side's deadline, so it goes with the turn.
+    function applyBoardTurn(gameId, myTurn) {
+        var wait = gamesWait
+        if (!wait) return
+        var index = wait.games.findIndex(function(game) { return game.game_id === gameId })
+        if (index === -1 || (wait.games[index].is_my_turn === true) === myTurn) return
+        var games = wait.games.slice()
+        var row = Object.assign({}, games[index], {is_my_turn: myTurn})
+        delete row.correspondence_seconds_left
+        games[index] = row
+        var clocks = Object.assign({}, wait.clocks)
+        delete clocks[gameId]
+        gamesWait = Object.assign({}, wait, {games: games, clocks: clocks})
+    }
+
     function applyGameEvent(msg, receivedAtMs) {
         if (msg.type === "GameFinished" && (msg.rated === false || msg.aborted === true))
             rememberRatingGame(msg.game_id)

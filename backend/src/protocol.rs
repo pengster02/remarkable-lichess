@@ -1314,7 +1314,13 @@ pub enum BackendMessage {
     // A SendChat that was refused or failed; the preset can be tried again.
     ChatFailed { game_id: String, text: String, message: String },
     PlayerStatuses { game_id: String, players: Box<[PlayerStatusSummary]> },
-    PendingChallenges { challenges: Vec<ChallengeInfo> },
+    PendingChallenges {
+        challenges: Vec<ChallengeInfo>,
+        // The list kept from an earlier read, replayed before a read or a
+        // failure: it proves no read succeeded, so a list error stays shown.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cached: bool,
+    },
     SettingsState {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,

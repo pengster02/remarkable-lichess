@@ -58,6 +58,19 @@ TestCase {
             wait(30)
             var first = findChild(dialog, "savedLine-30-99")
             if (pager.pageIndexFor(heading.y) !== pager.pageIndexFor(first.y)) orphaned.push(count + " lines")
+            // What each page shows: the heading on one page only, with its line.
+            var pagesShowingHeading = []
+            for (var page = 0; page < pager.pageCount; ++page) {
+                pager.moveTo(pager.effectivePageStops[page])
+                wait(5)
+                if (!pager.shows(heading.y, heading.height)) continue
+                pagesShowingHeading.push(page + 1)
+                if (!pager.shows(first.y, first.height))
+                    orphaned.push(count + " lines: page " + (page + 1) + " shows the heading without its line")
+            }
+            if (pagesShowingHeading.length > 1)
+                orphaned.push(count + " lines: heading on pages " + pagesShowingHeading.join(" and "))
+            pager.moveTo(0)
         }
         compare(orphaned.join(", "), "")
     }

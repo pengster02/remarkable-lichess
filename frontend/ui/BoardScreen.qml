@@ -22,6 +22,8 @@ Rectangle {
     property var cancelGameReview: function() {}
     property var openPgnExport
     property bool openingReview: false
+    // Set while the finish closes Game actions, which keeps a Review it asked for.
+    property bool closingActionsAtFinish: false
     property bool gameExportCoolingDown: false
     property bool retainedReviewAvailable: false
     // Keep review errors by Retry. A board notice replaces the result, and a separate dialog hides the summary.
@@ -2315,7 +2317,8 @@ Rectangle {
         anchors.fill: parent
         z: 100
         active: boardScreen.showGameActions
-        onActiveChanged: if (!active && boardScreen.openingReview) boardScreen.cancelGameReview()
+        onActiveChanged: if (!active && boardScreen.openingReview && !boardScreen.closingActionsAtFinish)
+            boardScreen.cancelGameReview()
         sourceComponent: Component {
         AppDialog {
             anchors.fill: parent
@@ -3163,9 +3166,12 @@ Rectangle {
         }
         boardScreen.clearGameInput()
         boardScreen.returnToLive()
-        // The result card docks over the board; Show board must show it.
-        // Game actions stays while its Review opens: closing it cancels that.
-        if (!boardScreen.openingReview) boardScreen.showGameActions = false
+        // The result card docks over the board; Show board must show it. A
+        // Review asked from Game actions carries on: the card's own action
+        // shows it opening, and Show board cancels it as for one asked there.
+        boardScreen.closingActionsAtFinish = true
+        boardScreen.showGameActions = false
+        boardScreen.closingActionsAtFinish = false
         boardScreen.showMoves = false
         boardScreen.clockPulse += 1
         boardScreen.liveClock = {
