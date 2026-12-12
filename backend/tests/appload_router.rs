@@ -628,6 +628,21 @@ fn a_signed_in_game_is_played_to_the_end() {
     let last = replies.iter().find(|reply| reply["type"] == "BoardState").unwrap();
     assert_eq!(last["move_history"], json!(["f3", "e5", "g4", "Qh4#"]), "{last}");
     assert!(last["outcome"].is_object(), "{last}");
+    // Its Rematch challenges the same opponent on the same clock, sides swapped.
+    let rematch = &last["rematch"];
+    assert_eq!(rematch, &json!({"username": "Opp", "minutes": 10, "increment": 0, "rated": false, "color": "black"}), "{last}");
+    lichess.stream("POST /api/challenge/Opp");
+    let mut challenge = rematch.clone();
+    challenge["type"] = json!("CreateChallenge");
+    challenge["request_id"] = json!(45);
+    frontend.send(challenge);
+    lichess.push("POST /api/challenge/Opp", json!({"id": "re1", "url": "https://lichess.org/re1", "status": "created"}));
+    let replies = frontend.read_until("the rematch challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["request_id"] == 45)
+    });
+    let created = replies.iter().find(|reply| reply["type"] == "ChallengeCreated").unwrap();
+    assert_eq!(created["game_id"], "re1", "{created}");
+    drop((frontend, lichess));
 }
 
 /// Wi-Fi drops after a move is posted and before Lichess echoes it; the

@@ -138,7 +138,7 @@ lichess.org and its opening explorer:
   outage at start-up, a reload during the sign-in check, a revoked token, a
   rate-limited sign-in, storage that cannot be read or written (at sign-out
   too), the emulator's token-only sign-in while Lichess is unreachable.
-- Playing: a game to mate, castling, a correspondence promotion, a game
+- Playing: a game to mate and its rematch, castling, a correspondence promotion, a game
   against Stockfish, draw offers, takebacks, abort, time gifts and a second
   action while one posts, resigning, an arena berserk, a refused draw claim,
   chat and a claimed win, leaving a board, switching between two games, the
