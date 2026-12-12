@@ -235,9 +235,34 @@ pub(crate) fn board_stream_rejection(error: &anyhow::Error) -> Option<&str> {
 /// the invitation the player tapped.
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn challenge_response_reason(error: &anyhow::Error) -> String {
-    match error.downcast_ref::<HttpResponseError>() {
-        Some(http) if http.status == reqwest::StatusCode::NOT_FOUND => "This challenge is no longer available.".into(),
-        _ => user_facing_reason(error),
+    if challenge_gone(error) {
+        "This challenge is no longer available.".into()
+    } else {
+        user_facing_reason(error)
+    }
+}
+
+/// Lichess no longer has the challenge: withdrawn or expired, perhaps
+/// without a challengeCanceled event.
+#[cfg(any(feature = "transport", test))]
+pub(crate) fn challenge_gone(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<HttpResponseError>().is_some_and(|http| http.status == reqwest::StatusCode::NOT_FOUND)
+}
+
+/// The decline reasons the tablet sends: the two things that make an
+/// invitation unplayable on the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclineReason {
+    TooFast,
+    Variant,
+}
+
+impl DeclineReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TooFast => "tooFast",
+            Self::Variant => "variant",
+        }
     }
 }
 
@@ -947,8 +972,15 @@ impl LichessClient {
         self.post_with_service_wait("accept_challenge", &format!("/api/challenge/{id}/accept")).await
     }
 
-    pub async fn decline_challenge(&self, id: &str) -> Result<()> {
-        self.post_with_service_wait("decline_challenge", &format!("/api/challenge/{id}/decline")).await
+    /// `reason` tells the challenger why, in their language (lichess-org/api
+    /// api-challenge-challengeId-decline.yaml); without one Lichess says "generic".
+    pub async fn decline_challenge(&self, id: &str, reason: Option<DeclineReason>) -> Result<()> {
+        let request = self.no_redirect_http.post(format!("{}/api/challenge/{id}/decline", self.base_url));
+        let request = match reason {
+            Some(reason) => request.form(&[("reason", reason.as_str())]),
+            None => request,
+        };
+        self.send_with_service_wait("decline_challenge", request).await.map(drop)
     }
 
     /// `/api/board/seek` is a long-poll endpoint, confirmed live against production:
@@ -1195,7 +1227,7 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
-    use wiremock::matchers::{body_string_contains, header, method, path};
+    use wiremock::matchers::{body_string, body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     async fn accept_http_request(server: TcpListener) -> BufReader<TcpStream> {
@@ -1277,7 +1309,7 @@ mod tests {
                     "/api/challenge/ai" => client.challenge_ai(3, GameClock::RealTime { minutes: 10, increment: 0 }, "random", None).await.unwrap_err(),
                     "/api/challenge/open" => client.create_open_challenge(10, 0, false).await.unwrap_err(),
                     "/api/challenge/invite01/accept" => client.accept_challenge("invite01").await.unwrap_err(),
-                    "/api/challenge/invite01/decline" => client.decline_challenge("invite01").await.unwrap_err(),
+                    "/api/challenge/invite01/decline" => client.decline_challenge("invite01", None).await.unwrap_err(),
                     "/api/round/testgame/add-time/15" => client.add_time("testgame", 15).await.unwrap_err(),
                     "/api/board/game/testgame/resign" => client.resign("testgame").await.unwrap_err(),
                     "/api/board/game/testgame/move/e2e4" => client.make_move("testgame", "e2e4").await.unwrap_err(),
@@ -3447,7 +3479,7 @@ mod tests {
             client.get_challenges().await.unwrap_err(),
             client.get_challenge_terms("invite01").await.unwrap_err(),
             client.accept_challenge("invite01").await.unwrap_err(),
-            client.decline_challenge("invite01").await.unwrap_err(),
+            client.decline_challenge("invite01", None).await.unwrap_err(),
         ] {
             assert_eq!(error.downcast_ref::<HttpResponseError>().unwrap().status,
                 reqwest::StatusCode::TEMPORARY_REDIRECT);
@@ -3557,7 +3589,25 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        client.decline_challenge("c1").await.unwrap();
+        client.decline_challenge("c1", None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_decline_with_a_reason_sends_it_as_a_form() {
+        let server = MockServer::start().await;
+        for (id, reason) in [("c1", "tooFast"), ("c2", "variant")] {
+            Mock::given(method("POST"))
+                .and(path(format!("/api/challenge/{id}/decline")))
+                .and(header("content-type", "application/x-www-form-urlencoded"))
+                .and(body_string(format!("reason={reason}")))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        client.decline_challenge("c1", Some(DeclineReason::TooFast)).await.unwrap();
+        client.decline_challenge("c2", Some(DeclineReason::Variant)).await.unwrap();
     }
 
     #[tokio::test]

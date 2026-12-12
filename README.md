@@ -428,8 +428,9 @@ lichess.org and its opening explorer:
 - Home and challenges: several games in progress at once, rating and challenge
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
-  or accepted on the phone, rating changes after a rated finish, invitations
-  checked before accepting, a token without challenge permission, real-time
+  or accepted on the phone, rating changes after a rated finish, an invitation
+  Lichess no longer has, invitations checked before accepting, declines that
+  say why in both directions, a token without challenge permission, real-time
   and correspondence seeks, and game creation that waits out maintenance and
   rate limits, even across a reload.
 - History and review: history paging and filters, a page or a game too large

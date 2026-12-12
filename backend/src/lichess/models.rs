@@ -397,6 +397,10 @@ pub struct ChallengeListResponse {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ChallengeEventRef {
     pub id: String,
+    // challengeDeclined's human-readable reason (lichess-org/api
+    // ChallengeDeclinedJson). An unusable value drops only the reason.
+    #[serde(default, rename = "declineReason", deserialize_with = "deserialize_optional_metadata")]
+    pub decline_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -1311,13 +1315,22 @@ mod tests {
 
         let json = r#"{"type":"challengeCanceled","challenge":{"id":"H9fIRZUk","timeControl":[]}}"#;
         assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::ChallengeCanceled {
-            challenge: Some(ChallengeEventRef { id: "H9fIRZUk".into() }),
+            challenge: Some(ChallengeEventRef { id: "H9fIRZUk".into(), decline_reason: None }),
         });
 
         let json = r#"{"type":"challengeDeclined","challenge":{"id":"H9fIRZUk","declineReasonKey":"later"}}"#;
         assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::ChallengeDeclined {
-            challenge: Some(ChallengeEventRef { id: "H9fIRZUk".into() }),
+            challenge: Some(ChallengeEventRef { id: "H9fIRZUk".into(), decline_reason: None }),
         });
+
+        // The reason comes with the decline; one that is not text drops only the reason.
+        for (reason, expected) in [(r#""I'm not accepting challenges at the moment.""#, Some("I'm not accepting challenges at the moment.")),
+                                   ("42", None), ("null", None)] {
+            let json = format!(r#"{{"type":"challengeDeclined","challenge":{{"id":"H9fIRZUk","declineReason":{reason},"declineReasonKey":"generic"}}}}"#);
+            assert_eq!(serde_json::from_str::<EventStreamMessage>(&json).unwrap(), EventStreamMessage::ChallengeDeclined {
+                challenge: Some(ChallengeEventRef { id: "H9fIRZUk".into(), decline_reason: expected.map(str::to_owned) }),
+            }, "{json}");
+        }
     }
 
     #[test]

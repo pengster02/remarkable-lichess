@@ -80,6 +80,7 @@ fn main() {
             a_set_position_review_is_proven_by_the_board,
             a_review_left_for_the_board_keeps_its_export_when_asked,
             invitations_outside_the_list_are_checked_before_accepting,
+            an_invitation_lichess_no_longer_has_leaves_the_list,
             action_waits_reach_a_reloaded_screen,
             a_tablet_that_cannot_save_says_so,
             account_events_withdraw_invitations_finish_casually_and_wait_out_outages,
@@ -2758,6 +2759,88 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
     drop((frontend, lichess));
 }
 
+/// An invitation Lichess no longer has (withdrawn or expired without a cancel
+/// event) leaves the list when a response to it is refused, and a list read
+/// already under way does not bring it back. Another refusal rereads the list.
+/// Declining an invitation the board cannot play tells the challenger why.
+#[cfg(feature = "test-endpoint")]
+fn an_invitation_lichess_no_longer_has_leaves_the_list() {
+    const LIST: &str = "GET /api/challenge";
+    let (lichess, mut frontend) = signed_in("gone-invitations");
+    let invitation = |id: &str, variant: (&str, &str), speed: &str, limit: u32| json!({
+        "id": id, "url": format!("https://lichess.org/{id}"), "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": variant.0, "name": variant.1}, "rated": false, "speed": speed,
+        "timeControl": {"type": "clock", "limit": limit, "increment": 0},
+        "color": "random", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    let standard = ("standard", "Standard");
+    lichess.route(LIST, 200, json!({"in": [
+        invitation("expired1", standard, "rapid", 600), invitation("atomic01", ("atomic", "Atomic"), "rapid", 600),
+        invitation("bullet01", standard, "bullet", 60), invitation("rapid001", standard, "rapid", 600),
+    ], "out": []}));
+    let ids = |reply: &Value| reply["challenges"].as_array().map(|list| {
+        list.iter().map(|challenge| challenge["id"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    });
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let replies = frontend.read_until("the invitations", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply).is_some_and(|ids| ids.len() == 4))
+    });
+    let listed = replies.iter().rfind(|reply| reply["type"] == "PendingChallenges").unwrap();
+    let unplayable: Vec<&Value> = listed["challenges"].as_array().unwrap().iter().filter(|row| row["board_supported"] == false).collect();
+    assert_eq!(unplayable.len(), 2, "{listed}");
+
+    let reads = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| request.starts_with(LIST)).count();
+    let wait_for_reads = |lichess: &mock_lichess::MockLichess, count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while reads(lichess) < count {
+            assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // A read that is under way, and will still list the invitation.
+    lichess.hold(LIST);
+    let before = reads(&lichess);
+    frontend.send(json!({"type": "RequestChallenges"}));
+    wait_for_reads(&lichess, before + 1);
+    lichess.route("POST /api/challenge/expired1/accept", 404, json!({"error": "Not found"}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "expired1", "request_id": 760}));
+    let without = |reply: &Value| reply["type"] == "PendingChallenges" && ids(reply).is_some_and(|ids| !ids.contains(&"expired1".to_owned()));
+    let mut replies = frontend.read_until("the refused accept", |replies| answered(replies, 760) && replies.iter().any(without));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 760).unwrap();
+    assert_eq!((&refused["type"], &refused["message"]), (&json!("ChallengeActionFailed"), &json!("This challenge is no longer available.")), "{refused}");
+    lichess.release(LIST);
+    // The held read, then the one the refusal asked for.
+    wait_for_reads(&lichess, before + 2);
+    let settle = Instant::now() + Duration::from_millis(400);
+    replies.extend(frontend.read_until("the rereads to settle", |_| Instant::now() >= settle));
+    let lists: Vec<&Value> = replies.iter().filter(|reply| reply["type"] == "PendingChallenges").collect();
+    assert!(lists.iter().all(|reply| without(reply)), "the invitation stays off: {lists:#?}");
+    assert_eq!(lists.last().and_then(|reply| ids(reply)).map(|ids| ids.len()), Some(3), "{lists:#?}");
+
+    // Any other refusal from Lichess rereads the list, and keeps the row.
+    let before = reads(&lichess);
+    lichess.route("POST /api/challenge/rapid001/accept", 400, json!({"error": "This challenge is not for you"}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "rapid001", "request_id": 761}));
+    let replies = frontend.read_until("the other refusal", |replies| answered(replies, 761));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 761).unwrap();
+    assert_eq!(refused["message"], "This challenge is not for you", "{refused}");
+    wait_for_reads(&lichess, before + 1);
+
+    for (id, request_id, reason) in [
+        ("atomic01", 762, Some("reason=variant")), ("bullet01", 763, Some("reason=tooFast")), ("rapid001", 764, None),
+    ] {
+        let route = format!("POST /api/challenge/{id}/decline");
+        lichess.route(&route, 200, json!({"ok": true}));
+        frontend.send(json!({"type": "DeclineChallenge", "id": id, "request_id": request_id}));
+        let replies = frontend.read_until("the decline", |replies| answered(replies, request_id));
+        let declined = replies.iter().find(|reply| reply["request_id"] == request_id).unwrap();
+        assert_eq!(declined["type"], "ChallengeDeclined", "{declined}");
+        assert_eq!(lichess.body_of(&route).as_deref(), reason, "{id}");
+    }
+    drop((frontend, lichess));
+}
+
 /// The challenge list reads plainly when the token lacks the permission or
 /// Lichess fails. An invitation that is not in the list has its terms read
 /// before it is accepted: a bullet game is refused without accepting, a rapid
@@ -3532,8 +3615,9 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
     assert_eq!(reloaded, saved, "settings survive a restart");
 }
 
-/// Challenges made from the tablet: one to a friend is declined, the next is
-/// accepted, and a third loses its connection; a bad name, a rated game from
+/// Challenges made from the tablet: one to a friend is declined, with the
+/// friend's reason when Lichess names it, the next is accepted, and a third
+/// loses its connection; a bad name, a rated game from
 /// a position and a broken position are refused before anything is posted.
 /// An open challenge hands back its links, and an incoming challenge is
 /// declined.
@@ -3566,6 +3650,31 @@ fn challenges_to_a_friend_by_link_and_declined() {
         assert_eq!(ended["game_id"], id, "{ended}");
         assert_eq!(ended["error"], error, "{ended}");
         assert!(ended.get("connection_lost").is_none(), "{ended}");
+        lichess.close(FRIEND);
+    }
+
+    // The friend's reason comes on the account stream, before or after the
+    // challenge's own stream ends.
+    for (request_id, id, reason_first) in [(116, "fc4", true), (117, "fc5", false)] {
+        lichess.stream(FRIEND);
+        frontend.send(challenge(request_id));
+        lichess.push(FRIEND, json!({"id": id, "url": format!("https://lichess.org/{id}"), "status": "created"}));
+        frontend.read_until("the challenge to be sent", |replies| {
+            replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == id)
+        });
+        let declined = json!({"type": "challengeDeclined", "challenge": {
+            "id": id, "declineReason": "I'm not accepting challenges at the moment.", "declineReasonKey": "generic",
+        }});
+        if reason_first {
+            lichess.push("/api/stream/event", declined);
+            lichess.push(FRIEND, json!({"done": "declined"}));
+        } else {
+            lichess.push(FRIEND, json!({"done": "declined"}));
+            std::thread::sleep(Duration::from_millis(200));
+            lichess.push("/api/stream/event", declined);
+        }
+        let (_, ended) = resolved(&mut frontend, "the declined challenge", request_id);
+        assert_eq!(ended["error"], "Challenge declined: I'm not accepting challenges at the moment.", "{ended}");
         lichess.close(FRIEND);
     }
 

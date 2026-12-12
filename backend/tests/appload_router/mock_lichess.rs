@@ -29,6 +29,8 @@ struct State {
     stream_types: HashMap<String, String>,
     /// Routes ("METHOD /path") that answer only once released: a slow reply.
     held: HashSet<String>,
+    /// "METHOD /path?query" to the body it carried, for requests that had one.
+    bodies: Vec<(String, String)>,
 }
 
 /// The newest mock's state, for a timed-out scenario to print its requests.
@@ -148,6 +150,12 @@ impl MockLichess {
         self.state.lock().unwrap().requests.clone()
     }
 
+    /// The body of the latest request that had one, matched as `requests()` lists it.
+    pub fn body_of(&self, request: &str) -> Option<String> {
+        self.state.lock().unwrap().bodies.iter().rev()
+            .find(|(sent, _)| sent == request).map(|(_, body)| body.clone())
+    }
+
     /// Waits until a request starting with `prefix` has arrived.
     pub fn wait_for_request(&self, prefix: &str) {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -204,6 +212,9 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
         let (route, is_stream) = {
             let mut state = state.lock().unwrap();
             state.requests.push(format!("{method} {target}"));
+            if !body.is_empty() {
+                state.bodies.push((format!("{method} {target}"), String::from_utf8_lossy(&body).into_owned()));
+            }
             (state.routes.get(&key).cloned(), state.streams.contains_key(&key))
         };
         if is_stream {
