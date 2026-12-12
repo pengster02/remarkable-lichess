@@ -222,8 +222,8 @@ pub(crate) fn is_challenge_read_denial(error: &anyhow::Error) -> bool {
 pub(crate) fn board_stream_rejection(error: &anyhow::Error) -> Option<&str> {
     let error = error.downcast_ref::<HttpResponseError>()?;
     let fallback = match error.status {
-        reqwest::StatusCode::BAD_REQUEST => "This game is unavailable in the Board API.",
-        reqwest::StatusCode::FORBIDDEN => "Lichess denied access to this board.",
+        reqwest::StatusCode::BAD_REQUEST => "Lichess doesn't allow this game to be played on the tablet.",
+        reqwest::StatusCode::FORBIDDEN => "Lichess denied access to this game.",
         reqwest::StatusCode::NOT_FOUND => "Lichess couldn't find this game.",
         _ => return None,
     };
@@ -406,7 +406,10 @@ fn http_error_reason(body: &[u8], truncated: bool) -> Option<String> {
 }
 
 fn short_error_reason(reason: &str, truncated: bool) -> Option<String> {
-    if reason.trim().is_empty() {
+    // Lichess's bare "Not found" says less than the status: each caller then
+    // names what could not be found.
+    let bare = reason.trim().trim_end_matches('.');
+    if bare.is_empty() || bare.eq_ignore_ascii_case("not found") {
         return None;
     }
     let mut chars = reason.chars().map(|ch| match ch {
@@ -1599,7 +1602,18 @@ mod tests {
             Duration::from_millis(200),
         ).await;
         assert!(is_auth_rejection(&error));
-        assert_eq!(board_stream_rejection(&error), Some("Lichess denied access to this board."));
+        assert_eq!(board_stream_rejection(&error), Some("Lichess denied access to this game."));
+    }
+
+    #[test]
+    fn a_bare_not_found_gives_way_to_what_was_not_found() {
+        for body in ["Not found", " not found. ", "NOT FOUND"] {
+            let error = http_response_error("game_stream", reqwest::StatusCode::NOT_FOUND, short_error_reason(body, false));
+            assert_eq!(board_stream_rejection(&error), Some("Lichess couldn't find this game."), "{body:?}");
+            assert_eq!(user_facing_reason(&error), "Lichess couldn't find it.", "{body:?}");
+        }
+        let specific = http_response_error("game_stream", reqwest::StatusCode::NOT_FOUND, short_error_reason("No such game", false));
+        assert_eq!(board_stream_rejection(&specific), Some("No such game"), "a specific reason is kept");
     }
 
     #[tokio::test]

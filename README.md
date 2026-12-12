@@ -422,17 +422,19 @@ lichess.org and its opening explorer:
   replies that overtake a slow move or resignation, garbled stream lines, an
   unknown ending, Home and game-stream outages that are waited out, an
   account-stream outage and a token revoked while it reconnects or before a
-  move or any other request, a game that ended while the board was away or
-  that the account stream reported as over while the board reconnects, and
-  action and Home waits that a reloaded screen is told about.
+  move or any other request, an aborted game Lichess has since removed, a game
+  that ended while the board was away or that the account stream reported as
+  over while the board reconnects, and action and Home waits that a reloaded
+  screen is told about.
 - Home and challenges: several games in progress at once, rating and challenge
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
   or accepted on the phone, rating changes after a rated finish, an invitation
-  Lichess no longer has, invitations checked before accepting, declines that
-  say why in both directions, a token without challenge permission, real-time
-  and correspondence seeks, and game creation that waits out maintenance and
-  rate limits, even across a reload.
+  Lichess no longer has, invitations checked before accepting (terms gone,
+  unreadable or too vague included), declines that say why in both directions,
+  a token without challenge permission, real-time and correspondence seeks,
+  and game creation that waits out maintenance and rate limits, even across a
+  reload.
 - History and review: history paging and filters, a page or a game too large
   to send, PGN export, failed and rate-limited loads, cancelled loads, review
   with cloud evaluations and a full evaluation queue, a set-position review

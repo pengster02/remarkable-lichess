@@ -93,6 +93,7 @@ fn main() {
             an_oversized_history_page_is_refused_plainly,
             switching_between_two_games_follows_the_open_one,
             a_home_with_several_games_shows_each_as_it_stands,
+            a_removed_aborted_game_opens_as_aborted,
         ];
         signed_in.iter().for_each(|scenario| scenario());
         println!("appload_router: {} scenarios passed in {:?}", signed_out.len() + signed_in.len(), started.elapsed());
@@ -1491,6 +1492,38 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
 }
 
+/// Lichess removes an aborted game, so opening one the account stream saw
+/// aborted finds nothing: it opens as aborted, not as an error. A game the
+/// tablet never saw finish says Lichess could not find it, not a bare
+/// "Not found".
+#[cfg(feature = "test-endpoint")]
+fn a_removed_aborted_game_opens_as_aborted() {
+    let (lichess, mut frontend) = signed_in("removed-game");
+    lichess.push("/api/stream/event", json!({"type": "gameFinish", "game": {
+        "id": "gone0001", "gameId": "gone0001", "fullId": "gone0001abcd", "color": "white",
+        "status": {"id": 25, "name": "aborted"}, "rated": true, "source": "friend", "speed": "rapid",
+        "variant": {"key": "standard", "name": "Standard"}, "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }}));
+    frontend.read_until("the abort", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameFinished" && reply["game_id"] == "gone0001")
+    });
+    for id in ["gone0001", "miss0001"] {
+        lichess.route(&format!("GET /api/board/game/stream/{id}"), 404, json!({"error": "Not found"}));
+    }
+    frontend.send(json!({"type": "ResumeGame", "game_id": "gone0001"}));
+    let replies = frontend.read_until("the removed game", |replies| has_type(replies, "FinalPositionUnavailable"));
+    let board = replies.iter().find(|reply| reply["type"] == "FinalPositionUnavailable").unwrap();
+    assert_eq!((&board["game_id"], &board["outcome"]["result"]), (&json!("gone0001"), &json!("aborted")), "{board}");
+    assert_eq!(board["rated"], true, "{board}");
+    assert!(!has_type(&replies, "GameStreamFailed"), "{replies:#?}");
+
+    frontend.send(json!({"type": "ResumeGame", "game_id": "miss0001"}));
+    let replies = frontend.read_until("the missing game", |replies| has_type(replies, "GameStreamFailed"));
+    let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
+    assert_eq!((&failed["game_id"], &failed["message"]), (&json!("miss0001"), &json!("Lichess couldn't find this game.")), "{failed}");
+    drop((frontend, lichess));
+}
+
 /// Lichess drops the account event stream. The router reconnects on its own
 /// and, with the first line, says events are back and reloads the challenge
 /// list, so a challenge sent meanwhile shows; a game that started meanwhile
@@ -2674,10 +2707,10 @@ fn a_set_position_review_is_proven_by_the_board() {
     assert_eq!(exports(), 2);
 
     for (request_id, initial_fen, moves, status, message, pgn_fallback) in [
-        (504, START, "e8=Q Kh6", "resign", "The export's moves differ from the finished Board. Try again or export its PGN.", json!(true)),
+        (504, START, "e8=Q Kh6", "resign", "Lichess's export has different moves than this game. Try again or export its PGN.", json!(true)),
         (505, START, "e8=Q Kh6", "started", "Lichess is still updating this game's replay. Try again shortly.", Value::Null),
         (506, "8/4P1k1/8/8/8/8/5K2/8 w - - 0 1", "e8=Q", "resign",
-            "The export's starting position differs from the Board. Try again or export its PGN.", json!(true)),
+            "Lichess's export starts from a different position than this game. Try again or export its PGN.", json!(true)),
         (507, START, "e8=Q Kf7", "resign", "Could not replay this game. Try again or export its PGN.", json!(true)),
     ] {
         lichess.route(EXPORT, 200, export(Some(initial_fen), moves, status));
@@ -2913,7 +2946,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     lichess.route("GET /api/challenge/bullet01/show", 200, terms("bullet01", "bullet", 60));
     let refused = act(&mut frontend, "AcceptChallenge", "bullet01", 600);
     assert_eq!(refused["type"], "ChallengeActionFailed", "{refused}");
-    assert_eq!(refused["message"], "Lichess allows Blitz or slower for invitations played on the tablet.", "{refused}");
+    assert_eq!(refused["message"], "Lichess allows Blitz or slower for challenges played on the tablet.", "{refused}");
     assert_eq!(posts("bullet01"), 0, "a game the board cannot play is not accepted");
 
     lichess.route("GET /api/challenge/rapid001/show", 200, terms("rapid001", "rapid", 600));
@@ -2930,7 +2963,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     lichess.route("GET /api/challenge/gone0001/show", 404, json!({"error": "Not found"}));
     lichess.route("GET /api/challenge/fail0001/show", 500, json!({"error": "boom"}));
     for (id, request_id, message) in [
-        ("vague001", 605, "Couldn't verify that this invitation can be played on the tablet."),
+        ("vague001", 605, "Couldn't check whether this challenge can be played on the tablet. Try again."),
         ("gone0001", 606, "This challenge is no longer available."),
         ("fail0001", 607, "Lichess is having trouble. Try again shortly."),
     ] {
@@ -2941,7 +2974,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
 
     lichess.route_with_headers("GET /api/challenge/slow0001/show", 503, json!({}), &[("retry-after", "20")]);
     let waiting = act(&mut frontend, "AcceptChallenge", "slow0001", 602);
-    assert_eq!(waiting["message"], "Lichess invitation details are temporarily unavailable. Try again in 20s.", "{waiting}");
+    assert_eq!(waiting["message"], "Lichess challenge details are temporarily unavailable. Try again in 20s.", "{waiting}");
     assert!(waiting["details_retry_after_ms"].as_u64().is_some_and(|wait| (15_000..=20_000).contains(&wait)), "{waiting}");
     assert!(waiting.get("retry_after_ms").is_none(), "declining stays open: {waiting}");
     let before = shows();
@@ -3708,7 +3741,9 @@ fn challenges_to_a_friend_by_link_and_declined() {
             "id": id, "declineReason": "I'm not accepting challenges at the moment.", "declineReasonKey": "generic",
         }});
         if reason_first {
+            // Separate connections: give the account event time to land first.
             lichess.push("/api/stream/event", declined);
+            std::thread::sleep(Duration::from_millis(200));
             lichess.push(FRIEND, json!({"done": "declined"}));
         } else {
             lichess.push(FRIEND, json!({"done": "declined"}));
@@ -3913,7 +3948,7 @@ fn a_home_with_several_games_shows_each_as_it_stands() {
     assert!(computer.get("clock_seconds_left").is_none() && computer.get("correspondence_seconds_left").is_none(),
         "only the player's own running time is shown: {computer}");
     assert_eq!(atomic["board_supported"], false, "{atomic}");
-    assert_eq!(atomic["board_unavailable_reason"], "Atomic games are not supported on this board.", "{atomic}");
+    assert_eq!(atomic["board_unavailable_reason"], "Atomic games can't be played on the tablet.", "{atomic}");
     drop((frontend, lichess));
 }
 
