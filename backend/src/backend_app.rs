@@ -5157,15 +5157,9 @@ async fn announce_game_reconnect(
         rated: game.rated,
     });
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) {
+        // The account event and the open that follows a recorded finish
+        // already freeze this board and apply Casual; neither is undone.
         session.mark_stream_disconnected();
-        // A backstop: the account event and the next open already freeze the
-        // board and apply Casual. A finish recorded any other way still must.
-        if let Some(finish) = finish {
-            if !session.awaiting_final_position() {
-                session.wait_for_final_position();
-            }
-            session.rated &= finish.rated.unwrap_or(true);
-        }
     }
     send_locked(replier, write_lock, &BackendMessage::GameStreamReconnecting {
         game_id: game_id.to_owned(),
