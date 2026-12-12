@@ -449,8 +449,18 @@ fn a_signed_in_game_is_played_to_the_end() {
         let (status, winner) = if played.len() == line.len() { ("mate", Some("black")) } else { ("started", None) };
         lichess.push(GAME, game_state(played, status, winner));
         board.read(&mut frontend, "the opponent's reply", played.len());
+        if turn == 0 {
+            // A board that missed an update asks for the whole of it again.
+            frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g1"}));
+            let replies = frontend.read_until("the snapshot", |replies| has_type(replies, "BoardState"));
+            let snapshot = replies.iter().find(|reply| reply["type"] == "BoardState").unwrap();
+            assert_eq!(snapshot["move_history"], json!(["f3", "e5"]), "the whole history, not an append: {snapshot}");
+            assert_eq!(snapshot["position_id"].as_u64(), Some(board.position_id), "the same position: {snapshot}");
+            frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g9"}));
+        }
     }
     assert_eq!(board.sans, ["f3", "e5", "g4", "Qh4#"]);
+    assert!(!board.others.iter().any(|reply| reply["game_id"] == "g9"), "nothing for a game not open: {:#?}", board.others);
     assert_eq!(board.last["last_move"], json!(["d8", "h4"]), "{}", board.last);
     assert_eq!(board.last["legal_moves"].as_array().unwrap().len(), 0, "a mated side has no moves");
     assert!(board.last["outcome"].is_object(), "the board shows the result: {}", board.last);
@@ -472,6 +482,13 @@ fn a_signed_in_game_is_played_to_the_end() {
     let moves: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(moves, ["POST /api/board/game/g1/move/f2f3", "POST /api/board/game/g1/move/g2g4"], "each move posted once");
     assert!(!board.urls_shown, "no request URLs on screen");
+
+    // The finished board is still there to ask for, with its result.
+    frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g1"}));
+    let replies = frontend.read_until("the final snapshot", |replies| has_type(replies, "BoardState"));
+    let last = replies.iter().find(|reply| reply["type"] == "BoardState").unwrap();
+    assert_eq!(last["move_history"], json!(["f3", "e5", "g4", "Qh4#"]), "{last}");
+    assert!(last["outcome"].is_object(), "{last}");
 }
 
 /// Wi-Fi drops after a move is posted and before Lichess echoes it; the
