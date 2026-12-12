@@ -60,7 +60,8 @@ fn main() {
         a_pasted_token_signs_in_and_settings_survive_a_restart();
         a_reloaded_frontend_picks_the_game_up_again();
         slow_history_and_exports_can_be_cancelled();
-        println!("appload_router: 23 scenarios passed in {:?}", started.elapsed());
+        a_saved_sign_in_waits_out_lichess_being_down();
+        println!("appload_router: 24 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1115,6 +1116,53 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// The tablet starts while Lichess is failing. The saved sign-in is kept, not
+/// thrown away as if revoked; a "come back later" wait is honoured without
+/// asking Lichess again; once Lichess answers, a retry signs in.
+#[cfg(feature = "test-endpoint")]
+fn a_saved_sign_in_waits_out_lichess_being_down() {
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 500, json!({"error": "Internal server error"}));
+    lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play"}}));
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": []}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.stream("/api/stream/event");
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("lichess-down", |dir| {
+        std::fs::write(dir.join("token"), "saved-token").unwrap();
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    let check = |frontend: &mut Frontend, what: &str| {
+        let replies = frontend.read_until(what, |replies| has_type(replies, "AuthenticationCheckFailed"));
+        assert!(!has_type(&replies, "AuthenticationRequired") && !has_type(&replies, "TokenInvalid"), "{replies:#?}");
+        replies.into_iter().find(|reply| reply["type"] == "AuthenticationCheckFailed").unwrap()
+    };
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let failed = check(&mut frontend, "the failed check");
+    assert_eq!(failed["message"], "Could not verify your saved Lichess sign-in. Check your connection and try again.", "{failed}");
+    assert!(failed.get("retry_after_ms").is_none(), "{failed}");
+    assert!(frontend.config_dir().join("token").exists(), "an outage keeps the saved sign-in");
+
+    lichess.route_with_headers("GET /api/account", 503, json!({"error": "Service unavailable"}), &[("retry-after", "2")]);
+    frontend.send(json!({"type": "RetryAuthentication"}));
+    let unavailable = check(&mut frontend, "the unavailable check");
+    assert_eq!(unavailable["message"], "Lichess sign-in is temporarily unavailable.", "{unavailable}");
+    let wait = unavailable["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {unavailable}"));
+    assert!((1_000..=2_000).contains(&wait), "{unavailable}");
+    let asked = lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
+    frontend.send(json!({"type": "RetryAuthentication"}));
+    let early = check(&mut frontend, "the retry during the wait");
+    assert!(early["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{early}");
+    assert_eq!(lichess.requests().iter().filter(|request| *request == "GET /api/account").count(), asked,
+        "the wait is kept on the tablet: {:#?}", lichess.requests());
+
+    std::thread::sleep(Duration::from_millis(wait + 100));
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    frontend.send(json!({"type": "RetryAuthentication"}));
+    let replies = frontend.read_until("the sign-in once Lichess is back", |replies| has_type(replies, "TokenVerified"));
+    assert_eq!(replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap()["username"], "Me");
 }
 
 /// Lichess is slow to answer a history page and a PGN export, and the player
