@@ -1,3 +1,4 @@
+use crate::boot_clock;
 use crate::game::outcome::{final_position_reason, is_threefold, outcome};
 use crate::game::rules::{
     advance_uci_game, apply_uci_move, captured_piece_code, legal_moves, replay_uci_game_from_position,
@@ -83,6 +84,7 @@ pub struct GameSession {
     // all (correspondence/untimed) rather than assumed.
     pub initial_clock_ms: Option<u64>,
     has_correspondence_clock: bool,
+    // From crate::boot_clock: a clock aged after the tablet slept counts the sleep.
     state_received_at: Instant,
     // `state.moves` lists castles from e1/e8 as e1g1. Lichess sends fromPosition
     // castles king-takes-rook, so frames are compared in its own encoding:
@@ -491,7 +493,7 @@ impl GameSession {
             initial_clock_ms: full.clock.as_ref().map(|c| c.initial),
             has_correspondence_clock: full.clock.is_none()
                 && full.days_per_turn.is_some_and(|days| days > 0),
-            state_received_at: Instant::now(),
+            state_received_at: boot_clock::now(),
             wire_moves: full.state.moves.clone(),
             king_takes_rook_echo: full.variant.key != "standard",
             clock_started,
@@ -506,7 +508,7 @@ impl GameSession {
     }
 
     pub fn board_state(&self) -> BackendMessage {
-        self.board_state_at(Instant::now())
+        self.board_state_at(boot_clock::now())
     }
 
     fn result_rating_diff(&self) -> Option<i32> {
@@ -591,7 +593,7 @@ impl GameSession {
     /// The board after a change Lichess does not stream, such as a berserk or a
     /// declined draw. The history is unchanged.
     pub fn board_update(&self) -> BackendMessage {
-        to_board_state(self, Instant::now(), HistoryDelivery::Unchanged)
+        to_board_state(self, boot_clock::now(), HistoryDelivery::Unchanged)
     }
 
     /// Lichess accepts both claims only while the opponent is to move
@@ -826,7 +828,7 @@ impl GameSession {
         self.wire_moves = wire_moves;
         self.state = state;
         self.note_own_draw_offer();
-        self.state_received_at = Instant::now();
+        self.state_received_at = boot_clock::now();
         self.game_stream_connected = game_stream_connected;
         self.prior_moves_before_prediction = prior_moves_before_prediction;
         let history = match &delivery {
@@ -937,7 +939,7 @@ impl GameSession {
         if self.state.expiration.is_some() || self.clock_waits_for_first_moves() {
             return (white, black);
         }
-        let elapsed_ms = elapsed_whole_millis(self.state_received_at, Instant::now());
+        let elapsed_ms = elapsed_whole_millis(self.state_received_at, boot_clock::now());
         let mover = self.position.turn();
         // A berserked player forfeits the increment the stream still lists.
         let increment = if self.berserked && mover.fold_wb("white", "black") == self.your_color {

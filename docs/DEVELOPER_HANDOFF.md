@@ -274,8 +274,10 @@ Minimum emulator smoke test:
   the same slots with Exit in place of Explore. Its chevrons walk the
   candidate line: after Previous or Line start, Next walks back into the line
   stepped back over, even at a game position where Lichess's analysis board
-  would take the game's move. The game's move is one tap away in Game moves,
-  and taking it keeps the line in Lines.
+  would take the game's move. Those stepped-over moves stay in the Candidate
+  line in muted ink, so the screen shows where Next leads. The game's move is
+  one tap away in Game moves (the outlined one too: it leaves the line for
+  that position), and taking it keeps the line in Lines.
 - Board palette and piece-set IDs are centralized in `BoardStyle.qml` and
   validated again in `backend/src/settings.rs`. The preview and gameplay boards
   use the same `BoardSquare` renderer; do not create a settings-only imitation.
@@ -505,8 +507,8 @@ Minimum emulator smoke test:
   drops that message once the post is answered. An entry older than 45 s
   (the POST times out after 20 s) stops holding New game back but is kept
   (up to `SeekMemory.postingLimit`) to record a late answer, since the age
-  is wall-clock time; one dated after now (the clock went back) restarts
-  its 45 s. A sign-in as another account, with or without a sign-out, clears
+  is wall-clock time; one dated after now (the clock went back) stops
+  holding too, as its age is unknown, and an expired one never holds again. A sign-in as another account, with or without a sign-out, clears
   `SeekMemory` and the sent-preset log. Link or QR code mode stays real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,

@@ -50,6 +50,13 @@ QtObject {
         return {games: next, clocks: nextClocks}
     }
 
+    // When a saved wait still ends. One saved before the wall clock was set
+    // back would last longer by as much, so it keeps at most what was left
+    // of it when it was saved.
+    function retryAtFor(wait, now) {
+        return Math.min(wait.retryAt, now + Math.max(0, wait.retryAt - wait.savedAt))
+    }
+
     function stageStartup(reply) {
         startup = {reply: reply, receivedAt: Date.now()}
     }
@@ -67,11 +74,11 @@ QtObject {
             var clocks = {}
             rows.forEach(function(game) { state.recordGameClock(clocks, game, cache.age_ms, receivedAt) })
             gamesWait = {retryAt: Math.min(Number.MAX_SAFE_INTEGER, receivedAt + games.retry_after_ms),
-                         message: games.message, games: rows, clocks: clocks, finished: []}
+                         savedAt: receivedAt, message: games.message, games: rows, clocks: clocks, finished: []}
         }
         if (ratings && ratings.retry_after_ms > 0) {
             ratingsWait = {retryAt: Math.min(Number.MAX_SAFE_INTEGER, receivedAt + ratings.retry_after_ms),
-                           message: ratings.message, ratings: ratings.ratings}
+                           savedAt: receivedAt, message: ratings.message, ratings: ratings.ratings}
         }
     }
 

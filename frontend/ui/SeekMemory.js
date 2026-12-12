@@ -69,15 +69,17 @@ function rememberPostingSeek(requestId, days, now) {
 
 // Lichess refuses any new game while a post is being sent, so New game
 // says so itself rather than sending a request bound to fail. An entry
-// past its lifetime stops holding New game back but is kept for its answer.
-// One sent "later than now" means the clock went back: its lifetime starts
-// again from now rather than holding New game until the clock catches up.
+// past its lifetime stops holding New game back for good but is kept for
+// its answer. One sent "later than now" means the clock went back, and its
+// age is unknown: it stops holding too, as holding on could block New game
+// with nothing in flight. The backend still refuses a second creation while
+// a post is out, with its own reason.
 function hasPostingSeek(now) {
     var at = now === undefined ? Date.now() : now
     var holding = false
     posting.forEach(function(known) {
-        if (known.sentAt > at) known.sentAt = at
-        if (at - known.sentAt < postingLifetimeMs) holding = true
+        if (known.sentAt > at || at - known.sentAt >= postingLifetimeMs) known.expired = true
+        if (!known.expired) holding = true
     })
     return holding
 }

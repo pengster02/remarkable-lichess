@@ -220,6 +220,11 @@ async fn exchange_code(
     }
     if !response.status().is_success() {
         let status = response.status();
+        // A server fault is no verdict on the sign-in, and its body is not a
+        // reason to show the player.
+        if status.is_server_error() {
+            bail!("Lichess is having trouble. Try again shortly.");
+        }
         let body = response.text().await.unwrap_or_default();
         let reason = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
@@ -229,7 +234,7 @@ async fn exchange_code(
                     .and_then(|e| e.as_str())
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| format!("status {status}"));
+            .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
         bail!("Lichess rejected the sign-in: {reason}");
     }
     let body: serde_json::Value = response
@@ -602,6 +607,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("Authorization code expired"), "got: {error}");
+    }
+
+    #[tokio::test]
+    async fn exchange_code_calls_a_server_fault_trouble_not_a_rejection() {
+        for status in [500u16, 502, 503] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api/token"))
+                .respond_with(ResponseTemplate::new(status)
+                    .set_body_json(serde_json::json!({"error_description": "fixture-verifier fixture-code"})))
+                .expect(1).mount(&server).await;
+            let error = exchange_code(&server.uri(), "http://127.0.0.1/", "fixture-verifier", "fixture-code")
+                .await.unwrap_err();
+            assert_eq!(error.to_string(), "Lichess is having trouble. Try again shortly.", "HTTP {status}");
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("")).expect(1).mount(&server).await;
+        let error = exchange_code(&server.uri(), "http://127.0.0.1/", "v", "c").await.unwrap_err();
+        assert_eq!(error.to_string(), "Lichess rejected the sign-in: HTTP 400");
     }
 
     #[tokio::test]

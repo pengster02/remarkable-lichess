@@ -72,8 +72,10 @@ TestCase {
     }
 
     function verifyOnePageWithTouchTargets(state) {
-        verify(waitForRendering(login))
-        verify(!pager().pagingNeeded, state + " should fit one page")
+        // The state may already be drawn, and an unchanged scene draws no new
+        // frame: wait briefly for one without requiring it, then for the layout.
+        waitForRendering(login, 500)
+        tryVerify(function() { return !pager().pagingNeeded }, 5000, state + " should fit one page")
         var buttons = visibleButtons(login)
         verify(buttons.length > 0)
         for (var i = 0; i < buttons.length; ++i) {

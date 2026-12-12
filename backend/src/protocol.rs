@@ -923,6 +923,9 @@ pub enum BackendMessage {
         request_id: Option<u32>,
         message: String,
         wifi_connected: Option<bool>,
+        // Lichess answered with an error, so the app is not offline.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        lichess_answered: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
         // An empty cache differs from no snapshot. A separate event can race the

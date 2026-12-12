@@ -12,6 +12,7 @@ Item {
     property var blackMove: null
     property int currentIndex: 0
     property bool selectionEnabled: true
+    property bool muteAhead: false
     signal moveSelected(int fenIndex)
 
     Theme { id: theme; darkMode: moveRow.darkMode }
@@ -60,6 +61,7 @@ Item {
             placeholder: !moveRow.whiteMove && moveRow.blackMove ? "…" : ""
             currentIndex: moveRow.currentIndex
             selectionEnabled: moveRow.selectionEnabled
+            muteAhead: moveRow.muteAhead
             onSelected: (fenIndex) => moveRow.moveSelected(fenIndex)
         }
 
@@ -72,6 +74,7 @@ Item {
             moveData: moveRow.blackMove
             currentIndex: moveRow.currentIndex
             selectionEnabled: moveRow.selectionEnabled
+            muteAhead: moveRow.muteAhead
             onSelected: (fenIndex) => moveRow.moveSelected(fenIndex)
         }
     }

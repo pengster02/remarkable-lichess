@@ -13,6 +13,7 @@ pub mod pgn_export;
 pub mod settings;
 pub mod variations;
 mod storage;
+mod boot_clock;
 
 #[cfg(any(feature = "transport", test))]
 pub mod credentials;

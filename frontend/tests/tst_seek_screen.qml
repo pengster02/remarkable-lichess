@@ -1389,15 +1389,25 @@ TestCase {
         compare(SeekMemory.postedSeeks(), [{id: "late0005", days: 5}])
     }
 
-    // A clock set back while a post is out holds New game for one lifetime
-    // from then, not until the clock catches up.
-    function test_aClockSetBackHoldsNewGameForOneLifetime() {
+    // A clock set back while a post is out leaves its age unknown: it stops
+    // holding New game back rather than holding until the clock catches up,
+    // and its answer still records.
+    function test_aClockSetBackReleasesTheHold() {
         var now = Date.now()
         SeekMemory.rememberPostingSeek(9080, 3, now + 3600000)
-        verify(SeekMemory.hasPostingSeek(now))
-        verify(SeekMemory.hasPostingSeek(now + SeekMemory.postingLifetimeMs - 1))
-        verify(!SeekMemory.hasPostingSeek(now + SeekMemory.postingLifetimeMs))
+        verify(!SeekMemory.hasPostingSeek(now))
         compare(SeekMemory.takePostingSeek(9080), {requestId: 9080, days: 3})
+    }
+
+    // An expired post never holds again, even once the clock is set back
+    // to before its lifetime ran out.
+    function test_anExpiredPostStaysExpiredAfterTheClockGoesBack() {
+        var now = Date.now()
+        SeekMemory.rememberPostingSeek(9084, 3, now)
+        verify(SeekMemory.hasPostingSeek(now + 1000))
+        verify(!SeekMemory.hasPostingSeek(now + SeekMemory.postingLifetimeMs))
+        verify(!SeekMemory.hasPostingSeek(now + 1000))
+        verify(!SeekMemory.hasPostingSeek(now - 3600000))
     }
 
     // Posts kept for a late answer are few: the oldest go first.

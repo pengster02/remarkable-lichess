@@ -149,6 +149,38 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   the takeback against Stockfish reads `Take back move`; and a chat preset
   stays sent across visits to other games. The audit still reports 50
   states, 0 findings.
+- **Later review rounds** (independent reviews of seek posting, Explore, the
+  live board, Settings and sign-in, Home and History, Game Review, New game
+  and chat, events that cross screens, and the backend, each fix with a
+  regression test): Home's "Seek not posted" note names Lichess's cause
+  without a countdown that froze; another account signing in forgets the
+  old account's seeks and chat; a clock set back no longer holds New game;
+  Next game's list trusts a replaced read's cache over older turns; Explore
+  shows where Next leads, muted, and tapping the outlined game move leaves
+  the line; a spent sign-in wait clears on the code page instead of
+  staying red; Home names each posted seek length once ("1 and 3 days per
+  move"); a History filter change during a wait drops the old read; the
+  top bar's "Unsaved variations" no longer leaves a running real-time game
+  where Back is hidden; a refused end-of-game preset says "Not sent" in the
+  result band; a computer game or link that fails returns to its own tab;
+  a jump to the judged move already shown turns the score sheet back to
+  it; a reply Lichess could only send fresh clears a stale "Offline" on
+  any screen; a dropped game stream reads "Connecting…" in the bar too; a
+  game started while on a board joins Next game; the draft chooser closes
+  when a real-time game starts under it; and an invitation Lichess refused
+  after the player left Home is named when Home opens again. In the backend, a saved token is revoked through the router's
+  host, the board after a draw offer or Berserk goes through the board
+  path, a refused chat preset reads in words, not as a request error, and
+  an error status or unreadable reply from Lichess names its reason on
+  Home, the invitations and sign-in instead of sending the player to check
+  the connection, with the top bar left online. Across time: a wait,
+  the board clock and Home's clocks keep running on real time after the
+  tablet's clock is set back, and a Home wait saved before that keeps only
+  what was left of it; a board reads the game list again when the account
+  stream reconnects, so Next game drops a game that finished while the
+  tablet slept; and the backend ages cached Home games and board clocks by
+  time slept too (`boot_clock`, from the kernel's uptime). The
+  audit still reports 50 states, 0 findings.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
   file labels reach the 30 px floor like the live board's; the capture waits

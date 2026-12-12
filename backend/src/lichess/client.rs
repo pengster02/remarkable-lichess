@@ -156,8 +156,9 @@ impl std::error::Error for HeadersTimeout {}
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
     if let Some(http) = error.downcast_ref::<HttpResponseError>() {
-        // Lichess's own reason ("Not your turn, or game already over") is the most specific.
-        if let Some(reason) = &http.reason {
+        // Lichess's own reason ("Not your turn, or game already over") is the
+        // most specific, except from a server fault, whose body is generic.
+        if let Some(reason) = http.reason.as_ref().filter(|_| !http.status.is_server_error()) {
             return reason.clone();
         }
         return match http.status.as_u16() {
@@ -171,6 +172,11 @@ pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
     if error.downcast_ref::<HeadersTimeout>().is_some() {
         return "Lichess didn't answer in time. Try again.".into();
     }
+    // reqwest files a body that did not parse under the same kind as a
+    // dropped body; only the parse error says Lichess sent the whole reply.
+    if error.chain().any(|cause| cause.is::<serde_json::Error>()) {
+        return "Lichess sent a reply this app couldn't read. Try again shortly.".into();
+    }
     if let Some(transport) = error.chain().find_map(|cause| cause.downcast_ref::<reqwest::Error>()) {
         return if transport.is_timeout() {
             "Lichess didn't answer in time. Try again.".into()
@@ -181,6 +187,14 @@ pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
         };
     }
     error.to_string()
+}
+
+/// Whether Lichess itself answered: an error status, or a whole reply that
+/// did not parse. The network and Lichess were reachable then, so advice to
+/// check the connection, or an offline state, would mislead.
+#[cfg(any(feature = "transport", test))]
+pub(crate) fn lichess_answered(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<HttpResponseError>() || cause.is::<serde_json::Error>())
 }
 
 #[cfg(any(feature = "transport", test))]
@@ -1424,6 +1438,8 @@ mod tests {
             (ResponseTemplate::new(404).set_body_string(""), "Lichess couldn't find it."),
             (ResponseTemplate::new(502).insert_header("content-type", "text/html").set_body_string("<html>"),
              "Lichess is having trouble. Try again shortly."),
+            (ResponseTemplate::new(500).set_body_string(r#"{"error":"Internal server error"}"#),
+             "Lichess is having trouble. Try again shortly."),
             (ResponseTemplate::new(429), "Lichess is limiting requests. Wait before trying again."),
         ];
         for (index, (response, expected)) in cases.into_iter().enumerate() {
@@ -1434,6 +1450,33 @@ mod tests {
             let error = client.make_move(&game, "e2e4").await.unwrap_err();
             assert_eq!(user_facing_reason(&error), expected, "{error}");
         }
+    }
+
+    // Home and sign-in keep connection advice, and the offline state, for a
+    // Lichess that could not be reached; an error status or a reply that did
+    // not parse came from a Lichess that answered.
+    #[tokio::test]
+    async fn a_reply_lichess_sent_is_told_apart_from_an_unreachable_one() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("tok".into(), server.uri());
+        Mock::given(method("GET")).and(path("/api/account/playing"))
+            .respond_with(ResponseTemplate::new(500)).up_to_n_times(1).mount(&server).await;
+        let error = client.get_playing().await.unwrap_err();
+        assert!(lichess_answered(&error), "{error:#}");
+        assert_eq!(user_facing_reason(&error), "Lichess is having trouble. Try again shortly.");
+
+        Mock::given(method("GET")).and(path("/api/account/playing"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{\"nowPlaying\": [{\"gameId\": 7}]}"))
+            .mount(&server).await;
+        let error = client.get_playing().await.unwrap_err();
+        assert!(lichess_answered(&error), "{error:#}");
+        assert_eq!(user_facing_reason(&error), "Lichess sent a reply this app couldn't read. Try again shortly.");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let error = LichessClient::with_base_url("tok".into(), endpoint).get_playing().await.unwrap_err();
+        assert!(!lichess_answered(&error), "{error:#}");
     }
 
     #[tokio::test]

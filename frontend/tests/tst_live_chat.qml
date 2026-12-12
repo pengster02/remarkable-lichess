@@ -407,6 +407,37 @@ TestCase {
         verify(preset("Well played").enabled)
     }
 
+    // A preset tapped in the band that Lichess refuses says so there, not
+    // only on the Actions page the player never opened.
+    function test_aFailedEndPresetSaysSoInTheBand() {
+        open()
+        endpoint.reply({type: "GameOver", game_id: "chat", result: "white", reason: "Checkmate"})
+        var row = findChild(board, "resultChatPresets")
+        var guard = findChild(row, "resultChatTapGuard")
+        tryVerify(function() { return guard.armed }, 3000)
+        var goodGame = preset("Good game", "resultChatPresets")
+        mouseClick(goodGame, goodGame.width / 2, goodGame.height / 2)
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Good game",
+                        message: "Lichess is limiting requests. Wait before trying again."})
+        var label = findChild(board, "resultChatLabel")
+        compare(label.text, "Not sent")
+        verify(Qt.colorEqual(label.color, theme.errorText))
+        verify(goodGame.enabled)
+        for (var text of ["Good game", "Well played", "Thank you"])
+            verify(!preset(text, "resultChatPresets").contentItem.truncated, text)
+        board.showGameOverDialog = false
+        board.showGameActions = true
+        compare(findChild(board, "chatPresetCaption").text,
+                "Not sent · Lichess is limiting requests. Wait before trying again.")
+
+        // Trying again clears it.
+        board.showGameActions = false
+        board.showGameOverDialog = true
+        tryVerify(function() { return guard.armed }, 3000)
+        mouseClick(goodGame, goodGame.width / 2, goodGame.height / 2)
+        compare(label.text, "Say")
+    }
+
     // An aborted game has no result to remark on.
     function test_abortedGameOffersNoEndPresets() {
         open({fen: start, turn: "white", position_history: [start], move_history: [], last_move: null})

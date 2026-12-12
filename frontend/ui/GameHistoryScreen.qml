@@ -65,11 +65,14 @@ Rectangle {
     onOpeningReviewChanged: if (!openingReview) openingGameId = ""
     onBackendSenderChanged: if (loading) requestFiltered()
     onNextRequestIdChanged: if (loading) requestFiltered()
-    Component.onDestruction: {
+    Component.onDestruction: cancelPendingHistory()
+
+    function cancelPendingHistory() {
         if (gameHistoryScreen.pendingHistoryRequest > 0 && gameHistoryScreen.backendSender) {
             gameHistoryScreen.backendSender({type: "CancelGameHistory",
                                              request_id: gameHistoryScreen.pendingHistoryRequest})
         }
+        gameHistoryScreen.pendingHistoryRequest = 0
     }
 
     function captureHistoryPosition(reviewedGameId) {
@@ -196,7 +199,11 @@ Rectangle {
         gameHistoryScreen.nextHistoryCursor = null
         gameHistoryScreen.restoredPosition = null
         gameHistoryScreen.games = []
-        if (!gameHistoryScreen.historyCoolingDown) sendHistoryRequest(null)
+        // A read still out was for the old filters. A new read replaces it;
+        // during a wait nothing replaces it, so its late page would land in
+        // the new list as older games.
+        if (gameHistoryScreen.historyCoolingDown) cancelPendingHistory()
+        else sendHistoryRequest(null)
     }
 
     function loadOlderGames() {

@@ -401,6 +401,89 @@ TestCase {
         compare(findChild(dialog, "variationLine-3").title, "1. e4 c5")
     }
 
+    function exploreC5Nf3(review) {
+        var c5nf3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        review.currentIndex = 1
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: review.exploreFen, fen: e4,
+                        legal_moves: [{from: "c7", to: "c5"}, {from: "e7", to: "e5"}]})
+        verify(review.requestExplorationMove("c7", "c5"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                        from_fen: review.exploreFen, san: "c5", fen: c5, legal_moves: [{from: "g1", to: "f3"}]})
+        verify(review.requestExplorationMove("g1", "f3"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                        from_fen: review.exploreFen, san: "Nf3", fen: c5nf3, legal_moves: []})
+        compare(review.variationMoves, ["c5", "Nf3"])
+    }
+
+    // Inside a line, the game move the line grew from stays outlined; tapping
+    // it goes back to that game position like any other game move, even
+    // though the game's index does not change.
+    function test_tappingTheOutlinedGameMoveLeavesTheLine() {
+        var review = openReview({game_id: "explore-root-tap", opponent_name: "Owl", your_color: "white"},
+                                {moves: ["e4", "e5", "Nf3"], fens: [startFen, e4, e5, nf3]})
+        exploreC5Nf3(review)
+        var root = findChild(rows(review, "archiveMoveRow")[0], "whiteMoveCell")
+        verify(root.isCurrent)
+        var sent = endpoint.sentMessages.length
+        mouseClick(root, root.width / 2, root.height / 2)
+        compare(review.currentIndex, 1)
+        verify(review.exploreMode)
+        compare(review.variationMoves, [])
+        compare(review.exploreForwardNodes.length, 0)
+        compare(review.currentFen(), e4)
+        var request = endpoint.sentMessages.slice(sent).filter(function(message) {
+            return message.type === "RequestAnalysisPosition"
+        })
+        compare(request.length, 1)
+        compare(request[0].fen, e4)
+    }
+
+    // The steps Next would walk again show muted after the current move, so
+    // a line's root says Next leads into the line, not the game's move.
+    function test_aLinesRootShowsTheMovesNextWalksAgain() {
+        var review = openReview({game_id: "explore-ahead", opponent_name: "Owl", your_color: "white"},
+                                {moves: ["e4", "e5", "Nf3"], fens: [startFen, e4, e5, nf3]})
+        exploreC5Nf3(review)
+        function cells() {
+            var candidate = rows(review, "candidateMoveRow")
+            compare(candidate.length, 2)
+            return {c5: findChild(candidate[0], "blackMoveCell"), nf3: findChild(candidate[1], "whiteMoveCell")}
+        }
+        var line = cells()
+        verify(!line.c5.ahead && !line.nf3.ahead)
+        verify(line.nf3.isCurrent)
+
+        click(findChild(review, "variationLineStartButton"))
+        compare(review.variationMoves, [])
+        line = cells()
+        compare(line.c5.moveData.san, "c5")
+        compare(line.nf3.moveData.san, "Nf3")
+        verify(line.c5.ahead && line.nf3.ahead)
+        verify(!line.c5.isCurrent && !line.nf3.isCurrent)
+        // Muted like the move numbers, which use the theme's muted ink.
+        var muted = String(findChild(rows(review, "candidateMoveRow")[0], "moveNumberLabel").color)
+        compare(String(findChild(line.c5, "moveSanText").color), muted)
+
+        click(findChild(review, "nextVariationPositionButton"))
+        line = cells()
+        verify(line.c5.isCurrent && !line.c5.ahead)
+        verify(line.nf3.ahead)
+        verify(String(findChild(line.c5, "moveSanText").color) !== muted)
+        compare(String(findChild(line.nf3, "moveSanText").color), muted)
+
+        click(findChild(review, "variationLineEndButton"))
+        line = cells()
+        verify(!line.c5.ahead && !line.nf3.ahead)
+        verify(line.nf3.isCurrent)
+
+        // Taking a game move leaves the line: nothing ahead to show.
+        var gameMove = findChild(rows(review, "archiveMoveRow")[0], "blackMoveCell")
+        mouseClick(gameMove, gameMove.width / 2, gameMove.height / 2)
+        tryVerify(function() { return rows(review, "candidateMoveRow").length === 0 })
+    }
+
     // Stepped back out of a line at a game position, Explore's chevrons walk
     // the line again (Lichess resets to the game's move there). The game's
     // own move is one tap away in Game moves, and taking it keeps the line in Lines.

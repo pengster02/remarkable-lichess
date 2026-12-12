@@ -32,6 +32,7 @@ TestCase {
         history.filterColor = "all"
         history.showFilters = false
         history.loading = false
+        history.historyRetryAt = 0
         history.errorMessage = ""
         history.loadError = ""
         history.hasUnavailableGames = false
@@ -129,6 +130,22 @@ TestCase {
                                games: [{game_id: "selected", rated: true}]})
         verify(!history.loading)
         compare(history.games[0].game_id, "selected")
+    }
+
+    function test_aFilterChangeDuringAWaitDropsTheOldRead() {
+        history.requestFiltered()
+        var first = sentMessages[0].request_id
+        // A wait that began while that read was still out (main.qml shares it).
+        history.historyRetryAt = Date.now() + 60000
+        history.filterRated = "rated"
+        history.requestFiltered()
+        compare(sentMessages.length, 2)
+        compare(sentMessages[1], {type: "CancelGameHistory", request_id: first})
+        compare(history.pendingHistoryRequest, 0)
+        verify(!history.loadingOlder)
+        // Its page, if Lichess still sends it, is for the old filters.
+        history.handleMessage({type: "GameHistory", request_id: first, games: [{game_id: "old"}]})
+        compare(history.games.length, 0)
     }
 
     function test_historyKeepsOneCardPerGameFromTheFirstPage() {

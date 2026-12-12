@@ -346,6 +346,39 @@ TestCase {
         verify(retry.enabled)
     }
 
+    function test_aSpentWaitOnTheCodePageIsNotLeftInRed() {
+        var panel = findChild(login, "qrStatusPanel")
+        var text = findChild(login, "qrStatusText")
+        var retry = findChild(login, "retryLoginButton")
+        // main.qml starts the shared sign-in wait from the reply's retry hint.
+        login.signInCoolingDown = true
+        login.handleMessage({type: "LoginFailed", reason: "Lichess limited sign-in requests.",
+                             request_id: login.signInRequestId})
+        compare(text.text, "Lichess limited sign-⁠in requests.")
+        verify(!Qt.colorEqual(text.color, theme.errorText))
+        verify(!retry.enabled)
+
+        login.signInCoolingDown = false
+        // The wait was the whole failure: once it is over nothing is wrong,
+        // so the code page invites a retry in plain ink rather than in red.
+        compare(login.errorMessage, "")
+        compare(text.text, "Try signing in again.")
+        verify(!Qt.colorEqual(text.color, theme.errorText))
+        verify(!Qt.colorEqual(panel.border.color, theme.errorText))
+        verify(retry.enabled)
+        sent = []
+        retry.clicked()
+        compare(sent.length, 1)
+        compare(sent[0].type, "StartLogin")
+    }
+
+    function test_aRealFailureOnTheCodePageStaysRed() {
+        login.handleMessage({type: "LoginFailed", reason: "Lichess declined the sign-in.",
+                             request_id: login.signInRequestId})
+        verify(Qt.colorEqual(findChild(login, "qrStatusText").color, theme.errorText))
+        verify(Qt.colorEqual(findChild(login, "qrStatusPanel").border.color, theme.errorText))
+    }
+
     function test_savedSignInNoticeKeepsTheReasonVerbatim() {
         var reason = "Lichess rejected the current sign-in. Sign in again."
         login.handleMessage({type: "TokenInvalid", reason: reason})

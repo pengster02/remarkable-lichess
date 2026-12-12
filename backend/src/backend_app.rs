@@ -8,8 +8,8 @@ use crate::game::session::GameSession;
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
-    is_rate_limited, is_unauthorized, http_retry_after, router_base_url, seek_rating_range_error,
-    user_facing_reason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
+    is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
+    seek_rating_range_error, user_facing_reason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
@@ -237,6 +237,8 @@ struct FinishObservation {
     rated: Option<bool>,
 }
 
+// Every time in the list comes from crate::boot_clock, so that ages count
+// time the tablet slept.
 struct HomeGameSnapshot {
     requested_at: Instant,
     received_at: Instant,
@@ -980,7 +982,8 @@ impl SignInAttempt {
 }
 
 enum SignInError {
-    Verification,
+    /// Lichess's reason when it answered; `None` when it could not be reached.
+    Verification(Option<String>),
     Rejected,
     MissingBoardScope,
     CredentialCoolingDown(RetryWait),
@@ -995,7 +998,7 @@ impl From<anyhow::Error> for SignInError {
         } else if is_auth_rejection(&error) {
             Self::Rejected
         } else {
-            Self::Verification
+            Self::Verification(lichess_answered(&error).then(|| user_facing_reason(&error)))
         }
     }
 }
@@ -1041,18 +1044,27 @@ impl SignInRequest {
                 }
                 reason
             }
-            SignInError::Verification if self.method == SignInMethod::Saved => {
+            SignInError::Verification(answer) if self.method == SignInMethod::Saved => {
                 return BackendMessage::AuthenticationCheckFailed {
-                    message: "Could not verify your saved Lichess sign-in. Check your connection and try again.".into(),
+                    message: sign_in_check_message("Could not verify your saved Lichess sign-in.", answer.as_deref()),
                     retry_after_ms: None,
                 };
             }
-            SignInError::Verification if self.request_id.is_none() && self.method == SignInMethod::Token => {
+            SignInError::Verification(_) if self.request_id.is_none() && self.method == SignInMethod::Token => {
                 return BackendMessage::TokenInvalid { reason: "Could not verify the token.".into() };
             }
-            SignInError::Verification => "Could not verify your sign-in. Check your connection and try again.".into(),
+            SignInError::Verification(answer) => sign_in_check_message("Could not verify your sign-in.", answer.as_deref()),
         };
         BackendMessage::LoginFailed { reason, request_id: self.request_id, retry_after_ms: None }
+    }
+}
+
+/// A failed sign-in check, with what to do next: Lichess's reason when it
+/// answered, and connection advice only when it could not be reached.
+fn sign_in_check_message(failed: &str, answer: Option<&str>) -> String {
+    match answer {
+        Some(reason) => format!("{failed} {reason}"),
+        None => format!("{failed} Check your connection and try again."),
     }
 }
 
@@ -1238,7 +1250,8 @@ async fn settle_chat(
     match result {
         Ok(()) => Some(BackendMessage::ChatSent { game_id, text }),
         Err(error) if is_unauthorized(&error) => None,
-        Err(error) => Some(BackendMessage::ChatFailed { game_id, text, message: error.to_string() }),
+        // Shown on the board after "Not sent ·", so in words, not as a URL and status.
+        Err(error) => Some(BackendMessage::ChatFailed { game_id, text, message: user_facing_reason(&error) }),
     }
 }
 
@@ -1675,7 +1688,7 @@ impl LichessBackend {
             let games = games_wait.zip(list.as_ref()).map(|((remaining, reason), list)| HomeGamesWait {
                 retry_after_ms: retry_wait_ms(remaining),
                 message: reason.home_games_message(),
-                cached_games: list.replay(Instant::now()),
+                cached_games: list.replay(crate::boot_clock::now()),
             });
             let ratings = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining())
                 .map(|(remaining, reason)| HomeRatingsWait {
@@ -1710,7 +1723,7 @@ impl LichessBackend {
         if let (true, Some(request_id)) = (replay_cached, request_id) {
             if self.home_games_cooldown.remaining().is_none() && !credential_rejected.load(Ordering::Relaxed) {
                 let list = game_list.list.lock().expect("home game list lock poisoned");
-                if let Some(cached_games) = list.replay(Instant::now()) {
+                if let Some(cached_games) = list.replay(crate::boot_clock::now()) {
                     self.send(replier, &BackendMessage::HomeGamesCached { request_id, cached_games });
                 }
             }
@@ -3067,7 +3080,7 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
     // attempting matchmaking to check the scope would change account state.
     let grant = client.get_token_grant().await?.ok_or(SignInError::Rejected)?;
     if grant.user_id != account.id {
-        return Err(SignInError::Verification);
+        return Err(SignInError::Verification(Some("Lichess named another account for this token.".into())));
     }
     if !grant.scopes.split(',').any(|scope| scope.trim() == "board:play") {
         return Err(SignInError::MissingBoardScope);
@@ -3115,7 +3128,7 @@ async fn read_account_events(
     loop {
         reconnecting |= cooldown.wait_until_ready().await;
         let mut received_for = Duration::ZERO;
-        let attachment_requested_at = Instant::now();
+        let attachment_requested_at = crate::boot_clock::now();
         let response = client.stream_lines("/api/stream/event").await;
         if let Err(error) = &response {
             if is_unauthorized(error) {
@@ -3155,7 +3168,7 @@ async fn read_account_events(
                         list.note_source(&game.id, game.source.as_deref());
                         let home_game = ongoing_game_from_start(&game, board_supported)
                             .filter(|_| previewed_games.insert(game.id.clone()))
-                            .and_then(|preview| list.record_preview(attachment_requested_at, Instant::now(), preview, !first_announcement))
+                            .and_then(|preview| list.record_preview(attachment_requested_at, crate::boot_clock::now(), preview, !first_announcement))
                             .map(Box::new);
                         if !first_announcement {
                             if let Some(game) = home_game {
@@ -3495,7 +3508,11 @@ fn challenge_list_reply(
         Err(e) => {
             log::warn!("couldn't load challenges: {e}");
             BackendMessage::ChallengesLoadFailed {
-                message: "Couldn't load challenges. Retry when connected.".to_string(),
+                message: if lichess_answered(&e) {
+                    format!("Couldn't load challenges. {}", user_facing_reason(&e))
+                } else {
+                    "Couldn't load challenges. Retry when connected.".to_string()
+                },
                 retryable: None,
                 retry_after_ms: None,
             }
@@ -3879,18 +3896,19 @@ async fn refresh_home_games(
             request_id,
             message: reason.home_games_message().into(),
             wifi_connected: None,
+            lichess_answered: false,
             retry_after_ms: Some(retry_wait_ms(remaining)),
-            cached_games: list.replay(Instant::now()),
+            cached_games: list.replay(crate::boot_clock::now()),
         });
     };
     if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
         send_wait(remaining, reason);
         return;
     }
-    let request_started_at = Instant::now();
+    let request_started_at = crate::boot_clock::now();
     match client.get_playing().await {
         Ok(games) => {
-            let received_at = Instant::now();
+            let received_at = crate::boot_clock::now();
             let wifi_connected = wifi_link_state();
             let mut list = game_list.list.lock().expect("home game list lock poisoned");
             for game in &games {
@@ -3910,21 +3928,28 @@ async fn refresh_home_games(
             }
             log::warn!("couldn't load Home: {error}");
             let wifi_connected = wifi_link_state();
-            let message = if wifi_connected == Some(false) {
-                "Wi-Fi is disconnected"
-            } else {
-                "Can't reach Lichess"
-            };
             let list = game_list.list.lock().expect("home game list lock poisoned");
             send_locked(&replier, &write_lock, &BackendMessage::HomeLoadFailed {
                 request_id,
-                message: format!("{message}. Check your connection and retry."),
+                message: home_load_failure_message(&error, wifi_connected),
                 wifi_connected,
+                lichess_answered: lichess_answered(&error),
                 retry_after_ms: None,
-                cached_games: list.replay(Instant::now()),
+                cached_games: list.replay(crate::boot_clock::now()),
             });
         }
     }
+}
+
+/// Home's words for a games read that failed without a wait: Lichess's
+/// reason when it answered, and connection advice only when it could not
+/// be reached.
+fn home_load_failure_message(error: &anyhow::Error, wifi_connected: Option<bool>) -> String {
+    if lichess_answered(error) {
+        return format!("Couldn't load your games. {}", user_facing_reason(error));
+    }
+    let place = if wifi_connected == Some(false) { "Wi-Fi is disconnected" } else { "Can't reach Lichess" };
+    format!("{place}. Check your connection and retry.")
 }
 
 async fn refresh_home_ratings(
@@ -4091,6 +4116,36 @@ fn ongoing_game_from_start(event: &EventGame, board_supported: Option<bool>) -> 
 mod game_board_support_tests {
     use super::*;
     use serde_json::json;
+
+    // A Lichess that answered is not a connection problem: Home names its
+    // reason instead of sending the player to check Wi-Fi.
+    #[tokio::test]
+    async fn home_names_the_reason_lichess_gave_and_saves_wifi_advice_for_no_answer() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/api/account/playing"))
+            .respond_with(ResponseTemplate::new(502)).mount(&server).await;
+        let client = LichessClient::with_base_url("tok".into(), server.uri());
+        let error = client.get_playing().await.unwrap_err();
+        assert_eq!(home_load_failure_message(&error, Some(true)),
+            "Couldn't load your games. Lichess is having trouble. Try again shortly.");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let error = LichessClient::with_base_url("tok".into(), endpoint).get_playing().await.unwrap_err();
+        assert_eq!(home_load_failure_message(&error, None), "Can't reach Lichess. Check your connection and retry.");
+        assert_eq!(home_load_failure_message(&error, Some(false)), "Wi-Fi is disconnected. Check your connection and retry.");
+    }
+
+    #[test]
+    fn a_sign_in_check_gives_lichess_reason_or_connection_advice() {
+        assert_eq!(sign_in_check_message("Could not verify your sign-in.", Some("Lichess is having trouble. Try again shortly.")),
+            "Could not verify your sign-in. Lichess is having trouble. Try again shortly.");
+        assert_eq!(sign_in_check_message("Could not verify your sign-in.", None),
+            "Could not verify your sign-in. Check your connection and try again.");
+    }
 
     #[test]
     fn home_replay_keeps_the_snapshot_age_and_removes_finished_games() {
@@ -6684,6 +6739,9 @@ mod chat_tests {
         Mock::given(method("POST")).and(path("/api/board/game/g3/chat"))
             .respond_with(ResponseTemplate::new(401))
             .expect(1).mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/board/game/g4/chat"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "60"))
+            .expect(1).mount(&server).await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let presets = SentPresets::default();
         let wp = ChatPreset::parse("Well played").unwrap();
@@ -6699,7 +6757,7 @@ mod chat_tests {
         match settle_chat(&client, "g2".into(), wp, &presets).await {
             Some(BackendMessage::ChatFailed { game_id, text, message }) => {
                 assert_eq!((game_id.as_str(), text.as_str()), ("g2", "Well played"));
-                assert!(message.contains("Not your game"), "{message}");
+                assert_eq!(message, "Not your game");
             }
             other => panic!("expected ChatFailed, got {other:?}"),
         }
@@ -6708,6 +6766,12 @@ mod chat_tests {
         // A refused credential signs the account out instead of answering.
         assert_eq!(admit_chat("g3", "Well played", true, Some("g3"), &presets), Ok(wp));
         assert_eq!(settle_chat(&client, "g3".into(), wp, &presets).await, None);
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+
+        // A limit reads as words on the board, not as a URL and a status line.
+        assert_eq!(admit_chat("g4", "Well played", true, Some("g4"), &presets), Ok(wp));
+        assert_eq!(settle_chat(&client, "g4".into(), wp, &presets).await,
+            Some(BackendMessage::ChatFailed { game_id: "g4".into(), text: "Well played".into(),
+                message: "Lichess is limiting requests. Wait before trying again.".into() }));
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 }

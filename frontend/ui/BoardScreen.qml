@@ -460,12 +460,12 @@ Rectangle {
     }
     onDisplayedClockChanged: {
         // A fresh snapshot shifts the tick phase even when the interval stays equal.
-        if (clockTimer.running) clockTimer.restart()
+        if (clockTimer.running) clockTimer.rearm()
     }
-    Timer {
+    ClockTickTimer {
         id: clockTimer
+        objectName: "boardClockTimer"
         interval: boardScreen.clockRefreshIntervalMs()
-        repeat: true
         running: boardScreen.visible &&
             boardScreen.liveClockEnabled &&
             (boardScreen.correspondenceRemainingMs !== null || boardScreen.displayedClock.firstMoveMs !== null ||
@@ -474,7 +474,19 @@ Rectangle {
             !boardScreen.gameOver && !boardScreen.awaitingFinalPosition &&
             boardScreen.streamError.length === 0 &&
             boardScreen.fen.length > 0
-        onTriggered: boardScreen.clockPulse += 1
+        onTicked: function(setBackMs) {
+            if (setBackMs > 0) boardScreen.moveClockReceiptsBack(setBackMs)
+            boardScreen.clockPulse += 1
+        }
+    }
+
+    // After the wall clock is set back, both clocks keep their age.
+    function moveClockReceiptsBack(setBackMs) {
+        var moved = function(clock) {
+            return clock && clock.receivedAt > 0 ? Object.assign({}, clock, {receivedAt: clock.receivedAt - setBackMs}) : clock
+        }
+        boardScreen.liveClock = moved(boardScreen.liveClock)
+        boardScreen.previewClock = moved(boardScreen.previewClock)
     }
 
     // Single choke point for "a move is fully resolved (including any
@@ -3032,17 +3044,19 @@ Rectangle {
             anchors.fill: parent
             displayMethod: EinkRefreshArea.UI
         }
-        // Names the buttons as chat, not as more result actions.
+        // Names the buttons as chat, not as more result actions. A failed
+        // preset says so here; the band has no room for the reason, which
+        // Actions' chat caption gives.
         Text {
             id: resultChatLabel
             objectName: "resultChatLabel"
             anchors.left: parent.left
             anchors.leftMargin: theme.spacingSmall
             anchors.verticalCenter: parent.verticalCenter
-            text: "Say"
+            text: gameChat.failure.length > 0 ? "Not sent" : "Say"
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
-            color: theme.textMuted
+            color: gameChat.failure.length > 0 ? theme.errorText : theme.textMuted
         }
         ChatPresetGrid {
             anchors.left: resultChatLabel.right

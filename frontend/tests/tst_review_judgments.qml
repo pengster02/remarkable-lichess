@@ -278,6 +278,30 @@ TestCase {
         compare(target.whiteMove.fenIndex, 75)
     }
 
+    // The lone blunder is already shown, but the sheet was paged away from
+    // it: the jump lands on the same move and must still turn the sheet.
+    function test_aJumpToTheShownMoveTurnsTheSheetBack() {
+        var plies = 80
+        var moves = []
+        var analysis = []
+        for (var i = 0; i < plies; i++) {
+            moves.push(["Kd2", "Kd7", "Ke1", "Ke8"][i % 4])
+            analysis.push(i === 74 ? {judgment: "Blunder", judgment_comment: "Blunder. Kf2 was best."} : {})
+        }
+        var review = openReview({game_id: "long", opponent_name: "Owl", your_color: "white"},
+                                {moves: moves, fens: sideFens(plies, "white"), analysis: analysis})
+        var pager = findChild(review, "reviewMoveList")
+        review.currentIndex = 75
+        tryVerify(function() { return pager.currentPage > 1 })
+        var shownPage = pager.currentPage
+        pager.firstPage()
+        compare(pager.currentPage, 1)
+        openMenu(review)
+        click(row(review, "Blunder"))
+        compare(review.currentIndex, 75)
+        tryCompare(pager, "currentPage", shownPage)
+    }
+
     // --- The panel's "Next ›" ----------------------------------------------
 
     function test_nextFollowsTheShownJudgmentBySide() {
