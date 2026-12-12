@@ -900,7 +900,7 @@ Rectangle {
             if (msg.retry_after_ms > 0) ratingsRetryDelay.extend(msg.retry_after_ms)
             else ratingsRetryDelay.retryAt = 0
             homeScreen.readState.ratingsWait = ratingsRetryDelay.running
-                ? {retryAt: ratingsRetryDelay.retryAt, savedAt: Date.now(), message: homeScreen.ratingsNotice,
+                ? {retryAt: ratingsRetryDelay.latestDeadline(), savedAt: Date.now(), message: homeScreen.ratingsNotice,
                    ratings: homeScreen.ratings}
                 : null
             homeScreen.ratingsLoadPending = false
@@ -968,7 +968,7 @@ Rectangle {
                 homeScreen.queueGamesRefresh()
             }
             homeScreen.readState.gamesWait = gameRetryDelay.running
-                ? {retryAt: gameRetryDelay.retryAt, savedAt: Date.now(), message: homeScreen.loadError,
+                ? {retryAt: gameRetryDelay.latestDeadline(), savedAt: Date.now(), message: homeScreen.loadError,
                    games: homeScreen.ongoingGames,
                    clocks: homeScreen.correspondenceClocks, finished: homeScreen.finishedGameIds}
                 : null
