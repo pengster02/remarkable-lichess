@@ -44,61 +44,68 @@ Rectangle {
         color: challengeRow.boardSupported ? theme.accentBackground : theme.divider
     }
 
-    Text {
-        id: nameText
-        objectName: "homeChallengeName"
+    // A Column, not an anchor chain: the positioner lays the wrapped reason
+    // line out once its width is known, so the row's height never feeds back
+    // into itself while the delegate is created (Qt reported a binding loop
+    // for a reason long enough to wrap).
+    Column {
+        id: textLines
         anchors.left: parent.left
         anchors.leftMargin: challengeRow.horizontalPadding + theme.sectionRailWidth
         anchors.right: parent.right
         anchors.rightMargin: challengeRow.horizontalPadding
         anchors.top: parent.top
         anchors.topMargin: challengeRow.verticalPadding
-        text: challengeRow.modelData.challenger || "Opponent"
-        textFormat: Text.PlainText
-        elide: Text.ElideRight
-        font.family: theme.fontFamily
-        font.pixelSize: theme.fontLarge
-        font.bold: true
-        color: theme.text
-    }
 
-    Text {
-        id: detailsText
-        objectName: "homeChallengeDetails"
-        anchors.left: nameText.left
-        anchors.right: nameText.right
-        anchors.top: nameText.bottom
-        anchors.topMargin: theme.spacingXs / 3
-        text: challengeRow.details
-        textFormat: Text.PlainText
-        wrapMode: Text.WordWrap
-        font.family: theme.fontFamily
-        font.pixelSize: theme.fontLabel
-        color: theme.text
-    }
+        Text {
+            id: nameText
+            objectName: "homeChallengeName"
+            width: parent.width
+            text: challengeRow.modelData.challenger || "Opponent"
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontLarge
+            font.bold: true
+            color: theme.text
+        }
 
-    Text {
-        id: reasonText
-        objectName: "homeUnsupportedChallenge"
-        visible: !challengeRow.boardSupported
-        anchors.left: nameText.left
-        anchors.right: nameText.right
-        anchors.top: detailsText.bottom
-        anchors.topMargin: theme.spacingXs
-        text: challengeRow.modelData.board_unavailable_reason || "This variant cannot be played on the tablet."
-        textFormat: Text.PlainText
-        wrapMode: Text.WordWrap
-        font.family: theme.fontFamily
-        font.pixelSize: theme.fontSmall
-        color: theme.textMuted
+        Item { width: 1; height: theme.spacingXs / 3 }
+
+        Text {
+            id: detailsText
+            objectName: "homeChallengeDetails"
+            width: parent.width
+            text: challengeRow.details
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontLabel
+            color: theme.text
+        }
+
+        Item { width: 1; height: theme.spacingXs; visible: reasonText.visible }
+
+        Text {
+            id: reasonText
+            objectName: "homeUnsupportedChallenge"
+            visible: !challengeRow.boardSupported
+            width: parent.width
+            text: challengeRow.modelData.board_unavailable_reason || "This variant cannot be played on the tablet."
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
     }
 
     // Two half-width targets filling the row; Accept is the primary action.
     Row {
         id: actions
-        anchors.left: nameText.left
-        anchors.right: nameText.right
-        anchors.top: reasonText.visible ? reasonText.bottom : detailsText.bottom
+        anchors.left: textLines.left
+        anchors.right: textLines.right
+        anchors.top: textLines.bottom
         anchors.topMargin: theme.spacingSmall
         spacing: theme.spacingSmall
 

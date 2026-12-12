@@ -426,6 +426,29 @@ TestCase {
         verify(!accept.enabled && !decline.enabled)
     }
 
+    // A reason long enough to wrap used to sit in an anchor chain that the
+    // row's own height read while the delegate was created, and Qt reported a
+    // binding loop on HomeChallengeRow.height. The row must lay out in one
+    // pass, keep the reason whole, and keep both actions under it.
+    function test_wrappedUnsupportedReasonLaysOutWithoutABindingLoop() {
+        failOnWarning(/Binding loop/)
+        var reason = "Lichess allows Blitz or slower for invitations played on the tablet."
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "bullet", challenger: "FastPlayer", time_control: "clock", limit_seconds: 60,
+             increment_seconds: 0, variant: "standard", rated: true,
+             board_supported: false, board_unavailable_reason: reason}
+        ]})
+        verify(waitForRendering(home))
+        var decline = findChild(home, "homeDeclineChallenge")
+        var row = decline.parent.parent
+        var explanation = findChild(row, "homeUnsupportedChallenge")
+        compare(explanation.text, reason)
+        verify(explanation.visible && explanation.lineCount > 1 && !explanation.truncated)
+        verify(bottomOf(explanation) <= topOf(decline))
+        verify(bottomOf(findChild(row, "homeChallengeDetails")) <= topOf(explanation))
+        verify(bottomOf(decline) <= bottomOf(row))
+    }
+
     function test_noticesKeepTheirActionOnTheMessageLine() {
         home.handleMessage({type: "ChallengesLoadFailed", message: "Couldn't load challenges."})
         home.handleMessage({type: "ErrorMsg", message: "Challenge expired"})
