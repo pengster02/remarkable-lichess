@@ -156,6 +156,25 @@ TestCase {
         verify(findChild(startup, "differentSignInButton").enabled)
     }
 
+    // A reason that only asked for a wait is spent when the wait is over;
+    // another reason stays.
+    function test_aSpentWaitNoLongerReadsAsTheProblem() {
+        startup.signInCoolingDown = true
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess limited sign-in requests.",
+                               retry_after_ms: 60000})
+        compare(startup.statusMessage, "Lichess limited sign-in requests.")
+        startup.signInCoolingDown = false
+        compare(startup.statusMessage, "The wait is over. Try again to check your saved sign-in.")
+        var retry = findChild(startup, "retryAuthenticationButton")
+        verify(retry.visible && retry.enabled)
+        verify(!findChild(startup, "startupWaitHint").visible)
+
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess could not be reached."})
+        startup.signInCoolingDown = true
+        startup.signInCoolingDown = false
+        compare(startup.statusMessage, "Lichess could not be reached.")
+    }
+
     Theme {
         id: theme
     }

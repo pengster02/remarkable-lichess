@@ -188,10 +188,12 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   was left after it wakes; a clock set forward reads like sleep and may end
   a wait early, never late. A Home wait saved for later keeps time on
   counts of its own (`HomeReadState`'s holds), so it ends on time whatever
-  the clock did meanwhile: Home reopens without it once it has run, a board
-  then reads the game list it put off reading, and Home's restored wait ends
-  with it, not before, even after the tablet slept.
-  A board reads the game list again when the account
+  the clock did meanwhile: Home reopens without it once it has run, and
+  Home's restored wait ends with it, not before, even after the tablet
+  slept. A board's reread put off by such a wait stays due until a games
+  read answers, through a refused read or a visit to Home, and is made once
+  a board shows with no wait running. Startup drops a reason that only asked
+  for a wait once the wait is over. A board reads the game list again when the account
   stream reconnects, so Next game drops a game that finished while the
   tablet slept; and the backend ages cached Home games and board clocks by
   time slept too (`boot_clock`, from the kernel's uptime, whose first

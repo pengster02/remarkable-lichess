@@ -724,15 +724,13 @@ Rectangle {
         root.speedRatingsReadOpen = false
     }
 
-    // A games-only read for the account list alone. Not during a games wait
-    // Home saved: that read would only be refused, so it waits for the end.
+    // A games-only read for the account list alone, due until a games read
+    // answers. Not during a saved games wait: that read would only be
+    // refused, so it is made once the wait is over.
     function rereadAccountGames() {
         if (!root.hasToken) return
-        if (homeReadState.gamesWait && homeReadState.gamesHold.running) {
-            homeReadState.boardRereadDue = true
-            return
-        }
-        homeReadState.boardRereadDue = false
+        homeReadState.boardRereadDue = true
+        if (homeReadState.gamesHold.running) return
         root.sendToBackend({type: "RequestHome", request_id: root.nextRequestId(), games_only: true})
     }
 
@@ -771,7 +769,10 @@ Rectangle {
             return
         }
         root.accountGamesReadOpen = false
+        // A refused read waits as Home's do, so a board's reread waits too.
+        if (msg.type === "HomeLoadFailed" && msg.retry_after_ms > 0) homeReadState.gamesHold.extend(msg.retry_after_ms)
         if (msg.type === "HomeState") {
+            homeReadState.boardRereadDue = false
             root.accountOngoingGames = root.accountGameRows(msg.ongoing_games, true)
             // The fresh read has the turns seen before it was requested.
             var newer = {}
@@ -1100,16 +1101,19 @@ Rectangle {
     }
 
     HomeReadState { id: homeReadState }
-    // A reread a board put off is made when the saved wait ends, if a board
-    // still shows the list: Home reads on its own, other screens leave it.
+    // A board's reread put off by a saved wait is made when it ends, if a
+    // board shows the list then, or else when one does: Home reads on its
+    // own, other screens leave it. A games read still open answers for it.
     Connections {
         target: homeReadState.gamesHold
-        function onExpired() {
-            if (!homeReadState.boardRereadDue) return
-            homeReadState.boardRereadDue = false
-            var accountScreen = screenLoader.item
-            if (accountScreen && accountScreen.hasOwnProperty("accountOngoingGames")) root.rereadAccountGames()
-        }
+        function onExpired() { root.makeDueReread() }
+    }
+
+    function makeDueReread() {
+        var accountScreen = screenLoader.item
+        if (homeReadState.boardRereadDue && !root.accountGamesReadOpen &&
+                accountScreen && accountScreen.hasOwnProperty("accountOngoingGames"))
+            root.rereadAccountGames()
     }
 
     AppLoad {
@@ -1872,6 +1876,7 @@ Rectangle {
                 item.actionError = root.invitationFailure
                 root.invitationFailure = ""
             }
+            root.makeDueReread()
         }
     }
 
