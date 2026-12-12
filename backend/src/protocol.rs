@@ -406,6 +406,10 @@ pub struct ChallengeInfo {
     pub board_supported: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board_unavailable_reason: Option<String>,
+    // The finished game an opponent's rematch offer follows. Accepting it is
+    // the opponent's Rematch; a new challenge would not answer it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rematch_of: Option<String>,
 }
 
 // A standard speed rating from a category the account has played.
