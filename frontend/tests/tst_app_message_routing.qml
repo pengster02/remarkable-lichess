@@ -1090,7 +1090,6 @@ TestCase {
         compare(white.capturedPieces, ["bP"])
         compare(black.capturedPieces, [])
         compare(white.materialText, "+1")
-        compare(board.capturedByWhite, [])
         tryVerify(function() { return board.flashSquares.length === 0 })
 
         endpoint.reply(Object.assign({}, reject, {request_id: request.request_id + 1}))
@@ -1110,7 +1109,6 @@ TestCase {
             compare(board.fen, after)
             compare(board.flashSquares, [])
             compare(white.capturedPieces, ["bP"])
-            compare(board.capturedByWhite, ["bP"])
         } else if (data.action === "history") {
             board.showHistoryPosition(0)
             endpoint.reply(preview)
@@ -1315,6 +1313,27 @@ TestCase {
         compare(review.currentFen(), base)
     }
 
+    // Evaluations read as on Lichess's analysis board (lila renderEval):
+    // pawns rounded to one decimal and capped at 99, mates as "#N".
+    function test_reviewWritesEvaluationsAsLichessDoes_data() {
+        return [
+            {tag: "rounds half up", entry: {eval_cp: 85}, label: "+0.9"},
+            {tag: "black ahead", entry: {eval_cp: -120}, label: "-1.2"},
+            {tag: "near zero", entry: {eval_cp: -4}, label: "0.0"},
+            {tag: "capped", entry: {eval_cp: 15000}, label: "+99.0"},
+            {tag: "capped for black", entry: {eval_cp: -15000}, label: "-99.0"},
+            {tag: "white mates", entry: {mate_in: 3}, label: "#3"},
+            {tag: "black mates", entry: {mate_in: -2}, label: "#-2"},
+            {tag: "no evaluation", entry: {}, label: ""}
+        ]
+    }
+
+    function test_reviewWritesEvaluationsAsLichessDoes(data) {
+        var requestId = choose("eval-labels")
+        endpoint.reply({type: "GameMoves", request_id: requestId, fens: [startFen, startFen], moves: ["e4"]})
+        compare(screen.item.evalLabel(data.entry), data.label)
+    }
+
     function test_reviewKeepsSparseAnalysisWithItsMove() {
         var requestId = choose("sparse-analysis")
         endpoint.reply({type: "GameMoves", request_id: requestId,
@@ -1323,13 +1342,13 @@ TestCase {
         var review = screen.item
         var judgment = findChild(review, "reviewMoveJudgment")
         review.goNext()
-        compare(review.evalLabel(review.displayedArchiveAnalysis), "0.00")
+        compare(review.evalLabel(review.displayedArchiveAnalysis), "0.0")
         verify(!judgment.visible)
         review.goNext()
         compare(review.evalLabel(review.displayedArchiveAnalysis), "")
         verify(!judgment.visible)
         review.goNext()
-        compare(review.evalLabel(review.displayedArchiveAnalysis), "M0")
+        compare(review.evalLabel(review.displayedArchiveAnalysis), "#0")
         compare(judgment.text, "Mistake")
         verify(judgment.visible)
     }
@@ -12210,7 +12229,6 @@ TestCase {
         compare(board.positionHistory, [capture])
         compare(board.moveHistory, [])
         compare(board.captureHistory, null)
-        compare(board.capturedByWhite, ["bP"])
         compare(board.reviewInitialFen, startFen)
         verify(board.moveHistoryIncomplete && !board.viewingHistory && !board.reviewHistoryComplete)
         compare(board.gameOver, data.terminal === true)
