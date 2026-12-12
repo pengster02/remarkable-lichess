@@ -84,7 +84,8 @@ fn main() {
         a_rate_limited_sign_in_is_waited_out_on_the_tablet();
         a_finish_heard_while_the_board_reconnects_is_carried_through();
         an_oversized_history_page_is_refused_plainly();
-        println!("appload_router: 47 scenarios passed in {:?}", started.elapsed());
+        switching_between_two_games_follows_the_open_one();
+        println!("appload_router: 48 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -3375,6 +3376,65 @@ fn garbled_stream_lines_leave_the_game_playable() {
     let ended = replies.iter().find(|reply| finished(reply)).unwrap();
     assert_eq!(ended["outcome"]["reason"], "Some New Ending", "{ended}");
     assert_eq!(ended["legal_moves"], json!([]), "no moves in an ended game");
+}
+
+/// Two games at once, as correspondence players keep them: leaving the
+/// board hangs up its stream, the other game opens with its own colour and
+/// moves, a request still naming the left game is refused, and coming back
+/// opens the first game again where it stood.
+#[cfg(feature = "test-endpoint")]
+fn switching_between_two_games_follows_the_open_one() {
+    const SECOND: &str = "/api/board/game/stream/g2";
+    let board_of = |frontend: &mut Frontend, what: &str, game_id: &str, plies: usize| {
+        let open = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == game_id &&
+            reply["move_history"].as_array().is_some_and(|history| history.len() == plies);
+        let replies = frontend.read_until(what, |replies| replies.iter().any(open));
+        replies.into_iter().filter(open).last().unwrap()
+    };
+    let hung_up = |lichess: &mock_lichess::MockLichess, path: &str, times: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let closed = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {path}")).count();
+        while closed() < times {
+            assert!(Instant::now() < deadline, "{path} was never hung up: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let (lichess, mut frontend, _) = signed_in_board("two-games", &["e2e4", "e7e5"], human());
+    lichess.stream(SECOND);
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    hung_up(&lichess, GAME, 1);
+
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g2"}));
+    let mut second = game_full(&["d2d4"], json!({"id": "me", "name": "Me", "rating": 1500}));
+    second["id"] = json!("g2");
+    second["white"] = human();
+    lichess.push(SECOND, second);
+    let board = board_of(&mut frontend, "the second game", "g2", 1);
+    assert_eq!(board["your_color"], "black", "{board}");
+    assert!(board["legal_moves"].as_array().is_some_and(|moves| !moves.is_empty()), "black to move: {board}");
+
+    // The first game's board is gone: a move for it is refused, not posted.
+    frontend.send(json!({"type": "MakeMove", "from": "g1", "to": "f3", "request_id": 401, "expected_game_id": "g1"}));
+    let replies = frontend.read_until("the stale move", |replies| answered(replies, 401));
+    let stale = replies.iter().find(|reply| reply["request_id"] == 401).unwrap();
+    assert_eq!((&stale["type"], &stale["reason"]),
+        (&json!("MoveRejected"), &json!("The active game changed before this request could be sent.")), "{stale}");
+    lichess.route("POST /api/board/game/g2/move/d7d5", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "MakeMove", "from": "d7", "to": "d5", "request_id": 402, "expected_game_id": "g2"}));
+    let moved = |reply: &Value| reply["type"] == "BoardState" && reply["resolved_move_request_id"] == 402;
+    frontend.read_until("our move in the second game", |replies| replies.iter().any(moved));
+    let posts: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
+    assert_eq!(posts, ["POST /api/board/game/g2/move/d7d5"], "only the open game is played");
+
+    // Coming back opens the first game where it stood, and hangs up the second.
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g2"}));
+    hung_up(&lichess, SECOND, 1);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, game_full(&["e2e4", "e7e5"], human()));
+    let board = board_of(&mut frontend, "the first game again", "g1", 2);
+    assert_eq!(board["your_color"], "white", "{board}");
+    drop((frontend, lichess));
 }
 
 #[cfg(feature = "test-endpoint")]
