@@ -404,18 +404,24 @@ On Linux, add the transport feature to also build and run the AppLoad router
 tests in `backend_app.rs` and `tests/appload_router.rs`, which plays the tablet
 over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
-lichess.org and its opening explorer (a pasted token, settings kept across a
-restart, an outage at start-up, a reload during the sign-in check, a game to
-mate, a dropped game stream, a dropped account stream, a reload mid-game, a
-revoked token, Home ratings and challenge refreshes, overlapping Home
-refreshes, Stockfish, incoming and outgoing challenges, open challenge links, a
-challenge withdrawn while accepting, a rate-limited move, replies that overtake
-a slow move or resignation, seeks, history paging, PGN export, cancelled loads,
-review with cloud evaluations, the opening explorer and saved variations, chat
-and a claimed win, draw offers, abort, time gifts, takebacks, resigning, an
-arena berserk, a refused draw claim, leaving a board, castling, the Chess960
-refusal, a correspondence promotion, garbled stream lines and an unknown
-ending). It lets an environment variable redirect the router, so it never goes
+lichess.org and its opening explorer:
+
+- Signing in: a pasted token, settings kept across a restart, an outage at
+  start-up, a reload during the sign-in check, a revoked token.
+- Playing: a game to mate, castling, a correspondence promotion, a game
+  against Stockfish, draw offers, takebacks, abort, time gifts, resigning, an
+  arena berserk, a refused draw claim, chat and a claimed win, leaving a board,
+  the Chess960 refusal.
+- Unreliable connections: a dropped game stream, a dropped account stream, a
+  reload mid-game, a rate-limited move, replies that overtake a slow move or
+  resignation, garbled stream lines and an unknown ending.
+- Home and challenges: rating and challenge refreshes, overlapping Home
+  refreshes, incoming and outgoing challenges, open challenge links, a
+  challenge withdrawn while accepting, seeks.
+- History and review: history paging, PGN export, cancelled loads, review with
+  cloud evaluations, the opening explorer and saved variations.
+
+The feature lets an environment variable redirect the router, so it never goes
 into a device build and refuses to compile with `production`:
 
 ```bash
