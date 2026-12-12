@@ -1870,6 +1870,15 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     assert!(replies.iter().any(listed), "{replies:#?}");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(challenge_reads(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    // A reloaded Home is told the list is waiting to refresh, before the
+    // sign-in that would make it read again.
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded retry flag", |replies| has_type(replies, "TokenVerified"));
+    let position = |kind: &str| replies.iter().position(|reply| reply["type"] == kind);
+    let pending = position("ChallengeRetryPending").unwrap_or_else(|| panic!("the retry is replayed: {replies:#?}"));
+    assert_eq!(replies[pending]["pending"], true, "{replies:#?}");
+    assert!(Some(pending) < position("TokenVerified"), "{replies:#?}");
+    assert_eq!(challenge_reads(), asked, "the reload keeps the wait: {:#?}", lichess.requests());
     frontend.assert_alive("after the waits");
 }
 
