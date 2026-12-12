@@ -146,7 +146,20 @@ Rectangle {
         : variationLoadError + (rememberVariationDraft ? " New lines are drafts." : " New lines are temporary.")
     property int pendingVariationSaveId: 0
     readonly property string variationStartFen: variationFens[0] || ""
-    readonly property var candidateRows: chessDisplay.moveRows(variationMoves, [], [], variationStartFen)
+    // The moves Next would step back through, in the order it takes them:
+    // shown muted after the current move, so a line's root says where Next
+    // leads (the line stepped back out of, not the game's own move).
+    readonly property var exploreAheadMoves: {
+        var moves = []
+        for (var i = exploreForwardNodes.length - 1; i >= 0; --i) {
+            var node = activeVariation && activeVariation.nodes ? activeVariation.nodes[exploreForwardNodes[i]] : null
+            if (!node) break
+            moves.push(node.san)
+        }
+        return moves
+    }
+    readonly property var candidateRows: chessDisplay.moveRows(variationMoves.concat(exploreAheadMoves), [], [],
+                                                               variationStartFen)
     // A normalized FEN can still be the archived move, and hiding all Explore
     // annotations would also hide the judgment when Undo returns to that move.
     readonly property var displayedArchiveAnalysis: variationMoves.length === 0
@@ -584,6 +597,14 @@ Rectangle {
         gameReviewScreen.selectedSquare = gameReviewScreen.isMovablePiece(
             gameReviewScreen.currentPieceMap[to] || ""
         ) ? to : ""
+    }
+
+    // A move tapped in Game moves. In Explore the outlined one is the line's
+    // root: tapping it leaves the line for that game position, as any other
+    // game move does, though currentIndex stays the same.
+    function selectGameMove(fenIndex) {
+        if (exploreMode && fenIndex === currentIndex) rebaseExploration()
+        else currentIndex = fenIndex
     }
 
     function rebaseExploration(openingMove) {
@@ -2035,6 +2056,7 @@ Rectangle {
                     required property int index
                     objectName: "candidateMoveRow"
                     selectionEnabled: false
+                    muteAhead: true
                     width: moveList.pairWidth
                     darkMode: gameReviewScreen.darkMode
                     moveNumber: modelData.number
@@ -2076,7 +2098,7 @@ Rectangle {
                     whiteMove: modelData.white
                     blackMove: modelData.black
                     currentIndex: gameReviewScreen.currentIndex
-                    onMoveSelected: (fenIndex) => gameReviewScreen.currentIndex = fenIndex
+                    onMoveSelected: (fenIndex) => gameReviewScreen.selectGameMove(fenIndex)
                     // Column rule between move pairs, as on a printed score sheet.
                     Rectangle {
                         visible: index % moveList.pairsPerLine > 0

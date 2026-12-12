@@ -12,6 +12,9 @@ Rectangle {
     property var moveData: null
     property int currentIndex: 0
     property bool selectionEnabled: true
+    // Moves after the current one show in muted ink: the steps Next would
+    // walk through again (Review's Explore line after Previous).
+    property bool muteAhead: false
     property string mouseObjectName: ""
     // Shown in an empty cell, e.g. "…" before Black's first move when a line
     // starts with Black to move (Lichess and printed notation do the same).
@@ -22,6 +25,7 @@ Rectangle {
 
     readonly property bool hasMove: moveData !== null && moveData !== undefined
     readonly property bool isCurrent: hasMove && moveData.fenIndex === currentIndex
+    readonly property bool ahead: muteAhead && hasMove && moveData.fenIndex > currentIndex
     readonly property bool hasClock: hasMove && !!moveData.clockLabel && moveData.clockLabel.length > 0
     // Wide cells (single-column sheets) keep the clock on the move's line like
     // a paper time column; narrow cells stack it under the move.
@@ -49,7 +53,8 @@ Rectangle {
         return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     }
 
-    readonly property color inkColor: moveCellMouse.pressed ? theme.background : theme.text
+    readonly property color inkColor: moveCellMouse.pressed ? theme.background
+        : ahead ? theme.textMuted : theme.text
     readonly property color glyphColor: moveCellMouse.pressed
         ? theme.background
         : judgmentColor(hasMove ? moveData.judgment : null)
