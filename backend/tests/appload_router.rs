@@ -3023,7 +3023,8 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
 
 /// A History page whose names alone overflow one AppLoad record is refused
 /// plainly instead of breaking the connection, which still answers the next
-/// page. A game too long for one Review reply points at its PGN instead.
+/// page. A game too long for one Review reply, or an export Review cannot
+/// trust, points at its PGN instead.
 #[cfg(feature = "test-endpoint")]
 fn an_oversized_history_page_is_refused_plainly() {
     const HISTORY: &str = "GET /api/games/user/me";
@@ -3064,6 +3065,33 @@ fn an_oversized_history_page_is_refused_plainly() {
     assert_eq!(failed["message"], "This game is too large for Review. Export its PGN instead.", "{failed}");
     assert_eq!(failed["review_supported"], false, "{failed}");
     assert!(failed.get("retry_after_ms").is_none(), "{failed}");
+
+    // An export Review cannot trust is refused plainly, pointing at the PGN.
+    for (request_id, broken, message) in [
+        (319, json!({"variant": 42}), "Could not verify this game's variant. Try again or export its PGN."),
+        (320, json!({"variant": "fromPosition", "initialFen": ""}),
+            "Could not read this game's starting position. Try again or export its PGN."),
+        (321, json!({"moves": null}), "Could not read this game's moves. Try again or export its PGN."),
+    ] {
+        let mut export = json!({
+            "id": "hist0001", "rated": false, "variant": "standard", "speed": "rapid", "status": "resign", "winner": "white",
+            "players": {"white": {"user": {"id": "me", "name": "Me"}}, "black": {"user": {"id": "opp", "name": "Opp"}}},
+            "moves": "e4 e5",
+        });
+        for (key, value) in broken.as_object().unwrap() {
+            if value.is_null() {
+                export.as_object_mut().unwrap().remove(key);
+            } else {
+                export[key] = value.clone();
+            }
+        }
+        lichess.route("GET /game/export/hist0001", 200, export);
+        frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": request_id}));
+        let replies = frontend.read_until("the untrusted export", |replies| answered(replies, request_id));
+        let failed = replies.iter().find(|reply| reply["request_id"] == request_id).unwrap();
+        assert_eq!((&failed["type"], &failed["message"]), (&json!("GameMovesFailed"), &json!(message)), "{failed}");
+        assert_eq!(failed["pgn_fallback"], true, "{failed}");
+    }
 }
 
 /// Lichess rate-limits checking a pasted token. The screen is told to wait
