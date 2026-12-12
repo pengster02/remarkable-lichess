@@ -83,7 +83,8 @@ fn main() {
         game_creation_waits_out_maintenance_and_rate_limits();
         a_rate_limited_sign_in_is_waited_out_on_the_tablet();
         a_finish_heard_while_the_board_reconnects_is_carried_through();
-        println!("appload_router: 46 scenarios passed in {:?}", started.elapsed());
+        an_oversized_history_page_is_refused_plainly();
+        println!("appload_router: 47 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -2244,6 +2245,7 @@ fn history_and_exports_recheck_filters_and_wait_out_limits() {
     assert!(reply["retry_after_ms"].as_u64().is_some_and(|wait| wait <= 30_000), "{reply}");
     assert_eq!(export_reads(), reads, "the outage wait is kept without asking Lichess");
     assert!(!frontend.config_dir().join("exports").join("hist0001.pgn").exists(), "no file from a failed export");
+
     drop((frontend, lichess));
 }
 
@@ -2907,6 +2909,35 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
     assert_eq!(frozen["awaiting_final_position"], true, "{frozen}");
     assert_eq!(frozen["legal_moves"].as_array().map(Vec::len), Some(0), "{frozen}");
     assert_eq!(frozen["rated"], false, "{frozen}");
+}
+
+/// A History page whose names alone overflow one AppLoad record is refused
+/// plainly instead of breaking the connection, which still answers the next
+/// page.
+#[cfg(feature = "test-endpoint")]
+fn an_oversized_history_page_is_refused_plainly() {
+    const HISTORY: &str = "GET /api/games/user/me";
+    let (lichess, mut frontend) = signed_in("oversized-history");
+    let ndjson = [("content-type", "application/x-ndjson")];
+    let row = |id: String, opponent: &str| format!("{}\n", json!({
+        "id": id, "rated": true, "variant": "standard", "speed": "rapid", "status": "resign",
+        "createdAt": 1_700_000_000_000u64, "winner": "white",
+        "players": {"white": {"user": {"id": "me", "name": "me"}, "rating": 1500},
+                    "black": {"user": {"id": "opp", "name": opponent}, "rating": 1500}},
+    }));
+    let huge = "n".repeat(12 * 1024);
+    lichess.route_raw(HISTORY, 200, (0..20).map(|index| row(format!("big{index:05}"), &huge)).collect(), &ndjson);
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 316}));
+    let replies = frontend.read_until("the oversized page", |replies| answered(replies, 316));
+    let reply = replies.iter().find(|reply| reply["request_id"] == 316).unwrap();
+    assert_eq!(reply["type"], "GameHistoryFailed", "{reply}");
+    assert_eq!(reply["message"], "This History page is too large to load. Change filters and try again.", "{reply}");
+    lichess.route_raw(HISTORY, 200, row("hist0001".into(), "Opp"), &ndjson);
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 317}));
+    let replies = frontend.read_until("the next page", |replies| answered(replies, 317));
+    let page = replies.iter().find(|reply| reply["request_id"] == 317).unwrap();
+    assert_eq!(page["type"], "GameHistory", "{page}");
+    assert!(page.to_string().contains("hist0001"), "{page}");
 }
 
 /// Lichess rate-limits checking a pasted token. The screen is told to wait
