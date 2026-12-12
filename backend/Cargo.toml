@@ -70,6 +70,11 @@ transport = ["dep:appload-client", "dep:async-trait"]
 # (2) a RUST_LOG-only convention with no feature at all -- zero build knobs, but
 # then "silent unless asked" is a deploy-time promise, not a build guarantee.
 production = ["dep:env_logger", "log/release_max_level_debug"]
+# Test builds only: lets REMARKABLE_LICHESS_TEST_BASE_URL point the router at a
+# local mock server (tests/appload_router.rs). Without the feature the variable
+# is never read, so a shipped build cannot be redirected to send its token
+# elsewhere; it refuses to compile alongside `production`.
+test-endpoint = []
 
 [profile.release]
 lto = "thin"

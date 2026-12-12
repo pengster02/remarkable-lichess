@@ -1547,7 +1547,7 @@ impl LichessBackend {
             // No point probing Lichess when the link itself is down, and the
             // wait would be a timeout rather than an answer.
             let online = wifi_connected != Some(false)
-                && crate::lichess::client::is_reachable(LICHESS_BASE_URL).await;
+                && crate::lichess::client::is_reachable(&crate::lichess::client::router_base_url()).await;
             let message = if online {
                 None
             } else if wifi_connected == Some(false) {
@@ -3057,7 +3057,7 @@ mod challenge_board_support_tests {
 }
 
 async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<VerifiedSignIn, SignInError> {
-    let client = LichessClient::new(token.clone());
+    let client = LichessClient::for_router(token.clone());
     let account = profile.read(&client).await.map_err(|error| match error {
         AccountProfileError::CoolingDown(wait) => SignInError::ProfileCoolingDown(wait),
         AccountProfileError::Read(error) => error.into(),

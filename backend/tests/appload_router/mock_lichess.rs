@@ -1,0 +1,172 @@
+//! A stand-in for lichess.org that the router harness controls line by line.
+//!
+//! wiremock answers with whole bodies, but the Board API is built on NDJSON
+//! streams that stay open while the game goes on. This server keeps each
+//! stream open and writes a line only when the scenario pushes one, so a test
+//! can make a move, see the POST, and only then send the opponent's reply.
+//! Requests are logged in arrival order; unknown routes get a 404.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+
+#[derive(Default)]
+struct State {
+    /// "METHOD /path?query", in arrival order.
+    requests: Vec<String>,
+    /// "METHOD /path" to (status, JSON body).
+    routes: HashMap<String, (u16, String)>,
+    /// Stream paths ("GET /path") to the writer of the open connection, if any.
+    streams: HashMap<String, Option<mpsc::UnboundedSender<String>>>,
+}
+
+pub struct MockLichess {
+    // Serves the connections; dropped with the mock.
+    _runtime: tokio::runtime::Runtime,
+    address: SocketAddr,
+    state: Arc<Mutex<State>>,
+}
+
+impl MockLichess {
+    pub fn start() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let address = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(State::default()));
+        let accepted = state.clone();
+        runtime.spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(serve(socket, accepted.clone()));
+            }
+        });
+        Self { _runtime: runtime, address, state }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    pub fn route(&self, method_and_path: &str, status: u16, body: serde_json::Value) {
+        self.state.lock().unwrap().routes.insert(method_and_path.to_owned(), (status, body.to_string()));
+    }
+
+    pub fn stream(&self, path: &str) {
+        self.state.lock().unwrap().streams.insert(format!("GET {path}"), None);
+    }
+
+    /// Writes one NDJSON line to the open stream, waiting for the router to open it.
+    pub fn push(&self, path: &str, line: serde_json::Value) {
+        let key = format!("GET {path}");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let writer = self.state.lock().unwrap().streams.get(&key).cloned().flatten();
+            if let Some(writer) = writer {
+                if writer.send(format!("{line}\n")).is_ok() {
+                    return;
+                }
+            }
+            assert!(Instant::now() < deadline, "the router never opened {path}; requests: {:#?}", self.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Ends the open stream, as Lichess does when a game is over.
+    pub fn close(&self, path: &str) {
+        if let Some(slot) = self.state.lock().unwrap().streams.get_mut(&format!("GET {path}")) {
+            *slot = None;
+        }
+    }
+
+    pub fn requests(&self) -> Vec<String> {
+        self.state.lock().unwrap().requests.clone()
+    }
+
+    /// Waits until a request starting with `prefix` has arrived.
+    pub fn wait_for_request(&self, prefix: &str) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !self.requests().iter().any(|request| request.starts_with(prefix)) {
+            assert!(Instant::now() < deadline, "no request for {prefix}; requests: {:#?}", self.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for MockLichess {
+    fn drop(&mut self) {
+        // Close the streams first so their tasks end with the runtime.
+        self.state.lock().unwrap().streams.clear();
+    }
+}
+
+async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
+    let mut reader = BufReader::new(socket);
+    loop {
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+            return;
+        }
+        let mut parts = request_line.split_whitespace();
+        let (Some(method), Some(target)) = (parts.next(), parts.next()) else { return };
+        let (method, target) = (method.to_owned(), target.to_owned());
+        let mut content_length = 0;
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).await.unwrap_or(0) == 0 {
+                return;
+            }
+            let header = header.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        let mut body = vec![0; content_length];
+        if reader.read_exact(&mut body).await.is_err() {
+            return;
+        }
+        let path = target.split('?').next().unwrap_or_default();
+        let key = format!("{method} {path}");
+        let (route, is_stream) = {
+            let mut state = state.lock().unwrap();
+            state.requests.push(format!("{method} {target}"));
+            (state.routes.get(&key).cloned(), state.streams.contains_key(&key))
+        };
+        if is_stream {
+            stream(reader.into_inner(), &key, state).await;
+            return;
+        }
+        let (status, body) = route.unwrap_or((404, r#"{"error":"Not found"}"#.to_owned()));
+        let response = format!(
+            "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            if status < 400 { "OK" } else { "Error" },
+            body.len(),
+        );
+        if reader.get_mut().write_all(response.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn stream(mut socket: TcpStream, key: &str, state: Arc<Mutex<State>>) {
+    let (writer, mut lines) = mpsc::unbounded_channel();
+    state.lock().unwrap().streams.insert(key.to_owned(), Some(writer));
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\n\r\n";
+    if socket.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    while let Some(line) = lines.recv().await {
+        let chunk = format!("{:x}\r\n{line}\r\n", line.len());
+        if socket.write_all(chunk.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+    let _ = socket.write_all(b"0\r\n\r\n").await;
+}
