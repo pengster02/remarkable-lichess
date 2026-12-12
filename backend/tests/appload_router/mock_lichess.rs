@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 struct State {
     /// "METHOD /path?query", in arrival order.
     requests: Vec<String>,
-    /// "METHOD /path" to (status, JSON body, extra header lines).
+    /// "METHOD /path" to (status, body, header lines including content-type).
     routes: HashMap<String, (u16, String, String)>,
     /// Stream paths ("GET /path") to the writer of the open connection, if any.
     streams: HashMap<String, Option<mpsc::UnboundedSender<String>>>,
@@ -57,8 +57,15 @@ impl MockLichess {
     }
 
     pub fn route_with_headers(&self, method_and_path: &str, status: u16, body: serde_json::Value, headers: &[(&str, &str)]) {
+        let mut all = vec![("content-type", "application/json")];
+        all.extend_from_slice(headers);
+        self.route_raw(method_and_path, status, body.to_string(), &all);
+    }
+
+    /// A route with any body; `headers` should name its content-type.
+    pub fn route_raw(&self, method_and_path: &str, status: u16, body: String, headers: &[(&str, &str)]) {
         let headers = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
-        self.state.lock().unwrap().routes.insert(method_and_path.to_owned(), (status, body.to_string(), headers));
+        self.state.lock().unwrap().routes.insert(method_and_path.to_owned(), (status, body, headers));
     }
 
     pub fn stream(&self, path: &str) {
@@ -92,7 +99,7 @@ impl MockLichess {
     pub fn end_stream(&self, path: &str, status: u16, body: serde_json::Value) {
         let mut state = self.state.lock().unwrap();
         state.streams.remove(&format!("GET {path}"));
-        state.routes.insert(format!("GET {path}"), (status, body.to_string(), String::new()));
+        state.routes.insert(format!("GET {path}"), (status, body.to_string(), "content-type: application/json\r\n".to_owned()));
     }
 
     pub fn requests(&self) -> Vec<String> {
@@ -161,9 +168,11 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
             stream(reader.into_inner(), &key, state).await;
             return;
         }
-        let (status, body, headers) = route.unwrap_or((404, r#"{"error":"Not found"}"#.to_owned(), String::new()));
+        let (status, body, headers) = route.unwrap_or_else(|| {
+            (404, r#"{"error":"Not found"}"#.to_owned(), "content-type: application/json\r\n".to_owned())
+        });
         let response = format!(
-            "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{headers}\r\n{body}",
+            "HTTP/1.1 {status} {}\r\ncontent-length: {}\r\n{headers}\r\n{body}",
             if status < 400 { "OK" } else { "Error" },
             body.len(),
         );
