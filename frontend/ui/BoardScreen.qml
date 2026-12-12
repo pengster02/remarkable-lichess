@@ -1394,6 +1394,11 @@ Rectangle {
         boardScreen.exploreRequest = null
         boardScreen.exploreGameChange = ""
         boardScreen.selectedSquare = ""
+        // An Explore failure is about the explored position, not the game:
+        // left in place it would stand in for the game's status, possibly
+        // for days in a correspondence game.
+        if (boardScreen.boardNotice !== null && boardScreen.boardNotice.explore === true)
+            boardScreen.boardNotice = null
         boardScreen.fen = boardScreen.liveFen
         if (previous) boardScreen.refreshBoard(previous)
     }
@@ -1467,9 +1472,14 @@ Rectangle {
             return
         }
         boardScreen.exploreRequest = null
+        // A later answer replaces an earlier failure's notice, so the status
+        // line goes back to "Exploring".
+        if (msg.type !== "AnalysisFailed" && boardScreen.boardNotice !== null && boardScreen.boardNotice.explore === true)
+            boardScreen.boardNotice = null
         if (msg.type === "AnalysisFailed") {
             boardScreen.selectedSquare = ""
-            boardScreen.boardNotice = {text: msg.message || "Could not explore that move.", positionBound: true}
+            boardScreen.boardNotice = {text: msg.message || "Could not explore that move.", positionBound: true,
+                                       explore: true}
         } else if (msg.type === "AnalysisPosition") {
             var root = Object.assign({}, boardScreen.exploreRoot)
             root.legalMoves = msg.legal_moves || []

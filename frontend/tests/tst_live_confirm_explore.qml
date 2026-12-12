@@ -517,4 +517,20 @@ TestCase {
         compare(sent("MakeMove").length, 0)
         compare(gate().pending, null)
     }
+
+    // An Explore failure names the explored position. It used to stay on the
+    // status line after Back to game, standing in for "Your move" until the
+    // game changed (possibly days in a correspondence game).
+    function test_anExploreFailureNoticeEndsWithItsExplore() {
+        open(correspondence())
+        compare(board.topStatusText(), "Your move")
+        board.startExploring()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "RequestAnalysisPosition")
+        endpoint.reply({type: "AnalysisFailed", request_id: request.request_id, message: "Invalid analysis position: x"})
+        compare(board.topStatusText(), "Invalid analysis position: x")
+        board.stopExploring()
+        verify(!board.exploring)
+        compare(board.topStatusText(), "Your move")
+    }
 }
