@@ -67,7 +67,8 @@ fn main() {
         a_reply_that_overtakes_our_slow_move();
         overlapping_home_refreshes_answer_the_newest();
         a_challenge_withdrawn_while_we_accept();
-        println!("appload_router: 30 scenarios passed in {:?}", started.elapsed());
+        a_reload_during_the_saved_sign_in_check();
+        println!("appload_router: 31 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1068,7 +1069,8 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
     lichess.push(GAME, game_state(&["e2e4"], "aborted", None));
     let aborted = finished_board(&mut frontend, "the aborted game");
     assert_eq!(aborted["outcome"]["reason"], "Aborted", "{aborted}");
-    drop((lichess, frontend));
+    // The backend goes before its mock Lichess, so no stream breaks mid-line.
+    drop((frontend, lichess));
 
     let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
     let (lichess, mut frontend, board) = signed_in_board("resign", &moves, human());
@@ -1127,7 +1129,8 @@ fn castling_posts_the_kings_move_and_chess960_is_refused() {
     board.read(&mut frontend, "the castled board", played.len());
     assert_eq!(board.sans.last().map(String::as_str), Some("O-O"));
     assert_eq!(board.last["fen"], "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4", "the rook moved too");
-    drop((lichess, frontend));
+    // The backend goes before its mock Lichess, so no stream breaks mid-line.
+    drop((frontend, lichess));
 
     let (lichess, mut frontend) = signed_in("chess960");
     let mut full = game_full(&[], human());
@@ -1386,6 +1389,51 @@ fn a_challenge_withdrawn_while_we_accept() {
     let calls: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("POST /api/challenge/")).collect();
     assert_eq!(calls, [ACCEPT], "accepted once and nothing declined: {calls:#?}");
     assert!(!has_type(&replies, "GameStarted") && !has_type(&replies, "ChallengeAccepted"), "{replies:#?}");
+}
+
+/// The frontend reloads while Lichess is slow to confirm the saved sign-in.
+/// The reloaded screen gets its settings and one answer once Lichess does,
+/// not a sign-out and not two answers.
+#[cfg(feature = "test-endpoint")]
+fn a_reload_during_the_saved_sign_in_check() {
+    const ACCOUNT: &str = "GET /api/account";
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route(ACCOUNT, 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.hold(ACCOUNT);
+    lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play"}}));
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": []}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.stream("/api/stream/event");
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("reload-check", |dir| {
+        std::fs::write(dir.join("token"), "saved-token").unwrap();
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    let settle = |frontend: &mut Frontend, what: &str, ms: u64| {
+        let until = Instant::now() + Duration::from_millis(ms);
+        frontend.read_until(what, |_| Instant::now() >= until)
+    };
+    let unanswered = |replies: &[Value]| !has_type(replies, "TokenVerified") && !has_type(replies, "AuthenticationRequired")
+        && !has_type(replies, "TokenInvalid") && !has_type(replies, "AuthenticationCheckFailed");
+    frontend.send_raw(NEW_COORDINATOR, "");
+    lichess.wait_for_request(ACCOUNT);
+    let replies = settle(&mut frontend, "the check while Lichess is slow", 300);
+    assert!(has_type(&replies, "SettingsState") && unanswered(&replies), "{replies:#?}");
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = settle(&mut frontend, "the reload during the check", 300);
+    assert!(has_type(&replies, "SettingsState") && unanswered(&replies), "the reloaded screen gets its settings: {replies:#?}");
+    lichess.release(ACCOUNT);
+    let mut replies = frontend.read_until("the sign-in", |replies| has_type(replies, "TokenVerified"));
+    replies.extend(settle(&mut frontend, "anything after the sign-in", 500));
+    let verified: Vec<&Value> = replies.iter().filter(|reply| reply["type"] == "TokenVerified").collect();
+    assert_eq!(verified.len(), 1, "one answer: {replies:#?}");
+    assert_eq!(verified[0]["username"], "Me");
+    assert!(!has_type(&replies, "AuthenticationRequired") && !has_type(&replies, "TokenInvalid"), "{replies:#?}");
+    let reads = lichess.requests().iter().filter(|request| *request == ACCOUNT).count();
+    assert!(reads <= 2, "at most one fresh check for the reload: {:#?}", lichess.requests());
+    assert!(frontend.config_dir().join("token").exists());
+    frontend.send(json!({"type": "RequestHome", "request_id": 310}));
+    frontend.read_until("Home after the sign-in", |replies| answered(replies, 310));
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the

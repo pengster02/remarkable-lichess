@@ -110,10 +110,18 @@ impl MockLichess {
         }
     }
 
-    /// Ends the open stream, as Lichess does when a game is over.
+    /// Ends the open stream, as Lichess does when a game is over. Waits for
+    /// the router to open it: a request is logged before its stream is.
     pub fn close(&self, path: &str) {
-        if let Some(slot) = self.state.lock().unwrap().streams.get_mut(&stream_key(path)) {
-            *slot = None;
+        let key = stream_key(path);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(slot @ Some(_)) = self.state.lock().unwrap().streams.get_mut(&key) {
+                *slot = None;
+                return;
+            }
+            assert!(Instant::now() < deadline, "the router never opened {path}; requests: {:#?}", self.requests());
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
