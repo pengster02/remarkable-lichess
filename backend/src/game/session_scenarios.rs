@@ -439,3 +439,35 @@ fn every_start_position_is_accepted() {
         GameSession::from_game_full(&full, "me").unwrap();
     }
 }
+
+/// Timing probe for the per-frame cost on long games; run with
+/// `cargo test --release --lib scenarios::frame_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn frame_cost() {
+    let mut rng = Rng(7);
+    let mut line = Vec::new();
+    while line.len() < 300 {
+        line = random_line(&mut rng, "standard", "startpos", 300);
+    }
+    let full = full_json("standard", "startpos", &[], Color::White, "started", false);
+    let (mut session, _) = GameSession::from_game_full(&full, "me").unwrap();
+    let started = std::time::Instant::now();
+    let mut bytes = 0;
+    for ply in 1..=line.len() {
+        let message = session.apply_stream_update(state_for(&line[..ply], "started", GameWinner::Missing, 1))
+            .unwrap().unwrap();
+        bytes += serde_json::to_vec(&message).unwrap().len();
+    }
+    let per_append = started.elapsed() / line.len() as u32;
+    let started = std::time::Instant::now();
+    for _ in 0..50 {
+        session.apply_stream_update(state_for(&line[..line.len() - 2], "started", GameWinner::Missing, 1)).unwrap();
+        let message = session.board_state();
+        bytes += serde_json::to_vec(&message).unwrap().len();
+        session.apply_stream_update(state_for(&line, "started", GameWinner::Missing, 1)).unwrap();
+    }
+    let per_rebuild = started.elapsed() / 100;
+    let full_size = serde_json::to_vec(&session.board_state()).unwrap().len();
+    println!("append+serialize {per_append:?}/frame, rebuild {per_rebuild:?}, full snapshot {full_size} bytes, total {bytes}");
+}
