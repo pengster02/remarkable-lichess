@@ -401,6 +401,76 @@ TestCase {
         compare(findChild(dialog, "variationLine-3").title, "1. e4 c5")
     }
 
+    // From a position before the game's end, Line start or Previous back to
+    // the archived position used to make Next take the game's move and Line
+    // end jump to the game's end, rebasing Explore and dropping the line.
+    // The move stepped back over comes first there too.
+    function test_exploreChevronsReturnIntoALineFromAnEarlierGamePosition() {
+        var c5nf3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        var review = openReview({game_id: "explore-mid", opponent_name: "Owl", your_color: "white"},
+                                {moves: ["e4", "e5", "Nf3"], fens: [startFen, e4, e5, nf3]})
+        review.currentIndex = 1
+        review.beginExploration()
+        function position(fen) {
+            endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                            requested_fen: review.exploreFen, fen: fen, legal_moves: []})
+        }
+        function move(from, to, san, fen) {
+            verify(review.requestExplorationMove(from, to))
+            endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                            from_fen: review.exploreFen, san: san, fen: fen, legal_moves: []})
+        }
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: review.exploreFen, fen: e4,
+                        legal_moves: [{from: "c7", to: "c5"}, {from: "e7", to: "e5"}]})
+        move("c7", "c5", "c5", c5)
+        review.exploreLegalMoves = [{from: "g1", to: "f3"}]
+        move("g1", "f3", "Nf3", c5nf3)
+        compare(review.variationMoves, ["c5", "Nf3"])
+
+        var start = findChild(review, "variationLineStartButton")
+        var previous = findChild(review, "previousVariationPositionButton")
+        var next = findChild(review, "nextVariationPositionButton")
+        var end = findChild(review, "variationLineEndButton")
+
+        click(start)
+        compare(review.variationMoves, [])
+        position(e4)
+        verify(next.enabled)
+        click(next)
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, ["c5"])
+        position(c5)
+
+        click(start)
+        position(e4)
+        click(end)
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, ["c5", "Nf3"])
+        position(c5nf3)
+
+        click(previous)
+        position(c5)
+        click(previous)
+        compare(review.variationMoves, [])
+        position(e4)
+        click(next)
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, ["c5"])
+        position(c5)
+
+        // With nothing stepped back over, the archived position still
+        // follows the game: Exit leaves the line saved, and a fresh Explore
+        // at move 1 steps into 1… e5.
+        review.stopExploration()
+        review.currentIndex = 1
+        review.beginExploration()
+        position(e4)
+        compare(review.exploreForwardNodes.length, 0)
+        click(next)
+        compare(review.currentIndex, 2)
+    }
+
     function test_variationNotationNumbersFromTheRootPosition() {
         compare(VariationTree.notation(["O-O", "c3", "d6"], "r1bqk2r/8/8/8/8/8/8/R3K2R b kq - 1 7"),
                 "7… O-O 8. c3 d6")

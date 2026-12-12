@@ -703,19 +703,22 @@ Rectangle {
         }
     }
 
-    // At an archived position the game's own move comes first, as on the
-    // score sheet. Inside a line, the move stepped back over comes next, then
-    // the earliest saved child, as Lichess follows children[0].
+    // The move just stepped back over comes first, at the line's archived
+    // position too, so Line start or Previous followed by Next walks the same
+    // line again instead of dropping it for the game. Otherwise, at an
+    // archived position the game's own move comes next, as on the score
+    // sheet; inside a line, the earliest saved child, as Lichess follows
+    // children[0].
     function redoExplorationMove() {
-        if (activeVariationNode === null && currentIndex < fens.length - 1) {
-            currentIndex = currentIndex + 1
-            return
-        }
         if (exploreForwardNodes.length > 0) {
             var forward = exploreForwardNodes.slice()
             var nodeIndex = forward.pop()
             exploreForwardNodes = forward
             selectVariationNode(nodeIndex, "", true)
+            return
+        }
+        if (activeVariationNode === null && currentIndex < fens.length - 1) {
+            currentIndex = currentIndex + 1
             return
         }
         var child = VariationTree.firstChild(activeVariation, activeVariationNode)
@@ -733,12 +736,12 @@ Rectangle {
         selectVariationNode(null, "", true)
     }
 
-    // The far end of what "next" would walk through, in one step: from an
-    // archived position the game's last move; inside a line, the move stepped
-    // back over, then earliest children.
+    // The far end of what "next" would walk through, in one step: the move
+    // stepped back over, then earliest children; with nothing stepped back
+    // over, from an archived position the game's last move.
     function exploreLineEnd() {
         if (!canExploreNext) return
-        if (activeVariationNode === null && currentIndex < fens.length - 1) {
+        if (exploreForwardNodes.length === 0 && activeVariationNode === null && currentIndex < fens.length - 1) {
             currentIndex = fens.length - 1
             return
         }
