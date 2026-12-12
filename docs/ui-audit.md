@@ -165,8 +165,12 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   result band; a computer game or link that fails returns to its own tab;
   a jump to the judged move already shown turns the score sheet back to
   it; a reply Lichess could only send fresh clears a stale "Offline" on
-  any screen; a dropped game stream reads "Connecting…" in the bar too; a
-  game started while on a board joins Next game; the draft chooser closes
+  any screen, and settles "Connecting…" when Home's first read was put off
+  by a wait; a dropped game stream reads "Connecting…" in the bar too, with
+  the hollow ring, until that board's own stream answers or the board is
+  left; a rated finish reads the ratings again, so New game opened from the
+  result card shows the new rating; a game started while on a board joins
+  Next game; the draft chooser closes
   when a real-time game starts under it; and an invitation Lichess refused
   after the player left Home is named when Home opens again. In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
@@ -194,8 +198,8 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   read answers, through a refused read or a visit to Home, and is made once
   a board shows with no wait running. Startup drops a reason that only asked
   for a wait once the wait is over. A board reads the game list again when the account
-  stream reconnects, so Next game drops a game that finished while the
-  tablet slept; and the backend ages cached Home games and board clocks by
+  stream reconnects, or the next board does when it reconnected elsewhere,
+  so Next game drops a game that finished while the tablet slept; and the backend ages cached Home games and board clocks by
   time slept too (`boot_clock`, from the kernel's uptime, whose first
   reading is taken again if the tablet sleeps in the middle of it). A
   reloaded app is told of a sign-in wait still running, so its sign-in page

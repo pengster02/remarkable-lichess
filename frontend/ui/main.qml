@@ -233,6 +233,9 @@ Rectangle {
     // Keep the last report across screens. The sign-in probe and authenticated
     // Home replies describe different phases of the connection.
     property bool connectivityKnown: false
+    // The open board's stream dropped with nothing to explain it: until a
+    // stream frame or a connectivity report, only those say Lichess is back.
+    property bool gameStreamDown: false
     property bool online: false
     property var wifiConnected: null
     property string connectionMessage: ""
@@ -695,6 +698,7 @@ Rectangle {
 
     function applyConnectivity(msg) {
         root.connectivityKnown = true
+        root.gameStreamDown = false
         root.online = msg.online || false
         root.wifiConnected = msg.wifi_connected !== undefined ? msg.wifi_connected : null
         root.connectionMessage = msg.message || ""
@@ -746,6 +750,19 @@ Rectangle {
         if (msg.type === "HomeRatingsCached" && !root.speedRatingsReadOpen) return
         if (msg.type === "HomeRatings") root.speedRatingsReadOpen = false
         root.speedRatings = msg.ratings || []
+    }
+
+    // A rated finish changes that speed's rating, and New game can open from
+    // the result card without passing Home. Home reads ratings again itself;
+    // elsewhere the read is made here, once per game. During a ratings wait
+    // it is left to Home, which reads again once the wait is over.
+    function refreshRatingsAfterGame(msg) {
+        var rated = msg.type === "RatingDiff" ? Number.isInteger(msg.rating_diff)
+            : msg.rated === true && msg.aborted !== true
+        var shown = screenLoader.item
+        if (!root.hasToken || !rated || (shown && shown.readState === homeReadState) ||
+                homeReadState.ratingsHold.running || !homeReadState.rememberRatingGame(msg.game_id)) return
+        root.sendToBackend({type: "RequestHomeRatings", request_id: root.nextRequestId()})
     }
 
     function forgetSpeedRatings() {
@@ -872,9 +889,10 @@ Rectangle {
 
     // Replies only a fresh Lichess request produces. Once signed in nothing
     // probes connectivity, so without them an earlier failed Home read would
-    // leave the bar offline on every other screen. They only clear a known
-    // offline state: until Home's games read answers, that read decides (so
-    // Home's own ratings are not here), and cached replays never count.
+    // leave the bar offline on every other screen, and a Home read put off by
+    // a wait would leave it connecting. Home's own ratings are not here (its
+    // games read decides), cached replays never count, and a dropped game
+    // stream waits for its own frame.
     readonly property var lichessReachedTypes: [
         "GameHistory", "GameMoves", "SeekCreated", "CorrespondenceSeekPosted", "ChallengeCreated",
         "ComputerGameCreated", "OpenChallengeCreated", "ChallengeAccepted", "ChallengeDeclined",
@@ -882,8 +900,8 @@ Rectangle {
     ]
 
     function noteLichessReached(msg) {
-        if (!root.hasToken || !root.connectivityKnown || root.online ||
-                root.lichessReachedTypes.indexOf(msg.type) === -1) return
+        if (!root.hasToken || root.lichessReachedTypes.indexOf(msg.type) === -1) return
+        if (root.connectivityKnown ? root.online : root.gameStreamDown) return
         root.applyConnectivity({type: "ConnectivityState", online: true})
     }
 
@@ -1198,6 +1216,7 @@ Rectangle {
                     // A replayed sign-in does not check the network. Keeping the
                     // old probe or assuming Online can show the wrong startup state.
                     root.connectivityKnown = false
+                    root.gameStreamDown = false
                     root.online = false
                     root.wifiConnected = null
                     root.connectionMessage = ""
@@ -1300,14 +1319,21 @@ Rectangle {
                     homeReadState.applyGameEvent(msg, receivedAtMs)
                     root.applyAccountGameEvent(msg)
                 }
-                if (msg.type === "GameFinished") root.applyFinishToReview(msg)
+                if (msg.type === "GameFinished") {
+                    root.applyFinishToReview(msg)
+                    root.refreshRatingsAfterGame(msg)
+                }
                 // A reconnect replays game starts but not the finishes missed
                 // while the stream was down. Home re-reads on its own; a board
                 // reads the list again, or Next game would keep offering a
                 // finished game. Other screens leave it to the next read.
-                if (msg.type === "AccountEventsResumed" && accountScreen &&
-                        accountScreen.hasOwnProperty("accountOngoingGames"))
-                    root.rereadAccountGames()
+                if (msg.type === "AccountEventsResumed") {
+                    if (accountScreen && accountScreen.hasOwnProperty("accountOngoingGames"))
+                        root.rereadAccountGames()
+                    // Elsewhere the next board reads it, unless a games read
+                    // (Home's own, say) answers first.
+                    else homeReadState.boardRereadDue = true
+                }
                 if (accountScreen && accountScreen.handleMessage && (accountScreen.acceptsHomeReply ||
                         msg.type === "GameStarted" ||
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
@@ -1541,6 +1567,7 @@ Rectangle {
                 }
             } else if (msg.type === "RatingDiff") {
                 if (!root.hasToken || typeof msg.rating_diff !== "number") return
+                root.refreshRatingsAfterGame(msg)
                 var pending = root.pendingReview
                 if (pending && pending.game && pending.gameId === msg.game_id &&
                         pending.game.rated !== false && pending.game.result !== "aborted") {
@@ -1568,6 +1595,8 @@ Rectangle {
                 if (msg.type === "GameStreamReconnecting" && root.hasToken && msg.game_id === root.selectedGameId &&
                         !(msg.retry_after_ms > 0) && !msg.finish && root.connectivityKnown) {
                     root.connectivityKnown = false
+                    root.online = false
+                    root.gameStreamDown = true
                 }
                 // Deliberately never navigates on its own (confirmed via the PC
                 // emulator: a bare reconnect message with no real game yet threw the
@@ -1714,6 +1743,8 @@ Rectangle {
         source: "StartupScreen.qml"
         onSourceChanged: {
             variationRecoveryDialog.visible = false
+            // The stream that dropped was the board's, which is gone now.
+            root.gameStreamDown = false
             root.cancelPendingReview()
             var previousGameId = root.selectedGameId
             root.selectedGameId = ""
