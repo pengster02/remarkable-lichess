@@ -704,6 +704,34 @@ TestCase {
         verify(result.y >= h1.mapToItem(board, 0, h1.height).y)
         verify(findChild(result.item, "dialogPager").pageCount <= 1)
         compare([rectIn(findChild(board, "boardSquare-a8"), board), rectIn(h1, board)], geometry)
+        // The export cooldown's label wraps in the narrow three-up cell
+        // without losing words, first while waiting, then after a failed try.
+        endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+        verify(waitForRendering(board))
+        compare(top[0].text, "Review available soon")
+        verify(!top[0].enabled)
+        verify(top[0].contentItem.lineCount <= 2, top[0].text)
+        verify(!top[0].contentItem.truncated, top[0].text)
+        compare(rectIn(top[0], board).w, rectIn(top[1], board).w)
+    }
+
+    function test_aFailedReviewsCooldownFitsTheThreeUpCell() {
+        open({legal_moves: [], outcome: {result: "white", reason: "Resignation"},
+              rematch: {username: "Rival", minutes: 5, increment: 3, rated: true, color: "black", new_opponent: true}})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        var review = findChild(result.item, "reviewFinishedGameButton")
+        review.clicked()
+        var requests = endpoint.sentMessages.filter(function(m) { return m.type === "RequestGameMoves" })
+        verify(requests.length > 0)
+        endpoint.reply({type: "GameMovesFailed", request_id: requests[requests.length - 1].request_id,
+                        message: "Lichess limited game export requests.", retry_after_ms: 60000})
+        verify(waitForRendering(board))
+        review = findChild(findChild(board, "gameOverLoader").item, "reviewFinishedGameButton")
+        compare(review.text, "Retry available shortly")
+        verify(!review.enabled)
+        verify(review.contentItem.lineCount <= 2, review.text)
+        verify(!review.contentItem.truncated, review.text)
     }
 
     // With only one of them, that row alone goes three-up.

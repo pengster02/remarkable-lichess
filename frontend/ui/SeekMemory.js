@@ -62,28 +62,63 @@ function forgetPostedSeeks() {
 
 // Someone joined a correspondence seek: Lichess has used it up, so Home
 // stops naming it. Lichess's gameStart names no days per move, but the new
-// game's clock does: its days are the fewest that a posted seek offers and
-// that hold secondsLeft (a minute of slack for rounding). The oldest such
-// seek goes. One still being sent is marked, so its answer records nothing.
-// Returns whether a seek was retired.
+// game's clock does: the seek that goes is the one with the fewest days that
+// hold secondsLeft (a minute of slack for rounding), the oldest of those,
+// posted or still being sent. A seek still being sent is marked, so its
+// answer records nothing. Without a clock (the poster got Black and the
+// joiner moves first) a join is matched only when every seek offers the
+// same days. Returns whether a seek was retired.
 function retireJoinedSeek(secondsLeft) {
-    if (typeof secondsLeft !== "number" || !(secondsLeft > 0)) return false
-    function holds(days) { return days * 86400 + 60 >= secondsLeft }
-    var fewest = -1
-    posted.forEach(function(seek) {
-        if (holds(seek.days) && (fewest === -1 || seek.days < fewest)) fewest = seek.days
+    var clock = typeof secondsLeft === "number" && secondsLeft > 0
+    var candidates = posted.map(function(seek) { return {seek: seek, posted: true} })
+        .concat(posting.filter(function(known) { return !known.joined })
+            .map(function(known) { return {seek: known, posted: false} }))
+    if (candidates.length === 0) return false
+    if (!clock && candidates.some(function(candidate) { return candidate.seek.days !== candidates[0].seek.days }))
+        return false
+    var best = null
+    candidates.forEach(function(candidate) {
+        if (clock && candidate.seek.days * 86400 + 60 < secondsLeft) return
+        if (best === null || candidate.seek.days < best.seek.days) best = candidate
     })
-    if (fewest !== -1) {
-        var index = posted.findIndex(function(seek) { return seek.days === fewest })
-        posted = posted.slice(0, index).concat(posted.slice(index + 1))
-        return true
+    if (best === null) return false
+    if (best.posted) posted = posted.filter(function(seek) { return seek !== best.seek })
+    else best.seek.joined = true
+    return true
+}
+
+// A real-time seek the player stopped, or that ended, {preferences, until}.
+// Lichess can pair it just before the cancel lands, and the game then waits
+// on the first move. Lichess's site opens such a game; so does the app, for
+// a matching lobby start within closedSeekWindowMs.
+var closedSeek = null
+var closedSeekWindowMs = 20000
+
+// Whether a lobby start fits a seek's terms (fields Lichess leaves out fit).
+function seekMatches(preferences, game) {
+    return !!preferences &&
+        (typeof game.rated !== "boolean" || game.rated === preferences.rated) &&
+        (!game.color || preferences.color === "random" || game.color === preferences.color) &&
+        (!game.speed || game.speed === preferences.speed)
+}
+
+function rememberClosedSeek(preferences, now) {
+    closedSeek = preferences
+        ? {preferences: Object.assign({}, preferences), until: (now === undefined ? Date.now() : now) + closedSeekWindowMs}
+        : null
+}
+
+// Taken once, by the first matching start in the window. A clock set back
+// leaves the window's age unknown, so it closes.
+function takeClosedSeekMatch(game, now) {
+    if (!closedSeek) return false
+    var at = now === undefined ? Date.now() : now
+    if (at > closedSeek.until || at < closedSeek.until - closedSeekWindowMs) {
+        closedSeek = null
+        return false
     }
-    var sending = null
-    posting.forEach(function(known) {
-        if (!known.joined && holds(known.days) && (sending === null || known.days < sending.days)) sending = known
-    })
-    if (sending === null) return false
-    sending.joined = true
+    if (!seekMatches(closedSeek.preferences, game)) return false
+    closedSeek = null
     return true
 }
 
@@ -109,6 +144,16 @@ function hasPostingSeek(now) {
         if (!known.expired) holding = true
     })
     return holding
+}
+
+// How long the posts still holding New game back hold, in ms (0: none). A
+// post sent "later than now" holds no longer, as in hasPostingSeek.
+function postingHoldRemainingMs(now) {
+    var at = now === undefined ? Date.now() : now
+    if (!hasPostingSeek(at)) return 0
+    return posting.reduce(function(longest, known) {
+        return known.expired ? longest : Math.max(longest, known.sentAt + postingLifetimeMs - at)
+    }, 0)
 }
 
 function rememberFailedPost(days, message) {
@@ -167,4 +212,5 @@ function reset() {
     posting = []
     failedPost = null
     queued = null
+    closedSeek = null
 }

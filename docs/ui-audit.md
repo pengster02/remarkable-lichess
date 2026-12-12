@@ -213,16 +213,24 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   fontSmall only when two lines at the label size will not hold it;
   Berserk and a time gift follow the live line ("Move in ~24s · Berserk
   activated") rather than replacing it; a wait names the action it holds
-  back ("Review available shortly", "Saving available shortly") and says
+  back ("Review available soon", "Saving available shortly") and says
   Retry only after that action failed; a draw reason that already names
   the outcome stands alone ("Draw by agreement"); rating changes read
   "−5" and "±0"; Game actions reads "Claim victory" once the claim is
   open; and a seek's failure note never says "Try again" before "Post it
   again". Home's "Seek posted" note drops a seek once someone joins it: a
   lobby correspondence game this session has neither seen start nor
-  listed retires the posted seek whose days are the fewest that hold the
-  new game's clock (Lichess's gameStart names no days), so a reconnect's
-  replay of older games leaves the note alone. In the backend, a saved token is revoked through the router's
+  listed retires the seek, posted or still being sent, whose days are the
+  fewest that hold the new game's clock (Lichess's gameStart names no
+  days), so a reconnect's replay of older games leaves the note alone.
+  Without a clock (the poster got Black, and Home rows carry one only on
+  the account's turn) a join retires a seek only when every seek offers
+  the same days. A real-time seek cancelled, left or ended that Lichess
+  paired first opens its game, as Lichess's site does: a matching lobby
+  start within 20 s of the close, taken once, unless a board is showing
+  or New game is waiting on a seek again. New game's "still being
+  posted" message goes when that post's hold ends, not at the next tap.
+  In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on

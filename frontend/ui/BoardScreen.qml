@@ -2275,10 +2275,12 @@ Rectangle {
                 text: !boardScreen.finishedReviewSupported ? "Export PGN"
                     : boardScreen.openingReview ? "Opening game…"
                     : boardScreen.reviewBlockedByCooldown
-                        ? (boardScreen.reviewOpenError ? "Retry available shortly" : "Review available shortly")
+                        ? (boardScreen.reviewOpenError ? "Retry available shortly" : "Review available soon")
                     : boardScreen.reviewOpenError ? "Retry review" : finishedAction.reviewText
-                // The cooldown label needs about 441 px on one line; a card
-                // cell is 255-390 px, so it takes two lines instead. The
+                // The cooldown labels need about 441 px on one line; a card
+                // cell is 255-390 px, so they take two lines instead. A
+                // three-up cell leaves 232 px for bold fontSmall: each line
+                // ("Review" / "available soon") must fit that. The
                 // label is centred, so dropping the vertical padding leaves
                 // one-line labels where they were and gives two lines the
                 // 96 px they need.

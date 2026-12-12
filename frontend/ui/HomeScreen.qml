@@ -621,7 +621,7 @@ Rectangle {
                         homeScreen.pendingChallenges.some(function(challenge) {
                             return challenge.board_supported !== true && challenge.board_supported !== false
                         })
-                    text: "Lichess invitation details are temporarily unavailable. Try again shortly."
+                    text: "Lichess challenge details are temporarily unavailable. Try again shortly."
                     wrapMode: Text.WordWrap
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel

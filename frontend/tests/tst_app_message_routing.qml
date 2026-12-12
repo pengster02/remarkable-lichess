@@ -6204,7 +6204,7 @@ TestCase {
             compare(screen.item, board)
             verify(board.reviewOpenError.length > 0 && !board.openingReview)
             if (data.outcome === "setup") verify(board.reviewOpenError.indexOf("starting position") >= 0)
-            if (data.outcome === "terminal") verify(board.reviewOpenError.indexOf("differ from the finished Board") >= 0)
+            if (data.outcome === "terminal") verify(board.reviewOpenError.indexOf("has different moves than this game") >= 0)
             verify(exportButton.visible && recover.visible)
             compare(recover.text, "Unsaved variations · Reopen")
             verify(!endpoint.sentMessages.some(function(msg) { return msg.type === "RequestReviewVariations" }))
@@ -9268,9 +9268,8 @@ TestCase {
         endpoint.reply(lobbyStart("joined02", 86400))
         compare(ids(), ["three002"])
         compare(notice.title, "Seek posted: 3 days per move")
-        // No clock to match, or more time than any seek offers: not a join
-        // of these.
-        endpoint.reply(lobbyStart("joined03", undefined))
+        // More time than any seek offers: not a join of these. (A start
+        // without a clock: test_aJoinWithoutItsClockRetiresOnlyAnUnambiguousSeek.)
         endpoint.reply(lobbyStart("joined04", 5 * 86400))
         compare(ids(), ["three002"])
         verify(notice.visible)
@@ -9302,6 +9301,61 @@ TestCase {
         compare(SeekMemory.postedSeeks().length, 1)
     }
 
+    function test_aJoinWithoutItsClockRetiresOnlyAnUnambiguousSeek_data() {
+        return [
+            {tag: "one seek, the poster got Black", seeks: [3], expected: []},
+            {tag: "two seeks of one length go oldest first", seeks: [3, 3], expected: ["seek0002"]},
+            {tag: "seeks of two lengths stay", seeks: [1, 3], expected: ["seek0001", "seek0002"]},
+            {tag: "the start's own clock picks among them", seeks: [1, 3], startClock: 3 * 86400,
+             expected: ["seek0001"]}
+        ]
+    }
+
+    // The Home row shows a correspondence clock only on the account's turn,
+    // so a poster who got Black hears of the join without one. A seek is
+    // then retired only when the seeks leave no doubt which was joined,
+    // unless the start carries its own clock (seconds_left).
+    function test_aJoinWithoutItsClockRetiresOnlyAnUnambiguousSeek(data) {
+        data.seeks.forEach(function(days, index) {
+            SeekMemory.rememberPostedSeek({id: "seek000" + (index + 1), days: days})
+        })
+        app.navigateTo("HomeScreen.qml")
+        var start = lobbyStart("joined01", undefined)
+        start.home_game.is_my_turn = false
+        if (data.startClock !== undefined) start.seconds_left = data.startClock
+        endpoint.reply(start)
+        compare(SeekMemory.postedSeeks().map(function(seek) { return seek.id }), data.expected)
+        compare(postedSeeksNotice().visible, data.expected.length > 0)
+    }
+
+    // A 1-day seek still being sent is the closer fit for a 1-day join than
+    // a posted 3-day seek: the 3-day seek, still open, stays named.
+    function test_aJoinBeforeTheAnswerRetiresTheSeekBeingSent() {
+        SeekMemory.rememberPostedSeek({id: "three001", days: 3})
+        SeekMemory.rememberPostingSeek(77, 1)
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply(lobbyStart("joined01", 86400 - 30))
+        compare(SeekMemory.postedSeeks(), [{id: "three001", days: 3}])
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: 77, seek_id: "one00001", days: 1})
+        compare(SeekMemory.postedSeeks(), [{id: "three001", days: 3}])
+        compare(postedSeeksNotice().title, "Seek posted: 3 days per move")
+    }
+
+    // A join already matched to a post still being sent leaves that post
+    // out of the next match: a clockless join then has one seek to fit.
+    function test_aSecondJoinSkipsThePostAlreadyJoined() {
+        SeekMemory.rememberPostedSeek({id: "three001", days: 3})
+        SeekMemory.rememberPostingSeek(77, 1)
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply(lobbyStart("joined01", 86400 - 30))
+        compare(SeekMemory.postedSeeks(), [{id: "three001", days: 3}])
+        var start = lobbyStart("joined02", undefined)
+        start.home_game.is_my_turn = false
+        endpoint.reply(start)
+        compare(SeekMemory.postedSeeks(), [])
+        verify(!postedSeeksNotice().visible)
+    }
+
     // Joined before Lichess's answer to the post arrived: the answer then
     // records nothing, so Home never names a seek that is already a game.
     function test_aSeekJoinedBeforeItsAnswerIsNeverNamed() {
@@ -9316,6 +9370,113 @@ TestCase {
         verify(String(screen.source).endsWith("HomeScreen.qml"))
         verify(!postedSeeksNotice().visible)
         compare(SeekMemory.postedSeeks(), [])
+    }
+
+    function realtimeStart(gameId, extra) {
+        return Object.assign({type: "GameStarted", game_id: gameId, from_realtime_lobby: true, from_lobby: true,
+                              board_supported: true, speed: "rapid", rated: false,
+                              home_game: {game_id: gameId, opponent_name: "Rival", is_my_turn: true}}, extra || {})
+    }
+
+    function test_aMatchJustAfterTheSeekClosedOpensItsGame_data() {
+        return [
+            {tag: "cancelled on New game", close: "cancel", opens: true},
+            {tag: "left for Home", close: "back", opens: true},
+            {tag: "left without Back", close: "away", opens: true},
+            {tag: "search ended", close: "ended", opens: true},
+            {tag: "other terms", close: "cancel", start: {speed: "classical"}, opens: false},
+            {tag: "not playable on the tablet", close: "cancel", start: {board_supported: false}, opens: false},
+            {tag: "after the window", close: "cancel", late: true, opens: false},
+            {tag: "a known game replayed", close: "cancel", known: true, opens: false}
+        ]
+    }
+
+    // Lichess can pair a real-time seek just before the cancel lands; the
+    // game then waits on the first move, and Lichess's site opens it. So does
+    // the app, for a matching start soon after the seek closed, wherever the
+    // player went from New game; once, and not for other terms.
+    function test_aMatchJustAfterTheSeekClosedOpensItsGame(data) {
+        app.navigateTo("HomeScreen.qml")
+        // A reconnect replays every ongoing game's start, this one's too.
+        if (data.known) {
+            endpoint.reply(realtimeStart("raced001", data.start))
+            verify(String(screen.source).endsWith("HomeScreen.qml"))
+        }
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        endpoint.reply({type: "SeekCreated", request_id: request})
+        verify(seek.waiting)
+        if (data.close === "cancel") {
+            findChild(seek, "cancelMatchButton").clicked()
+        } else if (data.close === "back") {
+            findChild(app, "topBarBackButton").clicked()
+            verify(String(screen.source).endsWith("HomeScreen.qml"))
+        } else if (data.close === "away") {
+            app.navigateTo("HomeScreen.qml")
+            verify(String(screen.source).endsWith("HomeScreen.qml"))
+        } else {
+            endpoint.reply({type: "SeekEnded", request_id: request})
+            findChild(seek, "matchSettlement").triggered()
+            verify(seek.seekEnded && !seek.waiting)
+        }
+        var closedOn = String(screen.source)
+        // The window is 20 s: a pairing raced against the cancel arrives
+        // well within it, and a later start is a new pairing.
+        verify(SeekMemory.closedSeek !== null)
+        verify(SeekMemory.closedSeek.until - Date.now() > 19000)
+        verify(SeekMemory.closedSeek.until - Date.now() <= 20000)
+        if (data.late) SeekMemory.closedSeek.until = Date.now() - 1
+        var sent = endpoint.sentMessages.length
+        endpoint.reply(realtimeStart("raced001", data.start))
+        var resumed = endpoint.sentMessages.slice(sent).filter(function(message) { return message.type === "ResumeGame" })
+        if (!data.opens) {
+            compare(String(screen.source), closedOn)
+            compare(resumed, [])
+            return
+        }
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(resumed, [{type: "ResumeGame", game_id: "raced001"}])
+        // Taken once: a later start of the same terms is not that seek's.
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply(realtimeStart("raced002"))
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+    }
+
+    // A new search replaces the closed one: its own match opens as usual,
+    // and the closed seek's window does not open another game meanwhile.
+    function test_aNewSearchForgetsTheClosedSeek() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.submitSeek()
+        endpoint.reply({type: "SeekCreated", request_id: seek.matchRequestId})
+        findChild(seek, "cancelMatchButton").clicked()
+        verify(SeekMemory.closedSeek !== null)
+        seek.submitSeek()
+        compare(SeekMemory.closedSeek, null)
+        endpoint.reply({type: "SeekCreated", request_id: seek.matchRequestId})
+        endpoint.reply(realtimeStart("found001"))
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(app.selectedGameId, "found001")
+        compare(SeekMemory.closedSeek, null)
+    }
+
+    // A post with no answer stops holding New game back once its lifetime
+    // runs out; the hold's message goes then, not at the next tap.
+    function test_theHoldMessageGoesWhenTheHoldEnds() {
+        SeekMemory.rememberPostingSeek(90, 3, Date.now() - SeekMemory.postingLifetimeMs + 400)
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.submitSeek()
+        compare(seek.formError, seek.postHoldMessage)
+        verify(SeekMemory.hasPostingSeek())
+        tryCompare(seek, "formError", "", 1500)
+        verify(!SeekMemory.hasPostingSeek())
+        verify(!findChild(seek, "seekErrorText").visible)
     }
 
     function test_aWaitOnALeftSeekNamesOnlyItsCauseOnHome_data() {
@@ -11398,7 +11559,7 @@ TestCase {
         }
         board = screen.item
         verify(board.gameOver)
-        compare(board.reviewOpenError, "The export's moves differ from the finished Board. Try again or export its PGN.")
+        compare(board.reviewOpenError, "Lichess's export has different moves than this game. Try again or export its PGN.")
         verify(findChild(board, "exportFinishedGameButton").visible)
         findChild(board, "reviewFinishedGameButton").clicked()
         var retry = gameMoveRequests().slice(-1)[0]
@@ -11578,8 +11739,8 @@ TestCase {
         var board = screen.item
         verify(board.gameOver && !board.openingReview)
         compare(board.gameResult, data.noOutcome ? "" : "loss")
-        verify(findChild(board, "finishedReviewError").text.indexOf("starting position") >= 0)
-        if (data.conflict) verify(findChild(board, "finishedReviewError").text.indexOf("differs from the Board") >= 0)
+        if (!data.conflict) verify(findChild(board, "finishedReviewError").text.indexOf("starting position") >= 0)
+        if (data.conflict) verify(findChild(board, "finishedReviewError").text.indexOf("starts from a different position than this game") >= 0)
         verify(findChild(board, "exportFinishedGameButton").visible)
         if (!data.loaded)
             verify(!endpoint.sentMessages.some(function(message) { return message.type === "RequestReviewVariations" }))
@@ -11676,7 +11837,7 @@ TestCase {
             var finished = screen.item
             verify(String(screen.source).endsWith("BoardScreen.qml"))
             compare(finished.moveHistory, ["e4"])
-            verify(finished.reviewOpenError.indexOf("moves differ") >= 0)
+            verify(finished.reviewOpenError.indexOf("has different moves than this game") >= 0)
             verify(!finished.retainedReviewAvailable)
             verify(!findChild(finished, "reviewFinishedGameButton").enabled)
             verify(findChild(finished, "exportFinishedGameButton").visible)
@@ -11856,7 +12017,7 @@ TestCase {
                         moves: [], fens: [data.full ? startFen : customStart]})
         if (data.full) {
             compare(screen.item, board)
-            verify(findChild(board, "finishedReviewError").text.indexOf("differs from the Board") >= 0)
+            verify(findChild(board, "finishedReviewError").text.indexOf("starts from a different position than this game") >= 0)
         } else {
             compare(screen.item.fens[0], customStart)
         }
@@ -11916,7 +12077,7 @@ TestCase {
             compare(board.positionHistory, [late.fen])
             compare(board.moveHistory, [])
         }
-        verify(findChild(board, "finishedReviewError").text.indexOf("moves differ") >= 0)
+        verify(findChild(board, "finishedReviewError").text.indexOf("has different moves than this game") >= 0)
         verify(findChild(board, "exportFinishedGameButton").visible)
         findChild(board, "reviewFinishedGameButton").clicked()
         var retry = gameMoveRequests().slice(-1)[0]
@@ -12424,7 +12585,7 @@ TestCase {
         compare(screen.item.gameId, "second01")
         review = findChild(screen.item, "reviewFinishedGameButton")
         verify(review.visible && !review.enabled)
-        compare(review.text, "Review available shortly")
+        compare(review.text, "Review available soon")
         app.gameExportRetryAt = Date.now() + 50
         tryCompare(review, "enabled", true)
         compare(review.text, "Review game")
