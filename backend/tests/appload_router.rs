@@ -2865,6 +2865,16 @@ fn action_waits_reach_a_reloaded_screen() {
     assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting challenge responses. Try again in "), "{limited}");
     assert!(limited["retry_after_ms"].as_u64().is_some_and(|ms| ms >= 59_000), "at least Lichess's minute: {limited}");
     assert!(limited.get("wait_reason").is_none(), "a rate limit is not an outage: {limited}");
+    // Accepting meanwhile waits too, without asking Lichess.
+    let responses = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/c9/")).count();
+    let asked = responses(&lichess);
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c9", "request_id": 704}));
+    let replies = frontend.read_until("the waiting accept", |replies| answered(replies, 704));
+    let waiting = replies.iter().find(|reply| reply["request_id"] == 704).unwrap();
+    assert_eq!(waiting["type"], "ChallengeActionFailed", "{waiting}");
+    assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting challenge responses. Try again in "), "{waiting}");
+    assert!(waiting["retry_after_ms"].as_u64().is_some_and(|ms| ms <= limited["retry_after_ms"].as_u64().unwrap()), "{waiting}");
+    assert_eq!(responses(&lichess), asked, "{:#?}", lichess.requests());
 
     lichess.push("/api/stream/event", json!({"type": "gameFinish", "game": {
         "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "status": {"id": 31, "name": "resign"}, "winner": "white",
