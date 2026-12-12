@@ -848,6 +848,9 @@ Rectangle {
         gameReviewScreen.showReviewOptions = false
         if (gameReviewScreen.exploreMode) gameReviewScreen.stopExploration()
         gameReviewScreen.currentIndex = target
+        // A lone judged move wraps round to itself, which changes nothing;
+        // the sheet may still be paged away from it.
+        moveReveal.restart()
         return true
     }
 
