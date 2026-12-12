@@ -169,10 +169,13 @@ fn you<'a>(full: &'a GameFull, your_color: &str) -> &'a crate::lichess::models::
 
 // The same game again with the sides swapped, as lila's ChallengeMaker builds
 // a rematch: clock or days, mode, From Position start. None where the account's
-// side is a guess, for arena games (no rematch there), and where the challenge
-// form cannot carry the time control: unlimited games, and clocks that are not
-// whole minutes. The opponent is left out where the challenge specs refuse the
-// increment (above 60 s), which a lobby seek allows up to 180 s.
+// side is a guess, for arena games (no rematch there), and where New game's
+// form, which a rematch fills, cannot carry the time control: unlimited games,
+// and clocks that are not whole minutes. The challenge API takes both (no clock
+// and no days; a 15, 30, 45 or 90 s limit), but the form offers neither, so
+// the app creates no such game either. The opponent is left out where the
+// challenge specs refuse the increment (above 60 s), which a lobby seek allows
+// up to 180 s.
 fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<RematchTerms> {
     let your_color = known_color?;
     if full.tournament_id.is_some() {
