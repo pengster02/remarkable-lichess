@@ -1238,7 +1238,8 @@ async fn settle_chat(
     match result {
         Ok(()) => Some(BackendMessage::ChatSent { game_id, text }),
         Err(error) if is_unauthorized(&error) => None,
-        Err(error) => Some(BackendMessage::ChatFailed { game_id, text, message: error.to_string() }),
+        // Shown on the board after "Not sent ·", so in words, not as a URL and status.
+        Err(error) => Some(BackendMessage::ChatFailed { game_id, text, message: user_facing_reason(&error) }),
     }
 }
 
@@ -6683,6 +6684,9 @@ mod chat_tests {
         Mock::given(method("POST")).and(path("/api/board/game/g3/chat"))
             .respond_with(ResponseTemplate::new(401))
             .expect(1).mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/board/game/g4/chat"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "60"))
+            .expect(1).mount(&server).await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let presets = SentPresets::default();
         let wp = ChatPreset::parse("Well played").unwrap();
@@ -6698,7 +6702,7 @@ mod chat_tests {
         match settle_chat(&client, "g2".into(), wp, &presets).await {
             Some(BackendMessage::ChatFailed { game_id, text, message }) => {
                 assert_eq!((game_id.as_str(), text.as_str()), ("g2", "Well played"));
-                assert!(message.contains("Not your game"), "{message}");
+                assert_eq!(message, "Not your game");
             }
             other => panic!("expected ChatFailed, got {other:?}"),
         }
@@ -6707,6 +6711,12 @@ mod chat_tests {
         // A refused credential signs the account out instead of answering.
         assert_eq!(admit_chat("g3", "Well played", true, Some("g3"), &presets), Ok(wp));
         assert_eq!(settle_chat(&client, "g3".into(), wp, &presets).await, None);
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+
+        // A limit reads as words on the board, not as a URL and a status line.
+        assert_eq!(admit_chat("g4", "Well played", true, Some("g4"), &presets), Ok(wp));
+        assert_eq!(settle_chat(&client, "g4".into(), wp, &presets).await,
+            Some(BackendMessage::ChatFailed { game_id: "g4".into(), text: "Well played".into(),
+                message: "Lichess is limiting requests. Wait before trying again.".into() }));
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 }

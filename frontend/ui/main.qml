@@ -127,7 +127,10 @@ Rectangle {
     // and a shared Review flag would label ordinary archive opens as recovery.
     readonly property bool openingVariationDraft: pendingReview !== null && pendingReview.recoveringDraft
     readonly property bool canReopenVariationDraft: hasToken && recoverableVariationGames.length > 0 &&
-        !gameExportCooldown.running && pendingReview === null
+        !gameExportCooldown.running && pendingReview === null && !screenKeepsPlayer
+    // A real-time board that is still playable hides Back; reopening a draft
+    // would leave it just the same, so the draft waits until it can.
+    readonly property bool screenKeepsPlayer: !!screenLoader.item && screenLoader.item.canNavigateHome === false
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
     RequestCooldown {
         id: cloudCooldown
@@ -1836,7 +1839,8 @@ Rectangle {
             bottomInset: theme.spacingXs / 2
             highlighted: true
             visible: root.hasToken && (root.openingVariationDraft || !!root.recoverableVariationDraft) &&
-                (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft"))
+                (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft")) &&
+                !root.screenKeepsPlayer
             enabled: root.canReopenVariationDraft
             text: root.openingVariationDraft ? "Opening draft…"
                 : gameExportCooldown.running ? "Draft retry available shortly"

@@ -3032,17 +3032,19 @@ Rectangle {
             anchors.fill: parent
             displayMethod: EinkRefreshArea.UI
         }
-        // Names the buttons as chat, not as more result actions.
+        // Names the buttons as chat, not as more result actions. A failed
+        // preset says so here; the band has no room for the reason, which
+        // Actions' chat caption gives.
         Text {
             id: resultChatLabel
             objectName: "resultChatLabel"
             anchors.left: parent.left
             anchors.leftMargin: theme.spacingSmall
             anchors.verticalCenter: parent.verticalCenter
-            text: "Say"
+            text: gameChat.failure.length > 0 ? "Not sent" : "Say"
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
-            color: theme.textMuted
+            color: gameChat.failure.length > 0 ? theme.errorText : theme.textMuted
         }
         ChatPresetGrid {
             anchors.left: resultChatLabel.right

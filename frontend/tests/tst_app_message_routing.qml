@@ -5086,6 +5086,55 @@ TestCase {
         compare(closes().length, 1)
     }
 
+    // Back is hidden while a real-time game is playable; the draft's shortcut
+    // in the top bar must not be a second way off the board.
+    function test_anUnsavedDraftWaitsUntilALiveGameCanBeLeft() {
+        var game = "archive1"
+        var first = choose(game)
+        endpoint.reply({type: "GameMoves", request_id: first, game_id: game,
+                        moves: [], fens: [startFen], variation_storage: true, line_hash: "first-line"})
+        var review = screen.item
+        endpoint.reply({type: "ReviewVariations", review_id: first, variations: {positions: []}})
+        review.reviewVariations = {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4", fen:
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"}]}]}
+        review.saveVariations()
+        var unsaved = endpoint.sentMessages.slice(-1)[0]
+        findChild(app, "topBarBackButton").clicked()
+        endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: first, request_id: unsaved.request_id,
+                        message: "Could not save variations."})
+        var recover = findChild(app, "variationRecoveryButton")
+        verify(recover.visible && recover.enabled)
+
+        app.openGame("live")
+        var snapshot = boardState("live")
+        snapshot.position_id = 3
+        snapshot.game_stream_connected = true
+        snapshot.awaiting_game_start = true
+        snapshot.initial_clock_ms = 600000
+        snapshot.main_clock_paused = true
+        endpoint.reply(snapshot)
+        var board = screen.item
+        // Before the game starts the board can be left, and so can the draft.
+        verify(findChild(app, "topBarBackButton").visible)
+        verify(recover.visible && recover.enabled)
+
+        delete snapshot.awaiting_game_start
+        snapshot.main_clock_paused = false
+        snapshot.legal_moves = [{from: "e2", to: "e4"}]
+        endpoint.reply(snapshot)
+        verify(!findChild(app, "topBarBackButton").visible)
+        verify(!recover.visible)
+        verify(!app.canReopenVariationDraft)
+        var sent = endpoint.sentMessages.length
+        app.reopenVariationDraft(game)
+        compare(screen.item, board)
+        compare(endpoint.sentMessages.length, sent)
+
+        endpoint.reply({type: "GameFinished", game_id: "live"})
+        verify(board.canNavigateHome)
+        verify(recover.visible && recover.enabled)
+    }
+
     function test_variationSaveRecoveryKeepsTheLatestMatchingDraft_data() {
         return [{tag: "retry from History", path: "history"}, {tag: "retry from Home", path: "home"},
                 {tag: "corrected replay with matching position", path: "changed"},
@@ -7931,6 +7980,29 @@ TestCase {
         verify(waitForRendering(error))
         compare(error.text, "Please retry")
         compare(pager.contentY, 0)
+    }
+
+    function test_aCreationFailureReturnsToItsOwnTab_data() {
+        return [{tag: "computer", mode: "computer", button: "computerGameButton"},
+                {tag: "link", mode: "open", button: "openChallengeButton"}]
+    }
+
+    function test_aCreationFailureReturnsToItsOwnTab(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.selectMode(data.mode)
+        var action = findChild(seek, data.button)
+        action.clicked()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        // The player looks at Quick pairing while it is on its way.
+        seek.selectMode("seek")
+        endpoint.reply({type: "MatchCreationFailed", request_id: request.request_id, message: "Try again"})
+        compare(seek.mode, data.mode)
+        verify(action.visible && action.enabled)
+        var error = findChild(seek, "seekErrorText")
+        compare(error.text, "Try again")
+        verify(!findChild(seek, "findOpponentButton").visible)
     }
 
     function test_matchCreationIsScopedAcrossVisits_data() {

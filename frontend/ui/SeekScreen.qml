@@ -1357,10 +1357,16 @@ Rectangle {
             Qt.callLater(seekScreen.revealOpenChallenge)
         } else if (msg.type === "MatchCreationFailed") {
             if (!seekScreen.creatingMatch || msg.request_id !== seekScreen.matchRequestId) return
-            var retry = seekScreen.pendingAction === "computer" ? computerGameButton : openChallengeButton
+            var failed = seekScreen.pendingAction
+            var retry = failed === "computer" ? computerGameButton : openChallengeButton
             seekScreen.pendingAction = ""
             seekScreen.clearWaiting()
-            seekScreen.showSetupError(msg.retry_after_ms > 0 ? "" : msg.message || "Lichess could not create that game.", retry)
+            // Like a created link, the refusal belongs to its own tab: shown
+            // under another, it would read as that tab's failure.
+            var moved = seekScreen.mode !== failed
+            seekScreen.mode = failed
+            seekScreen.showSetupError(msg.retry_after_ms > 0 ? "" : msg.message || "Lichess could not create that game.",
+                                      retry, moved)
         } else if (msg.type === "GameStarted") {
             if (seekScreen.trackingDirectChallenge) {
                 if (msg.board_supported === false || !msg.game_id) return
