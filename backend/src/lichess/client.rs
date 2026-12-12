@@ -147,6 +147,21 @@ pub(crate) fn http_retry_after(error: &anyhow::Error, status: reqwest::StatusCod
 /// Shared with the OAuth sign-in flow (see lichess::oauth), which talks to the
 /// same host before any client exists to hold it.
 pub const LICHESS_BASE_URL: &str = "https://lichess.org";
+
+#[cfg(all(feature = "test-endpoint", feature = "production"))]
+compile_error!("test-endpoint lets the environment redirect the Lichess token; never build it into production");
+
+/// The host the AppLoad router talks to: always Lichess, except in a build with
+/// the test-only `test-endpoint` feature, where the router harness can name a
+/// local mock server.
+#[cfg(feature = "transport")]
+pub(crate) fn router_base_url() -> String {
+    #[cfg(feature = "test-endpoint")]
+    if let Some(url) = std::env::var_os("REMARKABLE_LICHESS_TEST_BASE_URL").and_then(|url| url.into_string().ok()) {
+        return url;
+    }
+    LICHESS_BASE_URL.to_owned()
+}
 pub(super) const LICHESS_USER_AGENT: &str = "remarkable-lichess";
 const OPENING_EXPLORER_URL: &str = "https://explorer.lichess.org";
 
@@ -290,6 +305,11 @@ fn report_http_error(error: HttpResponseError) -> anyhow::Error {
 impl LichessClient {
     pub fn new(token: String) -> Self {
         Self::with_base_url(token, LICHESS_BASE_URL.to_string())
+    }
+
+    #[cfg(feature = "transport")]
+    pub(crate) fn for_router(token: String) -> Self {
+        Self::with_base_url(token, router_base_url())
     }
 
     pub fn with_base_url(token: String, base_url: String) -> Self {

@@ -122,11 +122,14 @@ cargo clippy --all-targets -- -D warnings
 
 On Linux, add the transport feature to also build and run the AppLoad router
 tests in `backend_app.rs` and `tests/appload_router.rs`, which plays the tablet
-over a real AppLoad socket while signed out. Plain `cargo test` skips both:
+over a real AppLoad socket. Plain `cargo test` skips both. The test-only
+`test-endpoint` feature adds a signed-in game played against a local mock of
+lichess.org; it lets an environment variable redirect the router, so it never
+goes into a device build and refuses to compile with `production`:
 
 ```bash
-cargo test --features transport
-cargo clippy --features transport --all-targets -- -D warnings
+cargo test --features transport,test-endpoint
+cargo clippy --features transport,test-endpoint --all-targets -- -D warnings
 ```
 
 The live-session scenario backtest (`game/session_scenarios.rs`) runs 120

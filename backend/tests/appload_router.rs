@@ -1,11 +1,13 @@
-//! End-to-end scenarios for the AppLoad router while signed out.
+//! End-to-end scenarios for the AppLoad router.
 //!
 //! AppLoad's client reads its socket path from the first program argument and
 //! keeps the socket private, so the router cannot be driven in-process. This
 //! binary (harness = false) plays the tablet instead: it listens on a
 //! SOCK_SEQPACKET socket, starts itself again as the real backend on that
 //! socket, and speaks the wire protocol. Nothing here reaches the network:
-//! without a saved token the router answers locally.
+//! without a saved token the router answers locally, and the signed-in
+//! scenario (built only with the test-endpoint feature) talks to a local mock
+//! of lichess.org.
 //!
 //! Each scenario checks that the backend stays up, answers every request that
 //! carries a request ID, rejects malformed input with an error message, and
@@ -17,6 +19,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
+
+#[cfg(feature = "test-endpoint")]
+#[path = "appload_router/mock_lichess.rs"]
+mod mock_lichess;
 
 const CHILD_ENV: &str = "APPLOAD_ROUTER_TEST_CHILD";
 const FRONTEND_TO_BACKEND: u32 = 1;
@@ -33,7 +39,16 @@ fn main() {
     malformed_and_unknown_messages_get_an_error_and_the_backend_keeps_running();
     settings_survive_a_frontend_reload();
     a_closed_frontend_stops_the_backend_cleanly();
-    println!("appload_router: 4 scenarios passed in {:?}", started.elapsed());
+    #[cfg(feature = "test-endpoint")]
+    {
+        a_signed_in_game_is_played_to_the_end();
+        println!("appload_router: 5 scenarios passed in {:?}", started.elapsed());
+    }
+    #[cfg(not(feature = "test-endpoint"))]
+    println!(
+        "appload_router: 4 scenarios passed in {:?} (add --features test-endpoint for the signed-in game)",
+        started.elapsed(),
+    );
 }
 
 fn run_backend() {
@@ -63,15 +78,22 @@ impl Drop for TempDir {
 
 impl Frontend {
     fn start(name: &str) -> Self {
+        Self::start_with(name, |_| Vec::new())
+    }
+
+    /// Starts a backend after `prepare` fills its config directory; it returns extra environment.
+    fn start_with(name: &str, prepare: impl FnOnce(&Path) -> Vec<(&'static str, String)>) -> Self {
         let dir = std::env::temp_dir().join(format!("appload-router-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s");
         let listener = seqpacket_listener(&path);
+        let environment = prepare(&dir);
         let child = Command::new(std::env::current_exe().unwrap())
             .arg(&path)
             .env(CHILD_ENV, "1")
             .env("REMARKABLE_LICHESS_CONFIG_DIR", &dir)
+            .envs(environment)
             .spawn()
             .expect("start the backend");
         let socket = accept_with_timeout(&listener, Duration::from_secs(20));
@@ -261,6 +283,151 @@ fn a_closed_frontend_stops_the_backend_cleanly() {
         }
         assert!(Instant::now() < deadline, "the backend kept running after the frontend closed");
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(feature = "test-endpoint")]
+fn a_signed_in_game_is_played_to_the_end() {
+    const GAME: &str = "/api/board/game/stream/g1";
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": [{
+        "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "", "perf": "rapid", "speed": "rapid", "rated": false,
+        "secondsLeft": 600, "source": "friend", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }]}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.route("GET /api/users/status", 200, json!([]));
+    for uci in ["f2f3", "g2g4"] {
+        lichess.route(&format!("POST /api/board/game/g1/move/{uci}"), 200, json!({"ok": true}));
+    }
+    lichess.stream("/api/stream/event");
+    lichess.stream(GAME);
+
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("signed-in", |dir| {
+        std::fs::write(dir.join("token"), "saved-token").unwrap();
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the saved sign-in", |replies| has_type(replies, "TokenVerified"));
+    let verified = replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap();
+    assert_eq!(verified["username"], "Me");
+    assert!(!has_type(&replies, "AuthenticationRequired"), "the saved token signs in: {replies:#?}");
+    frontend.send(json!({"type": "RequestHome", "request_id": 1}));
+    let replies = frontend.read_until("Home", |replies| has_type(replies, "HomeState"));
+    let home = replies.iter().find(|reply| reply["type"] == "HomeState").unwrap();
+    assert!(home.to_string().contains(r#""game_id":"g1""#), "Home lists the game: {home}");
+
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, json!({
+        "type": "gameFull", "id": "g1", "rated": false, "variant": {"key": "standard", "name": "Standard"},
+        "speed": "rapid", "perf": {"name": "Rapid"}, "createdAt": 1_700_000_000_000u64,
+        "clock": {"initial": 600_000, "increment": 0},
+        "white": {"id": "me", "name": "Me", "rating": 1500}, "black": {"id": "opp", "name": "Opp", "rating": 1500},
+        "initialFen": "startpos",
+        "state": {"type": "gameState", "moves": "", "wtime": 600_000, "btime": 600_000, "winc": 0, "binc": 0, "status": "started"},
+    }));
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the opening board", 0);
+    assert_eq!(board.last["your_color"], "white");
+    assert_eq!(board.last["legal_moves"].as_array().unwrap().len(), 20);
+
+    // Each of our moves is posted once, then Lichess echoes it and the opponent answers.
+    let line = ["f2f3", "e7e5", "g2g4", "d8h4"];
+    for (turn, pair) in line.chunks(2).enumerate() {
+        let ours = pair[0];
+        let request_id = 40 + turn as u64;
+        frontend.send(json!({
+            "type": "MakeMove", "from": &ours[..2], "to": &ours[2..], "request_id": request_id,
+            "expected_game_id": "g1", "expected_position_id": board.position_id,
+        }));
+        let replies = frontend.read_until("the move to be submitted", |replies| has_type(replies, "MoveSubmitted"));
+        assert!(!has_type(&replies, "MoveRejected"), "{replies:#?}");
+        lichess.wait_for_request(&format!("POST /api/board/game/g1/move/{ours}"));
+        let played = &line[..turn * 2 + 1];
+        lichess.push(GAME, game_state(played, "started", None));
+        board.read(&mut frontend, "our move's echo", played.len());
+        let played = &line[..turn * 2 + 2];
+        let (status, winner) = if played.len() == line.len() { ("mate", Some("black")) } else { ("started", None) };
+        lichess.push(GAME, game_state(played, status, winner));
+        board.read(&mut frontend, "the opponent's reply", played.len());
+    }
+    assert_eq!(board.sans, ["f3", "e5", "g4", "Qh4#"]);
+    assert_eq!(board.last["last_move"], json!(["d8", "h4"]), "{}", board.last);
+    assert_eq!(board.last["legal_moves"].as_array().unwrap().len(), 0, "a mated side has no moves");
+    assert!(board.last["outcome"].is_object(), "the board shows the result: {}", board.last);
+
+    // Lichess ends the stream and announces the finish on the account stream.
+    lichess.close(GAME);
+    lichess.push("/api/stream/event", json!({"type": "gameFinish", "game": {
+        "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "status": {"id": 30, "name": "mate"}, "winner": "black",
+        "rated": false, "source": "friend", "speed": "rapid", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }}));
+    let settle = Instant::now() + Duration::from_millis(500);
+    let after = frontend.read_until("the finish event to settle", |_| Instant::now() >= settle);
+    let finishes: Vec<&Value> = board.others.iter().chain(&after).filter(|reply| reply["type"] == "GameFinished").collect();
+    assert_eq!(finishes.len(), 1, "the board and the account stream report one finish: {finishes:#?}");
+    assert_eq!(finishes[0]["game_id"], "g1");
+    assert_eq!(finishes[0]["rated"], false);
+
+    let moves: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
+    assert_eq!(moves, ["POST /api/board/game/g1/move/f2f3", "POST /api/board/game/g1/move/g2g4"], "each move posted once");
+    assert!(!board.urls_shown, "no request URLs on screen");
+}
+
+#[cfg(feature = "test-endpoint")]
+fn game_state(moves: &[&str], status: &str, winner: Option<&str>) -> Value {
+    let mut state = json!({
+        "type": "gameState", "moves": moves.join(" "), "wtime": 590_000, "btime": 590_000, "winc": 0, "binc": 0,
+        "status": status,
+    });
+    if let Some(winner) = winner {
+        state["winner"] = json!(winner);
+    }
+    state
+}
+
+/// BoardScreen's view of the game: whole histories replace it, appends extend it.
+#[cfg(feature = "test-endpoint")]
+#[derive(Default)]
+struct BoardModel {
+    position_id: u64,
+    sans: Vec<String>,
+    last: Value,
+    /// Replies other than BoardState, in order.
+    others: Vec<Value>,
+    urls_shown: bool,
+}
+
+#[cfg(feature = "test-endpoint")]
+impl BoardModel {
+    /// Applies BoardStates until the board holds `plies` moves.
+    fn read(&mut self, frontend: &mut Frontend, what: &str, plies: usize) {
+        let mut applied = 0;
+        let replies = frontend.read_until(what, |replies| {
+            for reply in &replies[applied..] {
+                applied += 1;
+                if reply["type"] != "BoardState" {
+                    self.others.push(reply.clone());
+                    continue;
+                }
+                assert_eq!(reply["game_id"], "g1");
+                if let Some(history) = reply["move_history"].as_array() {
+                    self.sans = history.iter().map(|san| san.as_str().unwrap().to_owned()).collect();
+                } else if let Some(san) = reply["appended_move"].as_str() {
+                    assert_eq!(reply["previous_position_id"].as_u64(), Some(self.position_id), "an append follows the board: {reply}");
+                    self.sans.push(san.to_owned());
+                }
+                self.position_id = reply["position_id"].as_u64().unwrap();
+                self.last = reply.clone();
+            }
+            !self.last.is_null() && self.sans.len() == plies
+        });
+        self.urls_shown |= replies.iter().any(|reply| reply.to_string().contains("http://"));
     }
 }
 
