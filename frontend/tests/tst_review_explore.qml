@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import QtTest 1.2
+import "../ui/VariationTree.js" as VariationTree
 
 TestCase {
     name: "ReviewExplore"
@@ -23,6 +24,7 @@ TestCase {
     property var review
 
     function init() {
+        VariationTree.maximumSavedBytes = 96 * 1024
         var component = Qt.createComponent("../ui/main.qml")
         compare(component.status, Component.Ready, component.errorString())
         app = createTemporaryObject(component, this)
@@ -31,6 +33,10 @@ TestCase {
         screen = findChild(app, "screenLoader")
         endpoint.reply({type: "TokenVerified", username: "player"})
         app.navigateTo("GameHistoryScreen.qml")
+    }
+
+    function cleanup() {
+        VariationTree.maximumSavedBytes = 96 * 1024
     }
 
     function openReview(gameId, moves, fens, saved) {
@@ -257,21 +263,103 @@ TestCase {
         compare(saved.variations, {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "d4", fen: d4}]}]})
     }
 
-    function test_deletingIsUnavailableUntilSavedLinesLoad() {
-        screen.item.selectGameForReview({game_id: "unloaded", opponent_name: "unloaded"})
+    function openUnreadableReview(gameId) {
+        screen.item.selectGameForReview({game_id: gameId, opponent_name: gameId})
         var reviewId = lastSent().request_id
         endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen],
                         variation_storage: true})
         review = screen.item
         endpoint.reply({type: "ReviewVariationsLoadFailed", review_id: reviewId,
                         message: "Could not load saved variations."})
+        compare(review.variationStoreState, "failed")
+        return reviewId
+    }
+
+    function draftSans(gameId) {
+        var draft = app.recoverableVariationGames.find(function(candidate) { return candidate.gameId === gameId })
+        var sans = []
+        if (draft) draft.variations.positions.forEach(function(entry) {
+            entry.nodes.forEach(function(node) { sans.push(node.san) })
+        })
+        return sans
+    }
+
+    function test_deletingWaitsWhileSavedLinesLoad() {
+        openUnreadableReview("unloaded")
         review.beginExploration()
         position(startFen, [{from: "e2", to: "e4"}])
         move("e2", "e4", "e4", e4)
         compare(review.variationMoves, ["e4"])
-        verify(!review.canDeleteVariation)
+        verify(review.canDeleteVariation)
+        review.loadSavedVariations()
+        compare(review.variationStoreState, "loading")
+        verify(!review.canDeleteVariation, "a pending load can still bring the line back")
         var dialog = openLines()
         verify(!findChild(dialog, "deleteVariationAction").visible)
+    }
+
+    // An unreadable store cannot save or delete saved lines, so the drafts
+    // drawn here are discarded line by line, and the last one clears Reopen.
+    function test_linesDrawnBesideAnUnreadableStoreCanBeDiscarded() {
+        openUnreadableReview("unreadable")
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}, {from: "d2", to: "d4"}])
+        move("e2", "e4", "e4", e4)
+        compare(findChild(review, "reviewVariationStorageStatus").text,
+                "Could not load saved variations. New lines are kept until you close the app or sign out.")
+        click(findChild(review, "previousVariationPositionButton"))
+        position(startFen, [{from: "e2", to: "e4"}, {from: "d2", to: "d4"}])
+        move("d2", "d4", "d4", d4)
+        compare(draftSans("unreadable"), ["e4", "d4"])
+
+        var dialog = openLines()
+        var primary = findChild(findChild(dialog, "deleteVariationAction"), "confirmActionPrimary")
+        click(primary)
+        click(primary)
+        compare(draftSans("unreadable"), ["e4"], "a deleted line leaves the draft")
+        verify(!sentOfType("SaveReviewVariations").length, "nothing is written beside an unreadable store")
+        position(startFen, [{from: "e2", to: "e4"}])
+        review.selectVariationNode(0)
+        position(e4)
+        dialog = openLines()
+        primary = findChild(findChild(dialog, "deleteVariationAction"), "confirmActionPrimary")
+        click(primary)
+        click(primary)
+        compare(app.recoverableVariationGames, [])
+        app.navigateTo("HomeScreen.qml")
+        verify(!findChild(app, "variationRecoveryButton").visible, "no empty draft is offered")
+    }
+
+    function test_linesDrawnAfterAFullRefusalSurviveLeaving() {
+        var reviewId = openReview("full-draft", [], [startFen])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}])
+        move("e2", "e4", "e4", e4, [{from: "e7", to: "e5"}])
+        var save = lastSent()
+        compare(save.type, "SaveReviewVariations")
+        endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: reviewId, request_id: save.request_id,
+                        message: "Saved variations are full for this game.", full: true})
+        move("e7", "e5", "e5", e5)
+        compare(review.variationMoves, ["e4", "e5"])
+        compare(sentOfType("SaveReviewVariations").length, 1)
+        app.navigateTo("HomeScreen.qml")
+        verify(findChild(app, "variationRecoveryButton").visible)
+        compare(draftSans("full-draft"), ["e4", "e5"], "the move drawn after the refusal is kept")
+    }
+
+    function test_linesPastTheLocalLimitSurviveLeaving() {
+        openReview("local-limit", [], [startFen])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}])
+        VariationTree.maximumSavedBytes = 150
+        move("e2", "e4", "e4", e4)
+        verify(review.variationSnapshotFull)
+        compare(sentOfType("SaveReviewVariations").length, 0, "a snapshot past the limit is not sent")
+        compare(findChild(review, "reviewVariationStorageStatus").text,
+                "Saved variations are full for this game. Delete a line to save new moves.")
+        app.navigateTo("HomeScreen.qml")
+        verify(findChild(app, "variationRecoveryButton").visible)
+        compare(draftSans("local-limit"), ["e4"])
     }
 
     function test_backendFullRefusalStopsRetryingUntilALineIsDeleted() {

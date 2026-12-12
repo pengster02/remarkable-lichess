@@ -133,9 +133,10 @@ Rectangle {
     readonly property bool canExploreNext: exploreForwardNodes.length > 0 || (activeVariationNode !== null
         ? VariationTree.firstChild(activeVariation, activeVariationNode) >= 0
         : currentIndex < fens.length - 1 || VariationTree.firstChild(activeVariation, null) >= 0)
-    // A pending load can still merge the node back, and a failed load keeps it in drafts.
+    // A pending load can still merge the node back. After a failed load no
+    // saved line is shown, so deleting only discards a line from the drafts.
     readonly property bool canDeleteVariation: exploreMode && activeVariationNode !== null &&
-        (variationStoreState === "ready" || variationStoreState === "")
+        variationStoreState !== "loading"
     property string variationStoreState: ""
     property string variationLoadError: ""
     property string variationSaveError: ""
@@ -143,7 +144,9 @@ Rectangle {
     property bool variationSnapshotFull: false
     readonly property string variationStorageError: variationStoreState === "loading"
         ? "" : variationSnapshotFull || !variationLoadError ? variationSaveError
-        : variationLoadError + (rememberVariationDraft ? " New lines are drafts." : " New lines are temporary.")
+        : variationLoadError + (rememberVariationDraft
+            ? " New lines are kept until you close the app or sign out."
+            : " New lines are lost when you leave this review.")
     property int pendingVariationSaveId: 0
     readonly property string variationStartFen: variationFens[0] || ""
     // The moves Next would step back through, in the order it takes them:
@@ -643,21 +646,24 @@ Rectangle {
 
     function saveVariations() {
         var ready = variationStoreState === "ready"
-        if (variationSnapshotFull) return
-        if (!ready && (!variationStoreState || !rememberVariationDraft || reviewVariations.positions.length === 0)) return
-        if (JSON.stringify(reviewVariations).length > VariationTree.maximumSavedBytes) {
+        if (!variationStoreState || !ready && !rememberVariationDraft) return
+        if (ready && !variationSnapshotFull &&
+                JSON.stringify(reviewVariations).length > VariationTree.maximumSavedBytes)
             markVariationsFull()
-            return
-        }
+        // A snapshot that is not sent still becomes the draft, so lines drawn
+        // while the store is full or unreadable survive leaving, and deleting
+        // the last of them clears the draft.
+        var sending = ready && !variationSnapshotFull
         var revision = nextRequestId()
         if (rememberVariationDraft) {
             var unsaved = VariationTree.unsavedPositions(reviewVariations, savedReviewVariations)
             rememberVariationDraft(archiveLineHash, {gameId: pgnGameId, reviewId: reviewRequestId,
                 game: game && game.game_id === pgnGameId ? game : null,
-                revision: revision, requestId: ready ? revision : null, variations: unsaved,
-                submitted: ready ? reviewVariations : null, error: ""})
+                revision: revision, requestId: sending ? revision : null, variations: unsaved,
+                submitted: sending ? reviewVariations : null,
+                error: variationSnapshotFull ? variationSaveError : ""})
         }
-        if (!ready) return
+        if (!sending) return
         pendingVariationSaveId = revision
         pendingVariationSnapshot = reviewVariations
         backendSender({type: "SaveReviewVariations", review_id: reviewRequestId,

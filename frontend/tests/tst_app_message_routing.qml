@@ -9734,6 +9734,46 @@ TestCase {
         verify(!app.hasToken)
     }
 
+    // A reloaded app is told of the sign-in wait its last run was given,
+    // before the sign-in screen opens: the token page waits it out and says
+    // why, then lets the player sign in.
+    function test_aReloadedTokenPageWaitsOutTheSignInWait() {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        endpoint.reply({type: "SignInOptions", qr_available: false})
+        endpoint.reply({type: "SignInCooldown", retry_after_ms: 800, message: "Lichess limited sign-in requests."})
+        endpoint.reply({type: "AuthenticationRequired"})
+        var login = screen.item
+        verify(login.showingTokenEntry)
+        verify(login.signInCoolingDown)
+        verify(!findChild(login, "saveTokenButton").enabled)
+        compare(login.tokenNoticeText, "Lichess limited sign-in requests.")
+        var sent = endpoint.sentMessages.length
+        findChild(login, "tokenField").text = "synthetic-fixture-token"
+        login.saveToken()
+        compare(endpoint.sentMessages.length, sent)
+        tryVerify(function() { return !login.signInCoolingDown }, 3000)
+        verify(findChild(login, "saveTokenButton").enabled)
+        compare(login.tokenNoticeText, "")
+    }
+
+    // On the tablet, the code page waits too, rather than ask for a code
+    // Lichess would refuse; the reason names an outage as one.
+    function test_aReloadedCodePageWaitsOutTheSignInWait() {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        endpoint.reply({type: "SignInCooldown", retry_after_ms: 60000,
+                        message: "Lichess sign-in is temporarily unavailable."})
+        endpoint.reply({type: "AuthenticationRequired"})
+        var login = screen.item
+        verify(login.signInCoolingDown)
+        verify(!endpoint.sentMessages.some(function(message) { return message.type === "StartLogin" }))
+        compare(login.slotHeading(), "Lichess asked to wait")
+        compare(login.statusText(), "Lichess sign-in is temporarily unavailable.")
+    }
+
     function test_tokenOnlyAuthStaysInTokenModeAfterSignOut() {
         function qrRequests() {
             return Array.prototype.filter.call(endpoint.sentMessages, function(message) {

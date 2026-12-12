@@ -1213,6 +1213,11 @@ Rectangle {
                 }
             } else if (msg.type === "AppInfo") {
                 if (screenLoader.item && screenLoader.item.handleMessage) screenLoader.item.handleMessage(msg)
+            } else if (msg.type === "SignInCooldown") {
+                // A sign-in wait the app's last run was given, told to a
+                // reloaded app before the sign-in screen opens: no token page
+                // or code request shows as ready while it runs.
+                if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""
             } else if (msg.type === "AuthenticationCheckFailed") {
                 if (root.authenticationState === "checking" && screenLoader.item) {
                     if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""
