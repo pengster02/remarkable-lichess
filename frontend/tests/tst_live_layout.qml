@@ -734,6 +734,30 @@ TestCase {
         verify(!review.contentItem.truncated, review.text)
     }
 
+    // The opponent's Rematch turns the button into "Accept rematch", and
+    // tapping it into "Accepting…": both fit the narrow three-up cell.
+    function test_acceptingARematchFitsTheThreeUpCell() {
+        open({legal_moves: [], outcome: {result: "white", reason: "Resignation"},
+              rematch: {username: "Rival", minutes: 5, increment: 3, rated: true, color: "black", new_opponent: true}})
+        endpoint.reply({type: "PendingChallenges", challenges: [{id: "next1234", challenger: "Rival",
+            limit_seconds: 300, increment_seconds: 3, time_control: "clock", rated: true, board_supported: true,
+            rematch_of: "layout"}]})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        var rematch = findChild(result.item, "rematchButton")
+        var review = findChild(result.item, "reviewFinishedGameButton")
+        compare(rematch.text, "Accept rematch")
+        compare(rematch.width, review.width)
+        verify(!rematch.contentItem.truncated, rematch.text)
+        verify(rematch.contentItem.lineCount <= 2, rematch.text)
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(rematch, rematch.width / 2, rematch.height / 2)
+        verify(waitForRendering(result.item))
+        compare(rematch.text, "Accepting…")
+        verify(!rematch.contentItem.truncated, rematch.text)
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
+    }
+
     // With only one of them, that row alone goes three-up.
     function test_resultCardWithOnlyARematchKeepsTheLeaveRowInHalves() {
         open({legal_moves: [], outcome: {result: "black", reason: "Checkmate"},

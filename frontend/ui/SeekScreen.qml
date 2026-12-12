@@ -700,6 +700,17 @@ Rectangle {
         if (kind === "seek") submitSeek()
         else if (kind === "challenge") submitChallenge()
         else submitComputerGame()
+        if (matchRequestId > 0) queuedSendGuard.restart()
+    }
+
+    // A replay opens New game and sends at once, and Cancel then sits
+    // where the tap that sent it landed: a slow screen's second tap would
+    // cancel the request. Cancel takes taps a moment later, like the
+    // result card's buttons (BoardScreen's TapGuard).
+    Timer {
+        id: queuedSendGuard
+        objectName: "queuedSendGuard"
+        interval: theme.liveDecisionArmDelay
     }
 
     function submitOpenChallenge() {
@@ -1317,7 +1328,7 @@ Rectangle {
             // "Cancel" implies server confirmation, and the cancel API can abort a game.
             text: seekScreen.trackingDirectChallenge ? "Stop waiting" : "Cancel"
             visible: seekScreen.canCancelMatch
-            onClicked: seekScreen.cancelWaiting()
+            onClicked: if (!queuedSendGuard.running) seekScreen.cancelWaiting()
         }
         }
     }

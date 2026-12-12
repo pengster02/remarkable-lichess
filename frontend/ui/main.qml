@@ -266,6 +266,9 @@ Rectangle {
     property var pendingInvitation: null
     // A refused accept or decline that came back while Home was closed.
     property string invitationFailure: ""
+    // The opponent's Rematch after a finished game, from the invitation
+    // list (rematch_of names that game): its board offers to accept it.
+    property var rematchOffers: []
 
     function connectivityLabel(compact) {
         if (!root.connectivityKnown) return "Connecting…"
@@ -679,7 +682,14 @@ Rectangle {
         if (succeeded && root.resolvedChallengeIds.indexOf(id) === -1) {
             root.resolvedChallengeIds = root.resolvedChallengeIds.concat([id])
         }
+        if (succeeded) root.rematchOffers = root.rematchOffers.filter(function(offer) { return offer.id !== id })
         var home = screenLoader.item
+        // A rematch accepted on its board opens there; the board is still
+        // the screen that asked (a screen change clears openOnSuccess).
+        if (accepted && request.openOnSuccess && home && home.hasOwnProperty("rematchOffers")) {
+            root.openGame(id)
+            return
+        }
         if (!home || !home.acceptsHomeReply) {
             // Home names a refusal when it opens again; a wait shows itself.
             if (msg.type === "ChallengeActionFailed" && !(msg.retry_after_ms > 0) && !(msg.details_retry_after_ms > 0))
@@ -1039,6 +1049,7 @@ Rectangle {
         root.challengesLoading = false
         root.pendingInvitation = null
         root.invitationFailure = ""
+        root.rematchOffers = []
         root.pendingReview = null
         root.reviewRetryCandidate = null
         root.reviewVariationDrafts = {}
@@ -1312,6 +1323,7 @@ Rectangle {
                     root.resolvedChallengeIds = []
                     root.pendingInvitation = null
                     root.invitationFailure = ""
+                    root.rematchOffers = []
                     root.reviewVariationDrafts = {}
                     pgnExport.reset()
                     root.forgetSpeedRatings()
@@ -1523,6 +1535,11 @@ Rectangle {
                     })
                     msg.challenges = pending.filter(function(challenge) {
                         return root.resolvedChallengeIds.indexOf(challenge.id) === -1
+                    })
+                }
+                if (root.hasToken && msg.type === "PendingChallenges") {
+                    root.rematchOffers = (msg.challenges || []).filter(function(challenge) {
+                        return typeof challenge.rematch_of === "string" && challenge.rematch_of.length > 0
                     })
                 }
                 if (screenLoader.item && screenLoader.item.handleMessage) {
@@ -2059,6 +2076,14 @@ Rectangle {
             }
             if (item.hasOwnProperty("openGame")) {
                 item.openGame = root.openGame
+            }
+            if (item.hasOwnProperty("rematchOffers")) {
+                item.rematchOffers = Qt.binding(function() { return root.rematchOffers })
+                item.acceptingInvitationId = Qt.binding(function() {
+                    return root.pendingInvitation && root.pendingInvitation.action === "accept"
+                        ? root.pendingInvitation.challengeId : ""
+                })
+                item.acceptRematchOffer = function(id) { root.respondToChallenge("accept", id) }
             }
             if (item.hasOwnProperty("respondToChallenge")) {
                 item.respondToChallenge = root.respondToChallenge

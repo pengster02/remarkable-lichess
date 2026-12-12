@@ -363,16 +363,38 @@ Rectangle {
     }
     property bool gameOver: false
     // What Rematch and New opponent send, from the finished BoardState
-    // (protocol RematchTerms), or null. Personal tokens have no rematch
-    // offer, so Rematch challenges the same opponent with the same terms
-    // and the sides swapped; New opponent seeks again for a seek's game.
+    // (protocol RematchTerms), or null. Personal tokens cannot offer a
+    // rematch (Lichess keeps that for its own app), so Rematch challenges
+    // the same opponent with the same terms and the sides swapped, unless
+    // the opponent's own offer came (rematchOffer); New opponent seeks
+    // again for a seek's game.
     property var rematchTerms: null
     readonly property bool rematchOffered: !!boardScreen.rematchTerms &&
         ((typeof boardScreen.rematchTerms.username === "string" && boardScreen.rematchTerms.username.length > 0) ||
          boardScreen.rematchTerms.level >= 1)
     readonly property bool newOpponentOffered: !!boardScreen.rematchTerms &&
         boardScreen.rematchTerms.new_opponent === true
-    readonly property bool replayActionsShown: boardScreen.rematchOffered || boardScreen.newOpponentOffered
+    // The opponent's own Rematch reaches the account as an invitation to
+    // the next game (main.qml keeps those naming a finished game). Rematch
+    // then accepts it: a challenge of our own would leave each side
+    // waiting on the other.
+    property var rematchOffers: []
+    property var acceptRematchOffer: null
+    property string acceptingInvitationId: ""
+    readonly property var rematchOffer: {
+        if (!boardScreen.gameOver || !boardScreen.gameId) return null
+        var offers = boardScreen.rematchOffers || []
+        for (var i = 0; i < offers.length; i++) {
+            if (offers[i].rematch_of === boardScreen.gameId && offers[i].board_supported !== false) return offers[i]
+        }
+        return null
+    }
+    readonly property bool acceptingRematch: boardScreen.rematchOffer !== null &&
+        boardScreen.acceptingInvitationId === boardScreen.rematchOffer.id
+    readonly property bool rematchShown: boardScreen.rematchOffered || boardScreen.rematchOffer !== null
+    readonly property string rematchLabel: boardScreen.rematchOffer === null ? "Rematch"
+        : boardScreen.acceptingRematch ? "Accepting…" : "Accept rematch"
+    readonly property bool replayActionsShown: boardScreen.rematchShown || boardScreen.newOpponentOffered
     property bool finishedReviewSupported: true
     property string reviewInitialFenGameId: ""
     property string reviewInitialFen: ""
@@ -2385,8 +2407,8 @@ Rectangle {
         AppButton {
             objectName: "rematchActionButton"
             width: parent.width
-            text: "Rematch"
-            visible: boardScreen.gameOver && boardScreen.rematchOffered
+            text: boardScreen.rematchLabel
+            visible: boardScreen.gameOver && boardScreen.rematchShown
             onClicked: boardScreen.startRematch()
         }
         AppButton {
@@ -2969,8 +2991,8 @@ Rectangle {
                         id: rematchButton
                         objectName: "rematchButton"
                         width: resultActions.cellWidth
-                        text: "Rematch"
-                        visible: boardScreen.rematchOffered
+                        text: boardScreen.rematchLabel
+                        visible: boardScreen.rematchShown
                         onClicked: boardScreen.startRematch()
                     }
                     ResultCardButton {
@@ -3234,6 +3256,12 @@ Rectangle {
     }
 
     function startRematch() {
+        var offer = boardScreen.rematchOffer
+        if (offer !== null) {
+            if (!boardScreen.acceptingRematch && boardScreen.acceptRematchOffer)
+                boardScreen.acceptRematchOffer(offer.id)
+            return
+        }
         var terms = boardScreen.rematchTerms
         if (!boardScreen.rematchOffered) return
         boardScreen.playAgain({
