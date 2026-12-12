@@ -20,6 +20,14 @@ Rectangle {
     property var showSignIn
     property string checkError: ""
     property bool signInCoolingDown: false
+    // Whether the failure shown only asked for a wait. It is spent once the
+    // wait is over; left up, it would read as a new problem (as on the
+    // sign-in screen).
+    property bool checkWaited: false
+    onSignInCoolingDownChanged: {
+        if (!startupScreen.signInCoolingDown && startupScreen.checkWaited && startupScreen.checkFailed)
+            startupScreen.checkError = "The wait is over. Try again to check your saved sign-in."
+    }
 
     readonly property bool checkFailed: checkError.length > 0
     readonly property string statusMessage: checkError || "Checking your saved sign-in…"
@@ -113,6 +121,7 @@ Rectangle {
             onClicked: {
                 if (startupScreen.signInCoolingDown) return
                 startupScreen.checkError = ""
+                startupScreen.checkWaited = false
                 startupScreen.backendSender({type: "RetryAuthentication"})
             }
         }
@@ -129,6 +138,9 @@ Rectangle {
     }
 
     function handleMessage(msg) {
-        if (msg.type === "AuthenticationCheckFailed") startupScreen.checkError = msg.message
+        if (msg.type === "AuthenticationCheckFailed") {
+            startupScreen.checkError = msg.message
+            startupScreen.checkWaited = msg.retry_after_ms > 0
+        }
     }
 }

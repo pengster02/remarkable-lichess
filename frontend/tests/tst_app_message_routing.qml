@@ -2746,6 +2746,96 @@ TestCase {
         compare(reads("RequestHomeRatings"), 1)
     }
 
+    // A board's reread put off by a saved games wait stays due until a games
+    // read answers. Starting with a wait on Home, a reconnect on a board.
+    function putOffBoardReread(waitMs) {
+        app.navigateTo("HomeScreen.qml")
+        var readState = screen.item.readState
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: waitMs,
+                        message: "Lichess is limiting requests.", cached_games: dueRereadCache})
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: []})
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        var before = homeReads()
+        endpoint.reply({type: "AccountEventsResumed"})
+        compare(homeReads(), before)
+        return {before: before, readState: readState}
+    }
+
+    property var dueRereadCache: ({games: [{game_id: "corrA", is_my_turn: true},
+                                           {game_id: "corrB", is_my_turn: true}], age_ms: 0})
+
+    function homeReads() {
+        return endpoint.sentMessages.filter(function(message) { return message.type === "RequestHome" }).length
+    }
+
+    function lastHomeRead() {
+        return endpoint.sentMessages.filter(function(message) { return message.type === "RequestHome" }).pop()
+    }
+
+    // The wait ends on New game; the next board made reads the list.
+    function test_aPutOffRereadIsMadeWhenABoardNextShows() {
+        var putOff = putOffBoardReread(1000)
+        var before = putOff.before
+        var readState = putOff.readState
+        app.navigateTo("SeekScreen.qml")
+        tryVerify(function() { return !readState.gamesHold.running }, 3000)
+        wait(300)
+        compare(homeReads(), before)
+        app.openGame("newGame")
+        endpoint.reply(boardState("newGame"))
+        compare(homeReads(), before + 1)
+        var reread = lastHomeRead()
+        verify(reread.games_only)
+        // A board shown while that read is open does not ask again; its
+        // answer settles the reread for good.
+        var board = screen.item
+        app.navigateTo("SeekScreen.qml")
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        verify(screen.item !== board)
+        compare(homeReads(), before + 1)
+        endpoint.reply({type: "HomeState", request_id: reread.request_id,
+                        ongoing_games: [{game_id: "corrA", is_my_turn: true}]})
+        compare(app.accountOngoingGames.map(function(game) { return game.game_id }), ["corrA"])
+        app.navigateTo("SeekScreen.qml")
+        app.openGame("newGame")
+        endpoint.reply(boardState("newGame"))
+        compare(homeReads(), before + 1)
+    }
+
+    // The reread at the wait's end is refused with another wait: it is made
+    // again once that one is over.
+    function test_aRefusedRereadIsMadeAgainAfterItsWait() {
+        var putOff = putOffBoardReread(800)
+        var before = putOff.before
+        tryVerify(function() { return homeReads() === before + 1 }, 3000)
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 800,
+                        message: "Lichess is limiting requests.", cached_games: dueRereadCache})
+        verify(putOff.readState.gamesHold.running)
+        wait(300)
+        compare(homeReads(), before + 1)
+        tryVerify(function() { return homeReads() === before + 2 }, 3000)
+        verify(lastHomeRead().games_only)
+    }
+
+    // Home is visited meanwhile, and its own read is refused with another
+    // wait: back on a board, the reread is made when that one ends.
+    function test_aDueRereadOutlastsARefusedHomeRead() {
+        putOffBoardReread(800)
+        app.navigateTo("HomeScreen.qml")
+        var onHome = homeReads()
+        tryVerify(function() { return homeReads() === onHome + 1 }, 3000)
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 800,
+                        message: "Lichess is limiting requests.", cached_games: dueRereadCache})
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        var onBoard = homeReads()
+        tryVerify(function() { return homeReads() === onBoard + 1 }, 3000)
+        verify(lastHomeRead().games_only)
+    }
+
     // Home's restored waits end with the saved ones, even shown as ending
     // later, and then read again.
     function test_aRestoredHomeWaitEndsWithTheSavedOne() {
