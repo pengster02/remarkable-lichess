@@ -150,17 +150,22 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   stays sent across visits to other games. The audit still reports 50
   states, 0 findings.
 - **Later review rounds** (independent reviews of seek posting, Explore, the
-  live board, Settings and sign-in, Home and History, each fix with a
-  regression test): Home's "Seek not posted" note names Lichess's cause
+  live board, Settings and sign-in, Home and History, Game Review, New game
+  and chat, each fix with a regression test): Home's "Seek not posted" note names Lichess's cause
   without a countdown that froze; another account signing in forgets the
   old account's seeks and chat; a clock set back no longer holds New game;
   Next game's list trusts a replaced read's cache over older turns; Explore
   shows where Next leads, muted, and tapping the outlined game move leaves
   the line; a spent sign-in wait clears on the code page instead of
   staying red; Home names each posted seek length once ("1 and 3 days per
-  move"); and a History filter change during a wait drops the old read.
-  In the backend, a saved token is revoked through the router's host, and
-  the board after a draw offer or Berserk goes through the board path. The
+  move"); a History filter change during a wait drops the old read; the
+  top bar's "Unsaved variations" no longer leaves a running real-time game
+  where Back is hidden; a refused end-of-game preset says "Not sent" in the
+  result band; a computer game or link that fails returns to its own tab;
+  and a jump to the judged move already shown turns the score sheet back
+  to it. In the backend, a saved token is revoked through the router's
+  host, the board after a draw offer or Berserk goes through the board
+  path, and a refused chat preset reads in words, not as a request error. The
   audit still reports 50 states, 0 findings.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
