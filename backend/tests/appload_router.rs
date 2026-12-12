@@ -4001,8 +4001,9 @@ fn a_home_with_several_games_shows_each_as_it_stands() {
 
 /// Two games at once, as correspondence players keep them: leaving the
 /// board hangs up its stream, the other game opens with its own colour and
-/// moves, a request still naming the left game is refused, and coming back
-/// opens the first game again where it stood.
+/// moves (its optional player badges failing quietly, asked once), a request
+/// still naming the left game is refused, and coming back opens the first
+/// game again where it stood.
 #[cfg(feature = "test-endpoint")]
 fn switching_between_two_games_follows_the_open_one() {
     const SECOND: &str = "/api/board/game/stream/g2";
@@ -4026,6 +4027,10 @@ fn switching_between_two_games_follows_the_open_one() {
     frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
     hung_up(&lichess, GAME, 1);
 
+    // The optional player badges fail for this one: asked once, then let be.
+    let statuses = || lichess.requests().iter().filter(|request| request.starts_with("GET /api/users/status")).count();
+    lichess.route("GET /api/users/status", 500, json!({"error": "boom"}));
+    let asked = statuses();
     frontend.send(json!({"type": "ResumeGame", "game_id": "g2"}));
     let mut second = game_full(&["d2d4"], json!({"id": "me", "name": "Me", "rating": 1500}));
     second["id"] = json!("g2");
@@ -4033,6 +4038,10 @@ fn switching_between_two_games_follows_the_open_one() {
     lichess.push(SECOND, second);
     let board = board_of(&mut frontend, "the second game", "g2", 1);
     assert_eq!(board["your_color"], "black", "{board}");
+    let settle = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the badges to settle", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "PlayerStatuses") && !has_type(&replies, "ErrorMsg"), "{replies:#?}");
+    assert_eq!(statuses(), asked + 1, "{:#?}", lichess.requests());
     assert!(board["legal_moves"].as_array().is_some_and(|moves| !moves.is_empty()), "black to move: {board}");
 
     // The first game's board is gone: a move for it is refused, not posted.
