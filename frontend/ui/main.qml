@@ -2,6 +2,7 @@ import QtQuick 2.5
 import net.asivery.AppLoad 1.0
 import "VariationTree.js" as VariationTree
 import "SeekMemory.js" as SeekMemory
+import "SteadyClock.js" as SteadyClock
 
 Rectangle {
     id: root
@@ -1224,7 +1225,8 @@ Rectangle {
                 if (!root.hasToken) return
                 // Timestamp before either list applies the event. Two samples
                 // drift on remount; replacing the visible list can lose newer rows.
-                var receivedAtMs = Date.now()
+                // In SteadyClock's frame, like every clock receipt.
+                var receivedAtMs = SteadyClock.now()
                 var accountScreen = screenLoader.item
                 if (msg.type !== "AccountEventsResumed") {
                     homeReadState.applyGameEvent(msg, receivedAtMs)

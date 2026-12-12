@@ -1,6 +1,7 @@
 import QtQuick 2.5
 import QtTest 1.2
 import "../ui/SeekMemory.js" as SeekMemory
+import "../ui/SteadyClock.js" as SteadyClock
 
 TestCase {
     name: "AppMessageRouting"
@@ -18,6 +19,7 @@ TestCase {
         // New game remembers its setup for the engine's lifetime; each test
         // is a fresh app session.
         SeekMemory.reset()
+        SteadyClock.reset()
         width = 954
         height = 1696
         var component = Qt.createComponent("../ui/main.qml")
@@ -6525,10 +6527,18 @@ TestCase {
         verify(!board.gameOver)
     }
 
-    // The wall clock set back mid-game (the tablet syncing its time) leaves
-    // every stored time ahead of it, as moved here. The running clock keeps
-    // counting down instead of standing still until the wall clock catches up.
+    property double wallOffset: 0
+
+    function shiftWallClock() {
+        wallOffset = 0
+        SteadyClock.reset(function() { return Date.now() + wallOffset })
+    }
+
+    // The wall clock set back mid-game (the tablet syncing its time): the
+    // running clock keeps counting down instead of standing still until the
+    // wall clock catches up.
     function test_aClockSetBackKeepsTheRunningClockGoing() {
+        shiftWallClock()
         app.openGame("active")
         var board = screen.item
         var snapshot = boardState("active")
@@ -6536,11 +6546,8 @@ TestCase {
         snapshot.white_time_ms = 10000
         endpoint.reply(snapshot)
         compare(board.displayClockFor("white"), 10000)
-        var setBack = 600000
-        board.liveClock = Object.assign({}, board.liveClock, {receivedAt: board.liveClock.receivedAt + setBack})
-        var ticker = findChild(board, "boardClockTimer")
-        verify(ticker.running)
-        ticker.armedAt += setBack
+        verify(findChild(board, "boardClockTimer").running)
+        wallOffset = -600000
         tryVerify(function() { return board.displayClockFor("white") <= 8000 }, 3500)
         verify(board.displayClockFor("white") >= 6000)
     }

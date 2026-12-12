@@ -1,6 +1,7 @@
 import QtQuick 2.5
 import QtTest 1.2
 import "../ui"
+import "../ui/SteadyClock.js" as SteadyClock
 
 TestCase {
     id: testCase
@@ -27,7 +28,10 @@ TestCase {
         }
     }
 
+    property double wallOffset: 0
+
     function init() {
+        SteadyClock.reset()
         sentMessages = []
         invitationResponses = []
         home.loadedOnce = false
@@ -198,23 +202,25 @@ TestCase {
         compare(home.ratings.length, 1)
     }
 
-    // The wall clock set back (the tablet syncing its time) leaves every
-    // stored time ahead of it, as moved here. The clock keeps counting down
-    // instead of standing still until the wall clock catches up.
+    // The wall clock set back (the tablet syncing its time), then an update
+    // for another game before the next tick: the running clock keeps counting
+    // down instead of standing still until the wall clock catches up.
     function test_aClockSetBackKeepsHomeClocksGoing() {
+        wallOffset = 0
+        SteadyClock.reset(function() { return Date.now() + wallOffset })
         home.refresh()
         home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
-            {game_id: "running", is_my_turn: true, speed: "blitz", clock_seconds_left: 12, clock_running: true}
+            {game_id: "running", is_my_turn: true, speed: "blitz", clock_seconds_left: 12, clock_running: true},
+            {game_id: "other", is_my_turn: false, speed: "blitz"}
         ]})
         compare(home.realtimeClockMs("running"), 12000)
-        var setBack = 600000
-        var clock = home.correspondenceClocks.running
-        home.correspondenceClocks = {running: Object.assign({}, clock, {receivedAtMs: clock.receivedAtMs + setBack})}
-        var ticker = findChild(home, "homeClockTimer")
-        verify(ticker.running)
-        ticker.armedAt += setBack
+        verify(findChild(home, "homeClockTimer").running)
+        wallOffset = -600000
+        home.handleMessage({type: "HomeGameUpdated", game: {game_id: "other", is_my_turn: false, speed: "blitz"}},
+                           SteadyClock.now())
         tryVerify(function() { return home.realtimeClockMs("running") <= 10000 }, 3500)
         verify(home.realtimeClockMs("running") >= 8000)
+        SteadyClock.reset()
     }
 
     function test_realTimeClockTicksOnlyOnceRunning() {

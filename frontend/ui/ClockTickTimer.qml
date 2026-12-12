@@ -1,28 +1,29 @@
 import QtQuick 2.5
+import "SteadyClock.js" as SteadyClock
 
-// Ticks a running clock display. Qt counts the interval on a monotonic
-// clock, but clocks on screen age from wall-clock receipt times, which stand
-// still after the wall clock is set back (the tablet syncing its time) until
-// it catches up. A tick that finds less wall time gone by than its interval
-// reports the difference, so the screen can move its receipt times back.
+// Ticks a running clock display. Qt counts the interval on a monotonic clock,
+// so each tick proves at least that long has gone by since the count began:
+// it hands that to SteadyClock, which then catches up on a wall clock set
+// back meanwhile. `ticked` follows, for the screen to read the time anew.
 Timer {
     id: ticker
     property double armedAt: 0
-    signal ticked(double setBackMs)
+    signal ticked()
     repeat: true
     // Starting the timer and changing its interval both restart the count.
-    onRunningChanged: ticker.armedAt = Date.now()
-    onIntervalChanged: ticker.armedAt = Date.now()
+    onRunningChanged: if (ticker.running) ticker.armedAt = SteadyClock.now()
+    onIntervalChanged: ticker.armedAt = SteadyClock.now()
     onTriggered: {
-        var now = Date.now()
-        var setBack = ticker.armedAt + ticker.interval - now
+        var now = SteadyClock.now(ticker.armedAt + ticker.interval)
+        // Qt would keep the first count's phase, so after a late handler the
+        // next tick could come before a full interval from armedAt.
+        ticker.restart()
         ticker.armedAt = now
-        // The margin covers a timer that fires a little early.
-        ticker.ticked(setBack > 1000 ? setBack : 0)
+        ticker.ticked()
     }
 
     function rearm() {
         ticker.restart()
-        ticker.armedAt = Date.now()
+        ticker.armedAt = SteadyClock.now()
     }
 }

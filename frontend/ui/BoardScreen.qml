@@ -1,6 +1,7 @@
 import QtQuick 2.9
 import "Premove.js" as Premove
 import "SeekMemory.js" as SeekMemory
+import "SteadyClock.js" as SteadyClock
 
 Rectangle {
     id: boardScreen
@@ -449,7 +450,8 @@ Rectangle {
     property var boardAnnotations: []
     property bool liveClockEnabled: true
     property int clockPulse: 0
-    property double clockNowMs: Date.now() + boardScreen.clockPulse * 0
+    // From SteadyClock, like the clocks' receipt times.
+    property double clockNowMs: SteadyClock.now() + boardScreen.clockPulse * 0
     onVisibleChanged: if (boardScreen.visible) boardScreen.clockPulse += 1
     onLiveClockEnabledChanged: if (boardScreen.liveClockEnabled) boardScreen.clockPulse += 1
     // Binding re-arms on a positive snapshot. Alternatives are polling zero or restarting on every message.
@@ -474,19 +476,7 @@ Rectangle {
             !boardScreen.gameOver && !boardScreen.awaitingFinalPosition &&
             boardScreen.streamError.length === 0 &&
             boardScreen.fen.length > 0
-        onTicked: function(setBackMs) {
-            if (setBackMs > 0) boardScreen.moveClockReceiptsBack(setBackMs)
-            boardScreen.clockPulse += 1
-        }
-    }
-
-    // After the wall clock is set back, both clocks keep their age.
-    function moveClockReceiptsBack(setBackMs) {
-        var moved = function(clock) {
-            return clock && clock.receivedAt > 0 ? Object.assign({}, clock, {receivedAt: clock.receivedAt - setBackMs}) : clock
-        }
-        boardScreen.liveClock = moved(boardScreen.liveClock)
-        boardScreen.previewClock = moved(boardScreen.previewClock)
+        onTicked: boardScreen.clockPulse += 1
     }
 
     // Single choke point for "a move is fully resolved (including any
@@ -3562,7 +3552,7 @@ Rectangle {
                 firstMoveMs: !awaitingFinal && msg.first_move_time_ms !== undefined ? msg.first_move_time_ms : null,
                 correspondenceMs: awaitingFinal ? null : msg.correspondence_time_ms,
                 paused: awaitingFinal || msg.main_clock_paused === true,
-                receivedAt: msg.outcome || awaitingFinal ? 0 : Date.now()
+                receivedAt: msg.outcome || awaitingFinal ? 0 : SteadyClock.now()
             }
             boardScreen.clockPulse += 1
             boardScreen.initialClockMs = msg.initial_clock_ms !== undefined ? msg.initial_clock_ms : null
@@ -3693,7 +3683,7 @@ Rectangle {
                 whiteMs: msg.white_time_ms,
                 blackMs: msg.black_time_ms,
                 firstMoveMs: null,
-                receivedAt: Date.now()
+                receivedAt: SteadyClock.now()
             }
             boardScreen.clockPulse += 1
             boardScreen.lastMove = msg.last_move || null

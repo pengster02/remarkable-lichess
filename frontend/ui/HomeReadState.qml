@@ -1,4 +1,5 @@
 import QtQuick 2.5
+import "SteadyClock.js" as SteadyClock
 
 QtObject {
     id: state
@@ -58,7 +59,8 @@ QtObject {
     }
 
     function stageStartup(reply) {
-        startup = {reply: reply, receivedAt: Date.now()}
+        // Waits keep wall-clock deadlines; game clocks age in SteadyClock's frame.
+        startup = {reply: reply, receivedAt: Date.now(), clocksReceivedAt: SteadyClock.now()}
     }
 
     function restoreStartup(username) {
@@ -72,7 +74,9 @@ QtObject {
             var cache = games.cached_games
             var rows = cache ? cache.games : []
             var clocks = {}
-            rows.forEach(function(game) { state.recordGameClock(clocks, game, cache.age_ms, receivedAt) })
+            rows.forEach(function(game) {
+                state.recordGameClock(clocks, game, cache.age_ms, staged.clocksReceivedAt)
+            })
             gamesWait = {retryAt: Math.min(Number.MAX_SAFE_INTEGER, receivedAt + games.retry_after_ms),
                          savedAt: receivedAt, message: games.message, games: rows, clocks: clocks, finished: []}
         }

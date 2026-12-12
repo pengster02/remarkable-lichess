@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import "SeekMemory.js" as SeekMemory
+import "SteadyClock.js" as SteadyClock
 
 Rectangle {
     id: homeScreen
@@ -34,7 +35,8 @@ Rectangle {
     // taps, while one timer per row wakes independently for the same snapshot.
     // Real-time clocks share the map (marked realtime) and the one timer.
     property var correspondenceClocks: ({})
-    property double correspondenceNowMs: Date.now()
+    // Clock times come from SteadyClock: readings and receipts alike.
+    property double correspondenceNowMs: SteadyClock.now()
     readonly property double nextCorrespondenceRefreshMs: {
         var next = Infinity
         for (var i = 0; i < homeScreen.ongoingGames.length; ++i) {
@@ -126,8 +128,8 @@ Rectangle {
 
     onBackendSenderChanged: homeScreen.refresh()
     onNextRequestIdChanged: homeScreen.refresh()
-    onVisibleChanged: if (homeScreen.visible) homeScreen.correspondenceNowMs = Date.now()
-    onLiveClockEnabledChanged: if (homeScreen.liveClockEnabled) homeScreen.correspondenceNowMs = Date.now()
+    onVisibleChanged: if (homeScreen.visible) homeScreen.correspondenceNowMs = SteadyClock.now()
+    onLiveClockEnabledChanged: if (homeScreen.liveClockEnabled) homeScreen.correspondenceNowMs = SteadyClock.now()
 
     HomeReadState { id: localReadState }
 
@@ -159,23 +161,7 @@ Rectangle {
         objectName: "homeClockTimer"
         interval: Math.max(1, homeScreen.nextCorrespondenceRefreshMs)
         running: homeScreen.visible && homeScreen.liveClockEnabled && homeScreen.nextCorrespondenceRefreshMs > 0
-        onTicked: function(setBackMs) {
-            if (setBackMs > 0) homeScreen.moveClockReceiptsBack(setBackMs)
-            homeScreen.correspondenceNowMs = Date.now()
-        }
-    }
-
-    // After the wall clock is set back, every clock keeps its age, the
-    // copy a games wait saved included.
-    function moveClockReceiptsBack(setBackMs) {
-        var previous = homeScreen.correspondenceClocks
-        var clocks = {}
-        for (var id in previous)
-            clocks[id] = Object.assign({}, previous[id], {receivedAtMs: previous[id].receivedAtMs - setBackMs})
-        homeScreen.correspondenceClocks = clocks
-        var wait = homeScreen.readState.gamesWait
-        if (wait && wait.clocks === previous)
-            homeScreen.readState.gamesWait = Object.assign({}, wait, {clocks: clocks})
+        onTicked: homeScreen.correspondenceNowMs = SteadyClock.now()
     }
 
     function clockRemainingMs(gameId) {
@@ -228,7 +214,7 @@ Rectangle {
             loadError = games.message
             ongoingGames = games.games
             correspondenceClocks = games.clocks
-            correspondenceNowMs = now
+            correspondenceNowMs = SteadyClock.now()
             finishedGameIds = games.finished
             var gamesRetryAt = readState.retryAtFor(games, now)
             if (gamesRetryAt > now) {
@@ -833,7 +819,7 @@ Rectangle {
             return homeScreen.finishedGameIds.indexOf(game.game_id) === -1
         })
         var clocks = {}
-        var receivedAtMs = Date.now()
+        var receivedAtMs = SteadyClock.now()
         for (var i = 0; i < next.length; ++i) {
             homeScreen.readState.recordGameClock(clocks, next[i], ageMs, receivedAtMs)
         }

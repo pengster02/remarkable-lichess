@@ -173,10 +173,12 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on
   Home, the invitations and sign-in instead of sending the player to check
-  the connection, with the top bar left online. Across time: a wait,
-  the board clock and Home's clocks keep running on real time after the
-  tablet's clock is set back, and a Home wait saved before that keeps only
-  what was left of it; a board reads the game list again when the account
+  the connection, with the top bar left online. Across time: a wait
+  ends on real time after the tablet's clock is set back, and the board and
+  Home clocks keep running (they read `SteadyClock.js`, a clock that never
+  runs back and catches up on each tick's proven interval); the same wait
+  reported twice runs from its second report; a Home wait saved before a
+  set-back keeps only what was left of it; a board reads the game list again when the account
   stream reconnects, so Next game drops a game that finished while the
   tablet slept; and the backend ages cached Home games and board clocks by
   time slept too (`boot_clock`, from the kernel's uptime). The

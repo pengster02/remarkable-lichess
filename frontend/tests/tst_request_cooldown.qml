@@ -47,4 +47,31 @@ TestCase {
         tryCompare(cooldown, "running", false, 4000)
         compare(expiredCount, 1)
     }
+
+    // The same wait reported again later (two refused requests a while
+    // apart) runs in full from the second report.
+    function test_theSameWaitAgainRunsFromItsNewStart() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(2500))
+        wait(1300)
+        verify(cooldown.extend(2500))
+        wait(1700)
+        verify(cooldown.running, "the wait ended at the first report's deadline")
+        tryCompare(cooldown, "running", false, 3000)
+        compare(expiredCount, 1)
+    }
+
+    // A longer wait that arrives after the clock was set back, before the
+    // first one ends, is kept rather than compared across the change.
+    function test_aLongerWaitAfterTheClockWentBackIsKept() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(1500))
+        wait(200)
+        clockOffset = -600000
+        verify(cooldown.extend(2500))
+        wait(1800)
+        verify(cooldown.running, "the wait ended at the first one's deadline")
+        tryCompare(cooldown, "running", false, 3000)
+        compare(expiredCount, 1)
+    }
 }

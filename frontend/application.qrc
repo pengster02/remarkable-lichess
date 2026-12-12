@@ -3,6 +3,7 @@
         <file>ui/main.qml</file>
         <file>ui/RequestCooldown.qml</file>
         <file>ui/ClockTickTimer.qml</file>
+        <file>ui/SteadyClock.js</file>
         <file>ui/Theme.qml</file>
         <file>ui/AppButton.qml</file>
         <file>ui/AppDialog.qml</file>
