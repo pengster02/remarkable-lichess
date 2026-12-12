@@ -7,9 +7,9 @@ use crate::game::replay::{
 use crate::game::session::GameSession;
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
-    board_stream_rejection, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_rate_limited,
-    is_unauthorized, http_retry_after, lichess_answered, router_base_url, seek_rating_range_error,
-    user_facing_reason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
+    board_stream_rejection, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
+    is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
+    seek_rating_range_error, user_facing_reason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
@@ -1298,6 +1298,9 @@ pub struct LichessBackend {
     username: Option<String>,
     session: Arc<Mutex<Option<GameSession>>>,
     pending_match: Option<GameRequest>,
+    // A correspondence seek exists once Lichess has the POST, and the API
+    // cannot withdraw it: a cancel or reload lets it finish and report.
+    pending_match_posts_seek: bool,
     // Per-form state can be bypassed by switching actions. An account-wide
     // deadline would also block requests needed for games already in progress.
     // Per-method waits let a different creation route submit early. A global
@@ -1387,6 +1390,7 @@ impl LichessBackend {
             username: None,
             session: Arc::new(Mutex::new(None)),
             pending_match: None,
+            pending_match_posts_seek: false,
             match_creation_cooldown: HeaderRetryCooldown::default(),
             account_stream: None,
             account_stream_cooldown: HeaderRetryCooldown::default(),
@@ -2343,6 +2347,18 @@ impl LichessBackend {
         }
     }
 
+    /// Stops a match request the player has left, unless it is a correspondence
+    /// seek Lichess may already hold: that one still reports, so Home can say so.
+    async fn release_match_request(&mut self, request_id: Option<u32>) {
+        if self.pending_match_posts_seek && self.pending_match.as_mut().is_some_and(GameRequest::in_flight) {
+            return;
+        }
+        match request_id {
+            Some(request_id) => cancel_game_request(&mut self.pending_match, request_id).await,
+            None => stop_game_request(&mut self.pending_match).await,
+        }
+    }
+
     async fn start_match_request(
         &mut self,
         replier: &BackendReplier<Self>,
@@ -2372,6 +2388,7 @@ impl LichessBackend {
             return;
         }
         let request_id = request.request_id;
+        self.pending_match_posts_seek = matches!(request.kind, MatchKind::Seek { .. }) && request.days.is_some();
         let (creation_done, completion) = if request.is_creation() {
             let (done, in_flight) = oneshot::channel();
             (Some(done), Some(in_flight))
@@ -5228,7 +5245,7 @@ impl AppLoadBackend for LichessBackend {
             stop_game_request(&mut self.history_load).await;
             stop_game_request(&mut self.review_export).await;
             self.stop_cloud_evaluations().await;
-            stop_game_request(&mut self.pending_match).await;
+            self.release_match_request(None).await;
             stop_game_request(&mut self.pending_challenge_action).await;
             self.stop_game_stream().await;
             if !self.qr_sign_in_available {
@@ -5358,12 +5375,7 @@ impl AppLoadBackend for LichessBackend {
                     minutes, increment, days, request_id,
                 }).await;
             }
-            FrontendMessage::CancelMatch { request_id: Some(request_id) } => {
-                cancel_game_request(&mut self.pending_match, request_id).await;
-            }
-            FrontendMessage::CancelMatch { request_id: None } => {
-                stop_game_request(&mut self.pending_match).await;
-            }
+            FrontendMessage::CancelMatch { request_id } => self.release_match_request(request_id).await,
             FrontendMessage::MakeMove { request } => {
                 self.handle_make_move(replier, expected_game_id, request).await
             }

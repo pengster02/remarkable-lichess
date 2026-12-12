@@ -718,7 +718,8 @@ fn a_rate_limited_move_says_to_wait_and_is_not_retried() {
 /// A real-time seek stays open at Lichess while the tablet waits. One is
 /// matched: the game starts from the lobby and Lichess ends the seek. The next
 /// is cancelled: the router hangs up, which is how Lichess withdraws a seek.
-/// A correspondence seek is answered at once with its id.
+/// A correspondence seek is answered at once with its id, and one already
+/// posted still reports after a cancel and a reload.
 #[cfg(feature = "test-endpoint")]
 fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     const SEEK: &str = "POST /api/board/seek";
@@ -775,6 +776,30 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let seek = replies.iter().find(|reply| posted(reply)).unwrap();
     assert_eq!((&seek["seek_id"], &seek["days"]), (&json!("cs1"), &json!(3)), "{seek}");
     assert!(!has_type(&replies, "SeekCreated"), "nothing waits on a correspondence seek: {replies:#?}");
+
+    // Lichess cannot withdraw a correspondence seek, so one already posted
+    // still reports after a cancel and a reload, for Home to say it is out.
+    lichess.route(SEEK, 200, json!({"id": "cs2"}));
+    lichess.hold(SEEK);
+    let posted_seeks = || lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count();
+    let before = posted_seeks();
+    frontend.send(json!({"type": "CreateSeek", "days": 5, "rated": false, "color": "random", "request_id": 104}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while posted_seeks() == before {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    frontend.send(json!({"type": "CancelMatch", "request_id": 104}));
+    frontend.send(json!({"type": "CancelMatch"}));
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reload while posting", |replies| has_type(replies, "TokenVerified"));
+    assert!(!has_type(&replies, "CorrespondenceSeekPosted"), "{replies:#?}");
+    lichess.release(SEEK);
+    let posted = |reply: &Value| reply["type"] == "CorrespondenceSeekPosted" && reply["request_id"] == 104;
+    let replies = frontend.read_until("the seek posted before the cancel", |replies| replies.iter().any(posted));
+    let seek = replies.iter().find(|reply| posted(reply)).unwrap();
+    assert_eq!((&seek["seek_id"], &seek["days"]), (&json!("cs2"), &json!(5)), "{seek}");
+    assert_eq!(posted_seeks(), before + 1, "posted once: {:#?}", lichess.requests());
 }
 
 /// Game history pages through the router, with the cursor carried by the
