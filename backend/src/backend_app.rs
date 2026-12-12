@@ -7,7 +7,7 @@ use crate::game::replay::{
 use crate::game::session::GameSession;
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
-    board_stream_rejection, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
+    board_stream_rejection, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
     http_retry_after, seek_rating_range_error, user_facing_reason, GameClock, LichessClient,
     CORRESPONDENCE_DAYS, LICHESS_BASE_URL,
 };
@@ -2930,7 +2930,7 @@ impl LichessBackend {
                 }
                 Err(ChallengeResponseError::Request(error)) => Some(match cooldown.start_wait(&error) {
                     Some((remaining, reason)) => request.cooling_down(remaining, reason),
-                    None => request.failure(user_facing_reason(&error)),
+                    None => request.failure(challenge_response_reason(&error)),
                 }),
                 Err(ChallengeResponseError::DetailsCoolingDown(remaining)) => {
                     Some(request.details_cooling_down(remaining))

@@ -216,6 +216,17 @@ pub(crate) fn board_stream_rejection(error: &anyhow::Error) -> Option<&str> {
     Some(error.reason.as_deref().unwrap_or(fallback))
 }
 
+/// Lichess answers an accept or decline for a challenge that was withdrawn,
+/// answered or never ours with a bare "Not found", which says nothing about
+/// the invitation the player tapped.
+#[cfg(any(feature = "transport", test))]
+pub(crate) fn challenge_response_reason(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<HttpResponseError>() {
+        Some(http) if http.status == reqwest::StatusCode::NOT_FOUND => "This challenge is no longer available.".into(),
+        _ => user_facing_reason(error),
+    }
+}
+
 #[cfg(feature = "transport")]
 pub(crate) fn is_rate_limited(error: &anyhow::Error) -> bool {
     error.downcast_ref::<HttpResponseError>()
@@ -1435,6 +1446,22 @@ mod tests {
         let error = client.make_move("abcd1234", "e2e4").await.unwrap_err();
         assert!(format!("{error:#}").contains("127.0.0.1"), "the logged error keeps the URL: {error:#}");
         assert_eq!(user_facing_reason(&error), "Couldn't reach Lichess. Check the connection.");
+    }
+
+    #[tokio::test]
+    async fn a_withdrawn_challenge_is_named_as_such() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/challenge/gone/accept"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "Not found"})))
+            .mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/challenge/full/accept"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "You are already playing"})))
+            .mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let gone = client.accept_challenge("gone").await.unwrap_err();
+        assert_eq!(challenge_response_reason(&gone), "This challenge is no longer available.");
+        let refused = client.accept_challenge("full").await.unwrap_err();
+        assert_eq!(challenge_response_reason(&refused), "You are already playing", "Lichess's own reason otherwise");
     }
 
     #[tokio::test]

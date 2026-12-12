@@ -66,7 +66,8 @@ fn main() {
         home_ratings_and_the_challenge_list_refresh_on_request();
         a_reply_that_overtakes_our_slow_move();
         overlapping_home_refreshes_answer_the_newest();
-        println!("appload_router: 29 scenarios passed in {:?}", started.elapsed());
+        a_challenge_withdrawn_while_we_accept();
+        println!("appload_router: 30 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1336,6 +1337,55 @@ fn overlapping_home_refreshes_answer_the_newest() {
     assert!(states[0].to_string().contains(r#""game_id":"g1""#), "{}", states[0]);
     assert!(!replies.iter().any(|reply| reply["request_id"] == 290), "nothing for the replaced read: {replies:#?}");
     assert_eq!(reads(), before + 2, "{:#?}", lichess.requests());
+}
+
+/// The challenger withdraws an invitation while Lichess is slow to answer
+/// our accept. A second tap is not sent again, a decline meanwhile is refused
+/// on the tablet, the row goes, and Lichess's late "Not found" is told as a
+/// challenge that is no longer there.
+#[cfg(feature = "test-endpoint")]
+fn a_challenge_withdrawn_while_we_accept() {
+    const ACCEPT: &str = "POST /api/challenge/c2/accept";
+    let (lichess, mut frontend) = signed_in("withdrawn");
+    let challenge = json!({
+        "id": "c2", "url": "https://lichess.org/c2", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "finalColor": "white", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [challenge.clone()], "out": []}));
+    lichess.push("/api/stream/event", json!({"type": "challenge", "challenge": challenge.clone()}));
+    frontend.read_until("the challenge on Home", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "c2")
+    });
+    lichess.route(ACCEPT, 404, json!({"error": "Not found"}));
+    lichess.hold(ACCEPT);
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c2", "request_id": 81}));
+    lichess.wait_for_request(ACCEPT);
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c2", "request_id": 81}));
+    frontend.send(json!({"type": "DeclineChallenge", "id": "c2", "request_id": 82}));
+    let refused = |reply: &Value| reply["type"] == "ChallengeActionFailed" && reply["request_id"] == 82;
+    let replies = frontend.read_until("the decline meanwhile", |replies| replies.iter().any(refused));
+    let reply = replies.iter().find(|reply| refused(reply)).unwrap();
+    assert_eq!(reply["message"], "A challenge response is already in progress.", "{reply}");
+
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    let mut withdrawn = challenge;
+    withdrawn["status"] = json!("canceled");
+    lichess.push("/api/stream/event", json!({"type": "challengeCanceled", "challenge": withdrawn}));
+    frontend.read_until("the row to go", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply["challenges"] == json!([]))
+    });
+    lichess.release(ACCEPT);
+    let failed = |reply: &Value| reply["type"] == "ChallengeActionFailed" && reply["request_id"] == 81;
+    let replies = frontend.read_until("the late answer", |replies| replies.iter().any(failed));
+    let reply = replies.iter().find(|reply| failed(reply)).unwrap();
+    assert_eq!(reply["message"], "This challenge is no longer available.", "{reply}");
+    assert_eq!(reply["challenge_id"], "c2", "{reply}");
+    let calls: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("POST /api/challenge/")).collect();
+    assert_eq!(calls, [ACCEPT], "accepted once and nothing declined: {calls:#?}");
+    assert!(!has_type(&replies, "GameStarted") && !has_type(&replies, "ChallengeAccepted"), "{replies:#?}");
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the
