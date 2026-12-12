@@ -49,7 +49,8 @@ fn main() {
         a_rate_limited_move_says_to_wait_and_is_not_retried();
         a_seek_is_matched_and_a_cancelled_seek_is_withdrawn();
         history_pages_without_repeats_and_exports_pgn_unchanged();
-        println!("appload_router: 12 scenarios passed in {:?}", started.elapsed());
+        a_finished_game_opens_in_review_with_cloud_evaluations();
+        println!("appload_router: 13 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -728,6 +729,59 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
     assert_eq!(exported["type"], "PgnExported", "{exported}");
     let saved = std::fs::read(exported["path"].as_str().unwrap()).expect("the export is on disk");
     assert_eq!(saved, pgn.as_bytes(), "saved byte for byte");
+}
+
+/// A finished game opens in review: its moves are replayed into positions
+/// with clocks and Lichess's analysis, and positions get cloud evaluations,
+/// or a plain "unavailable" when Lichess has none.
+#[cfg(feature = "test-endpoint")]
+fn a_finished_game_opens_in_review_with_cloud_evaluations() {
+    let (lichess, mut frontend) = signed_in("review");
+    lichess.route("GET /game/export/hist0001", 200, json!({
+        "id": "hist0001", "rated": false, "variant": "standard", "speed": "rapid", "status": "mate", "winner": "white",
+        "createdAt": 1_700_000_000_000u64,
+        "players": {
+            "white": {"user": {"id": "me", "name": "Me"}, "rating": 1500},
+            "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500},
+        },
+        "moves": "e4 e5 Qh5 Nc6 Bc4 Nf6 Qxf7#",
+        // Centiseconds left after each move.
+        "clocks": [60_000, 60_000, 59_000, 58_000, 57_500, 56_000, 57_000],
+        "analysis": [{"eval": 30}, {"eval": 25}, {"eval": -40}, {"eval": -30}, {"eval": -35},
+            {"mate": 1, "judgment": {"name": "Blunder", "comment": "Checkmate is now unavoidable."}}, {"mate": 0}],
+        "clock": {"initial": 600, "increment": 0, "totalTime": 600},
+    }));
+    frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": 130}));
+    let replies = frontend.read_until("the review", |replies| answered(replies, 130));
+    let review = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 130)).unwrap();
+    assert_eq!(review["type"], "GameMoves", "{review}");
+    assert_eq!(review["moves"], json!(["e4", "e5", "Qh5", "Nc6", "Bc4", "Nf6", "Qxf7#"]));
+    assert_eq!(review["fens"].as_array().unwrap().len(), 8, "the start and every move");
+    assert_eq!(review["fens"][7], "r1bqkb1r/pppp1Qpp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 0 4");
+    assert_eq!(review["your_color"], "white");
+    assert_eq!(review["archive_outcome"], json!({"result": "win", "termination": "Checkmate"}));
+    assert_eq!(review["clock_ms"], json!([600_000, 600_000, 590_000, 580_000, 575_000, 560_000, 570_000]), "centiseconds become ms");
+    assert_eq!(review["analysis"][5]["judgment"], "Blunder");
+    assert_eq!(review["analysis"][5]["mate_in"], 1);
+    assert_eq!(review["analysis"][0]["eval_cp"], 30);
+
+    let fen = "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3";
+    lichess.route("GET /api/cloud-eval", 200, json!({
+        "fen": fen, "knodes": 50_000, "depth": 40, "pvs": [{"moves": "g7g6 h5f3 g8f6", "cp": 20}],
+    }));
+    frontend.send(json!({"type": "RequestCloudEvaluation", "fen": fen, "request_id": 131}));
+    let replies = frontend.read_until("the cloud evaluation", |replies| answered(replies, 131));
+    let cloud = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 131)).unwrap();
+    assert_eq!(cloud["type"], "CloudEvaluation", "{cloud}");
+    assert_eq!(cloud["requested_fen"], fen);
+    assert_eq!(cloud["evaluation"]["best_line"], json!(["g6", "Qf3", "Nf6"]), "the line reads as SAN");
+    assert_eq!(cloud["evaluation"]["eval_cp"], 20);
+    assert_eq!(cloud["evaluation"]["depth"], 40);
+    lichess.route("GET /api/cloud-eval", 404, json!({"error": "No cloud evaluation available for that position"}));
+    frontend.send(json!({"type": "RequestCloudEvaluation", "fen": "8/8/8/8/8/2k5/8/K7 w - - 0 1", "request_id": 132}));
+    let replies = frontend.read_until("the missing evaluation", |replies| answered(replies, 132));
+    let missing = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 132)).unwrap();
+    assert_eq!(missing["type"], "CloudEvaluationUnavailable", "no evaluation is not a failure: {missing}");
 }
 
 #[cfg(feature = "test-endpoint")]
