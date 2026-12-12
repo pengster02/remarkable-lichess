@@ -2868,7 +2868,8 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
 /// The challenge list reads plainly when the token lacks the permission or
 /// Lichess fails. An invitation that is not in the list has its terms read
 /// before it is accepted: a bullet game is refused without accepting, a rapid
-/// one is accepted. When Lichess cannot show terms, the tablet waits it out
+/// one is accepted, and terms that are gone, unreadable or too vague to judge
+/// are refused plainly. When Lichess cannot show terms, the tablet waits it out
 /// for every invitation without asking again; declining needs no terms.
 #[cfg(feature = "test-endpoint")]
 fn invitations_outside_the_list_are_checked_before_accepting() {
@@ -2920,6 +2921,23 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     let accepted = act(&mut frontend, "AcceptChallenge", "rapid001", 601);
     assert_eq!((&accepted["type"], &accepted["game_id"]), (&json!("ChallengeAccepted"), &json!("rapid001")), "{accepted}");
     assert_eq!(posts("rapid001"), 1);
+
+    // Terms that cannot be read, or say too little to judge, are never accepted.
+    let mut vague = terms("vague001", "rapid", 600);
+    vague.as_object_mut().unwrap().remove("speed");
+    vague.as_object_mut().unwrap().remove("timeControl");
+    lichess.route("GET /api/challenge/vague001/show", 200, vague);
+    lichess.route("GET /api/challenge/gone0001/show", 404, json!({"error": "Not found"}));
+    lichess.route("GET /api/challenge/fail0001/show", 500, json!({"error": "boom"}));
+    for (id, request_id, message) in [
+        ("vague001", 605, "Couldn't verify that this invitation can be played on the tablet."),
+        ("gone0001", 606, "This challenge is no longer available."),
+        ("fail0001", 607, "Lichess is having trouble. Try again shortly."),
+    ] {
+        let refused = act(&mut frontend, "AcceptChallenge", id, request_id);
+        assert_eq!((&refused["type"], &refused["message"]), (&json!("ChallengeActionFailed"), &json!(message)), "{refused}");
+        assert_eq!(posts(id), 0, "{id}");
+    }
 
     lichess.route_with_headers("GET /api/challenge/slow0001/show", 503, json!({}), &[("retry-after", "20")]);
     let waiting = act(&mut frontend, "AcceptChallenge", "slow0001", 602);
