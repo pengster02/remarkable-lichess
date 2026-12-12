@@ -1995,7 +1995,10 @@ Rectangle {
         // The board is sized so this many sheet lines and the page bar fit.
         readonly property int reservedLines: 3
         readonly property real reservedHeight: reservedLines * theme.touchTarget + pageControlsHeight
-        readonly property int pairsPerLine: Math.max(1, Math.floor(width / (theme.touchTarget * 4)))
+        // Four and a half targets a pair: wide enough for an eight-character
+        // move with its judgment mark ("Nbxd7+??", "exd8=Q+?!") at the
+        // smallest font, so the mark the review is for is never elided.
+        readonly property int pairsPerLine: Math.max(1, Math.floor(width / (theme.touchTarget * 4.5)))
         readonly property real pairWidth: Math.floor(width / pairsPerLine)
         onPageHeightChanged: {
             updateMovePageStops()

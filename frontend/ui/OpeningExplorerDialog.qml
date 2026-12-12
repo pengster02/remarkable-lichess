@@ -27,7 +27,14 @@ AppDialog {
         return count === 1 ? "1 game" : count.toLocaleString(Qt.locale(), "f", 0) + " games"
     }
 
+    // The Games column fits seven digits at the body size. Early moves in
+    // the Lichess database count hundreds of millions, which shrank under the
+    // smallest font: from ten million on, counts read as Lichess abbreviates
+    // them ("420M", "1.2B"), never rounded up.
     function gamesCount(count) {
+        if (count >= 1e10) return Math.floor(count / 1e9).toLocaleString(Qt.locale(), "f", 0) + "B"
+        if (count >= 1e9) return (Math.floor(count / 1e8) / 10).toLocaleString(Qt.locale(), "f", 1) + "B"
+        if (count >= 1e7) return Math.floor(count / 1e6).toLocaleString(Qt.locale(), "f", 0) + "M"
         return count.toLocaleString(Qt.locale(), "f", 0)
     }
 
@@ -133,9 +140,19 @@ AppDialog {
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }
-        Text {
-            x: dialog.sanColumnWidth + dialog.gamesColumnWidth
+        TextMetrics {
+            id: resultsCaption
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
             text: "White · Draw · Black"
+        }
+        Text {
+            objectName: "openingResultsCaption"
+            x: dialog.sanColumnWidth + dialog.gamesColumnWidth
+            width: parent.width - x
+            elide: Text.ElideRight
+            // Narrow dialogs name the bar instead of eliding its three sides.
+            text: resultsCaption.advanceWidth <= width ? resultsCaption.text : "Results"
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted

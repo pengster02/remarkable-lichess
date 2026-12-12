@@ -91,6 +91,8 @@ AppDialog {
 
     Text {
         objectName: "otherVariationsHeading"
+        // Pages with the first line it heads (AppDialog.pageRows).
+        property bool keepWithNext: true
         width: parent.width
         visible: dialog.otherLines.length > 0
         text: "Elsewhere in the game"

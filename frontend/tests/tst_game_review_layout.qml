@@ -592,6 +592,82 @@ TestCase {
         compare(VariationTree.notation([], startFen), "")
     }
 
+    // Every canvas leaves an eight-character move its judgment mark at the
+    // smallest font ("Nbxd7+??", "exd8=Q+?!"), and three-digit move numbers
+    // their column: the mark is what the review is for.
+    function test_longMovesAndNumbersFitTheSheet_data() {
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1696, pairs: 2},
+            {tag: "rM2", width: 1404, height: 1872, pairs: 3},
+            {tag: "Paper Pro", width: 1620, height: 2160, pairs: 3}
+        ]
+    }
+
+    function test_longMovesAndNumbersFitTheSheet(data) {
+        width = data.width
+        height = data.height
+        var game = longGame(212)
+        var analysis = game.moves.map(function() { return {eval_cp: 10} })
+        var tail = ["e4", "e5", "Nbd2", "Nc6", "Nbxd7+", "Kxd7", "exd8=Q+", "Kxd8"]
+        for (var i = 0; i < tail.length; i++) {
+            game.moves.push(tail[i])
+            game.fens.push(startFen)
+            game.clock_ms.push(400000 - i * 1000)
+            analysis.push(i === 4 ? {eval_cp: -300, judgment: "Blunder", judgment_comment: "Blunder. Nf3 was best."}
+                : i === 6 ? {eval_cp: 50, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. Qe2 was best."}
+                : {eval_cp: 10})
+        }
+        game.analysis = analysis
+        var review = openReview({game_id: "longsan", opponent_name: "Owl"}, game)
+        var pager = findChild(review, "reviewMoveList")
+        compare(pager.pairsPerLine, data.pairs)
+        var cut = []
+        function collect(item) {
+            if (item.objectName === "moveSanText" && item.truncated) cut.push(item.text)
+            if (item.objectName === "moveNumberLabel" && item.contentWidth + item.rightPadding > item.width + 0.5)
+                cut.push(item.text)
+            for (var j = 0; j < item.children.length; j++) collect(item.children[j])
+        }
+        collect(pager)
+        compare(cut.join(" | "), "")
+    }
+
+    // The Lichess database counts hundreds of millions of games for early
+    // moves: abbreviated from ten million on, never rounded up, so the
+    // column keeps its font. A narrow dialog names the bar instead of
+    // eliding its three sides.
+    function test_openingCountsAndCaptionFitTheTable_data() {
+        return [{tag: "Paper Pro Move", width: 954, caption: "White · Draw · Black"},
+                {tag: "narrow", width: 620, caption: "Results"}]
+    }
+
+    function test_openingCountsAndCaptionFitTheTable(data) {
+        width = data.width
+        var review = openReview({game_id: "counts", opponent_name: "Owl"}, {moves: ["e4"], fens: [startFen, e4]})
+        review.showOpeningExplorer = true
+        review.requestOpeningStatistics()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "OpeningExplorer", request_id: request.request_id, review_id: request.review_id,
+                        database: request.database, fen: request.fen,
+                        data: {white: 900000000, draws: 100000000, black: 800000000, opening: null, moves: [
+                            {uci: "e2e4", san: "e4", white: 200000000, draws: 20000000, black: 199999999},
+                            {uci: "d2d4", san: "d4", white: 900000000, draws: 100000000, black: 899999999},
+                            {uci: "g1f3", san: "Nf3", white: 9000000, draws: 999999, black: 0},
+                            {uci: "c2c4", san: "c4", white: 6000000000, draws: 4000000000, black: 2000000000}
+                        ]}})
+        var dialog = findChild(review, "openingExplorerDialog")
+        verify(waitForRendering(dialog))
+        var expected = {"e2e4": "419M", "d2d4": "1.8B", "g1f3": (9999999).toLocaleString(Qt.locale(), "f", 0), "c2c4": "12B"}
+        for (var uci in expected) {
+            var games = findChild(findChild(dialog, "openingMove-" + uci), "openingMoveGames")
+            compare(games.text, expected[uci].replace(".", Qt.locale().decimalPoint))
+            verify(games.fontInfo.pixelSize >= 30, uci + " count at " + games.fontInfo.pixelSize + " px")
+        }
+        var caption = findChild(dialog, "openingResultsCaption")
+        compare(caption.text, data.caption)
+        verify(!caption.truncated)
+    }
+
     function test_openingRowsShowASplitThatSumsToAHundred() {
         var review = openReview({game_id: "openings", opponent_name: "Owl"}, {moves: ["e4"], fens: [startFen, e4]})
         review.goNext()

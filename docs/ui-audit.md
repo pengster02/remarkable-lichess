@@ -186,7 +186,15 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   could not revoke outlasts a new code or token attempt and sits under the
   token form, clear of the keyboard; Settings offers no Back, and no draft
   Reopen, while signing out; and an invitation Lichess refused after the player left Home is
-  named when Home opens again. In the backend, a saved token is revoked through the router's
+  named when Home opens again. On long content, New game's last page
+  starts on a group like the others, not bottom-aligned on slivers of the
+  tappable controls above; the score sheet gives each pair four and a half
+  touch targets, so an eight-character move keeps its judgment mark
+  ("Nbxd7+??", "exd8=Q+?!") on every canvas; the variations dialog's
+  "Elsewhere in the game" heading pages with the first line it heads; and
+  the opening explorer abbreviates counts from ten million ("419M",
+  "1.8B", never rounded up), keeping the Games column at its font, and
+  names its bar "Results" where "White · Draw · Black" would elide. In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on

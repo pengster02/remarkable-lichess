@@ -242,7 +242,28 @@ Item {
             onPageHeightChanged: updatePageStops()
 
             function updatePageStops() {
-                if (dialog.pageByRow && dialogContent) pageStops = rowPageStops(dialogContent.children, true)
+                if (dialog.pageByRow && dialogContent) pageStops = rowPageStops(pageRows(), true)
+            }
+
+            // The content's rows, a heading marked keepWithNext joined to the
+            // row after it, so no page ends on a heading alone.
+            function pageRows() {
+                var rows = []
+                var children = dialogContent.children
+                for (var i = 0; i < children.length; ++i) {
+                    var item = children[i]
+                    if (!item.visible || item.height <= 0) continue
+                    var last = rows.length > 0 ? rows[rows.length - 1] : null
+                    var row = {visible: true, y: item.y, height: item.height, keepWithNext: item.keepWithNext === true}
+                    if (last && last.keepWithNext) {
+                        row.y = last.y
+                        row.height = item.y + item.height - last.y
+                        rows[rows.length - 1] = row
+                    } else {
+                        rows.push(row)
+                    }
+                }
+                return rows
             }
 
             Column {
