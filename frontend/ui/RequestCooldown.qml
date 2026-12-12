@@ -96,12 +96,14 @@ QtObject {
         return count.anchor + count.left - Math.max(0, count.anchor - now)
     }
 
-    // The latest the wait can end, for saving it: retryAt can read late
-    // after a set-back that shows.
-    function latestDeadline() {
-        var now = cooldown.wallClock()
-        return cooldown.counts.reduce(function(latest, count) {
-            return Math.max(latest, cooldown.latestEnd(count, now))
+    // The most time awake the wait can have left: each count had `left` when
+    // it was read, and only time awake since shortens it. A wait shown
+    // elsewhere for this long from now ends no earlier than this one, whatever
+    // the clock did meanwhile, sleep included; a deadline on the wall clock
+    // can read early after sleep and late after a set-back.
+    function longestLeft() {
+        return cooldown.counts.reduce(function(longest, count) {
+            return Math.max(longest, count.left)
         }, 0)
     }
 

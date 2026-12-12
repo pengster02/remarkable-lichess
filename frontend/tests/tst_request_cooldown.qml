@@ -287,15 +287,21 @@ TestCase {
         compare(expiredCount, 1)
     }
 
-    // A wait saved for later reads no later than it can end: retryAt still
-    // reads on the clock from before a set-back until a count ticks.
-    function test_theSavedDeadlineAllowsForASetBack() {
+    // A wait shown elsewhere lasts as long as this one can have left, which
+    // no clock change moves: one set back reads like more left on the wall
+    // clock, one set forward (or sleep) like less.
+    function test_theLongestLeftIsNotMovedByTheClock() {
         var cooldown = shiftedCooldown()
+        compare(cooldown.longestLeft(), 0)
         verify(cooldown.extend(5000))
-        compare(cooldown.latestDeadline(), cooldown.retryAt)
+        compare(cooldown.longestLeft(), 5000)
+        verify(!cooldown.extend(3000))
+        compare(cooldown.longestLeft(), 5000)
         clockOffset = -10000
-        verify(cooldown.latestDeadline() <= cooldown.retryAt - 9900)
+        compare(cooldown.longestLeft(), 5000)
+        clockOffset = 10000
+        compare(cooldown.longestLeft(), 5000)
         cooldown.retryAt = 0
-        compare(cooldown.latestDeadline(), 0)
+        compare(cooldown.longestLeft(), 0)
     }
 }
