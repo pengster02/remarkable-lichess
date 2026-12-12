@@ -194,7 +194,19 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   "Elsewhere in the game" heading pages with the first line it heads; and
   the opening explorer abbreviates counts from ten million ("419M",
   "1.8B", never rounded up), keeping the Games column at its font, and
-  names its bar "Results" where "White · Draw · Black" would elide. In the backend, a saved token is revoked through the router's
+  names its bar "Results" where "White · Draw · Black" would elide; the
+  pager itself keeps a heading with the row it heads, so no page shows it
+  alone or twice. A game that ends while Game actions opens its Review
+  closes Game actions under the result card, so Show board shows the board,
+  while that Review carries on; a challenge failure card stays through a
+  "Refresh all of Home" read (the backend marks a replayed list `cached`),
+  so the rows hold still. In correspondence, the player's own move reads
+  the games list again (at most once a minute), since the account stream
+  never reports an opponent's move in another game, so Next game offers a
+  game that became theirs meanwhile; a reconnect with games listed reads
+  the ratings again, for a rated finish missed while the tablet slept; and
+  Back to Home shows the game just played as the opponent's, in the cached
+  list and in the one saved for a games wait. In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on

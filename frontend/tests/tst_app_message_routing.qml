@@ -2702,7 +2702,10 @@ TestCase {
         compare(reads(), waiting)
         tryVerify(function() { return !readState.gamesHold.running && !readState.ratingsHold.running }, 3000)
         compare(reads(), waiting + 1)
-        verify(endpoint.sentMessages[endpoint.sentMessages.length - 1].games_only)
+        verify(endpoint.sentMessages.filter(function(message) { return message.type === "RequestHome" }).pop().games_only)
+        // With a game listed, the reconnect also reads the ratings a missed
+        // finish may have changed, once the ratings wait is over.
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "RequestHomeRatings" }).length, 1)
         wait(300)
         compare(reads(), waiting + 1)
 
@@ -5646,7 +5649,14 @@ TestCase {
 
     // A game that ends while Game actions opens its Review: the final
     // position arriving first closes nothing that would cancel that Review.
-    function test_aReviewAskedFromGameActionsSurvivesTheFinalPosition() {
+    function test_aReviewAskedFromGameActionsSurvivesTheFinalPosition_data() {
+        return [{tag: "Review opens"}, {tag: "Show board while it opens", showBoard: true},
+                {tag: "Review fails, then Show board", fails: true}]
+    }
+
+    // The finish closes Game actions under the result card, so Show board
+    // shows the board, while the Review it asked for carries on.
+    function test_aReviewAskedFromGameActionsSurvivesTheFinalPosition(data) {
         app.openGame("ended")
         endpoint.reply(boardState("ended"))
         var board = screen.item
@@ -5665,6 +5675,23 @@ TestCase {
         verify(!endpoint.sentMessages.some(function(message) {
             return message.type === "CancelGameReview" && message.request_id === request.request_id
         }), "the Review asked for is not cancelled by the finish")
+        verify(board.openingReview)
+        verify(findChild(board, "gameOverLoader").active, "the result card shows")
+        verify(!findChild(board, "gameActionsLoader").active, "Game actions closed under the result card")
+        if (data.fails) {
+            endpoint.reply({type: "GameMovesFailed", request_id: request.request_id, game_id: "ended",
+                            message: "Lichess is still updating this game's replay. Try again shortly."})
+            verify(!board.openingReview)
+        }
+        if (data.showBoard || data.fails) {
+            findChild(board, "viewFinalBoardButton").clicked()
+            verify(!findChild(board, "gameOverLoader").active)
+            verify(!findChild(board, "gameActionsLoader").active, "Show board shows the board")
+            if (data.showBoard) verify(endpoint.sentMessages.some(function(message) {
+                return message.type === "CancelGameReview" && message.request_id === request.request_id
+            }), "Show board cancels the Review as for one asked from the card")
+            return
+        }
         endpoint.reply({type: "GameMoves", game_id: "ended", request_id: request.request_id,
                         moves: ["e4"], fens: [startFen, startFen]})
         verify(String(screen.source).endsWith("GameReviewScreen.qml"))
@@ -9602,6 +9629,254 @@ TestCase {
         endpoint.reply({type: "ChallengeRetryPending", pending: false})
         compare(home.pendingChallenges, cached)
         verify(!status.visible)
+    }
+
+    function gamesOnlyReads() {
+        return endpoint.sentMessages.filter(function(m) { return m.type === "RequestHome" && m.games_only === true })
+    }
+
+    function test_aCorrespondenceMoveReadsTheGamesAgainForNextGame_data() {
+        return [{tag: "correspondence"}, {tag: "real-time", realtime: true}]
+    }
+
+    // The account stream never reports an opponent's move in another game,
+    // so the player's own move on a correspondence board reads the list
+    // again (at most once a minute; the last move in a minute is read when
+    // it ends), and Next game offers the game that became theirs meanwhile.
+    function test_aCorrespondenceMoveReadsTheGamesAgainForNextGame(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [
+            {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800},
+            {game_id: "corrB", is_my_turn: false, speed: "correspondence"}]})
+        findChild(home, "homeResumeButton").clicked()
+        var board = screen.item
+        var extra = data.realtime ? {white_time_ms: 300000, black_time_ms: 300000, initial_clock_ms: 300000,
+                                     correspondence_time_ms: null, game_description: "Casual Blitz"} : {}
+        endpoint.reply(correspondenceState("corrA", extra))
+        compare(board.noRealtimeClock, !data.realtime)
+        var before = gamesOnlyReads().length
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var nf3 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        function move(from, to, positions, history) {
+            board.onBoardGesture(from, to)
+            if (board.pendingMoveConfirmation) board.confirmPendingMove()
+            var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+            compare(request.type, "MakeMove")
+            endpoint.reply(correspondenceState("corrA", Object.assign({}, extra, {
+                fen: positions[positions.length - 1], turn: "black", legal_moves: [], last_move: [from, to],
+                position_history: positions, move_history: history, resolved_move_request_id: request.request_id})))
+            endpoint.reply({type: "MoveSubmitted", game_id: "corrA", request_id: request.request_id})
+        }
+        move("e2", "e4", [startFen, e4], ["e4"])
+        if (data.realtime) {
+            compare(gamesOnlyReads().length, before, "a real-time board leaves the list to Home")
+            return
+        }
+        compare(gamesOnlyReads().length, before + 1)
+        endpoint.reply({type: "HomeState", request_id: gamesOnlyReads().pop().request_id, ongoing_games: [
+            {game_id: "corrA", is_my_turn: false, speed: "correspondence"},
+            {game_id: "corrB", is_my_turn: true, speed: "correspondence"}]})
+        compare(board.nextGameIds, ["corrB"])
+        verify(findChild(board, "boardNextGameButton").visible)
+        // The opponent answers and the player moves again within the minute:
+        // read once it ends.
+        endpoint.reply(correspondenceState("corrA", {fen: e5, last_move: ["e7", "e5"],
+            legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}],
+            position_history: [startFen, e4, e5], move_history: ["e4", "e5"]}))
+        move("g1", "f3", [startFen, e4, e5, nf3], ["e4", "e5", "Nf3"])
+        compare(gamesOnlyReads().length, before + 1, "at most one read a minute")
+        var spacing = findChild(app, "accountRereadSpacing")
+        verify(spacing.running)
+        spacing.stop()
+        spacing.triggered()
+        compare(gamesOnlyReads().length, before + 2, "the last move in the minute is read when it ends")
+    }
+
+    function test_aReconnectReadsTheRatingsAMissedFinishChanged_data() {
+        return [{tag: "on Home"}, {tag: "on a board", board: true},
+                {tag: "on Home, no games listed", noGames: true},
+                {tag: "on a board, no games listed", board: true, noGames: true}]
+    }
+
+    // Lichess replays starts, not finishes, on reconnect: a rated game that
+    // ended while the tablet slept is never announced. With games listed,
+    // the ratings are read again, so Home and New game show the new rating.
+    function test_aReconnectReadsTheRatingsAMissedFinishChanged(data) {
+        app.navigateTo("HomeScreen.qml")
+        var first = latestHomeRequest()
+        var games = data.noGames ? [] : [
+            {game_id: "corrB", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 3600},
+            {game_id: "corrC", is_my_turn: false, speed: "correspondence"}]
+        endpoint.reply({type: "HomeState", request_id: first, wifi_connected: true, ongoing_games: games})
+        endpoint.reply({type: "HomeRatings", request_id: first, ratings: [{speed: "correspondence", rating: 1500}]})
+        if (data.board) {
+            app.openGame("corrC")
+            endpoint.reply(correspondenceState("corrC", {turn: "black", legal_moves: []}))
+        }
+        var before = ratingsReads().length
+        endpoint.reply({type: "AccountEventsResumed"})
+        if (data.noGames) {
+            wait(400)
+            compare(ratingsReads().length, before, "no game could have ended")
+            return
+        }
+        tryVerify(function() { return ratingsReads().length > before }, 2000, "the ratings are read again")
+        endpoint.reply({type: "HomeRatings", request_id: ratingsReads().pop().request_id,
+                        ratings: [{speed: "correspondence", rating: 1488}]})
+        app.navigateTo("SeekScreen.qml")
+        screen.item.chooseCorrespondence()
+        verify(screen.item.speedRatingText.indexOf("1488") !== -1, screen.item.speedRatingText)
+    }
+
+    function homeRowSummaries(home) {
+        var out = []
+        var section = findChild(home, "homeGamesSection")
+        for (var i = 0; i < section.children.length; ++i) {
+            var row = section.children[i]
+            if (!row.modelData || !row.modelData.game_id || !row.visible) continue
+            out.push(row.modelData.game_id + ": " + findChild(row, "homeGameSummary").text.replace(/\s+/g, " "))
+        }
+        return out
+    }
+
+    // The backend's cached list is its last games read, which a move on the
+    // board does not change: Back to Home shows the game just played as the
+    // opponent's, in the cache, through a games wait and in the list saved
+    // for it.
+    function test_backHomeAfterAMoveShowsTheGameAsTheOpponents() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800,
+                     opponent_name: "Rival"}
+        var listB = {game_id: "corrB", is_my_turn: false, speed: "correspondence", opponent_name: "Other"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA, listB]})
+        findChild(home, "homeResumeButton").clicked()
+        var board = screen.item
+        endpoint.reply(correspondenceState("corrA"))
+        board.onBoardGesture("e2", "e4")
+        board.confirmPendingMove()
+        var move = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(move.type, "MakeMove")
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: [],
+            last_move: ["e2", "e4"], position_history: [startFen, afterE4], move_history: ["e4"],
+            resolved_move_request_id: move.request_id}))
+        findChild(app, "topBarBackButton").clicked()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        home = screen.item
+        var reread = latestHomeRequest()
+        endpoint.reply({type: "HomeGamesCached", request_id: reread,
+                        cached_games: {games: [listA, listB], age_ms: 60000}})
+        compare(homeRowSummaries(home)[0], "corrA: Their move")
+        endpoint.reply({type: "HomeLoadFailed", request_id: reread, message: "Lichess is limiting requests.",
+                        retry_after_ms: 60000, cached_games: {games: [listA, listB], age_ms: 60000}})
+        compare(homeRowSummaries(home)[0], "corrA: Their move")
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        compare(homeRowSummaries(screen.item)[0], "corrA: Their move", "the list saved for the wait")
+    }
+
+    // A read answered after the turn was seen outranks it, and so does the
+    // cache it leaves: the opponent may have answered meanwhile.
+    function test_aCacheNewerThanTheMoveKeepsItsTurn() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: []}))
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 2d 0h left")
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        verify(homeRowSummaries(screen.item)[0].indexOf("corrA: Your move") === 0, homeRowSummaries(screen.item)[0])
+    }
+
+    // An older read answered while a newer one is open still ages the turn
+    // seen before it: the newer read's cache replays that answer.
+    function test_aCacheAfterAnOverlappedReadKeepsItsTurn() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: []}))
+        // Two reconnects on the board: two rereads, the older answered late.
+        endpoint.reply({type: "AccountEventsResumed"})
+        var older = latestHomeRequest()
+        endpoint.reply({type: "AccountEventsResumed"})
+        verify(latestHomeRequest() > older)
+        endpoint.reply({type: "HomeState", request_id: older, ongoing_games: [listA]})
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        verify(homeRowSummaries(screen.item)[0].indexOf("corrA: Your move") === 0, homeRowSummaries(screen.item)[0])
+    }
+
+    // A board's turn reaches the list saved for a wait while Home is closed.
+    function test_aMoveOnTheBoardReachesTheListSavedForAWait() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800}
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is limiting requests.",
+                        retry_after_ms: 60000, cached_games: {games: [listA], age_ms: 1000}})
+        var readState = screen.item.readState
+        verify(readState.gamesWait)
+        compare(readState.gamesWait.games[0].is_my_turn, true)
+        app.openGame("corrA")
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: []}))
+        compare(readState.gamesWait.games[0].is_my_turn, false)
+        app.navigateTo("HomeScreen.qml")
+        compare(homeRowSummaries(screen.item)[0], "corrA: Their move")
+    }
+
+    function test_refreshAllKeepsTheChallengeFailureCardThroughItsRead_data() {
+        return [{tag: "no invitations cached", cached: []},
+                {tag: "one invitation cached", cached: [{id: "inv1", challenger: "Owl", board_supported: true}]},
+                {tag: "a read already running", cached: [], inFlight: true}]
+    }
+
+    // In the backend's order: the kept list is replayed (cached) before a
+    // read and before its failure. Neither proves a read succeeded, so the
+    // failure's card stays and the rows hold still; a read's own list clears it.
+    function test_refreshAllKeepsTheChallengeFailureCardThroughItsRead(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: [{game_id: "steady01", opponent_name: "Steady Owl", is_my_turn: true}]})
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        endpoint.reply({type: "PendingChallenges", challenges: data.cached})
+        endpoint.reply({type: "ChallengesLoading", loading: false})
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        endpoint.reply({type: "PendingChallenges", challenges: data.cached, cached: true})
+        endpoint.reply({type: "ChallengesLoadFailed", message: "Couldn't load challenges. Retry when connected."})
+        endpoint.reply({type: "ChallengesLoading", loading: false})
+        var status = findChild(home, "challengeListStatusCard")
+        verify(status.visible, "the failure shows its card")
+        if (data.inFlight) endpoint.reply({type: "ChallengesLoading", loading: true})
+        var before = endpoint.sentMessages.length
+        findChild(home, "homeRefreshButton").clicked()
+        var sent = endpoint.sentMessages.slice(before).filter(function(m) { return m.type === "RequestChallenges" })
+        compare(sent.length, 1)
+        if (data.inFlight || sent[0].replay_cached === true)
+            endpoint.reply({type: "PendingChallenges", challenges: data.cached, cached: true})
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        verify(status.visible, "the failure's card stays through the read")
+        endpoint.reply({type: "PendingChallenges", challenges: data.cached, cached: true})
+        endpoint.reply({type: "ChallengesLoadFailed", message: "Couldn't load challenges. Retry when connected."})
+        endpoint.reply({type: "ChallengesLoading", loading: false})
+        verify(status.visible)
+        // The next read answers: its list clears the failure.
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        endpoint.reply({type: "PendingChallenges", challenges: data.cached})
+        endpoint.reply({type: "ChallengesLoading", loading: false})
+        verify(!status.visible, "a read's own list clears the failure")
     }
 
     function test_ordinaryChallengeReadKeepsLoadingAcrossSnapshotAndNavigation() {
