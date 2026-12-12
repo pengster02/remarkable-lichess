@@ -2836,6 +2836,52 @@ TestCase {
         verify(lastHomeRead().games_only)
     }
 
+    // Home's saved list is older than a board's later answers: a fresh one
+    // or a refusal with another wait. Home then reads on opening and shows
+    // the list as it is now, not the saved one for the new wait.
+    function test_aBoardsLaterReadsSupersedeHomesSavedList() {
+        var putOff = putOffBoardReread(300)
+        var readState = putOff.readState
+        tryVerify(function() { return homeReads() === putOff.before + 1 }, 3000)
+        endpoint.reply({type: "HomeState", request_id: lastHomeRead().request_id,
+                        ongoing_games: [{game_id: "corrA", is_my_turn: true}]})
+        verify(!readState.gamesWait)
+        endpoint.reply({type: "AccountEventsResumed"})
+        var refused = lastHomeRead()
+        endpoint.reply({type: "HomeLoadFailed", request_id: refused.request_id, retry_after_ms: 20000,
+                        message: "Lichess game-list updates are temporarily unavailable.",
+                        cached_games: {games: [{game_id: "corrA", is_my_turn: true}], age_ms: 0}})
+        verify(readState.gamesHold.running)
+        verify(!readState.gamesWait)
+        var before = homeReads()
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        compare(homeReads(), before + 1)
+        endpoint.reply({type: "HomeLoadFailed", request_id: lastHomeRead().request_id, retry_after_ms: 19000,
+                        message: "Lichess game-list updates are temporarily unavailable.",
+                        cached_games: {games: [{game_id: "corrA", is_my_turn: true}], age_ms: 0}})
+        compare(home.ongoingGames.map(function(game) { return game.game_id }), ["corrA"])
+        compare(home.loadError, "Lichess game-list updates are temporarily unavailable.")
+        verify(readState.gamesWait)
+    }
+
+    // The same with no answer between: the board's reread at the wait's end
+    // is refused with another, and Home reads rather than restore its list.
+    function test_aRefusedBoardRereadSupersedesHomesSavedList() {
+        var putOff = putOffBoardReread(300)
+        var readState = putOff.readState
+        tryVerify(function() { return homeReads() === putOff.before + 1 }, 3000)
+        verify(readState.gamesWait)
+        endpoint.reply({type: "HomeLoadFailed", request_id: lastHomeRead().request_id, retry_after_ms: 20000,
+                        message: "Lichess game-list updates are temporarily unavailable.",
+                        cached_games: {games: [{game_id: "corrA", is_my_turn: true}], age_ms: 0}})
+        verify(!readState.gamesWait)
+        var before = homeReads()
+        app.navigateTo("HomeScreen.qml")
+        compare(homeReads(), before + 1)
+        verify(!findChild(screen.item, "homeGamesCooldown").running)
+    }
+
     // Home's restored waits end with the saved ones, even shown as ending
     // later, and then read again.
     function test_aRestoredHomeWaitEndsWithTheSavedOne() {
@@ -8698,6 +8744,46 @@ TestCase {
         endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request + 50, seek_id: "stray", days: 3})
         compare(SeekMemory.postedSeeks(), [{id: "late0001", days: 3}])
         compare(postedSeeksNotice().title, "Seek posted: 3 days per move")
+    }
+
+    // A correspondence seek still being posted when the app reloaded is told
+    // to the new app after sign-in: it holds New game back, its answer names
+    // it on Home, and the new app's own ids skip past it.
+    function test_aSeekPostedAcrossAReloadReachesHome() {
+        endpoint.reply({type: "CorrespondenceSeekPosting", request_id: 40, days: 5})
+        verify(SeekMemory.hasPostingSeek())
+        verify(app.nextRequestId() > 40)
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: 40, seek_id: "kept0001", days: 5})
+        verify(postedSeeksNotice().visible)
+        compare(postedSeeksNotice().title, "Seek posted: 5 days per move")
+        verify(!SeekMemory.hasPostingSeek())
+    }
+
+    // Heard before sign-in, which clears what New game remembers, the post
+    // is recorded once signed in; a sign-out before it forgets it.
+    function test_aSeekPostingHeardBeforeSignInIsKeptForIt() {
+        var fresh = function() {
+            SeekMemory.reset()
+            app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+            endpoint = findChild(app, "testAppLoadEndpoint")
+            screen = findChild(app, "screenLoader")
+        }
+        fresh()
+        endpoint.reply({type: "CorrespondenceSeekPosting", request_id: 12, days: 3})
+        verify(!SeekMemory.hasPostingSeek())
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        verify(SeekMemory.hasPostingSeek())
+        endpoint.reply({type: "SeekFailed", request_id: 12, message: "Too many seeks."})
+        var failed = findChild(screen.item, "failedSeekNotice")
+        verify(failed.visible)
+        compare(failed.title, "Seek not posted: 3 days per move")
+
+        fresh()
+        endpoint.reply({type: "CorrespondenceSeekPosting", request_id: 12, days: 3})
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        verify(!SeekMemory.hasPostingSeek())
     }
 
     // A post that fails after New game closed is no posted seek: Home says
