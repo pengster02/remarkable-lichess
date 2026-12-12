@@ -334,6 +334,22 @@ fn signed_out_requests_are_answered_without_the_network() {
     }
     assert!(!has_type(&replies, "TokenInvalid"), "a scoped read is not a sign-out: {replies:#?}");
 
+    // So do requests that would start a game or export one.
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "request_id": 27}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c1", "request_id": 28}));
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "abcd1234", "request_id": 29}));
+    let replies = frontend.read_until("the account actions", |replies| (27..=29).all(|id| answered(replies, id)));
+    let by_id = |id: u64| replies.iter().find(|reply| answered(std::slice::from_ref(reply), id)).unwrap();
+    for (id, kind, message) in [
+        (27, "SeekFailed", "Sign in to Lichess to find an opponent."),
+        (28, "ChallengeActionFailed", "Sign in to Lichess to respond to challenges."),
+        (29, "PgnExportFailed", "Not signed in to Lichess"),
+    ] {
+        let reply = by_id(id);
+        assert_eq!(reply["type"], kind, "{reply}");
+        assert!(reply.as_object().unwrap().values().any(|value| value == message), "{reply}");
+    }
+
     // Requests that need no answer leave the backend running.
     frontend.send(json!({"type": "LeaveGame", "game_id": "abcd1234"}));
     frontend.send(json!({"type": "CancelLogin", "request_id": 30}));
