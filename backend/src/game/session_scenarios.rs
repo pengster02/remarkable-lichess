@@ -55,6 +55,8 @@ const START_POSITIONS: &[(&str, &str)] = &[
     // Black to move, in check.
     ("fromPosition", "rnbqkbnr/ppp2ppp/8/1B1pp3/4P3/8/PPPP1PPP/RNBQK1NR b KQkq - 1 3"),
     ("fromPosition", "4k3/8/8/8/8/8/4q3/4K3 w - - 0 1"),
+    // A back-rank mate is one move away for either side.
+    ("fromPosition", "r5k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"),
 ];
 
 /// UCI as Lichess writes it in the game stream: standard games use
@@ -68,11 +70,20 @@ fn random_line(rng: &mut Rng, variant: &str, fen: &str, max_plies: usize) -> Vec
     let mut line = Vec::new();
     while line.len() < max_plies && !position.is_game_over() {
         let moves = position.legal_moves();
+        // Random play almost never mates; take a mate when there is one so
+        // lines also end in checkmate.
+        let mating: Vec<Move> = moves.iter().copied().filter(|m| {
+            let mut next = position.clone();
+            next.play_unchecked(*m);
+            next.is_checkmate()
+        }).collect();
         // Prefer captures, castles and promotions so short games reach them.
         let interesting: Vec<Move> = moves.iter().copied()
             .filter(|m| m.is_capture() || m.is_castle() || m.is_promotion())
             .collect();
-        let chosen = if !interesting.is_empty() && rng.chance(45) {
+        let chosen = if !mating.is_empty() && rng.chance(60) {
+            mating[rng.below(mating.len())]
+        } else if !interesting.is_empty() && rng.chance(45) {
             interesting[rng.below(interesting.len())]
         } else {
             moves[rng.below(moves.len())]
