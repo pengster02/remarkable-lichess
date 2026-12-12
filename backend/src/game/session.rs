@@ -313,11 +313,6 @@ fn to_board_state(
     };
     let move_count = state.moves.split_whitespace().count();
     let offers = session.game_offers();
-    let has_moved = if session.your_color == "black" {
-        move_count >= 2
-    } else {
-        move_count >= 1
-    };
     let elapsed_ms = elapsed_whole_millis(session.state_received_at, now);
     let awaiting_final_position = session.awaiting_final_position && !state.is_terminal();
     let active = state.status == "started" && !awaiting_final_position;
@@ -376,7 +371,9 @@ fn to_board_state(
         draw_offered_by_you: offers.draw.by_you,
         takeback_offered_by_you: offers.takeback.by_you,
         can_abort: active && move_count < 2 && !session.is_tournament,
-        can_berserk: active && session.is_tournament && !session.berserked && !has_moved,
+        // As Lichess (Game.berserkable, ui berserkableBy): until both players
+        // have moved, whichever side the start position gives the move.
+        can_berserk: active && session.is_tournament && !session.berserked && move_count < 2,
         can_offer_draw: offers.draw.can_offer,
         // Lichess's draw endpoint ends a threefold position at once, but only
         // for a player it would let offer (BotPlayer.offerDraw, Drawer.yes).
@@ -2340,28 +2337,35 @@ mod tests {
     }
 
     #[test]
-    fn berserk_is_available_until_the_local_players_first_move() {
-        let mut full = sample_full("");
-        full.tournament_id = Some("arena-id".into());
-        let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
-        match msg {
-            BackendMessage::BoardState { can_berserk, .. } => assert!(can_berserk),
-            _ => panic!("expected BoardState"),
+    fn berserk_is_available_until_both_players_have_moved() {
+        let berserk = |moves: &str, initial_fen: Option<&str>, player: &str| {
+            let mut full = sample_full(moves);
+            full.tournament_id = Some("arena-id".into());
+            if let Some(fen) = initial_fen {
+                full.variant.key = "fromPosition".into();
+                full.initial_fen = fen.into();
+            }
+            match GameSession::from_game_full(&full, player).unwrap().1 {
+                BackendMessage::BoardState { can_berserk, .. } => can_berserk,
+                _ => panic!("expected BoardState"),
+            }
+        };
+        // Lichess allows it to either player until both have moved.
+        for player in ["my-id", "opponent-id"] {
+            assert!(berserk("", None, player), "{player}");
+            assert!(berserk("e2e4", None, player), "{player}");
+            assert!(!berserk("e2e4 e7e5", None, player), "{player}");
+        }
+        // A start with Black to move: Black's move is the first.
+        const BLACK_FIRST: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+        for player in ["my-id", "opponent-id"] {
+            assert!(berserk("e7e5", Some(BLACK_FIRST), player), "{player}");
+            assert!(!berserk("e7e5 g1f3", Some(BLACK_FIRST), player), "{player}");
         }
 
         let mut full = sample_full("e2e4");
         full.tournament_id = Some("arena-id".into());
-        let (_session, white_msg) = GameSession::from_game_full(&full, "my-id").unwrap();
-        let (mut black_session, black_msg) =
-            GameSession::from_game_full(&full, "opponent-id").unwrap();
-        match white_msg {
-            BackendMessage::BoardState { can_berserk, .. } => assert!(!can_berserk),
-            _ => panic!("expected BoardState"),
-        }
-        match black_msg {
-            BackendMessage::BoardState { can_berserk, .. } => assert!(can_berserk),
-            _ => panic!("expected BoardState"),
-        }
+        let (mut black_session, _) = GameSession::from_game_full(&full, "opponent-id").unwrap();
 
         black_session.mark_berserked();
         match black_session.board_state() {
