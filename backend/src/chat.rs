@@ -23,7 +23,7 @@ pub const START_PRESETS: [&str; 4] = ["Hello", "Good luck", "Have fun!", "You to
 pub const END_PRESETS: [&str; 3] = ["Good game", "Well played", "Thank you"];
 
 /// lila's `Line.textMaxSize`: Lichess accepts no longer line, so a longer one
-/// on the stream is not a real chat line.
+/// on the stream is cut to this length rather than shown in full.
 const LINE_LIMIT: usize = 140;
 
 /// The only text the app writes to a Lichess chat. It can only be made from
