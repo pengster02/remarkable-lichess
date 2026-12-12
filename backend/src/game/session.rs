@@ -890,7 +890,7 @@ impl GameSession {
     }
 
     fn preview_move(&self, uci: &str, request_id: Option<u32>) -> anyhow::Result<BackendMessage> {
-        anyhow::ensure!(self.state.status == "started" && !self.awaiting_final_position, "game is not active");
+        anyhow::ensure!(self.state.status == "started" && !self.awaiting_final_position, "The game is over.");
         let chess_move = resolve_uci_move(&self.position, uci)?;
         let captured_piece = captured_piece_code(self.position.turn(), chess_move);
         let mut position = self.position.clone();
@@ -936,10 +936,10 @@ impl GameSession {
                 // before trusting it, in case of a stale-cache race with an opponent move.
                 match apply_uci_move(&self.position, &uci) {
                     Ok(_) => Ok(uci),
-                    Err(_) => Err("stale board state, please retry"),
+                    Err(_) => Err("The board changed. Try again."),
                 }
             }
-            None => Err("not a legal move"),
+            None => Err("That move is not legal."),
         }
     }
 }
@@ -1742,7 +1742,7 @@ mod tests {
         let full = sample_full("");
         let (session, _msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         let result = session.try_move("e2", "e5", None);
-        assert_eq!(result, Err("not a legal move"));
+        assert_eq!(result, Err("That move is not legal."));
     }
 
     #[test]

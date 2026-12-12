@@ -214,7 +214,7 @@ pub fn apply_analysis_move(
     let uci_text = format!("{from}{to}{}", promotion.unwrap_or(""));
     let uci: UciMove = uci_text.parse().context("parsing analysis move")?;
     let chess_move = uci.to_move(&position).context("resolving analysis move")?;
-    anyhow::ensure!(position.legal_moves().contains(&chess_move), "not a legal move");
+    anyhow::ensure!(position.legal_moves().contains(&chess_move), "that move is not legal");
     let san = SanPlus::from_move(position.clone(), chess_move).to_string();
     let mut next = position;
     next.play_unchecked(chess_move);
