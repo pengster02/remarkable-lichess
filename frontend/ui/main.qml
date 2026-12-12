@@ -1156,8 +1156,11 @@ Rectangle {
                 var home = screenLoader.item
                 if (!root.hasToken || !home || !home.acceptsHomeReply || !home.acceptsHomeReply(msg)) return
                 if (msg.type === "HomeState" || (msg.type === "HomeLoadFailed" && !msg.retry_after_ms)) {
-                    root.applyConnectivity({type: "ConnectivityState", online: msg.type === "HomeState",
-                                            wifi_connected: msg.wifi_connected, message: msg.message})
+                    // A Lichess that answered with an error was reached: Home
+                    // says what went wrong, and the bar stays online.
+                    var reached = msg.type === "HomeState" || msg.lichess_answered === true
+                    root.applyConnectivity({type: "ConnectivityState", online: reached,
+                                            wifi_connected: msg.wifi_connected, message: reached ? "" : msg.message})
                 }
                 home.handleMessage(msg)
             } else if (msg.type === "ChallengeActionCooldown") {

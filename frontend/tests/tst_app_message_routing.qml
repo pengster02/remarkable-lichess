@@ -1602,6 +1602,25 @@ TestCase {
         compare(app.connectivityLabel(false), "Online")
     }
 
+    // Lichess answering with an error is no connection problem: Home names
+    // the reason and the bar stays online, even after an earlier offline read.
+    function test_aLichessErrorOnHomeLeavesTheAppOnline() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), wifi_connected: true,
+                        message: "Can't reach Lichess. Check your connection and retry."})
+        compare(app.connectivityLabel(false), "Offline — Lichess unreachable")
+        verify(home.refreshGames(true))
+        var reason = "Couldn't load your games. Lichess is having trouble. Try again shortly."
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), wifi_connected: true,
+                        lichess_answered: true, message: reason})
+        compare(app.connectivityLabel(false), "Online")
+        compare(app.connectionMessage, "")
+        var notice = findChild(home, "homeGamesLoadStatus")
+        verify(notice.visible)
+        compare(notice.text, reason)
+    }
+
     function test_freshSelectedBoardFrameRecoversTheConnectionBadge() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
