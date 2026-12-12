@@ -1825,6 +1825,17 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     assert!(cached.is_none(), "a cached copy is not offered as fresh during the wait: {cached:?}");
     assert!(ratings["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{ratings}");
     assert_eq!(account_reads(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    // A reload during the wait still signs in, and Home is told of the wait
+    // with the last ratings instead of reading the account again.
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded ratings wait", |replies| has_type(replies, "TokenVerified"));
+    let waits = replies.iter().find(|reply| reply["type"] == "HomeReadCooldowns")
+        .unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"));
+    assert_eq!(waits["ratings"]["message"], "Lichess is limiting rating requests. Trying again shortly.", "{waits}");
+    assert!(waits["ratings"]["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{waits}");
+    assert_eq!(waits["ratings"]["ratings"], played, "{waits}");
+    assert!(waits.get("games").is_none(), "only the ratings wait: {waits}");
+    assert_eq!(account_reads(), asked, "the reload keeps the wait: {:#?}", lichess.requests());
 
     let challenge_reads = || lichess.requests().iter().filter(|request| *request == "GET /api/challenge").count();
     let challenge = json!({
@@ -2196,6 +2207,19 @@ fn home_and_board_failures_read_plainly_and_wait_out_outages() {
     assert!(failed.to_string().contains(r#""game_id":"g1""#), "{failed}");
     assert!(!has_type(&replies, "HomeGamesCached"), "the wait replies with the list itself: {replies:#?}");
     assert_eq!(reads(), before, "the wait is kept without asking Lichess");
+    // A reloaded Home learns of the wait, with the list, before the sign-in
+    // that would make it read again.
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded Home", |replies| has_type(replies, "TokenVerified"));
+    let position = |kind: &str| replies.iter().position(|reply| reply["type"] == kind);
+    let waits = &replies[position("HomeReadCooldowns").unwrap_or_else(|| panic!("{replies:#?}"))];
+    assert!(position("HomeReadCooldowns") < position("TokenVerified"), "{replies:#?}");
+    assert_eq!(waits["username"], replies[position("TokenVerified").unwrap()]["username"], "{waits}");
+    assert_eq!(waits["games"]["message"], "Lichess game-list updates are temporarily unavailable. Retrying automatically.", "{waits}");
+    assert!(waits["games"]["retry_after_ms"].as_u64().is_some_and(|wait| wait <= 30_000), "{waits}");
+    assert!(waits["games"]["cached_games"].to_string().contains(r#""game_id":"g1""#), "{waits}");
+    assert!(waits.get("ratings").is_none(), "only the games wait: {waits}");
+    assert_eq!(reads(), before, "the reload keeps the wait: {:#?}", lichess.requests());
 
     lichess.route("GET /api/board/game/stream/g7", 404, json!({"error": "No such game"}));
     frontend.send(json!({"type": "ResumeGame", "game_id": "g7"}));
