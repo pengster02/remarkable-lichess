@@ -590,10 +590,14 @@ Rectangle {
     // finished game's terms and its own action sends them, so the status,
     // a decline and a retry all show what was asked. Values the form could
     // not hold leave the setup as it was, with nothing sent.
+    // Fills the form with Rematch's or New opponent's terms, then sends them.
+    // During a game-creation cooldown it only fills the form: the terms stay
+    // on screen and the docked button sends them once Lichess allows it,
+    // instead of the queued game being dropped for the last visit's setup.
     function startQueuedGame() {
         var request = queuedGame
         queuedGame = null
-        if (!request || !backendSender || !nextRequestId || !showingSetup || !canSubmit) return
+        if (!request || !showingSetup) return
         var kind = request.kind
         var days = daySteps.indexOf(request.days) !== -1 ? request.days : 0
         if (!days && !(isClockValue(request.minutes) && isClockValue(request.increment))) return
@@ -617,6 +621,7 @@ Rectangle {
         selectedColor = kind !== "seek" && (request.color === "white" || request.color === "black")
             ? request.color : "random"
         startFen = kind !== "seek" && typeof request.fen === "string" ? request.fen : ""
+        if (!backendSender || !nextRequestId || !canSubmit) return
         // New opponent keeps the remembered Opponents range, as Lichess
         // mobile re-seeks with the stored setup; the summary names it.
         if (kind === "seek") submitSeek()

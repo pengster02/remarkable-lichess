@@ -214,6 +214,32 @@ TestCase {
         compare(SeekMemory.takeQueuedGame(), null)
     }
 
+    // A Rematch tapped while Lichess's game-creation cooldown runs used to be
+    // taken from memory and dropped, leaving the last visit's setup to be
+    // sent after the wait. The form now holds the rematch, and its docked
+    // button sends it once the cooldown ends.
+    function test_aRematchDuringTheCooldownWaitsInItsForm() {
+        var screen = openWith({kind: "challenge", username: "Rival", minutes: 5, increment: 3, rated: true,
+                               color: "black"}, {matchCreationCoolingDown: true})
+        compare(sentMessages.length, 0)
+        verify(!SeekMemory.hasQueuedGame())
+        compare(screen.mode, "challenge")
+        compare(findChild(screen, "usernameField").text, "Rival")
+        compare(screen.clockMinutes, 5)
+        compare(screen.clockIncrement, 3)
+        verify(screen.rated)
+        compare(screen.selectedColor, "black")
+        screen.matchCreationCoolingDown = false
+        var send = findChild(screen, "challengePlayerButton")
+        verify(send.visible && send.enabled)
+        mouseClick(send, send.width / 2, send.height / 2)
+        compareSent(screen, function(id) {
+            return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 5, increment: 3,
+                    rated: true, color: "black"}
+        })
+        screen.cancelWaiting()
+    }
+
     // A declined rematch returns to its filled-in form. A position start
     // stays with it, said in a note, until another mode or Rated drops it.
     function test_aDeclinedRematchKeepsItsFormAndPosition() {
