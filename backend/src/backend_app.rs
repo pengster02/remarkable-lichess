@@ -1257,7 +1257,7 @@ impl ChallengeRequest {
         let retry_after_ms = retry_wait_ms(remaining);
         let seconds = retry_after_ms.div_ceil(1000);
         self.failed_reply(
-            format!("Lichess invitation details are temporarily unavailable. Try again in {seconds}s."),
+            format!("Lichess challenge details are temporarily unavailable. Try again in {seconds}s."),
             None, Some(retry_after_ms), None,
         )
     }
@@ -2241,11 +2241,11 @@ impl LichessBackend {
                             ("Could not replay this game. Try again or export its PGN.", Some(true))
                         }
                         ReviewReplayError::DifferentStart =>
-                            ("The export's starting position differs from the Board. Try again or export its PGN.", Some(true)),
+                            ("Lichess's export starts from a different position than this game. Try again or export its PGN.", Some(true)),
                         ReviewReplayError::DifferentLine if export.is_in_progress() =>
                             ("Lichess is still updating this game's replay. Try again shortly.", None),
                         ReviewReplayError::DifferentLine =>
-                            ("The export's moves differ from the finished Board. Try again or export its PGN.", Some(true)),
+                            ("Lichess's export has different moves than this game. Try again or export its PGN.", Some(true)),
                     };
                     fail(message, None, None, pgn_fallback);
                     return;
@@ -3229,7 +3229,7 @@ async fn accept_playable_challenge(
         BoardSupport::Playable => client.accept_challenge(id).await,
         BoardSupport::Unavailable(reason) => Err(anyhow::anyhow!(reason)),
         BoardSupport::Unknown => {
-            Err(anyhow::anyhow!("Couldn't verify that this invitation can be played on the tablet."))
+            Err(anyhow::anyhow!("Couldn't check whether this challenge can be played on the tablet. Try again."))
         }
     };
     result.map_err(ChallengeResponseError::Request)
@@ -3238,7 +3238,7 @@ async fn accept_playable_challenge(
 fn board_support(variant: Option<&Variant>, clock: BoardSupport) -> BoardSupport {
     match variant {
         Some(variant) if !supports_variant(&variant.key) => {
-            BoardSupport::Unavailable(format!("{} games are not supported on this board.", variant.name))
+            BoardSupport::Unavailable(format!("{} games can't be played on the tablet.", variant.name))
         }
         None if clock == BoardSupport::Playable => BoardSupport::Unknown,
         _ => clock,
@@ -3262,7 +3262,7 @@ fn challenge_board_support(terms: &ChallengeTerms) -> BoardSupport {
     });
     let clock = match clock_supported {
         Some(false) => BoardSupport::Unavailable(
-            "Lichess allows Blitz or slower for invitations played on the tablet.".into(),
+            "Lichess allows Blitz or slower for challenges played on the tablet.".into(),
         ),
         Some(true) => BoardSupport::Playable,
         None => BoardSupport::Unknown,
@@ -3280,7 +3280,7 @@ mod challenge_board_support_tests {
         use BoardSupport::{Playable, Unavailable, Unknown};
         let standard = json!({"key": "standard", "name": "Standard"});
         let atomic = json!({"key": "atomic", "name": "Atomic"});
-        let too_fast = Unavailable("Lichess allows Blitz or slower for invitations played on the tablet.".into());
+        let too_fast = Unavailable("Lichess allows Blitz or slower for challenges played on the tablet.".into());
         for (terms, expected) in [
             (json!({"variant": standard, "timeControl": {"type": "clock", "limit": 99, "increment": 2}}), too_fast.clone()),
             (json!({"variant": standard, "timeControl": {"limit": 100, "increment": 2}}), Playable),
@@ -3293,7 +3293,7 @@ mod challenge_board_support_tests {
             (json!({"variant": standard, "speed": "newSpeed"}), Unknown),
             (json!({"variant": standard, "timeControl": {"type": "future", "limit": 600, "increment": 0}}), Unknown),
             (json!({"speed": "rapid"}), Unknown),
-            (json!({"variant": atomic}), Unavailable("Atomic games are not supported on this board.".into())),
+            (json!({"variant": atomic}), Unavailable("Atomic games can't be played on the tablet.".into())),
         ] {
             let actual = challenge_board_support(&serde_json::from_value(terms.clone()).unwrap());
             assert_eq!(actual, expected, "{terms}");

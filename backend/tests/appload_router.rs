@@ -2707,10 +2707,10 @@ fn a_set_position_review_is_proven_by_the_board() {
     assert_eq!(exports(), 2);
 
     for (request_id, initial_fen, moves, status, message, pgn_fallback) in [
-        (504, START, "e8=Q Kh6", "resign", "The export's moves differ from the finished Board. Try again or export its PGN.", json!(true)),
+        (504, START, "e8=Q Kh6", "resign", "Lichess's export has different moves than this game. Try again or export its PGN.", json!(true)),
         (505, START, "e8=Q Kh6", "started", "Lichess is still updating this game's replay. Try again shortly.", Value::Null),
         (506, "8/4P1k1/8/8/8/8/5K2/8 w - - 0 1", "e8=Q", "resign",
-            "The export's starting position differs from the Board. Try again or export its PGN.", json!(true)),
+            "Lichess's export starts from a different position than this game. Try again or export its PGN.", json!(true)),
         (507, START, "e8=Q Kf7", "resign", "Could not replay this game. Try again or export its PGN.", json!(true)),
     ] {
         lichess.route(EXPORT, 200, export(Some(initial_fen), moves, status));
@@ -2946,7 +2946,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     lichess.route("GET /api/challenge/bullet01/show", 200, terms("bullet01", "bullet", 60));
     let refused = act(&mut frontend, "AcceptChallenge", "bullet01", 600);
     assert_eq!(refused["type"], "ChallengeActionFailed", "{refused}");
-    assert_eq!(refused["message"], "Lichess allows Blitz or slower for invitations played on the tablet.", "{refused}");
+    assert_eq!(refused["message"], "Lichess allows Blitz or slower for challenges played on the tablet.", "{refused}");
     assert_eq!(posts("bullet01"), 0, "a game the board cannot play is not accepted");
 
     lichess.route("GET /api/challenge/rapid001/show", 200, terms("rapid001", "rapid", 600));
@@ -2963,7 +2963,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     lichess.route("GET /api/challenge/gone0001/show", 404, json!({"error": "Not found"}));
     lichess.route("GET /api/challenge/fail0001/show", 500, json!({"error": "boom"}));
     for (id, request_id, message) in [
-        ("vague001", 605, "Couldn't verify that this invitation can be played on the tablet."),
+        ("vague001", 605, "Couldn't check whether this challenge can be played on the tablet. Try again."),
         ("gone0001", 606, "This challenge is no longer available."),
         ("fail0001", 607, "Lichess is having trouble. Try again shortly."),
     ] {
@@ -2974,7 +2974,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
 
     lichess.route_with_headers("GET /api/challenge/slow0001/show", 503, json!({}), &[("retry-after", "20")]);
     let waiting = act(&mut frontend, "AcceptChallenge", "slow0001", 602);
-    assert_eq!(waiting["message"], "Lichess invitation details are temporarily unavailable. Try again in 20s.", "{waiting}");
+    assert_eq!(waiting["message"], "Lichess challenge details are temporarily unavailable. Try again in 20s.", "{waiting}");
     assert!(waiting["details_retry_after_ms"].as_u64().is_some_and(|wait| (15_000..=20_000).contains(&wait)), "{waiting}");
     assert!(waiting.get("retry_after_ms").is_none(), "declining stays open: {waiting}");
     let before = shows();
@@ -3948,7 +3948,7 @@ fn a_home_with_several_games_shows_each_as_it_stands() {
     assert!(computer.get("clock_seconds_left").is_none() && computer.get("correspondence_seconds_left").is_none(),
         "only the player's own running time is shown: {computer}");
     assert_eq!(atomic["board_supported"], false, "{atomic}");
-    assert_eq!(atomic["board_unavailable_reason"], "Atomic games are not supported on this board.", "{atomic}");
+    assert_eq!(atomic["board_unavailable_reason"], "Atomic games can't be played on the tablet.", "{atomic}");
     drop((frontend, lichess));
 }
 

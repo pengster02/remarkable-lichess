@@ -222,8 +222,8 @@ pub(crate) fn is_challenge_read_denial(error: &anyhow::Error) -> bool {
 pub(crate) fn board_stream_rejection(error: &anyhow::Error) -> Option<&str> {
     let error = error.downcast_ref::<HttpResponseError>()?;
     let fallback = match error.status {
-        reqwest::StatusCode::BAD_REQUEST => "This game is unavailable in the Board API.",
-        reqwest::StatusCode::FORBIDDEN => "Lichess denied access to this board.",
+        reqwest::StatusCode::BAD_REQUEST => "Lichess doesn't allow this game to be played on the tablet.",
+        reqwest::StatusCode::FORBIDDEN => "Lichess denied access to this game.",
         reqwest::StatusCode::NOT_FOUND => "Lichess couldn't find this game.",
         _ => return None,
     };
@@ -1602,7 +1602,7 @@ mod tests {
             Duration::from_millis(200),
         ).await;
         assert!(is_auth_rejection(&error));
-        assert_eq!(board_stream_rejection(&error), Some("Lichess denied access to this board."));
+        assert_eq!(board_stream_rejection(&error), Some("Lichess denied access to this game."));
     }
 
     #[test]
