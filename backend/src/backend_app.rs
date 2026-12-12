@@ -6533,6 +6533,27 @@ mod review_variation_reply_tests {
         assert!(backend.save_variations_reply(8, 4, knight_shuffle(4)).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn an_unreadable_ledger_is_reported_and_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-review-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut backend = backend_with_review(&dir, true);
+        assert!(matches!(backend.save_variations_reply(7, 1, knight_shuffle(2)).unwrap(),
+            BackendMessage::ReviewVariationsSaved { .. }));
+        let ledger = std::fs::read_dir(dir.join("review-variations-v1")).unwrap()
+            .map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|ext| ext == "json")).unwrap();
+        std::fs::write(&ledger, b"{\"positions\": [").unwrap();
+
+        let reply = backend.load_variations_reply(7).unwrap();
+        assert!(matches!(&reply, BackendMessage::ReviewVariationsLoadFailed { review_id: 7, message }
+            if message == "Could not load saved variations."), "{reply:?}");
+        let refused = backend.save_variations_reply(7, 2, knight_shuffle(4)).unwrap();
+        assert!(matches!(&refused, BackendMessage::ReviewVariationsSaveFailed { request_id: 2, message, full: false, .. }
+            if message == "Reload the review before saving variations."), "{refused:?}");
+        assert_eq!(std::fs::read(&ledger).unwrap(), b"{\"positions\": [", "the damaged file is kept for a later reload");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]
