@@ -9387,7 +9387,10 @@ TestCase {
             {tag: "other terms", close: "cancel", start: {speed: "classical"}, opens: false},
             {tag: "not playable on the tablet", close: "cancel", start: {board_supported: false}, opens: false},
             {tag: "after the window", close: "cancel", late: true, opens: false},
-            {tag: "a known game replayed", close: "cancel", known: true, opens: false}
+            {tag: "a known game replayed", close: "cancel", known: true, opens: false},
+            {tag: "New game busy with the computer", close: "cancel", then: "computer", opens: false},
+            {tag: "New game sharing a link", close: "cancel", then: "link", opens: false},
+            {tag: "a challenge left behind", close: "cancel", then: "challengeLeft", opens: true}
         ]
     }
 
@@ -9402,6 +9405,7 @@ TestCase {
             endpoint.reply(realtimeStart("raced001", data.start))
             verify(String(screen.source).endsWith("HomeScreen.qml"))
         }
+        if (data.then === "challengeLeft") SeekMemory.remember({mode: "seek", username: "Rival"})
         app.navigateTo("SeekScreen.qml")
         var seek = screen.item
         verify(waitForRendering(seek))
@@ -9421,6 +9425,27 @@ TestCase {
             endpoint.reply({type: "SeekEnded", request_id: request})
             findChild(seek, "matchSettlement").triggered()
             verify(seek.seekEnded && !seek.waiting)
+        }
+        // A request of New game's own keeps its screen; one left behind
+        // (it has no seek terms) leaves the closed seek's window open.
+        if (data.then === "computer") {
+            seek.selectMode("computer")
+            seek.submitComputerGame()
+            compare(seek.pendingAction, "computer")
+        } else if (data.then === "link") {
+            seek.selectMode("open")
+            seek.submitOpenChallenge()
+            var share = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+            compare(share.type, "CreateOpenChallenge")
+            endpoint.reply({type: "OpenChallengeCreated", request_id: share.request_id, game_id: "link0001",
+                            url: "https://lichess.org/link0001"})
+            verify(seek.showingShare && seek.pendingAction === "")
+        } else if (data.then === "challengeLeft") {
+            seek.selectMode("challenge")
+            seek.submitChallenge()
+            verify(seek.matchRequestId > 0)
+            findChild(app, "topBarBackButton").clicked()
+            verify(String(screen.source).endsWith("HomeScreen.qml"))
         }
         var closedOn = String(screen.source)
         // The window is 20 s: a pairing raced against the cancel arrives
@@ -9443,6 +9468,33 @@ TestCase {
         app.navigateTo("HomeScreen.qml")
         endpoint.reply(realtimeStart("raced002"))
         verify(String(screen.source).endsWith("HomeScreen.qml"))
+    }
+
+    function test_aMatchBeforeTheSeeksAnswerOpensOnCancelOrBack_data() {
+        return [{tag: "Cancel", back: false}, {tag: "Back", back: true}]
+    }
+
+    // Lichess paired the seek before acknowledging it, and the player gave
+    // up waiting meanwhile: the match is a real game waiting on its first
+    // move, so it opens, as on Lichess's site, and the seek is closed.
+    function test_aMatchBeforeTheSeeksAnswerOpensOnCancelOrBack(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        compare(seek.waitingLabel, "Connecting to matchmaking…")
+        endpoint.reply(realtimeStart("raced001"))
+        verify(String(screen.source).endsWith("SeekScreen.qml"))
+        var sent = endpoint.sentMessages.length
+        if (data.back) findChild(app, "topBarBackButton").clicked()
+        else findChild(seek, "cancelMatchButton").clicked()
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(app.selectedGameId, "raced001")
+        compare(endpoint.sentMessages.slice(sent).map(function(message) { return message.type }),
+                ["CancelMatch", "ResumeGame"])
+        compare(endpoint.sentMessages[sent].request_id, request)
+        compare(SeekMemory.closedSeek, null)
     }
 
     // A new search replaces the closed one: its own match opens as usual,

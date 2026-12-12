@@ -994,13 +994,15 @@ Rectangle {
 
     // A real-time seek closed a moment ago (cancelled, left or ended) that
     // Lichess paired first: its game waits on the first move, so it opens,
-    // as on Lichess's site. New game waiting on a seek of its own, or a
-    // board already showing, keeps its screen; Home lists the game. A start
+    // as on Lichess's site. New game busy with a request of its own (a
+    // seek, the computer, a challenge or a link to share), or a board
+    // already showing, keeps its screen; Home lists the game. A start
     // replayed for a game already known is no new pairing.
     function openClosedSeekMatch(msg) {
         if (msg.from_realtime_lobby !== true || msg.board_supported === false) return
         var item = screenLoader.item
-        if (item && item.hasOwnProperty("seekPreferences") && (item.waiting || item.pendingAction === "seek")) return
+        if (item && item.hasOwnProperty("seekPreferences") &&
+                (item.waiting || item.pendingAction.length > 0 || item.showingShare)) return
         if (String(screenLoader.source).endsWith("BoardScreen.qml")) return
         if (SeekMemory.takeClosedSeekMatch(msg)) root.openGame(msg.game_id, true)
     }
