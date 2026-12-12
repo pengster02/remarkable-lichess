@@ -279,7 +279,9 @@ Rectangle {
         if (!root.hasToken || !draft.gameId) return
         var key = draft.gameId + ":" + lineHash
         var drafts = Object.assign({}, root.reviewVariationDrafts)
-        drafts[key] = draft
+        // An empty draft with no save to answer has nothing left to keep.
+        if (draft.requestId === null && !draft.variations.positions.length) delete drafts[key]
+        else drafts[key] = draft
         // The review took in the game's other drafts that fit its archive, so
         // its own draft stands for those positions now: a line deleted or
         // saved there must not come back from an earlier replay's draft.

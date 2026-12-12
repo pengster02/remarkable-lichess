@@ -706,6 +706,49 @@ TestCase {
         compare(findChild(seek, "openChallengeUrl").text, "https://lichess.org/black")
     }
 
+    // A friend may open the link while a quick pairing or a challenge is still
+    // pending. Their game opens, and what was pending is called off.
+    function test_aLinkJoinedWhileAnotherGameIsPendingOpens_data() {
+        return [{tag: "seek waiting", pending: "seek"}, {tag: "challenge awaited", pending: "challenge"},
+                {tag: "unplayable on the tablet", pending: "seek", unsupported: true}]
+    }
+
+    function test_aLinkJoinedWhileAnotherGameIsPendingOpens(data) {
+        var opened = []
+        seek.openGame = function(gameId) { opened.push(gameId) }
+        seek.selectMode("open")
+        seek.submitOpenChallenge()
+        seek.handleMessage({type: "OpenChallengeCreated", request_id: seek.matchRequestId, game_id: "link1",
+                            url: "https://lichess.org/link1", url_white: "https://lichess.org/link1?color=white",
+                            url_black: "https://lichess.org/link1?color=black"})
+        if (data.pending === "seek") {
+            seek.selectMode("seek")
+            seek.submitSeek()
+            seek.handleMessage({type: "SeekCreated", request_id: seek.matchRequestId})
+            verify(seek.waiting)
+        } else {
+            seek.selectMode("player")
+            findChild(seek, "usernameField").text = "friend"
+            seek.submitChallenge()
+            seek.handleMessage({type: "ChallengeCreated", request_id: seek.matchRequestId, game_id: "direct1"})
+            verify(seek.trackingDirectChallenge)
+        }
+        var pendingId = seek.matchRequestId
+        verify(pendingId > 0)
+        seek.handleMessage({type: "GameStarted", game_id: "link1", board_supported: !data.unsupported,
+                            from_realtime_lobby: false, rated: false})
+        seek.openGame = function() {}
+        if (data.unsupported) {
+            compare(opened, [])
+            verify(seek.waiting, "a game the tablet cannot play does not end the search")
+            return
+        }
+        compare(opened, ["link1"], "the game the friend joined opens")
+        compare(sentMessages[sentMessages.length - 1], {type: "CancelMatch", request_id: pendingId})
+        compare(seek.pendingAction, "")
+        verify(!seek.waiting && !seek.trackingDirectChallenge)
+    }
+
     function test_computerLevelIsValidatedBeforeSending() {
         seek.computerLevel = 9
         seek.submitComputerGame()

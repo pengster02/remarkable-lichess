@@ -1368,6 +1368,15 @@ Rectangle {
             seekScreen.showSetupError(msg.retry_after_ms > 0 ? "" : msg.message || "Lichess could not create that game.",
                                       retry, moved)
         } else if (msg.type === "GameStarted") {
+            // The friend who opens the link may join while another game is
+            // sought or awaited. The game they joined is the one to play, so
+            // it opens and whatever was still pending is called off.
+            var busy = seekScreen.pendingAction.length > 0 || seekScreen.waiting
+            if (busy && msg.board_supported !== false && seekScreen.openChallengeUrls &&
+                    msg.game_id === seekScreen.openChallengeUrls.game_id) {
+                seekScreen.openMatchedGame(msg.game_id)
+                return
+            }
             if (seekScreen.trackingDirectChallenge) {
                 if (msg.board_supported === false || !msg.game_id) return
                 if (seekScreen.waitingChallengeGameId && msg.game_id !== seekScreen.waitingChallengeGameId) return

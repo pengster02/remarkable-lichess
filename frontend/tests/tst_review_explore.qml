@@ -479,6 +479,48 @@ TestCase {
         compare(sentOfType("SaveReviewVariations").length, 1, "nothing unsaved is left to write")
     }
 
+    // A saved line drawn again while saved variations cannot be read is a
+    // draft until a load shows it saved: then Reopen goes away, with no write
+    // and no save error left from the draft.
+    function test_aLoadThatShowsTheDraftSavedClearsReopen_data() {
+        return [{tag: "reopened", retry: false}, {tag: "retry in the same visit", retry: true}]
+    }
+
+    function test_aLoadThatShowsTheDraftSavedClearsReopen(data) {
+        var saved = [{ply: 0, fen: startFen, nodes: [{parent: null, san: "d4", fen: d4}]}]
+        var reviewId = openReplay("drawn-again", ["e4"], [startFen, e4], "line", "fail")
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        move("d2", "d4", "d4", d4)
+        if (data.retry) {
+            review.loadSavedVariations()
+        } else {
+            app.navigateTo("HomeScreen.qml")
+            var button = findChild(app, "variationRecoveryButton")
+            verify(button.visible)
+            app.reviewVariationDrafts = Object.keys(app.reviewVariationDrafts).reduce(function(drafts, key) {
+                drafts[key] = Object.assign({}, app.reviewVariationDrafts[key], {error: "Could not save variations."})
+                return drafts
+            }, {})
+            click(button)
+            var request = lastSent()
+            compare(request.type, "RequestGameMoves")
+            endpoint.reply({type: "GameMoves", game_id: "drawn-again", request_id: request.request_id, moves: ["e4"],
+                            fens: [startFen, e4], line_hash: "line", variation_storage: true})
+            review = screen.item
+            reviewId = request.request_id
+            compare(review.variationSaveError, "Could not save variations.")
+        }
+        compare(lastSent(), {type: "RequestReviewVariations", review_id: reviewId})
+        endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: saved}})
+        compare(review.variationStoreState, "ready")
+        compare(sentOfType("SaveReviewVariations").length, 0, "lines that prove saved are not written again")
+        compare(review.variationSaveError, "", "no save error is left with nothing unsaved")
+        compare(Object.keys(app.reviewVariationDrafts), [])
+        app.navigateTo("HomeScreen.qml")
+        verify(!findChild(app, "variationRecoveryButton").visible)
+    }
+
     function test_linesDrawnAfterAFullRefusalSurviveLeaving() {
         var reviewId = openReview("full-draft", [], [startFen])
         review.beginExploration()

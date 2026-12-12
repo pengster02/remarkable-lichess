@@ -647,6 +647,19 @@ Rectangle {
         variationSaveError = "Saved variations are full for this game. Delete a line to save new moves."
     }
 
+    // The draft keeps what this review has not saved, and stands in for the
+    // game's other drafts at this archive's positions.
+    function recordVariationDraft(revision, sending) {
+        if (!rememberVariationDraft) return
+        var unsaved = VariationTree.unsavedPositions(reviewVariations, savedReviewVariations)
+        rememberVariationDraft(archiveLineHash, {gameId: pgnGameId, reviewId: reviewRequestId,
+            game: game && game.game_id === pgnGameId ? game : null,
+            revision: revision, requestId: sending ? revision : null, variations: unsaved,
+            saved: VariationTree.savedPart(unsaved, savedReviewVariations),
+            submitted: sending ? reviewVariations : null,
+            error: variationSnapshotFull ? variationSaveError : ""}, fens)
+    }
+
     function saveVariations() {
         var ready = variationStoreState === "ready"
         if (!variationStoreState || !ready && !rememberVariationDraft) return
@@ -658,15 +671,7 @@ Rectangle {
         // the last of them clears the draft.
         var sending = ready && !variationSnapshotFull
         var revision = nextRequestId()
-        if (rememberVariationDraft) {
-            var unsaved = VariationTree.unsavedPositions(reviewVariations, savedReviewVariations)
-            rememberVariationDraft(archiveLineHash, {gameId: pgnGameId, reviewId: reviewRequestId,
-                game: game && game.game_id === pgnGameId ? game : null,
-                revision: revision, requestId: sending ? revision : null, variations: unsaved,
-                saved: VariationTree.savedPart(unsaved, savedReviewVariations),
-                submitted: sending ? reviewVariations : null,
-                error: variationSnapshotFull ? variationSaveError : ""}, fens)
-        }
+        recordVariationDraft(revision, sending)
         if (!sending) return
         pendingVariationSaveId = revision
         pendingVariationSnapshot = reviewVariations
@@ -2205,13 +2210,20 @@ Rectangle {
         } else if (msg.type === "ReviewVariations" || msg.type === "ReviewVariationsLoadFailed") {
             if (msg.review_id !== reviewRequestId || variationStoreState !== "loading") return
             if (msg.type === "ReviewVariations") {
-                // Restored saved lines alone need no write.
+                var restored = reviewVariations.positions.length > 0
                 var hasUnsavedMoves = VariationTree.unsavedPositions(reviewVariations, msg.variations).positions.length > 0
                 savedReviewVariations = msg.variations
                 reviewVariations = VariationTree.mergeSaved(reviewVariations, msg.variations)
                 variationStoreState = "ready"
                 variationLoadError = ""
-                if (hasUnsavedMoves) saveVariations()
+                if (hasUnsavedMoves) {
+                    saveVariations()
+                } else if (restored) {
+                    // Restored lines that prove saved need no write, but their
+                    // drafts and any save error they carried are spent.
+                    variationSaveError = ""
+                    recordVariationDraft(nextRequestId(), false)
+                }
             } else {
                 variationLoadError = msg.message
                 variationStoreState = "failed"

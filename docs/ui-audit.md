@@ -208,8 +208,11 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   the last one clearing Reopen (a saved line stays, since the next load
   would bring it back). A line deleted or saved in a later replay of the
   game no longer returns from an earlier replay's draft, and a load that
-  restores only saved lines writes nothing. The audit still reports 50
-  states, 0 findings.
+  shows the restored lines saved writes nothing and clears their draft, so
+  Reopen and any old save error go away. In New game, a friend who opens
+  the link while a quick pairing or a challenge is pending gets their game:
+  it opens and the pending request is called off. The audit still reports
+  50 states, 0 findings.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
   file labels reach the 30 px floor like the live board's; the capture waits
