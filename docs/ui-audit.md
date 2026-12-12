@@ -177,14 +177,16 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   ends on real time after the tablet's clock is set back, and the board and
   Home clocks keep running (they read `SteadyClock.js`, a clock that never
   runs back and catches up on each tick's proven interval); the same wait
-  reported twice runs from its second report, one turned down is timed on
-  a count of its own so a set-back before or after it neither cuts the wait
-  short nor stretches it, a deadline already past when it is set still ends,
-  and a wait's `running` changes only when it starts or ends, so a later
-  deadline no longer clears move prompts, premoves or errors. Waits count
-  time awake, as the backend's do, so one running when the tablet sleeps
-  finishes what was left after it wakes; a clock set forward reads like
-  sleep and may end a wait early, never late. A Home wait saved before a
+  reported twice runs from its second report. Each wait reported runs on a
+  timer of its own (`RequestCooldown`), and the wait lasts until the last
+  one ends; one is dropped only when a later report provably ends no
+  earlier, so no set-back before or after a report cuts the wait short or
+  stretches it. A deadline already past when it is set still ends, and a
+  wait's `running` changes only when it starts or ends, so a later deadline
+  no longer clears move prompts, premoves or errors. Waits count time awake,
+  as the backend's do, so one running when the tablet sleeps finishes what
+  was left after it wakes; a clock set forward reads like sleep and may end
+  a wait early, never late. A Home wait saved before a
   set-back keeps only what was left of it; a board reads the game list again when the account
   stream reconnects, so Next game drops a game that finished while the
   tablet slept; and the backend ages cached Home games and board clocks by

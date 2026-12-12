@@ -1,154 +1,148 @@
 import QtQuick 2.5
 
-// A wait Lichess asked for, with a wall-clock deadline (retryAt). Its counts
-// run on Qt timers, which measure time awake, like the backend's own waits: a
-// deadline follows the wall clock only when that clock is set back. A clock
-// set forward reads the same as time asleep, so the wait may then end early,
-// never late. `running` changes only when a wait starts or ends, never as a
-// count restarts, since screens clear prompts and errors when it changes.
+// A wait Lichess asked for. Each wait reported is a count of its own (a Qt
+// timer), which runs its duration of time awake from when it came, as the
+// backend's waits do, and no clock change moves it. The wait lasts until the
+// last count runs out. retryAt is when that is, read on the wall clock; it is
+// written from outside too, which starts over with one count to that time.
+// `running` changes only when a wait starts or ends, never as a count
+// restarts, since screens clear prompts and errors when it changes.
 QtObject {
     id: cooldown
     property double retryAt: 0
-    // When the count began, by the wall clock.
-    property double sampledAt: 0
     readonly property bool running: cooldown.retryAt > 0
     // Deadlines are wall-clock times, all read from here so that a test can
     // stand in a clock that is set back.
     property var wallClock: function() { return Date.now() }
-    property alias interval: counter.interval
     signal expired()
-    // Each time the count runs out. Tests fire it by hand.
+    // Ticks the latest count by hand: tests move sampledAt back an interval
+    // first, as when a count capped at Qt's limit runs out. Real ticks do not
+    // send it.
     signal triggered()
 
-    // A wait extend() turned down. It lost to the current deadline as read on
-    // the wall clock, but a set-back the count has not found yet leaves that
-    // deadline reading late, so the turned-down wait may end later. It is
-    // timed on a count of its own from when it came, which no clock change
-    // moves, and holds the wait (standbyHolds) if the current one ends first.
-    property double standbyAt: 0
-    property double standbySampledAt: 0
-    property double standbyLeft: 0
-    property bool standbyHolds: false
-    // Set while the counts themselves move retryAt, which keeps the standby.
-    property bool adjusting: false
+    // The count that ends last as the wall clock shows. retryAt is its
+    // deadline, sampledAt when that was last read, interval its own.
+    property Timer primary: null
+    property double sampledAt: 0
+    readonly property int interval: cooldown.primary ? cooldown.primary.interval : 0
+    property var counts: []
+    // retryAt as the counts last showed it; any other value came from outside.
+    property double shownAt: 0
+    readonly property int maxCounts: 4
 
-    property Timer counter: Timer {
-        id: counter
-        running: cooldown.retryAt > 0 && !cooldown.standbyHolds
-        repeat: true
-        // Qt's interval is a signed int. Clamping the deadline would unlock
-        // early, while ticking every second would wake the app unnecessarily.
-        // A deadline already past still needs a tick: Qt never fires at 0.
-        interval: Math.max(1, Math.min(2147483647, cooldown.retryAt - cooldown.sampledAt))
-        onTriggered: cooldown.triggered()
-    }
-
-    property Timer standbyCounter: Timer {
-        id: standbyCounter
-        running: cooldown.standbyLeft > 0
-        repeat: true
-        interval: Math.max(1, Math.min(2147483647, cooldown.standbyLeft))
-        onTriggered: {
-            cooldown.standbyLeft = Math.max(0, cooldown.standbyLeft - standbyCounter.interval)
-            if (cooldown.standbyLeft > 0 || !cooldown.standbyHolds) return
-            cooldown.retryAt = 0
-            cooldown.expired()
+    property Component countComponent: Component {
+        Timer {
+            id: count
+            // Time awake left as of `anchor`, the wall time it was last read.
+            // A count already due still ticks once: Qt never fires at 0.
+            property double left: 0
+            property double anchor: 0
+            property bool live: true
+            running: count.live
+            repeat: true
+            // Qt's interval is a signed int. Clamping the wait would unlock
+            // early, while ticking every second would wake the app unnecessarily.
+            interval: Math.max(1, Math.min(2147483647, count.left))
+            onTriggered: cooldown.tick(count)
         }
     }
 
-    // The count restarts with every new deadline, so that sampledAt is when
-    // it began even when the interval comes out the same: Qt would otherwise
-    // keep counting from an earlier start.
     onRetryAtChanged: {
-        cooldown.sampledAt = cooldown.wallClock()
-        // A deadline set from outside, or a later wait, ends any standby.
-        if (!cooldown.adjusting) cooldown.dropStandby()
-        if (cooldown.retryAt > 0 && !cooldown.standbyHolds) counter.restart()
+        if (cooldown.retryAt === cooldown.shownAt) return
+        cooldown.dropAll()
+        if (cooldown.retryAt > 0) {
+            var now = cooldown.wallClock()
+            cooldown.add(cooldown.retryAt - now, now)
+        }
+        cooldown.show()
     }
 
-    onTriggered: {
-        if (!(cooldown.retryAt > 0) || cooldown.standbyHolds) return
-        var now = cooldown.wallClock()
-        // At least the interval has gone by since the count began, so a wall
-        // clock showing less was set back by the difference, and the deadline
-        // with it. Timers fire late rather than early; the margin covers the
-        // rest.
-        var deadline = cooldown.retryAt
-        var setBack = cooldown.sampledAt + counter.interval - now
-        if (setBack > 1000) {
-            deadline = Math.max(deadline - setBack, 1)
-            // The standby's deadline reads on the same clock. Only what it
-            // shows moves: its count goes on.
-            if (cooldown.standbyLeft > 0) {
-                cooldown.standbyAt = Math.max(cooldown.standbyAt - setBack, 1)
-                cooldown.standbySampledAt = now
-            }
-        }
-        if (now < deadline) {
-            if (deadline !== cooldown.retryAt) {
-                cooldown.adjust(deadline)
-            } else {
-                cooldown.sampledAt = now
-                counter.restart()
-            }
-        } else if (cooldown.standbyLeft > 0) {
-            cooldown.standbyHolds = true
-            cooldown.adjust(Math.max(cooldown.standbyAt, now + 1))
-        } else {
-            cooldown.retryAt = 0
-            cooldown.expired()
-        }
+    // Moving sampledAt moves when the latest count began, its deadline kept.
+    onSampledAtChanged: {
+        var count = cooldown.primary
+        if (!count || cooldown.sampledAt === count.anchor) return
+        count.left += count.anchor - cooldown.sampledAt
+        count.anchor = cooldown.sampledAt
     }
+
+    onTriggered: if (cooldown.primary) cooldown.tick(cooldown.primary)
 
     function extend(delay) {
         if (!(delay > 0)) return false
         var now = cooldown.wallClock()
         var deadline = Math.min(Number.MAX_SAFE_INTEGER, now + delay)
-        var current = cooldown.standbyHolds
-            ? cooldown.latest(cooldown.standbyAt, cooldown.standbySampledAt, now)
-            : cooldown.latest(cooldown.retryAt, cooldown.sampledAt, now)
-        if (deadline > current) {
-            cooldown.begin(deadline)
-            return true
+        // A count no later than the new wait can be is no longer needed. The
+        // others stay: a set-back not found yet leaves their deadlines reading
+        // late, so the new wait may end before them, or after.
+        var kept = cooldown.counts.filter(function(count) { return cooldown.latestEnd(count, now) > deadline })
+        cooldown.counts.filter(function(count) { return kept.indexOf(count) === -1 }).forEach(cooldown.drop)
+        if (kept.length >= cooldown.maxCounts) {
+            kept.sort(function(a, b) { return cooldown.latestEnd(a, now) - cooldown.latestEnd(b, now) })
+            cooldown.drop(kept[0])
         }
-        if (!cooldown.standbyHolds && (!(cooldown.standbyLeft > 0) ||
-                deadline > cooldown.latest(cooldown.standbyAt, cooldown.standbySampledAt, now))) {
-            cooldown.standbyAt = deadline
-            cooldown.standbySampledAt = now
-            cooldown.standbyLeft = deadline - now
-            standbyCounter.restart()
-        }
-        return false
+        cooldown.add(deadline - now, now)
+        cooldown.show()
+        return kept.length === 0
     }
 
-    // The latest a deadline read at `sampledAt` can fall now: a wall clock
-    // behind that time was set back since by at least the difference.
-    function latest(deadline, sampledAt, now) {
-        return deadline > 0 && now < sampledAt ? deadline - (sampledAt - now) : deadline
+    // The latest a count can end, on the wall clock as it reads now: a clock
+    // behind the time the count was read went back since by at least the
+    // difference. Only a clock set forward, which reads like sleep, can make
+    // the count end later.
+    function latestEnd(count, now) {
+        return count.anchor + count.left - Math.max(0, count.anchor - now)
     }
 
-    // A new wait that ends after the current one, and after any standby.
-    function begin(deadline) {
-        if (deadline !== cooldown.retryAt) {
-            cooldown.retryAt = deadline
+    function tick(count) {
+        if (cooldown.counts.indexOf(count) === -1) return
+        var now = cooldown.wallClock()
+        // The interval just counted is time awake gone by. Where the wall
+        // clock agrees, the deadline stays as it was read; where it does not,
+        // it is read again on the clock as it is now. Timers fire late rather
+        // than early; the margin covers the rest.
+        var counted = count.interval
+        var expected = count.anchor + counted
+        count.left -= counted
+        count.anchor = Math.abs(now - expected) <= 1000 ? expected : now
+        if (count.left > 0) {
+            count.restart()
+            cooldown.show()
             return
         }
-        // The same deadline sends no change, but its count starts now.
-        cooldown.dropStandby()
-        cooldown.sampledAt = cooldown.wallClock()
-        counter.restart()
+        cooldown.drop(count)
+        // Only a wait this count ended: a handler of the change may clear or
+        // extend it, which is not the wait running out.
+        var ended = cooldown.counts.length === 0
+        cooldown.show()
+        if (ended) cooldown.expired()
     }
 
-    function adjust(deadline) {
-        cooldown.adjusting = true
-        cooldown.retryAt = deadline
-        cooldown.adjusting = false
+    function add(left, anchor) {
+        var count = cooldown.countComponent.createObject(cooldown, {left: left, anchor: anchor})
+        cooldown.counts = cooldown.counts.concat([count])
     }
 
-    function dropStandby() {
-        cooldown.standbyHolds = false
-        cooldown.standbyLeft = 0
-        cooldown.standbyAt = 0
-        cooldown.standbySampledAt = 0
+    function drop(count) {
+        cooldown.counts = cooldown.counts.filter(function(other) { return other !== count })
+        count.live = false
+        count.destroy()
+    }
+
+    function dropAll() {
+        cooldown.counts.slice().forEach(cooldown.drop)
+    }
+
+    // Shows the count that ends last. The state is complete before retryAt
+    // changes, since handlers of that change may extend or clear the wait.
+    function show() {
+        var latest = null
+        cooldown.counts.forEach(function(count) {
+            if (!latest || count.anchor + count.left > latest.anchor + latest.left) latest = count
+        })
+        cooldown.primary = latest
+        if (latest) cooldown.sampledAt = latest.anchor
+        var shown = latest ? Math.max(1, latest.anchor + latest.left) : 0
+        cooldown.shownAt = shown
+        cooldown.retryAt = shown
     }
 }

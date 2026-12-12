@@ -87,6 +87,25 @@ Rectangle {
         apply(value)
     }
 
+    // The backend passes the system's own words on after its prefix, such as
+    // "No space left on device (os error 28)". Those read as plain copy.
+    function plainSaveError(message) {
+        var reason = message.replace(/^failed to save settings: /, "")
+        var code = /\(os error (\d+)\)\s*$/.exec(reason)
+        if (!code) return reason
+        switch (Number(code[1])) {
+        case 28:
+        case 122:
+            return "The tablet's storage is full, so the change was not saved."
+        case 1:
+        case 13:
+        case 30:
+            return "The tablet would not let the app save its settings."
+        default:
+            return "The change could not be saved on the tablet."
+        }
+    }
+
     function confirmMovesLabel(choice) {
         for (var i = 0; i < settingsScreen.confirmMovesOptions.length; ++i) {
             if (settingsScreen.confirmMovesOptions[i].id === choice) return settingsScreen.confirmMovesOptions[i].label
@@ -328,7 +347,7 @@ Rectangle {
                     id: saveErrorMessage
                     objectName: "settingsSaveErrorMessage"
                     width: parent.width
-                    text: settingsScreen.saveError.replace(/^failed to save settings: /, "")
+                    text: settingsScreen.plainSaveError(settingsScreen.saveError)
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     wrapMode: Text.Wrap
