@@ -84,9 +84,20 @@ fn random_line(rng: &mut Rng, variant: &str, fen: &str, max_plies: usize) -> Vec
 }
 
 fn full_json(variant: &str, fen: &str, moves: &[String], my_color: Color, status: &str, rated: bool) -> GameFull {
+    full_json_against(variant, fen, moves, my_color, status, rated, false)
+}
+
+fn full_json_against(variant: &str, fen: &str, moves: &[String], my_color: Color, status: &str, rated: bool,
+                     computer: bool) -> GameFull {
+    let me = serde_json::json!({"id": "me", "name": "me", "rating": 1500});
+    let them = if computer {
+        serde_json::json!({"aiLevel": 4})
+    } else {
+        serde_json::json!({"id": "them", "name": "them", "rating": 1500})
+    };
     let (white, black) = match my_color {
-        Color::White => ("me", "them"),
-        Color::Black => ("them", "me"),
+        Color::White => (me, them),
+        Color::Black => (them, me),
     };
     let name = if variant == "standard" { "Standard" } else { "From Position" };
     serde_json::from_value(serde_json::json!({
@@ -97,8 +108,8 @@ fn full_json(variant: &str, fen: &str, moves: &[String], my_color: Color, status
         "rated": rated,
         "initialFen": fen,
         "clock": {"initial": 300000, "increment": 2000},
-        "white": {"id": white, "name": white, "rating": 1500},
-        "black": {"id": black, "name": black, "rating": 1500},
+        "white": white,
+        "black": black,
         "state": {
             "type": "gameState",
             "moves": moves.join(" "),
@@ -205,6 +216,7 @@ fn check(session: &GameSession, client: &ClientModel, message: &BackendMessage,
     if session.state.is_terminal() {
         assert!(outcome.is_some(), "{context}: a finished game has an outcome");
     }
+    check_offers(session, message, context);
     // The highlight names the squares the last move left and reached.
     let start = starting_position(fen).unwrap();
     let mut position = start;
@@ -216,6 +228,43 @@ fn check(session: &GameSession, client: &ClientModel, message: &BackendMessage,
         position.play_unchecked(m);
     }
     assert_eq!(last_move.as_deref(), expected_last.as_ref(), "{context}: last-move highlight");
+}
+
+/// The offer buttons match what validate_offer accepts and what Lichess allows.
+fn check_offers(session: &GameSession, message: &BackendMessage, context: &str) {
+    let BackendMessage::BoardState { position_id, can_offer_draw, can_offer_takeback, draw_offered_by_you,
+        draw_offered_by_opponent, takeback_offered_by_you, takeback_offered_by_opponent, can_abort, .. } = message
+        else { unreachable!() };
+    let active = session.state.status == "started" && !session.awaiting_final_position;
+    if !active || session.move_history.len() < 2 {
+        assert!(!can_offer_draw && !can_offer_takeback, "{context}: no offers before two plies or after the end");
+    }
+    if session.opponent_is_ai {
+        assert!(!can_offer_draw, "{context}: Lichess ignores draw offers to Stockfish");
+        // Lichess takes a move back against Stockfish without asking anyone.
+        let expected = active && session.move_history.len() >= 2 && !session.is_tournament;
+        assert_eq!(*can_offer_takeback, expected, "{context}: takeback against Stockfish");
+    }
+    if session.rated && !session.opponent_is_ai {
+        assert!(!can_offer_takeback, "{context}: rated games against people offer no takeback");
+    }
+    assert!(!(*can_abort && session.state.moves.split_whitespace().count() >= 2), "{context}: abort ends at ply two");
+    for (action, can_offer, by_you, by_opponent) in [
+        (GameAction::Draw, *can_offer_draw, *draw_offered_by_you, *draw_offered_by_opponent),
+        (GameAction::Takeback, *can_offer_takeback, *takeback_offered_by_you, *takeback_offered_by_opponent),
+    ] {
+        assert!(!(can_offer && (by_you || by_opponent)), "{context}: {action:?} cannot be offered while one stands");
+        if !session.game_stream_connected {
+            continue;
+        }
+        let request = |intent, accept| OfferRequest {
+            request_id: Some(1), accept, offer_intent: Some(intent), expected_position_id: Some(*position_id),
+        };
+        assert_eq!(session.validate_offer(action, request(OfferIntent::Offer, true)).is_ok(), can_offer,
+            "{context}: {action:?} offer button and validation agree");
+        assert_eq!(session.validate_offer(action, request(OfferIntent::Accept, true)).is_ok(), by_opponent,
+            "{context}: {action:?} accept button and validation agree");
+    }
 }
 
 fn final_status(position: &Chess, rng: &mut Rng) -> (&'static str, GameWinner) {
@@ -242,7 +291,11 @@ fn run_case(seed: u64) {
     let max_plies = 20 + rng.below(140);
     let line = random_line(&mut rng, variant, fen, max_plies);
     let join_ply = if rng.chance(40) { rng.below(line.len() + 1) } else { 0 };
-    let rated = rng.chance(30);
+    let computer = rng.chance(25);
+    let rated = !computer && rng.chance(30);
+    let full_json = |variant: &str, fen: &str, moves: &[String], my_color, status: &str, rated| {
+        full_json_against(variant, fen, moves, my_color, status, rated, computer)
+    };
 
     let full = full_json(variant, fen, &line[..join_ply], my_color, "started", rated);
     let (mut session, message) = GameSession::from_game_full(&full, "me")
@@ -262,8 +315,14 @@ fn run_case(seed: u64) {
         let roll = rng.below(100);
         let mut delivered: Vec<BackendMessage> = Vec::new();
         if roll < 8 {
-            // A clock-only frame repeats the move list.
-            let state = state_for(&line[..ply], "started", GameWinner::Missing, tick);
+            // A clock-only frame repeats the move list, sometimes with offers.
+            let mut state = state_for(&line[..ply], "started", GameWinner::Missing, tick);
+            if !computer && ply >= 2 {
+                state.wdraw = rng.chance(30);
+                state.bdraw = !state.wdraw && rng.chance(30);
+                state.wtakeback = !rated && rng.chance(20);
+                state.btakeback = !rated && !state.wtakeback && rng.chance(20);
+            }
             if let Some(message) = session.apply_stream_update(state).unwrap() {
                 delivered.push(message);
             }
