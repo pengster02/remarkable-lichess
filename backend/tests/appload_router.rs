@@ -56,7 +56,9 @@ fn main() {
         castling_posts_the_kings_move_and_chess960_is_refused();
         a_correspondence_promotion_from_a_set_position();
         garbled_stream_lines_leave_the_game_playable();
-        println!("appload_router: 19 scenarios passed in {:?}", started.elapsed());
+        challenges_to_a_friend_by_link_and_declined();
+        a_pasted_token_signs_in_and_settings_survive_a_restart();
+        println!("appload_router: 21 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1037,6 +1039,197 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// Signing in by pasting a token: a blank one is refused on the tablet, one
+/// without Board play is refused and not saved, and a good one with stray
+/// whitespace is saved trimmed once the screen completes the sign-in. Settings saved then (with one
+/// unknown piece set) and the token both survive restarting the backend.
+#[cfg(feature = "test-endpoint")]
+fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": []}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.route("GET /api/users/status", 200, json!([]));
+    lichess.stream("/api/stream/event");
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("pasted-token", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    let token_file = frontend.config_dir().join("token");
+
+    let refused = |frontend: &mut Frontend, token: &str, request_id: u32| {
+        frontend.send(json!({"type": "SaveToken", "token": token, "request_id": request_id}));
+        let replies = frontend.read_until("a refused token", |replies| {
+            replies.iter().any(|reply| reply["type"] == "LoginFailed" && reply["request_id"] == request_id)
+        });
+        assert!(!has_type(&replies, "TokenVerified"), "{replies:#?}");
+        replies.into_iter().find(|reply| reply["type"] == "LoginFailed").unwrap()
+    };
+    let blank = refused(&mut frontend, "  \n", 120);
+    assert_eq!(blank["reason"], "Enter a personal access token.", "{blank}");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with("GET /api/account")),
+        "a blank token is never sent: {:#?}", lichess.requests());
+
+    lichess.route("POST /api/token/test", 200, json!({"lip_readonly": {"userId": "me", "scopes": "challenge:read"}}));
+    let readonly = refused(&mut frontend, "lip_readonly", 121);
+    assert_eq!(readonly["reason"], "Create a Lichess token with Board play (board:play) permission.", "{readonly}");
+    assert!(!token_file.exists(), "a refused token is not saved");
+
+    lichess.route("POST /api/token/test", 200, json!({"lip_good": {"userId": "me", "scopes": "board:play,challenge:read"}}));
+    frontend.send(json!({"type": "SaveToken", "token": " lip_good\n", "request_id": 122}));
+    frontend.read_until("the verified token", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SignInReady" && reply["request_id"] == 122)
+    });
+    // The sign-in screen finishes its own animation before the account is installed.
+    assert!(!token_file.exists(), "nothing is saved before the screen completes the sign-in");
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 122}));
+    let replies = frontend.read_until("the good token", |replies| has_type(replies, "TokenVerified"));
+    let verified = replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap();
+    assert_eq!(verified["username"], "Me", "{verified}");
+    assert_eq!(std::fs::read_to_string(&token_file).unwrap().trim_end(), "lip_good", "saved without the stray spaces");
+
+    frontend.send(json!({"type": "RequestSettings"}));
+    let replies = frontend.read_until("the default settings", |replies| has_type(replies, "SettingsState"));
+    // The settings are flattened into the reply; drop its tags to compare them.
+    let settings = |mut reply: Value| {
+        let fields = reply.as_object_mut().unwrap();
+        fields.remove("type");
+        fields.remove("request_id");
+        reply
+    };
+    let defaults = settings(replies.into_iter().find(|reply| reply["type"] == "SettingsState").unwrap());
+    assert_eq!(defaults["dark_mode"], false, "{defaults}");
+    frontend.send(json!({
+        "type": "SaveSettings", "request_id": 123, "dark_mode": true, "auto_queen_promotion": true,
+        "confirm_moves": "always", "board_theme": "blue", "piece_set": "plaid", "show_coordinates": false,
+    }));
+    let replies = frontend.read_until("the saved settings", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SettingsState" && reply["request_id"] == 123)
+    });
+    let saved = settings(replies.into_iter().find(|reply| reply["request_id"] == 123).unwrap());
+    for (key, value) in [
+        ("dark_mode", json!(true)), ("auto_queen_promotion", json!(true)), ("confirm_moves", json!("always")),
+        ("board_theme", json!("blue")), ("show_coordinates", json!(false)), ("piece_set", defaults["piece_set"].clone()),
+    ] {
+        assert_eq!(saved[key], value, "{key} in {saved}");
+    }
+
+    let saved_dir = frontend.config_dir().to_owned();
+    let mut restarted = Frontend::start_with("pasted-token-restarted", |dir| {
+        for file in ["token", "settings.json"] {
+            std::fs::copy(saved_dir.join(file), dir.join(file)).unwrap();
+        }
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    drop(frontend);
+    restarted.send_raw(NEW_COORDINATOR, "");
+    let replies = restarted.read_until("the saved sign-in after a restart", |replies| has_type(replies, "TokenVerified"));
+    assert!(!has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+    restarted.send(json!({"type": "RequestSettings"}));
+    let replies = restarted.read_until("the settings after a restart", |replies| has_type(replies, "SettingsState"));
+    let reloaded = settings(replies.into_iter().find(|reply| reply["type"] == "SettingsState").unwrap());
+    assert_eq!(reloaded, saved, "settings survive a restart");
+}
+
+/// Challenges made from the tablet: one to a friend is declined, the next is
+/// accepted, and a third loses its connection; a bad name is refused before
+/// anything is posted. An open challenge hands back its links, and an
+/// incoming challenge is declined.
+#[cfg(feature = "test-endpoint")]
+fn challenges_to_a_friend_by_link_and_declined() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    let (lichess, mut frontend) = signed_in("friend-challenge");
+    let challenge = |request_id: u32| json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 10, "increment": 0,
+        "rated": false, "color": "random", "request_id": request_id,
+    });
+    let resolved = |frontend: &mut Frontend, what: &str, request_id: u32| {
+        let replies = frontend.read_until(what, |replies| {
+            replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["request_id"] == request_id)
+        });
+        let created = replies.iter().find(|reply| reply["type"] == "ChallengeCreated").cloned();
+        (created, replies.into_iter().find(|reply| reply["type"] == "ChallengeResolved").unwrap())
+    };
+    for (request_id, id, done, error) in [
+        (110, "fc1", "declined", json!("Challenge declined.")),
+        (111, "fc2", "accepted", Value::Null),
+    ] {
+        lichess.stream(FRIEND);
+        frontend.send(challenge(request_id));
+        lichess.push(FRIEND, json!({"id": id, "url": format!("https://lichess.org/{id}"), "status": "created"}));
+        lichess.push(FRIEND, json!({"done": done}));
+        let (created, ended) = resolved(&mut frontend, done, request_id);
+        let created = created.expect("ChallengeCreated comes before the outcome");
+        assert_eq!(created["game_id"], id, "{created}");
+        assert_eq!(ended["game_id"], id, "{ended}");
+        assert_eq!(ended["error"], error, "{ended}");
+        assert!(ended.get("connection_lost").is_none(), "{ended}");
+        lichess.close(FRIEND);
+    }
+
+    lichess.stream(FRIEND);
+    frontend.send(challenge(112));
+    lichess.push(FRIEND, json!({"id": "fc3", "url": "https://lichess.org/fc3", "status": "created"}));
+    frontend.read_until("the third challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "fc3")
+    });
+    lichess.close(FRIEND);
+    let (_, lost) = resolved(&mut frontend, "the lost challenge", 112);
+    assert_eq!(lost["connection_lost"], true, "{lost}");
+    assert_eq!(lost["error"], "Lost the challenge connection. Check Home if the game started.", "{lost}");
+
+    let posted = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "a/b", "minutes": 10, "increment": 0,
+        "rated": false, "color": "random", "request_id": 113,
+    }));
+    let replies = frontend.read_until("the refused name", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreateFailed" && reply["request_id"] == 113)
+    });
+    let refused = replies.iter().find(|reply| reply["type"] == "ChallengeCreateFailed").unwrap();
+    assert!(refused["message"].as_str().unwrap().contains("Lichess username"), "{refused}");
+    let after = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
+    assert_eq!(after, posted, "a bad name is never posted: {:#?}", lichess.requests());
+
+    lichess.route("POST /api/challenge/open", 200, json!({
+        "id": "open1", "url": "https://lichess.org/open1", "status": "created",
+        "urlWhite": "https://lichess.org/open1?color=white", "urlBlack": "https://lichess.org/open1?color=black",
+    }));
+    frontend.send(json!({"type": "CreateOpenChallenge", "minutes": 5, "increment": 3, "rated": false, "request_id": 114}));
+    let replies = frontend.read_until("the open challenge", |replies| has_type(replies, "OpenChallengeCreated"));
+    let open = replies.iter().find(|reply| reply["type"] == "OpenChallengeCreated").unwrap();
+    assert_eq!(open["request_id"], 114, "{open}");
+    assert_eq!(open["game_id"], "open1", "{open}");
+    assert_eq!(open["url_white"], "https://lichess.org/open1?color=white", "{open}");
+    assert_eq!(open["url_black"], "https://lichess.org/open1?color=black", "{open}");
+    for side in ["join", "white", "black"] {
+        assert!(open["qr_codes"][side].is_object(), "a QR code to scan for {side}: {open}");
+    }
+
+    let incoming = json!({
+        "id": "in1", "url": "https://lichess.org/in1", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "finalColor": "white", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [incoming.clone()], "out": []}));
+    lichess.push("/api/stream/event", json!({"type": "challenge", "challenge": incoming}));
+    frontend.read_until("the incoming challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "in1")
+    });
+    lichess.route("POST /api/challenge/in1/decline", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "DeclineChallenge", "id": "in1", "request_id": 115}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    let replies = frontend.read_until("the declined challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeDeclined" && reply["request_id"] == 115)
+    });
+    let declined = replies.iter().find(|reply| reply["type"] == "ChallengeDeclined").unwrap();
+    assert_eq!(declined["challenge_id"], "in1", "{declined}");
+    let declines = lichess.requests().iter().filter(|request| request.ends_with("/decline")).count();
+    assert_eq!(declines, 1, "declined once: {:#?}", lichess.requests());
 }
 
 /// Garbled and hostile stream lines: none may crash the backend (any panic
