@@ -121,7 +121,8 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 On Linux, add the transport feature to also build and run the AppLoad router
-tests in `backend_app.rs`, which plain `cargo test` skips:
+tests in `backend_app.rs` and `tests/appload_router.rs`, which plays the tablet
+over a real AppLoad socket while signed out. Plain `cargo test` skips both:
 
 ```bash
 cargo test --features transport
