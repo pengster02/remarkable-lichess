@@ -35,65 +35,71 @@ fn main() {
         return;
     }
     let started = Instant::now();
-    signed_out_requests_are_answered_without_the_network();
-    malformed_and_unknown_messages_get_an_error_and_the_backend_keeps_running();
-    settings_survive_a_frontend_reload();
-    a_closed_frontend_stops_the_backend_cleanly();
-    the_installed_backend_starts_and_stops();
+    let signed_out: &[fn()] = &[
+        signed_out_requests_are_answered_without_the_network,
+        malformed_and_unknown_messages_get_an_error_and_the_backend_keeps_running,
+        settings_survive_a_frontend_reload,
+        a_closed_frontend_stops_the_backend_cleanly,
+        the_installed_backend_starts_and_stops,
+    ];
+    signed_out.iter().for_each(|scenario| scenario());
     #[cfg(feature = "test-endpoint")]
     {
-        a_signed_in_game_is_played_to_the_end();
-        a_dropped_game_stream_catches_up_after_reconnecting();
-        a_revoked_token_signs_the_board_out_once();
-        a_computer_game_takes_back_but_offers_no_draw();
-        an_incoming_challenge_is_accepted_and_starts_a_game();
-        a_rate_limited_move_says_to_wait_and_is_not_retried();
-        a_seek_is_matched_and_a_cancelled_seek_is_withdrawn();
-        history_pages_without_repeats_and_exports_pgn_unchanged();
-        a_finished_game_opens_in_review_with_cloud_evaluations();
-        chat_presets_opponent_lines_and_a_claimed_win();
-        draw_offers_are_declined_and_accepted_with_a_human();
-        abort_add_time_takeback_and_resign_with_a_human();
-        castling_posts_the_kings_move_and_chess960_is_refused();
-        a_correspondence_promotion_from_a_set_position();
-        garbled_stream_lines_leave_the_game_playable();
-        challenges_to_a_friend_by_link_and_declined();
-        a_pasted_token_signs_in_and_settings_survive_a_restart();
-        a_reloaded_frontend_picks_the_game_up_again();
-        slow_history_and_exports_can_be_cancelled();
-        a_saved_sign_in_waits_out_lichess_being_down();
-        the_opening_explorer_answers_refuses_and_waits();
-        the_account_stream_reconnects_and_catches_up();
-        home_ratings_and_the_challenge_list_refresh_on_request();
-        a_reply_that_overtakes_our_slow_move();
-        overlapping_home_refreshes_answer_the_newest();
-        a_challenge_withdrawn_while_we_accept();
-        a_reload_during_the_saved_sign_in_check();
-        an_arena_game_berserks_claims_a_draw_and_is_left();
-        a_qr_sign_in_from_the_phone();
-        history_and_exports_recheck_filters_and_wait_out_limits();
-        home_and_board_failures_read_plainly_and_wait_out_outages();
-        a_set_position_review_is_proven_by_the_board();
-        a_review_left_for_the_board_keeps_its_export_when_asked();
-        invitations_outside_the_list_are_checked_before_accepting();
-        action_waits_reach_a_reloaded_screen();
-        a_tablet_that_cannot_save_says_so();
-        account_events_withdraw_invitations_finish_casually_and_wait_out_outages();
-        the_emulator_signs_in_with_a_token_while_lichess_is_unreachable();
-        a_move_with_a_revoked_token_signs_out();
-        a_revoked_token_signs_out_from_any_request();
-        game_creation_waits_out_maintenance_and_rate_limits();
-        a_rate_limited_sign_in_is_waited_out_on_the_tablet();
-        a_finish_heard_while_the_board_reconnects_is_carried_through();
-        an_oversized_history_page_is_refused_plainly();
-        switching_between_two_games_follows_the_open_one();
-        a_home_with_several_games_shows_each_as_it_stands();
-        println!("appload_router: 51 scenarios passed in {:?}", started.elapsed());
+        let signed_in: &[fn()] = &[
+            a_signed_in_game_is_played_to_the_end,
+            a_dropped_game_stream_catches_up_after_reconnecting,
+            a_revoked_token_signs_the_board_out_once,
+            a_computer_game_takes_back_but_offers_no_draw,
+            an_incoming_challenge_is_accepted_and_starts_a_game,
+            a_rate_limited_move_says_to_wait_and_is_not_retried,
+            a_seek_is_matched_and_a_cancelled_seek_is_withdrawn,
+            history_pages_without_repeats_and_exports_pgn_unchanged,
+            a_finished_game_opens_in_review_with_cloud_evaluations,
+            chat_presets_opponent_lines_and_a_claimed_win,
+            draw_offers_are_declined_and_accepted_with_a_human,
+            abort_add_time_takeback_and_resign_with_a_human,
+            castling_posts_the_kings_move_and_chess960_is_refused,
+            a_correspondence_promotion_from_a_set_position,
+            garbled_stream_lines_leave_the_game_playable,
+            challenges_to_a_friend_by_link_and_declined,
+            a_pasted_token_signs_in_and_settings_survive_a_restart,
+            a_reloaded_frontend_picks_the_game_up_again,
+            slow_history_and_exports_can_be_cancelled,
+            a_saved_sign_in_waits_out_lichess_being_down,
+            the_opening_explorer_answers_refuses_and_waits,
+            the_account_stream_reconnects_and_catches_up,
+            home_ratings_and_the_challenge_list_refresh_on_request,
+            a_reply_that_overtakes_our_slow_move,
+            overlapping_home_refreshes_answer_the_newest,
+            a_challenge_withdrawn_while_we_accept,
+            a_reload_during_the_saved_sign_in_check,
+            an_arena_game_berserks_claims_a_draw_and_is_left,
+            a_qr_sign_in_from_the_phone,
+            history_and_exports_recheck_filters_and_wait_out_limits,
+            home_and_board_failures_read_plainly_and_wait_out_outages,
+            a_set_position_review_is_proven_by_the_board,
+            a_review_left_for_the_board_keeps_its_export_when_asked,
+            invitations_outside_the_list_are_checked_before_accepting,
+            action_waits_reach_a_reloaded_screen,
+            a_tablet_that_cannot_save_says_so,
+            account_events_withdraw_invitations_finish_casually_and_wait_out_outages,
+            the_emulator_signs_in_with_a_token_while_lichess_is_unreachable,
+            a_move_with_a_revoked_token_signs_out,
+            a_revoked_token_signs_out_from_any_request,
+            game_creation_waits_out_maintenance_and_rate_limits,
+            a_rate_limited_sign_in_is_waited_out_on_the_tablet,
+            a_finish_heard_while_the_board_reconnects_is_carried_through,
+            an_oversized_history_page_is_refused_plainly,
+            switching_between_two_games_follows_the_open_one,
+            a_home_with_several_games_shows_each_as_it_stands,
+        ];
+        signed_in.iter().for_each(|scenario| scenario());
+        println!("appload_router: {} scenarios passed in {:?}", signed_out.len() + signed_in.len(), started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
-        "appload_router: 5 scenarios passed in {:?} (add --features test-endpoint for the signed-in games)",
-        started.elapsed(),
+        "appload_router: {} scenarios passed in {:?} (add --features test-endpoint for the signed-in games)",
+        signed_out.len(), started.elapsed(),
     );
 }
 
