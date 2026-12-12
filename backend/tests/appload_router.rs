@@ -273,7 +273,11 @@ fn answered(replies: &[Value], request_id: u64) -> bool {
 }
 
 fn signed_out_requests_are_answered_without_the_network() {
-    let mut frontend = Frontend::start("signed-out");
+    // A saved token left blank is no sign-in at all.
+    let mut frontend = Frontend::start_with("signed-out", |dir| {
+        std::fs::write(dir.join("token"), " \n").unwrap();
+        Vec::new()
+    });
     frontend.send_raw(NEW_COORDINATOR, "");
     let replies = frontend.read_until("the reload replies", |replies| {
         has_type(replies, "SettingsState") && has_type(replies, "AuthenticationRequired")
