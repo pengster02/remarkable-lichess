@@ -738,13 +738,9 @@ impl MatchRequest {
 
     fn cooling_down(&self, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
         let retry_after_ms = retry_wait_ms(remaining);
-        let seconds = retry_after_ms.div_ceil(1000);
-        let message = match reason {
-            ReadWaitReason::RateLimited => "Lichess is limiting game creation.",
-            ReadWaitReason::Unavailable => "Lichess game creation is temporarily unavailable.",
-        };
         self.failed_reply(
-            format!("{message} Try again in {seconds}s."), Some(retry_after_ms), reason.explicit_unavailability(),
+            game_creation_wait_message(reason, Some(retry_after_ms)), Some(retry_after_ms),
+            reason.explicit_unavailability(),
         )
     }
 
@@ -1098,13 +1094,31 @@ impl SignInRequest {
     }
 }
 
+/// A game creation refusal names its wait while it runs, and only its
+/// cause, in the past tense, once it is over.
+fn game_creation_wait_message(reason: ReadWaitReason, left_ms: Option<u64>) -> String {
+    match (reason, left_ms) {
+        (ReadWaitReason::RateLimited, Some(ms)) => format!("Lichess is limiting game creation. Try again in {}s.", ms.div_ceil(1000)),
+        (ReadWaitReason::Unavailable, Some(ms)) => {
+            format!("Lichess game creation is temporarily unavailable. Try again in {}s.", ms.div_ceil(1000))
+        }
+        (ReadWaitReason::RateLimited, None) => "Lichess was limiting game creation.".into(),
+        (ReadWaitReason::Unavailable, None) => "Lichess game creation was temporarily unavailable.".into(),
+    }
+}
+
 /// A replayed outcome tells the wait left now, not the wait when it was
-/// first sent; one that has run out is dropped. The reason is kept.
+/// first sent; one that has run out is dropped, and its message says so.
+/// Only a wait names its time, and only an outage names its reason
+/// (`explicit_unavailability`), so a timed refusal without one is a rate limit.
 fn aged_outcome(outcome: &BackendMessage, elapsed: Duration) -> BackendMessage {
     let mut outcome = outcome.clone();
-    if let BackendMessage::SeekFailed { retry_after_ms, .. } = &mut outcome {
-        let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-        *retry_after_ms = retry_after_ms.map(|wait| wait.saturating_sub(elapsed_ms)).filter(|&left| left > 0);
+    if let BackendMessage::SeekFailed { retry_after_ms, wait_reason, message, .. } = &mut outcome {
+        if let Some(wait) = *retry_after_ms {
+            let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+            *retry_after_ms = Some(wait.saturating_sub(elapsed_ms)).filter(|&left| left > 0);
+            *message = game_creation_wait_message(wait_reason.unwrap_or(ReadWaitReason::RateLimited), *retry_after_ms);
+        }
     }
     outcome
 }
@@ -6758,21 +6772,35 @@ mod correspondence_post_replay_tests {
 
     #[test]
     fn a_replayed_refusal_tells_the_wait_left_now() {
-        let refused = |retry_after_ms| BackendMessage::SeekFailed {
-            request_id: 104, message: "Lichess limited new games.".into(), retry_after_ms,
-            wait_reason: Some(ReadWaitReason::RateLimited),
+        let seek = MatchRequest {
+            kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
+            minutes: 0, increment: 0, days: Some(5), request_id: Some(104),
         };
-        let aged = |wait, elapsed| aged_outcome(&refused(wait), Duration::from_millis(elapsed));
-        assert_eq!(aged(Some(60_000), 20_000), refused(Some(40_000)));
-        assert_eq!(aged(Some(60_000), 60_000), refused(None), "a wait that has run out is dropped, its reason kept");
-        assert_eq!(aged(Some(60_000), 90_000), refused(None));
-        assert_eq!(aged(None, 5_000), refused(None));
+        let refused = |message: &str, retry_after_ms, wait_reason| BackendMessage::SeekFailed {
+            request_id: 104, message: message.into(), retry_after_ms, wait_reason,
+        };
+        let limited = seek.cooling_down(Duration::from_secs(60), ReadWaitReason::RateLimited);
+        assert_eq!(limited, refused("Lichess is limiting game creation. Try again in 60s.", Some(60_000), None));
+        let aged = |outcome: &BackendMessage, elapsed| aged_outcome(outcome, Duration::from_millis(elapsed));
+        assert_eq!(aged(&limited, 20_500), refused("Lichess is limiting game creation. Try again in 40s.", Some(39_500), None));
+        for elapsed in [60_000, 90_000] {
+            assert_eq!(aged(&limited, elapsed), refused("Lichess was limiting game creation.", None, None),
+                "a wait that has run out is dropped, and the message no longer counts down");
+        }
+        let unavailable = seek.cooling_down(Duration::from_secs(30), ReadWaitReason::Unavailable);
+        let reason = Some(ReadWaitReason::Unavailable);
+        assert_eq!(aged(&unavailable, 10_000),
+            refused("Lichess game creation is temporarily unavailable. Try again in 20s.", Some(20_000), reason));
+        assert_eq!(aged(&unavailable, 30_000), refused("Lichess game creation was temporarily unavailable.", None, reason));
+        // A refusal with no wait, and a posted seek, are repeated as they were.
+        let plain = refused("Lichess refused this seek.", None, None);
+        assert_eq!(aged(&plain, 5_000), plain);
         assert_eq!(aged_outcome(&posted(), Duration::from_secs(5)), posted());
 
         let mut backend = LichessBackend::new("unused-token".into());
         backend.my_id = Some("alice".into());
         let sent = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
-        let replay = backend.correspondence_post_replay(Some(&post("alice", Some((refused(Some(60_000)), sent)))));
+        let replay = backend.correspondence_post_replay(Some(&post("alice", Some((limited, sent)))));
         let BackendMessage::SeekFailed { retry_after_ms: Some(left), .. } = replay[1] else { panic!("{replay:?}") };
         assert!(left <= 40_000, "{left}");
     }
