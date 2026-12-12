@@ -49,3 +49,6 @@ ui-screenshots-after/
 
 # Local agent worktrees
 .claude/worktrees/
+
+# Python bytecode from the script and hook tests
+__pycache__/
