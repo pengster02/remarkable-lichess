@@ -142,12 +142,17 @@ lichess.org and its opening explorer:
   the Chess960 refusal.
 - Unreliable connections: a dropped game stream, a dropped account stream, a
   reload mid-game, a rate-limited move, replies that overtake a slow move or
-  resignation, garbled stream lines and an unknown ending.
+  resignation, garbled stream lines, an unknown ending, Home and game-stream
+  outages that are waited out, and a game that ended while the board was away.
 - Home and challenges: rating and challenge refreshes, overlapping Home
   refreshes, incoming and outgoing challenges, open challenge links, a
   challenge withdrawn while accepting, real-time and correspondence seeks.
-- History and review: history paging, PGN export, cancelled loads, review with
-  cloud evaluations, the opening explorer and saved variations.
+- History and review: history paging and filters, PGN export, failed and
+  rate-limited loads, cancelled loads, review with cloud evaluations, the
+  opening explorer and saved variations.
+
+Each scenario ends by closing the socket, and the backend must then exit
+cleanly, whatever it still had open.
 
 The feature lets an environment variable redirect the router, so it never goes
 into a device build and refuses to compile with `production`:

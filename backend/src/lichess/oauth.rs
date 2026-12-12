@@ -54,6 +54,8 @@ pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CALLBACK_CONNECTIONS: usize = 4;
 const MAX_REQUEST_BYTES: usize = 8192;
+/// How long an answered connection may keep sending before it is closed.
+const CALLBACK_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct PendingLogin {
     pub authorize_url: String,
@@ -108,7 +110,7 @@ impl PendingLogin {
         // Serial reads wait behind browser preconnects. Spawned readers need cleanup on cancellation.
         let mut requests = FuturesUnordered::new();
         loop {
-            let (mut stream, target) = tokio::select! {
+            let (stream, target) = tokio::select! {
                 Some(request) = requests.next(), if !requests.is_empty() => request,
                 incoming = self.listener.accept(), if requests.len() < MAX_CALLBACK_CONNECTIONS => {
                     let (mut stream, _) = incoming.context("sign-in callback listener failed")?;
@@ -120,13 +122,13 @@ impl PendingLogin {
                 }
             };
             let Some(target) = target else {
-                respond(&mut stream, "400 Bad Request", "Bad request.").await;
+                respond(stream, "400 Bad Request", "Bad request.").await;
                 continue;
             };
             match callback_outcome(&target, &self.state) {
                 CallbackOutcome::Code(code) => {
                     respond(
-                        &mut stream,
+                        stream,
                         "200 OK",
                         "You can close this tab and go back to your reMarkable to finish signing in.",
                     )
@@ -134,11 +136,11 @@ impl PendingLogin {
                     return Ok(code);
                 }
                 CallbackOutcome::Denied(reason) => {
-                    respond(&mut stream, "200 OK", "Sign-in was cancelled.").await;
+                    respond(stream, "200 OK", "Sign-in was cancelled.").await;
                     bail!("{reason}");
                 }
                 CallbackOutcome::NotTheCallback => {
-                    respond(&mut stream, "404 Not Found", "Nothing here.").await;
+                    respond(stream, "404 Not Found", "Nothing here.").await;
                 }
             }
         }
@@ -298,7 +300,7 @@ async fn read_request_target(stream: impl AsyncRead + Unpin) -> Option<String> {
     }
 }
 
-async fn respond(stream: &mut TcpStream, status: &str, message: &str) {
+async fn respond(mut stream: TcpStream, status: &str, message: &str) {
     let body = format!(
         "<!doctype html><meta name=viewport content=\"width=device-width,initial-scale=1\">\
          <title>Lichess for reMarkable</title>\
@@ -310,6 +312,18 @@ async fn respond(stream: &mut TcpStream, status: &str, message: &str) {
     );
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.flush().await;
+    // Only the request line has been read. Closing with the headers still
+    // unread makes the kernel reset the connection, and the phone can lose
+    // the page. Half-close, then drain what the browser still sends, without
+    // holding up the sign-in.
+    let _ = stream.shutdown().await;
+    tokio::spawn(async move {
+        let mut sink = [0; 4096];
+        let _ = tokio::time::timeout(CALLBACK_DRAIN_TIMEOUT, async {
+            while let Ok(1..) = stream.read(&mut sink).await {}
+        })
+        .await;
+    });
 }
 
 fn encode(value: &str) -> String {
@@ -532,7 +546,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_live_callback_survives_unrelated_requests_and_yields_a_token() {
+    async fn a_live_callback_survives_unrelated_and_long_requests_and_yields_a_token() {
         use wiremock::matchers::{body_string_contains, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -566,8 +580,11 @@ mod tests {
                 ("/?code=the-code&state=current-attempt", "200 OK"),
             ] {
                 let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                // Only the request line is read: headers left over, like a
+                // phone's long cookie line, must not cost the page.
+                let filler = "a".repeat(64 * 1024);
                 stream
-                    .write_all(format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+                    .write_all(format!("GET {target} HTTP/1.1\r\nHost: x\r\nX-Filler: {filler}\r\n\r\n").as_bytes())
                     .await
                     .unwrap();
                 let mut reply = Vec::new();
