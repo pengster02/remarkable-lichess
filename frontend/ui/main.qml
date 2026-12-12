@@ -723,6 +723,15 @@ Rectangle {
         root.speedRatingsReadOpen = false
     }
 
+    // A games-only read for the account list alone. Not during a games wait
+    // Home saved: that read would only be refused.
+    function rereadAccountGames() {
+        var wait = homeReadState.gamesWait
+        var now = Date.now()
+        if (!root.hasToken || (wait && homeReadState.retryAtFor(wait, now) > now)) return
+        root.sendToBackend({type: "RequestHome", request_id: root.nextRequestId(), games_only: true})
+    }
+
     function trackAccountGamesRequest(message) {
         if (message.type !== "RequestHome") return
         root.accountGamesRequestId = message.request_id || 0
@@ -1222,6 +1231,13 @@ Rectangle {
                     root.applyAccountGameEvent(msg)
                 }
                 if (msg.type === "GameFinished") root.applyFinishToReview(msg)
+                // A reconnect replays game starts but not the finishes missed
+                // while the stream was down. Home re-reads on its own; a board
+                // reads the list again, or Next game would keep offering a
+                // finished game. Other screens leave it to the next read.
+                if (msg.type === "AccountEventsResumed" && accountScreen &&
+                        accountScreen.hasOwnProperty("accountOngoingGames"))
+                    root.rereadAccountGames()
                 if (accountScreen && accountScreen.handleMessage && (accountScreen.acceptsHomeReply ||
                         msg.type === "GameStarted" ||
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {

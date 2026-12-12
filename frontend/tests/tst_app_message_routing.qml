@@ -2525,6 +2525,8 @@ TestCase {
         verify(timer.retryAt >= before + delay)
         compare(timer.interval, 2147483647)
         var deadline = timer.retryAt
+        // As when it fires at Qt's limit, that long after it was armed.
+        timer.sampledAt -= timer.interval
         timer.triggered()
         compare(timer.retryAt, deadline)
         endpoint.reply({type: "AccountEventsResumed"})
@@ -2639,6 +2641,33 @@ TestCase {
         verify(app.online)
         verify(!status.visible)
         app.setLiveClockEnabled(true)
+    }
+
+    // Waits saved before the wall clock was set back (moved here as that
+    // leaves them) keep only what was left of them when Home reopens.
+    function test_savedHomeWaitsAreNotStretchedByAClockSetBack() {
+        app.navigateTo("HomeScreen.qml")
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 60000,
+                        message: "Lichess is limiting requests.", cached_games: {games: [], age_ms: 0}})
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [], retry_after_ms: 60000,
+                        message: "Ratings will refresh shortly."})
+        var readState = screen.item.readState
+        var setBack = 600000
+        var moved = function(wait) {
+            return Object.assign({}, wait, {retryAt: wait.retryAt + setBack, savedAt: wait.savedAt + setBack})
+        }
+        readState.gamesWait = moved(readState.gamesWait)
+        readState.ratingsWait = moved(readState.ratingsWait)
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        var limit = Date.now() + 60000
+        ;["homeGamesCooldown", "homeRatingsCooldown"].forEach(function(name) {
+            var cooldown = findChild(screen.item, name)
+            verify(cooldown.running, name)
+            verify(cooldown.retryAt <= limit, name)
+            verify(cooldown.retryAt > limit - 5000, name)
+        })
     }
 
     function test_homeShowsAStartedGameDuringCooldownWithItsOwnClock() {
@@ -5190,6 +5219,47 @@ TestCase {
         compare(app.accountOngoingGames.length, 2)
     }
 
+    // A game that finished while the account stream was down (the tablet
+    // asleep) is not replayed on reconnect. On a board the app reads the list
+    // again, so Next game stops offering it; Home and a saved wait read
+    // on their own schedule.
+    function test_aReconnectOnABoardDropsGamesThatFinishedMeanwhile() {
+        app.navigateTo("HomeScreen.qml")
+        var reads = function() {
+            return endpoint.sentMessages.filter(function(message) { return message.type === "RequestHome" })
+        }
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: [{game_id: "corrA", is_my_turn: true, speed: "correspondence"},
+                                        {game_id: "corrB", is_my_turn: true, speed: "correspondence"}]})
+        var onHome = reads().length
+        endpoint.reply({type: "AccountEventsResumed"})
+        compare(reads().length, onHome)
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        var board = screen.item
+        compare(board.nextGameIds, ["corrB"])
+        var before = reads().length
+        endpoint.reply({type: "AccountEventsResumed"})
+        compare(reads().length, before + 1)
+        var reread = reads()[before]
+        compare(reread.games_only, true)
+        verify(!reread.replay_cached)
+        endpoint.reply({type: "HomeState", request_id: reread.request_id, wifi_connected: true,
+                        ongoing_games: [{game_id: "corrA", is_my_turn: true, speed: "correspondence"}]})
+        compare(board.nextGameIds, [])
+
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 60000,
+                        message: "Lichess is limiting requests.",
+                        cached_games: {games: [{game_id: "corrA", is_my_turn: true}], age_ms: 0}})
+        verify(screen.item.readState.gamesWait)
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        var waiting = reads().length
+        endpoint.reply({type: "AccountEventsResumed"})
+        compare(reads().length, waiting)
+    }
+
     // The chooser for several drafts closes with its button when a real-time
     // game starts under it.
     function test_theDraftChooserClosesWhenALiveGameStarts() {
@@ -6453,6 +6523,26 @@ TestCase {
         compare(remaining(), 900)
         tryVerify(function() { return remaining() === 0 }, 2400)
         verify(!board.gameOver)
+    }
+
+    // The wall clock set back mid-game (the tablet syncing its time) leaves
+    // every stored time ahead of it, as moved here. The running clock keeps
+    // counting down instead of standing still until the wall clock catches up.
+    function test_aClockSetBackKeepsTheRunningClockGoing() {
+        app.openGame("active")
+        var board = screen.item
+        var snapshot = boardState("active")
+        snapshot.initial_clock_ms = 600000
+        snapshot.white_time_ms = 10000
+        endpoint.reply(snapshot)
+        compare(board.displayClockFor("white"), 10000)
+        var setBack = 600000
+        board.liveClock = Object.assign({}, board.liveClock, {receivedAt: board.liveClock.receivedAt + setBack})
+        var ticker = findChild(board, "boardClockTimer")
+        verify(ticker.running)
+        ticker.armedAt += setBack
+        tryVerify(function() { return board.displayClockFor("white") <= 8000 }, 3500)
+        verify(board.displayClockFor("white") >= 6000)
     }
 
     function test_mainClockStartsOnlyAfterTheAuthoritativeOpeningUpdate() {

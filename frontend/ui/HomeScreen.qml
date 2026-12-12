@@ -155,11 +155,27 @@ Rectangle {
         objectName: "homeRatingsCooldown"
         onExpired: homeScreen.refreshRatings()
     }
-    Timer {
+    ClockTickTimer {
+        objectName: "homeClockTimer"
         interval: Math.max(1, homeScreen.nextCorrespondenceRefreshMs)
         running: homeScreen.visible && homeScreen.liveClockEnabled && homeScreen.nextCorrespondenceRefreshMs > 0
-        repeat: true
-        onTriggered: homeScreen.correspondenceNowMs = Date.now()
+        onTicked: function(setBackMs) {
+            if (setBackMs > 0) homeScreen.moveClockReceiptsBack(setBackMs)
+            homeScreen.correspondenceNowMs = Date.now()
+        }
+    }
+
+    // After the wall clock is set back, every clock keeps its age, the
+    // copy a games wait saved included.
+    function moveClockReceiptsBack(setBackMs) {
+        var previous = homeScreen.correspondenceClocks
+        var clocks = {}
+        for (var id in previous)
+            clocks[id] = Object.assign({}, previous[id], {receivedAtMs: previous[id].receivedAtMs - setBackMs})
+        homeScreen.correspondenceClocks = clocks
+        var wait = homeScreen.readState.gamesWait
+        if (wait && wait.clocks === previous)
+            homeScreen.readState.gamesWait = Object.assign({}, wait, {clocks: clocks})
     }
 
     function clockRemainingMs(gameId) {
@@ -214,8 +230,9 @@ Rectangle {
             correspondenceClocks = games.clocks
             correspondenceNowMs = now
             finishedGameIds = games.finished
-            if (games.retryAt > now) {
-                gameRetryDelay.retryAt = games.retryAt
+            var gamesRetryAt = readState.retryAtFor(games, now)
+            if (gamesRetryAt > now) {
+                gameRetryDelay.retryAt = gamesRetryAt
                 gamesRefreshQueued = true
             }
         }
@@ -223,7 +240,8 @@ Rectangle {
         if (savedRatings) {
             ratings = savedRatings.ratings
             ratingsNotice = savedRatings.message
-            if (savedRatings.retryAt > now) ratingsRetryDelay.retryAt = savedRatings.retryAt
+            var ratingsRetryAt = readState.retryAtFor(savedRatings, now)
+            if (ratingsRetryAt > now) ratingsRetryDelay.retryAt = ratingsRetryAt
         }
     }
 
@@ -896,7 +914,8 @@ Rectangle {
             if (msg.retry_after_ms > 0) ratingsRetryDelay.extend(msg.retry_after_ms)
             else ratingsRetryDelay.retryAt = 0
             homeScreen.readState.ratingsWait = ratingsRetryDelay.running
-                ? {retryAt: ratingsRetryDelay.retryAt, message: homeScreen.ratingsNotice, ratings: homeScreen.ratings}
+                ? {retryAt: ratingsRetryDelay.retryAt, savedAt: Date.now(), message: homeScreen.ratingsNotice,
+                   ratings: homeScreen.ratings}
                 : null
             homeScreen.ratingsLoadPending = false
         } else if (msg.type === "GameStarted") {
@@ -963,7 +982,8 @@ Rectangle {
                 homeScreen.queueGamesRefresh()
             }
             homeScreen.readState.gamesWait = gameRetryDelay.running
-                ? {retryAt: gameRetryDelay.retryAt, message: homeScreen.loadError, games: homeScreen.ongoingGames,
+                ? {retryAt: gameRetryDelay.retryAt, savedAt: Date.now(), message: homeScreen.loadError,
+                   games: homeScreen.ongoingGames,
                    clocks: homeScreen.correspondenceClocks, finished: homeScreen.finishedGameIds}
                 : null
         } else if (msg.type === "ChallengesLoadFailed") {

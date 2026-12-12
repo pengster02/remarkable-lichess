@@ -237,6 +237,8 @@ struct FinishObservation {
     rated: Option<bool>,
 }
 
+// Every time in the list comes from crate::boot_clock, so that ages count
+// time the tablet slept.
 struct HomeGameSnapshot {
     requested_at: Instant,
     received_at: Instant,
@@ -1685,7 +1687,7 @@ impl LichessBackend {
             let games = games_wait.zip(list.as_ref()).map(|((remaining, reason), list)| HomeGamesWait {
                 retry_after_ms: retry_wait_ms(remaining),
                 message: reason.home_games_message(),
-                cached_games: list.replay(Instant::now()),
+                cached_games: list.replay(crate::boot_clock::now()),
             });
             let ratings = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining())
                 .map(|(remaining, reason)| HomeRatingsWait {
@@ -1720,7 +1722,7 @@ impl LichessBackend {
         if let (true, Some(request_id)) = (replay_cached, request_id) {
             if self.home_games_cooldown.remaining().is_none() && !credential_rejected.load(Ordering::Relaxed) {
                 let list = game_list.list.lock().expect("home game list lock poisoned");
-                if let Some(cached_games) = list.replay(Instant::now()) {
+                if let Some(cached_games) = list.replay(crate::boot_clock::now()) {
                     self.send(replier, &BackendMessage::HomeGamesCached { request_id, cached_games });
                 }
             }
@@ -3125,7 +3127,7 @@ async fn read_account_events(
     loop {
         reconnecting |= cooldown.wait_until_ready().await;
         let mut received_for = Duration::ZERO;
-        let attachment_requested_at = Instant::now();
+        let attachment_requested_at = crate::boot_clock::now();
         let response = client.stream_lines("/api/stream/event").await;
         if let Err(error) = &response {
             if is_unauthorized(error) {
@@ -3165,7 +3167,7 @@ async fn read_account_events(
                         list.note_source(&game.id, game.source.as_deref());
                         let home_game = ongoing_game_from_start(&game, board_supported)
                             .filter(|_| previewed_games.insert(game.id.clone()))
-                            .and_then(|preview| list.record_preview(attachment_requested_at, Instant::now(), preview, !first_announcement))
+                            .and_then(|preview| list.record_preview(attachment_requested_at, crate::boot_clock::now(), preview, !first_announcement))
                             .map(Box::new);
                         if !first_announcement {
                             if let Some(game) = home_game {
@@ -3895,17 +3897,17 @@ async fn refresh_home_games(
             wifi_connected: None,
             lichess_answered: false,
             retry_after_ms: Some(retry_wait_ms(remaining)),
-            cached_games: list.replay(Instant::now()),
+            cached_games: list.replay(crate::boot_clock::now()),
         });
     };
     if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
         send_wait(remaining, reason);
         return;
     }
-    let request_started_at = Instant::now();
+    let request_started_at = crate::boot_clock::now();
     match client.get_playing().await {
         Ok(games) => {
-            let received_at = Instant::now();
+            let received_at = crate::boot_clock::now();
             let wifi_connected = wifi_link_state();
             let mut list = game_list.list.lock().expect("home game list lock poisoned");
             for game in &games {
@@ -3932,7 +3934,7 @@ async fn refresh_home_games(
                 wifi_connected,
                 lichess_answered: lichess_answered(&error),
                 retry_after_ms: None,
-                cached_games: list.replay(Instant::now()),
+                cached_games: list.replay(crate::boot_clock::now()),
             });
         }
     }
