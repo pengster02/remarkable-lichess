@@ -151,7 +151,8 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   states, 0 findings.
 - **Later review rounds** (independent reviews of seek posting, Explore, the
   live board, Settings and sign-in, Home and History, Game Review, New game
-  and chat, and the backend, each fix with a regression test): Home's "Seek not posted" note names Lichess's cause
+  and chat, events that cross screens, and the backend, each fix with a
+  regression test): Home's "Seek not posted" note names Lichess's cause
   without a countdown that froze; another account signing in forgets the
   old account's seeks and chat; a clock set back no longer holds New game;
   Next game's list trusts a replaced read's cache over older turns; Explore
@@ -162,8 +163,12 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   top bar's "Unsaved variations" no longer leaves a running real-time game
   where Back is hidden; a refused end-of-game preset says "Not sent" in the
   result band; a computer game or link that fails returns to its own tab;
-  and a jump to the judged move already shown turns the score sheet back
-  to it. In the backend, a saved token is revoked through the router's
+  a jump to the judged move already shown turns the score sheet back to
+  it; a reply Lichess could only send fresh clears a stale "Offline" on
+  any screen; a dropped game stream reads "Connecting…" in the bar too; a
+  game started while on a board joins Next game; the draft chooser closes
+  when a real-time game starts under it; and an invitation Lichess refused
+  after the player left Home is named when Home opens again. In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on
