@@ -65,7 +65,8 @@ fn main() {
         the_account_stream_reconnects_and_catches_up();
         home_ratings_and_the_challenge_list_refresh_on_request();
         a_reply_that_overtakes_our_slow_move();
-        println!("appload_router: 28 scenarios passed in {:?}", started.elapsed());
+        overlapping_home_refreshes_answer_the_newest();
+        println!("appload_router: 29 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1232,7 +1233,8 @@ fn the_account_stream_reconnects_and_catches_up() {
 /// Lichess is slow to answer our move's POST, but the game stream echoes the
 /// move and brings the opponent's reply first. The board moves on; the slow
 /// answer, when it comes, is a failure for a move Lichess already played, and
-/// the board pays it no heed. The next move is posted as usual.
+/// the board pays it no heed. The next move is posted as usual. A slow
+/// resignation overtaken by the opponent's gets no late refusal either.
 #[cfg(feature = "test-endpoint")]
 fn a_reply_that_overtakes_our_slow_move() {
     const OURS: &str = "POST /api/board/game/g1/move/e2e4";
@@ -1279,7 +1281,61 @@ fn a_reply_that_overtakes_our_slow_move() {
     }
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, [OURS, "POST /api/board/game/g1/move/d2d4"], "each move posted once");
-    frontend.assert_alive("after the slow answer");
+
+    // The opponent resigns while our own slow resignation is on its way;
+    // Lichess's late refusal of ours is not shown on the finished board.
+    const RESIGN: &str = "POST /api/board/game/g1/resign";
+    lichess.route(RESIGN, 400, json!({"error": "This game cannot be resigned"}));
+    lichess.hold(RESIGN);
+    frontend.send(json!({"type": "Resign", "request_id": 282, "expected_game_id": "g1"}));
+    lichess.wait_for_request(RESIGN);
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "d2d4"], "resign", Some("white")));
+    let replies = frontend.read_until("the opponent's resignation", |replies| has_type(replies, "GameFinished"));
+    assert_eq!(replies.iter().find(|reply| reply["type"] == "GameFinished").unwrap()["game_id"], "g1");
+    lichess.release(RESIGN);
+    let replies = settle(&mut frontend, "the late refusal");
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 282), "nothing late for a finished game: {replies:#?}");
+    frontend.assert_alive("after the slow answers");
+}
+
+/// Lichess is slow with the game list, and Home asks again before it
+/// answers: a games-only refresh after a full one, as a game event sends.
+/// Only the newest games read is answered, as Home only takes the newest;
+/// the full refresh's ratings are not abandoned.
+#[cfg(feature = "test-endpoint")]
+fn overlapping_home_refreshes_answer_the_newest() {
+    const PLAYING: &str = "GET /api/account/playing";
+    let (lichess, mut frontend) = signed_in("overlap");
+    let reads = || lichess.requests().iter().filter(|request| request.starts_with(PLAYING)).count();
+    let before = reads();
+    lichess.hold(PLAYING);
+    frontend.send(json!({"type": "RequestHome", "request_id": 290}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reads() < before + 1 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    frontend.send(json!({"type": "RequestHome", "request_id": 291, "games_only": true}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reads() < before + 2 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let replies = frontend.read_until("the ratings of the full refresh", |replies| {
+        replies.iter().any(|reply| reply["type"] == "HomeRatings" && reply["request_id"] == 290)
+    });
+    assert!(!has_type(&replies, "HomeState"), "the games are still loading: {replies:#?}");
+    lichess.release(PLAYING);
+    let mut replies = frontend.read_until("the newest games", |replies| {
+        replies.iter().any(|reply| reply["type"] == "HomeState" && reply["request_id"] == 291)
+    });
+    let until = Instant::now() + Duration::from_millis(400);
+    replies.extend(frontend.read_until("anything late", |_| Instant::now() >= until));
+    let states: Vec<&Value> = replies.iter().filter(|reply| reply["type"] == "HomeState").collect();
+    assert_eq!(states.len(), 1, "the replaced read is not answered: {states:#?}");
+    assert!(states[0].to_string().contains(r#""game_id":"g1""#), "{}", states[0]);
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 290), "nothing for the replaced read: {replies:#?}");
+    assert_eq!(reads(), before + 2, "{:#?}", lichess.requests());
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the
