@@ -1556,9 +1556,10 @@ fn phone_visits(redirect_uri: &str, query: &str) -> String {
 }
 
 /// Signing in with the QR code, the phone played by the test: a cancelled
-/// code stops listening; a code Lichess refuses is reported; a visit with the
-/// wrong state is turned away and trades nothing; the right one trades the
-/// code for a token, which is saved only once the player continues.
+/// code stops listening; a sign-in declined on the phone and a code Lichess
+/// refuses are reported; a visit with the wrong state is turned away and
+/// trades nothing; the right one trades the code for a token, which is saved
+/// only once the player continues.
 #[cfg(feature = "test-endpoint")]
 fn a_qr_sign_in_from_the_phone() {
     const TOKEN: &str = "POST /api/token";
@@ -1611,6 +1612,14 @@ fn a_qr_sign_in_from_the_phone() {
         assert!(Instant::now() < deadline, "a cancelled code still listens at {address}");
         std::thread::sleep(Duration::from_millis(20));
     }
+
+    let (redirect, state) = start(&mut frontend, 404);
+    let page = phone_visits(&redirect, &format!("error=access_denied&error_description=The+user+denied+access&state={state}"));
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("Sign-in was cancelled."), "{page}");
+    let declined = |reply: &Value| reply["type"] == "LoginFailed" && reply["request_id"] == 404;
+    let replies = frontend.read_until("the declined sign-in", |replies| replies.iter().any(declined));
+    assert_eq!(replies.iter().find(|reply| declined(reply)).unwrap()["reason"], "Lichess declined the sign-in: The user denied access");
+    assert_eq!(exchanges(), 0, "nothing to trade: {:#?}", lichess.requests());
 
     lichess.route(TOKEN, 400, json!({"error": "invalid_grant", "error_description": "The code has expired"}));
     let (redirect, state) = start(&mut frontend, 402);
