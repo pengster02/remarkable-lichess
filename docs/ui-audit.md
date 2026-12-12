@@ -151,7 +151,7 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   states, 0 findings.
 - **Later review rounds** (independent reviews of seek posting, Explore, the
   live board, Settings and sign-in, Home and History, Game Review, New game
-  and chat, each fix with a regression test): Home's "Seek not posted" note names Lichess's cause
+  and chat, and the backend, each fix with a regression test): Home's "Seek not posted" note names Lichess's cause
   without a countdown that froze; another account signing in forgets the
   old account's seeks and chat; a clock set back no longer holds New game;
   Next game's list trusts a replaced read's cache over older turns; Explore
@@ -165,7 +165,10 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   and a jump to the judged move already shown turns the score sheet back
   to it. In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
-  path, and a refused chat preset reads in words, not as a request error. The
+  path, a refused chat preset reads in words, not as a request error, and
+  an error status or unreadable reply from Lichess names its reason on
+  Home, the invitations and sign-in instead of sending the player to check
+  the connection, with the top bar left online. The
   audit still reports 50 states, 0 findings.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
