@@ -19,11 +19,6 @@ QtObject {
             : (Math.floor((remainingMs % unit) / 1000) + 1) * 1000
     }
 
-    function boardLeft(availableWidth, boardWidth, coordinateInset) {
-        // Center when the gutter fits. Fixed symmetric gutters shrink narrow boards, and left alignment wastes wide space.
-        return Math.max(coordinateInset, (availableWidth - boardWidth) / 2)
-    }
-
     function sideToMove(fen) {
         return fen.split(" ")[1] === "b" ? "black" : "white"
     }
@@ -254,14 +249,18 @@ QtObject {
         return merged
     }
 
-    function playerAnalysisLabel(analysis, detailed) {
+    // `countsShownApart`: Review lists the counts as rows of their own, so
+    // its caption keeps accuracy and average centipawn loss only.
+    function playerAnalysisLabel(analysis, detailed, countsShownApart) {
         if (!analysis) return ""
         var accuracy = playerAnalysisValue(analysis, "accuracy")
-        var fields = detailed ? ["inaccuracies", "mistakes", "blunders"] : ["blunders", "mistakes"]
+        var fields = countsShownApart ? []
+            : detailed ? ["inaccuracies", "mistakes", "blunders"] : ["blunders", "mistakes"]
         var counts = fields.filter(function(field) {
             return playerAnalysisValue(analysis, field) !== null
         }).map(function(field) {
-            return analysis[field] + " " + field
+            var singular = {inaccuracies: "inaccuracy", mistakes: "mistake", blunders: "blunder"}
+            return analysis[field] + " " + (Number(analysis[field]) === 1 ? singular[field] : field)
         })
         var parts = []
         if (accuracy !== null || counts.length > 0)
@@ -284,6 +283,26 @@ QtObject {
         return minutes + ":" + paddedSeconds
     }
 
+    // lila builds a judgment comment as "<description>. <best move> was
+    // best." (Advice.scala). Its three mate descriptions run to ~720 px at
+    // the 30 px floor and would wrap beside Review's Next ›, moving the score
+    // sheet; these say the same in chess shorthand and fit even with
+    // "exd8=Q+". Any other comment is shown as Lichess wrote it.
+    readonly property var mateCommentLeads: [
+        ["Checkmate is now unavoidable.", "Allows mate."],
+        ["Lost forced checkmate sequence.", "Misses mate."],
+        ["Not the best checkmate sequence.", "Slower mate."]
+    ]
+
+    function judgmentComment(comment) {
+        var text = comment === null || comment === undefined ? "" : String(comment)
+        for (var i = 0; i < mateCommentLeads.length; ++i) {
+            var lead = mateCommentLeads[i][0]
+            if (text.indexOf(lead) === 0) return mateCommentLeads[i][1] + text.slice(lead.length)
+        }
+        return text
+    }
+
     function judgmentSuffix(judgment) {
         if (judgment === "Blunder") return "??"
         if (judgment === "Mistake") return "?"
@@ -298,11 +317,52 @@ QtObject {
         var clock = clocks && plyIndex < clocks.length ? clocks[plyIndex] : null
         return {
             san: String(moves[plyIndex]) + judgmentSuffix(judgment),
+            // Split copies let notation draw the Lichess glyph in its own weight
+            // and color. `san` keeps the combined text for existing readers.
+            baseSan: String(moves[plyIndex]),
+            glyph: judgmentSuffix(judgment),
             fenIndex: plyIndex + 1,
             clockLabel: clock === null || clock === undefined ? "" : formatClock(clock),
             judgment: judgment,
             judgmentComment: entry ? entry.judgment_comment : null
         }
+    }
+
+    // "+7", "−12" (U+2212: a hyphen is easy to lose on e-ink) or "±0".
+    function ratingChangeLabel(diff) {
+        if (typeof diff !== "number" || !Number.isFinite(diff)) return ""
+        if (diff > 0) return "+" + diff
+        if (diff < 0) return "\u2212" + Math.abs(diff)
+        return "\u00b10"
+    }
+
+    // "14. Bg5" for White, "14… b4" for Black, numbered from the replay's own
+    // starting FEN so custom positions keep their real move numbers.
+    function moveLabel(moves, fenIndex, initialFen, analysis) {
+        if (!moves || fenIndex < 1 || fenIndex > moves.length) return ""
+        var start = moveListStart(initialFen)
+        var number = start.number + moveRowIndex(fenIndex, initialFen)
+        var blackMove = (fenIndex - 1 + start.blackOffset) % 2 === 1
+        var entry = analysis && fenIndex - 1 < analysis.length ? analysis[fenIndex - 1] : null
+        return number + (blackMove ? "… " : ". ") + moves[fenIndex - 1] +
+            judgmentSuffix(entry && entry.judgment ? entry.judgment : null)
+    }
+
+    // Header-sized archive context: mode, speed, variant, finish, and a short
+    // date. The opening is left to the caller, which has room to show it apart.
+    function archiveSummaryLabel(game) {
+        if (!game) return ""
+        var parts = []
+        var mode = game.rated === true ? "Rated" : game.rated === false ? "Casual" : ""
+        var speed = game.speed ? speedLabel(game.speed) : ""
+        if (mode || speed) parts.push([mode, speed].filter(function(part) { return part }).join(" "))
+        var variant = variantLabel(game.variant)
+        if (variant) parts.push(variant)
+        var finishReason = archiveTerminationLabel(game.result, game.termination)
+        if (finishReason) parts.push(finishReason)
+        if (typeof game.created_at_ms === "number")
+            parts.push(new Date(game.created_at_ms).toLocaleDateString(Qt.locale(), "d MMM yyyy"))
+        return parts.join(" · ")
     }
 
     function moveListStart(initialFen) {

@@ -2,7 +2,7 @@ use super::rules::{lichess_uci, resolve_uci_move, starting_position, supports_va
 use crate::lichess::models::OpeningExplorerSourceMove;
 use crate::protocol::{OpeningExplorerData, OpeningExplorerMove};
 use anyhow::{Context, Result};
-use shakmaty::{fen::Fen, san::SanPlus, Chess, EnPassantMode, Move, Position};
+use shakmaty::{fen::Fen, san::SanPlus, uci::UciMove, Chess, EnPassantMode, Move, Position};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
@@ -157,6 +157,26 @@ impl OpeningExplorerPosition {
     }
 }
 
+/// Lichess's best move for a reviewed ply, kept only if it is legal in
+/// `fen_before` (the position the ply was played from). The result is the
+/// board-arrow form: from and to squares, castling as the king's own move
+/// (`e1g1`, also for a king-takes-rook `e1h1`), plus any promotion.
+/// A move that is not legal there is dropped: an arrow from a wrong square
+/// would teach the wrong move, while an absent one leaves the caption.
+pub fn review_best_move(fen_before: &str, best: &UciMove) -> Option<String> {
+    let position = starting_position(fen_before).ok()?;
+    let chess_move = best.to_move(&position).ok()?;
+    Some(UciMove::from_standard(chess_move).to_string())
+}
+
+/// The first move of a validated cloud line from `fen`, in the same board-arrow
+/// form as `review_best_move`.
+pub fn cloud_first_move(fen: &str, line: &str) -> Option<String> {
+    let first = line.split_whitespace().next()?;
+    let best: UciMove = first.parse().ok()?;
+    review_best_move(fen, &best)
+}
+
 pub(crate) fn fen_string(pos: &Chess) -> String {
     Fen::from_position(pos, EnPassantMode::Legal).to_string()
 }
@@ -164,6 +184,50 @@ pub(crate) fn fen_string(pos: &Chess) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn best_move_is_kept_only_when_legal_before_the_ply() {
+        let start = fen_string(&Chess::default());
+        let best = |uci: &str| review_best_move(&start, &uci.parse().unwrap());
+        assert_eq!(best("e2e4").as_deref(), Some("e2e4"));
+        assert_eq!(best("g1f3").as_deref(), Some("g1f3"));
+        // Shaped like a move, but not legal from the starting position.
+        assert_eq!(best("e2e5"), None);
+        assert_eq!(best("e7e5"), None);
+        assert_eq!(best("d5e4"), None);
+        assert_eq!(best("e1g1"), None);
+        assert_eq!(best("a1a1"), None);
+        assert_eq!(review_best_move("not a fen", &"e2e4".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn best_move_draws_castling_as_the_kings_move_and_keeps_promotions() {
+        let castle = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1";
+        for (uci, expected) in [("e1g1", "e1g1"), ("e1h1", "e1g1"), ("e1c1", "e1c1"), ("e1a1", "e1c1")] {
+            assert_eq!(review_best_move(castle, &uci.parse().unwrap()).as_deref(), Some(expected), "{uci}");
+        }
+        let promotion = "8/4P1k1/8/8/8/8/6K1/8 w - - 0 1";
+        assert_eq!(review_best_move(promotion, &"e7e8q".parse().unwrap()).as_deref(), Some("e7e8q"));
+        assert_eq!(review_best_move(promotion, &"e7e8n".parse().unwrap()).as_deref(), Some("e7e8n"));
+        // A promotion piece on a move that does not promote is not the same move.
+        assert_eq!(review_best_move(castle, &"a2a3q".parse().unwrap()), None);
+        // A pawn reaching the last rank must say what it becomes.
+        assert_eq!(review_best_move(promotion, &"e7e8".parse().unwrap()), None);
+        // Chess960 castling keeps the king's destination too.
+        let chess960 = "1r2k1r1/pppppppp/8/8/8/8/PPPPPPPP/1R2K1R1 w GBgb - 0 1";
+        assert_eq!(review_best_move(chess960, &"e1g1".parse().unwrap()).as_deref(), Some("e1g1"));
+        assert_eq!(review_best_move(chess960, &"e1b1".parse().unwrap()).as_deref(), Some("e1c1"));
+    }
+
+    #[test]
+    fn cloud_first_move_takes_the_lines_first_legal_move() {
+        let start = fen_string(&Chess::default());
+        assert_eq!(cloud_first_move(&start, "e2e4 e7e5 g1f3").as_deref(), Some("e2e4"));
+        assert_eq!(cloud_first_move(&start, "  d2d4  ").as_deref(), Some("d2d4"));
+        assert_eq!(cloud_first_move(&start, ""), None);
+        assert_eq!(cloud_first_move(&start, "e7e5 e2e4"), None);
+        assert_eq!(cloud_first_move(&start, "0000"), None);
+    }
 
     #[test]
     fn empty_move_list_produces_only_the_starting_position() {

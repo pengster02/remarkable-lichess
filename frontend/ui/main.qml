@@ -1,6 +1,7 @@
 import QtQuick 2.5
 import net.asivery.AppLoad 1.0
 import "VariationTree.js" as VariationTree
+import "SeekMemory.js" as SeekMemory
 
 Rectangle {
     id: root
@@ -20,6 +21,51 @@ Rectangle {
     // is being verified. Alternatives: a timer-delayed login, or a blank Loader.
     property string authenticationState: "checking"
     property string username: ""
+    // The account's ratings by speed ([{speed, rating, provisional}]) for New
+    // game. Home asks for them, but a reply can land after Home is gone, so
+    // the root keeps the newest. Only the newest read that asks for ratings
+    // (a full RequestHome or a RequestHomeRatings) may set them, as on Home:
+    // an older reply would replace newer ratings.
+    property var speedRatings: []
+    property int speedRatingsRequestId: 0
+    property bool speedRatingsReadOpen: false
+    // The account's ongoing games ([{game_id, is_my_turn, board_supported}])
+    // in Home's order, for the live board's Next game. Kept the same way:
+    // only the newest games read Home sends (RequestHome) may set them.
+    // Finishes drop a row, and the board's own snapshots keep its turn current.
+    property var accountOngoingGames: []
+    // Chat presets Lichess took, per game, for this app session. Every visit
+    // to a game is a new board (Next game, Back then Resume), and each preset
+    // goes once per game: a revisited board shows it sent, not ready again.
+    // The message router records every ChatSent here; the backend refuses a
+    // second post either way (backend/src/chat.rs).
+    readonly property QtObject chatMemory: QtObject {
+        property var sent: ({})
+        function sentIn(gameId) {
+            return (sent[gameId] || []).slice()
+        }
+        function remember(gameId, preset) {
+            var known = sent[gameId] || []
+            if (known.indexOf(preset) !== -1) return
+            var next = Object.assign({}, sent)
+            next[gameId] = known.concat([preset])
+            sent = next
+        }
+        function reset() {
+            sent = ({})
+        }
+    }
+    property int accountGamesRequestId: 0
+    property bool accountGamesReadOpen: false
+    // A read lands after it was sent, so what happened in between is newer:
+    // Lichess's playing list lags behind finishes (Home keeps its own
+    // finished IDs for the same reason), and a turn seen on a board or an
+    // account event after the request outranks the read's is_my_turn.
+    // Turns are kept per game as {myTurn, request}: the games request that
+    // was newest when the turn was seen. A fresh read outranks a turn seen
+    // before it was requested; a cached list, an older read, never does.
+    property var accountFinishedGameIds: []
+    property var accountTurnsSinceRead: ({})
     property bool settingsReceived: false
     property int pendingSettingsSaveId: 0
     property bool settingsSavesScoped: false
@@ -29,8 +75,11 @@ Rectangle {
     // Persisted server-side (see backend/src/settings.rs) -- pushed into any
     // loaded screen that declares it, same pattern as darkMode below.
     property bool autoQueenPromotion: false
-    property bool moveConfirmation: false
-    property bool minimalHighlights: true
+    // When a move waits for Confirm: "never", "correspondence" (games
+    // without a real-time clock, the default) or "always" -- lichess's
+    // submitMove preference. settings.rs migrates the old on/off switch.
+    property string confirmMoves: "correspondence"
+    property bool minimalHighlights: false
     property bool premovesEnabled: false
     property bool liveClockEnabled: true
     property string boardTheme: "brown"
@@ -608,8 +657,12 @@ Rectangle {
         }
     }
 
-    function openGame(gameId) {
+    // `fresh` (the live board's Next game) closes the open board first, as
+    // Back to Home and Resume would: its game is left and the next one
+    // starts on a new board instead of switching in place.
+    function openGame(gameId, fresh) {
         if (!root.hasToken || !gameId) return
+        if (fresh === true) screenLoader.source = ""
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = gameId
         root.sendToBackend({type: "ResumeGame", game_id: gameId})
@@ -633,9 +686,125 @@ Rectangle {
         root.reviewAnalysis = []
     }
 
+    // Home's ratings reads all leave through sendToBackend, so they are
+    // noted there: a reply that lands after Home is gone is still scoped.
+    function trackSpeedRatingsRequest(message) {
+        if (message.type !== "RequestHomeRatings" && (message.type !== "RequestHome" || message.games_only)) return
+        root.speedRatingsRequestId = message.request_id || 0
+        root.speedRatingsReadOpen = true
+    }
+
+    // A cache replay only stands in while its read is open, as on Home.
+    function applySpeedRatings(msg) {
+        if (!root.hasToken || root.speedRatingsRequestId <= 0 || msg.request_id !== root.speedRatingsRequestId) return
+        if (msg.type === "HomeRatingsCached" && !root.speedRatingsReadOpen) return
+        if (msg.type === "HomeRatings") root.speedRatingsReadOpen = false
+        root.speedRatings = msg.ratings || []
+    }
+
+    function forgetSpeedRatings() {
+        root.speedRatings = []
+        root.speedRatingsRequestId = 0
+        root.speedRatingsReadOpen = false
+    }
+
+    function trackAccountGamesRequest(message) {
+        if (message.type !== "RequestHome") return
+        root.accountGamesRequestId = message.request_id || 0
+        root.accountGamesReadOpen = true
+    }
+
+    // `fresh`: rows from the read just answered, which only turns seen since
+    // it was requested outrank. A cached list keeps every turn seen.
+    function accountGameRows(games, fresh) {
+        return (games || []).filter(function(game) {
+            return root.accountFinishedGameIds.indexOf(game.game_id) === -1
+        }).map(function(game) {
+            var seen = root.accountTurnsSinceRead[game.game_id]
+            var applies = seen !== undefined && (!fresh || seen.request === root.accountGamesRequestId)
+            return {game_id: game.game_id, is_my_turn: applies ? seen.myTurn : game.is_my_turn === true,
+                    board_supported: game.board_supported}
+        })
+    }
+
+    // As on Home: a cache replay only stands in while its read is open, and
+    // a failed read keeps the last rows unless it carries a cache.
+    function applyAccountGames(msg) {
+        if (!root.hasToken || root.accountGamesRequestId <= 0 || msg.request_id !== root.accountGamesRequestId) return
+        if (msg.type === "HomeGamesCached") {
+            if (root.accountGamesReadOpen) root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
+            return
+        }
+        root.accountGamesReadOpen = false
+        if (msg.type === "HomeState") {
+            root.accountOngoingGames = root.accountGameRows(msg.ongoing_games, true)
+            // The fresh read has the turns seen before it was requested.
+            var newer = {}
+            for (var id in root.accountTurnsSinceRead) {
+                if (root.accountTurnsSinceRead[id].request === root.accountGamesRequestId)
+                    newer[id] = root.accountTurnsSinceRead[id]
+            }
+            root.accountTurnsSinceRead = newer
+            // As on Home: once Lichess stops listing a finished game, its ID
+            // has done its job.
+            var listed = (msg.ongoing_games || []).map(function(game) { return game.game_id })
+            root.accountFinishedGameIds = root.accountFinishedGameIds.filter(function(id) {
+                return listed.indexOf(id) !== -1
+            })
+        } else if (msg.cached_games) {
+            root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
+        }
+    }
+
+    // Account events and board snapshots between reads: a finish removes the
+    // game, and a listed game's turn follows its newest state. A side the
+    // backend could not verify says nothing about the turn.
+    function applyAccountGameEvent(msg) {
+        var summary = msg.type === "HomeGameUpdated" ? msg.game : msg.type === "GameStarted" ? msg.home_game : msg
+        if (!summary || !summary.game_id || msg.metadata_only === true ||
+                (msg.type === "BoardState" && msg.your_color_unverified === true)) return
+        var gameId = summary.game_id
+        var myTurn = false
+        if (msg.type === "GameFinished") {
+            if (root.accountFinishedGameIds.indexOf(gameId) === -1)
+                root.accountFinishedGameIds = root.accountFinishedGameIds.concat([gameId])
+        } else {
+            myTurn = msg.type === "BoardState"
+                ? !msg.outcome && msg.awaiting_final_position !== true && msg.turn === msg.your_color
+                : summary.is_my_turn === true
+            var seen = Object.assign({}, root.accountTurnsSinceRead)
+            seen[gameId] = {myTurn: myTurn, request: root.accountGamesRequestId}
+            root.accountTurnsSinceRead = seen
+        }
+        var index = root.accountOngoingGames.findIndex(function(game) { return game.game_id === gameId })
+        if (index === -1) return
+        var rows = root.accountOngoingGames.slice()
+        if (msg.type === "GameFinished") {
+            rows.splice(index, 1)
+        } else {
+            if (rows[index].is_my_turn === myTurn) return
+            rows[index] = Object.assign({}, rows[index], {is_my_turn: myTurn})
+        }
+        root.accountOngoingGames = rows
+    }
+
+    function forgetAccountGames() {
+        root.accountOngoingGames = []
+        root.accountGamesRequestId = 0
+        root.accountGamesReadOpen = false
+        root.accountFinishedGameIds = []
+        root.accountTurnsSinceRead = ({})
+    }
+
     function requireAuthentication() {
         pgnExport.reset()
         homeReadState.reset()
+        // New game remembers its last setup, including a challenged username;
+        // the next account to sign in starts from the defaults.
+        SeekMemory.reset()
+        root.chatMemory.reset()
+        root.forgetSpeedRatings()
+        root.forgetAccountGames()
         root.hasToken = false
         root.authenticationState = "required"
         root.username = ""
@@ -665,7 +834,7 @@ Rectangle {
             request_id: root.pendingSettingsSaveId,
             dark_mode: root.darkMode,
             auto_queen_promotion: root.autoQueenPromotion,
-            move_confirmation: root.moveConfirmation,
+            confirm_moves: root.confirmMoves,
             minimal_highlights: root.minimalHighlights,
             premoves_enabled: root.premovesEnabled,
             live_clock_enabled: root.liveClockEnabled,
@@ -702,8 +871,8 @@ Rectangle {
         root.settingsReceived = true
         if (typeof msg.dark_mode === "boolean") root.darkMode = msg.dark_mode
         root.autoQueenPromotion = msg.auto_queen_promotion || false
-        root.moveConfirmation = msg.move_confirmation || false
-        root.minimalHighlights = msg.minimal_highlights !== undefined ? msg.minimal_highlights : true
+        root.confirmMoves = root.confirmMovesChoice(msg.confirm_moves, msg.move_confirmation)
+        root.minimalHighlights = msg.minimal_highlights !== undefined ? msg.minimal_highlights : false
         root.premovesEnabled = msg.premoves_enabled || false
         root.liveClockEnabled = msg.live_clock_enabled !== undefined ? msg.live_clock_enabled : true
         root.boardTheme = msg.board_theme || "brown"
@@ -719,8 +888,16 @@ Rectangle {
         root.persistSettings()
     }
 
-    function setMoveConfirmation(value) {
-        root.moveConfirmation = value
+    // A saved choice, else an older backend's switch (on: always, off:
+    // never), else the default -- the same reading as settings.rs.
+    function confirmMovesChoice(choice, legacySwitch) {
+        if (choice === "never" || choice === "correspondence" || choice === "always") return choice
+        if (typeof legacySwitch === "boolean") return legacySwitch ? "always" : "never"
+        return "correspondence"
+    }
+
+    function setConfirmMoves(value) {
+        root.confirmMoves = root.confirmMovesChoice(value)
         root.persistSettings()
     }
 
@@ -789,9 +966,9 @@ Rectangle {
         }
     }
 
-    onMoveConfirmationChanged: {
-        if (screenLoader.item && screenLoader.item.hasOwnProperty("moveConfirmation")) {
-            screenLoader.item.moveConfirmation = root.moveConfirmation
+    onConfirmMovesChanged: {
+        if (screenLoader.item && screenLoader.item.hasOwnProperty("confirmMoves")) {
+            screenLoader.item.confirmMoves = root.confirmMoves
         }
     }
 
@@ -890,6 +1067,8 @@ Rectangle {
                     root.pendingInvitation = null
                     root.reviewVariationDrafts = {}
                     pgnExport.reset()
+                    root.forgetSpeedRatings()
+                    root.forgetAccountGames()
                 }
                 if (!root.hasToken) {
                     // A replayed sign-in does not check the network. Keeping the
@@ -903,11 +1082,25 @@ Rectangle {
                 root.authenticationState = "authenticated"
                 root.username = msg.username || ""
                 homeReadState.restoreStartup(root.username)
+                // Home shows a restored ratings wait without asking again.
+                if (homeReadState.ratingsWait) root.speedRatings = homeReadState.ratingsWait.ratings || []
+                if (homeReadState.gamesWait) root.accountOngoingGames = root.accountGameRows(homeReadState.gamesWait.games)
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
                 screenLoader.source = "HomeScreen.qml"
             } else if (msg.type === "AuthenticationRequired") {
                 root.requireAuthentication()
+            } else if (msg.type === "SignedOut") {
+                // Settings' sign-out: the tablet no longer holds the token. A
+                // revocation Lichess did not confirm is a note, not a blocking step.
+                root.requireAuthentication()
+                if (msg.token_revoked === false && screenLoader.item &&
+                        screenLoader.item.hasOwnProperty("savedSignInError")) {
+                    screenLoader.item.savedSignInError = "Signed out. Lichess could not be reached to revoke " +
+                        "the token — revoke it at lichess.org/account/oauth/token."
+                }
+            } else if (msg.type === "AppInfo") {
+                if (screenLoader.item && screenLoader.item.handleMessage) screenLoader.item.handleMessage(msg)
             } else if (msg.type === "AuthenticationCheckFailed") {
                 if (root.authenticationState === "checking" && screenLoader.item) {
                     if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""
@@ -939,6 +1132,8 @@ Rectangle {
             } else if (msg.type === "HomeState" || msg.type === "HomeLoadFailed" ||
                        msg.type === "HomeRatings" || msg.type === "HomeGamesCached" ||
                        msg.type === "HomeRatingsCached") {
+                if (msg.type === "HomeRatings" || msg.type === "HomeRatingsCached") root.applySpeedRatings(msg)
+                else root.applyAccountGames(msg)
                 var home = screenLoader.item
                 if (!root.hasToken || !home || !home.acceptsHomeReply || !home.acceptsHomeReply(msg)) return
                 if (msg.type === "HomeState" || (msg.type === "HomeLoadFailed" && !msg.retry_after_ms)) {
@@ -964,7 +1159,10 @@ Rectangle {
                 // drift on remount; replacing the visible list can lose newer rows.
                 var receivedAtMs = Date.now()
                 var accountScreen = screenLoader.item
-                if (msg.type !== "AccountEventsResumed") homeReadState.applyGameEvent(msg, receivedAtMs)
+                if (msg.type !== "AccountEventsResumed") {
+                    homeReadState.applyGameEvent(msg, receivedAtMs)
+                    root.applyAccountGameEvent(msg)
+                }
                 if (msg.type === "GameFinished") root.applyFinishToReview(msg)
                 if (accountScreen && accountScreen.handleMessage && (accountScreen.acceptsHomeReply ||
                         msg.type === "GameStarted" ||
@@ -986,7 +1184,8 @@ Rectangle {
             } else if (msg.type === "OpeningExplorerCooldown") {
                 openingCooldown.record(msg)
             } else if (msg.type === "SeekCreated" || msg.type === "SeekFailed" ||
-                       msg.type === "SeekEnded" || msg.type === "ChallengeCreated" ||
+                       msg.type === "SeekEnded" || msg.type === "CorrespondenceSeekPosted" ||
+                       msg.type === "ChallengeCreated" ||
                        msg.type === "ChallengeCreateFailed" ||
                        msg.type === "ComputerGameCreated" ||
                        msg.type === "MatchCreationFailed" ||
@@ -997,6 +1196,17 @@ Rectangle {
                        msg.type === "GameHistory" || msg.type === "GameHistoryFailed") {
                 if (msg.type === "GameHistoryFailed") {
                     historyCooldown.record(msg)
+                }
+                // A correspondence seek is posted even if New game closed
+                // while it was sent: Home's notice must still name it.
+                if (msg.type === "CorrespondenceSeekPosted") {
+                    SeekMemory.recordPostedSeek(msg.request_id, msg.seek_id, msg.days)
+                } else if (msg.type === "SeekFailed") {
+                    var failedPost = SeekMemory.takePostingSeek(msg.request_id)
+                    var seekScreenTracks = !!screenLoader.item && screenLoader.item.postingSeekDays > 0 &&
+                        screenLoader.item.matchRequestId === msg.request_id
+                    // New game shows its own failure; once it has closed, Home says so.
+                    if (failedPost && !seekScreenTracks) SeekMemory.rememberFailedPost(failedPost.days, msg.message)
                 }
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""
@@ -1146,6 +1356,7 @@ Rectangle {
                        msg.type === "GameActionCompleted" || msg.type === "GameActionFailed") {
                 if (msg.type === "GameActionFailed") gameActionCooldown.record(msg)
                 if (!root.hasToken) return
+                if (msg.type === "BoardState") root.applyAccountGameEvent(msg)
                 var hasBoardOutcome = (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") && msg.outcome
                 if (msg.type === "BoardState" || msg.type === "FinalPositionUnavailable") {
                     if (root.applyBoardReviewEvidence(msg)) return
@@ -1162,6 +1373,19 @@ Rectangle {
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
                     if (hasBoardOutcome) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
+                }
+            } else if (msg.type === "ChatLine" || msg.type === "ChatSent" || msg.type === "ChatFailed") {
+                // A preset Lichess took is that game's, even when its answer
+                // lands after the player moved on (Next game, Back): a later
+                // board for the game must show it sent.
+                if (root.hasToken && msg.type === "ChatSent" && typeof msg.game_id === "string" &&
+                        msg.game_id.length > 0 && typeof msg.text === "string") {
+                    root.chatMemory.remember(msg.game_id, msg.text)
+                }
+                // Otherwise chat belongs to the selected game's board and nowhere else.
+                if (!root.hasToken || !root.selectedGameId || msg.game_id !== root.selectedGameId) return
+                if (screenLoader.item && screenLoader.item.handleMessage) {
+                    screenLoader.item.handleMessage(msg)
                 }
             } else if (msg.type === "RatingDiff") {
                 if (!root.hasToken || typeof msg.rating_diff !== "number") return
@@ -1212,6 +1436,8 @@ Rectangle {
     }
 
     function sendToBackend(obj) {
+        root.trackSpeedRatingsRequest(obj)
+        root.trackAccountGamesRequest(obj)
         endpoint.sendMessage(1, JSON.stringify(obj))
     }
 
@@ -1219,9 +1445,38 @@ Rectangle {
         screenLoader.source = screenName
     }
 
+    // A screen's "Refresh screen" repaints the whole window, top bar
+    // included. Screens reach it as `refreshWindow`, like navigateTo.
+    function refreshWindow() {
+        windowRefresh.start()
+    }
+
+    ScreenRefresh {
+        id: windowRefresh
+        objectName: "windowRefresh"
+        anchors.fill: parent
+        // Above the top bar and the dialogs that cover it.
+        z: topBar.z + 2
+        darkMode: root.darkMode
+    }
+
+    // A diagonal swipe also refreshes the window (KOReader). Beneath every
+    // screen and inside the edge band, it only watches presses.
+    RefreshSwipe {
+        objectName: "refreshSwipe"
+        anchors.fill: parent
+        anchors.margins: theme.swipeEdgeMargin
+        z: -1
+        scope: root
+        onTriggered: root.refreshWindow()
+    }
+
+    // Covers the top bar like the recovery dialog: its Back would otherwise
+    // leave the screen under a dialog that outlives navigation.
     PgnExportDialog {
         id: pgnExport
         anchors.fill: parent
+        z: topBar.z + 1
         darkMode: root.darkMode
         gameExportCoolingDown: gameExportCooldown.running
         backendSender: root.sendToBackend
@@ -1271,6 +1526,7 @@ Rectangle {
                 width: Math.max(0, parent.width - parent.compactCloseWidth - theme.spacingSmall)
                 visible: gameExportCooldown.running
                 text: "Game exports are paused. Try again shortly."
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 color: theme.textMuted
                 wrapMode: Text.WordWrap
@@ -1338,6 +1594,9 @@ Rectangle {
             if (item.hasOwnProperty("navigateTo")) {
                 item.navigateTo = root.navigateTo
             }
+            if (item.hasOwnProperty("refreshWindow")) {
+                item.refreshWindow = root.refreshWindow
+            }
             if (item.hasOwnProperty("darkMode")) {
                 item.darkMode = root.darkMode
             }
@@ -1357,11 +1616,11 @@ Rectangle {
             if (item.hasOwnProperty("setAutoQueenPromotion")) {
                 item.setAutoQueenPromotion = root.setAutoQueenPromotion
             }
-            if (item.hasOwnProperty("moveConfirmation")) {
-                item.moveConfirmation = root.moveConfirmation
+            if (item.hasOwnProperty("confirmMoves")) {
+                item.confirmMoves = root.confirmMoves
             }
-            if (item.hasOwnProperty("setMoveConfirmation")) {
-                item.setMoveConfirmation = root.setMoveConfirmation
+            if (item.hasOwnProperty("setConfirmMoves")) {
+                item.setConfirmMoves = root.setConfirmMoves
             }
             if (item.hasOwnProperty("minimalHighlights")) {
                 item.minimalHighlights = root.minimalHighlights
@@ -1470,6 +1729,15 @@ Rectangle {
                 item.matchCreationCoolingDown = Qt.binding(function() { return matchCreationCooldown.running })
                 item.matchCreationUnavailable = Qt.binding(function() { return matchCreationCooldown.unavailable })
             }
+            if (item.hasOwnProperty("speedRatings")) {
+                item.speedRatings = Qt.binding(function() { return root.speedRatings })
+            }
+            if (item.hasOwnProperty("accountOngoingGames")) {
+                item.accountOngoingGames = Qt.binding(function() { return root.accountOngoingGames })
+            }
+            if (item.hasOwnProperty("chatMemory")) {
+                item.chatMemory = root.chatMemory
+            }
             if (item.hasOwnProperty("openGame")) {
                 item.openGame = root.openGame
             }
@@ -1498,90 +1766,51 @@ Rectangle {
         }
     }
 
-    // Persistent status bar above the Loader. The host closes any fullscreen AppLoad app
+    // Screens declare what the top bar shows: `navigationTitle`, and for a
+    // way out, `navigationBackLabel` (the destination) plus `navigateBack()`,
+    // which runs the screen's own exit (Seek cancels its search, Review closes
+    // its session). A shared target table would miss that cleanup.
+    function navigateBack() {
+        var view = screenLoader.item
+        if (view && view.navigationBackLabel && typeof view.navigateBack === "function") view.navigateBack()
+    }
+
+    // Persistent bar above the Loader. The host closes any fullscreen AppLoad app
     // via its own swipe-down-from-top-edge gesture (see
     // docs/remarkable-appload-platform-notes.md); `close`/`unloading` above stay
     // because the host still looks them up on the root.
-    Rectangle {
+    TopBar {
         id: topBar
         objectName: "connectivityBar"
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        // Startup supplies its own feedback. A placeholder repeats it and an
-        // empty bar would leave a gap until connectivity is known.
-        visible: root.connectivityKnown || root.authenticationState !== "checking"
+        // Held back until the saved sign-in has a result (Home or sign-in).
+        // Startup carries its own status and ways on, even after a failed
+        // check; a probe reporting the connection mid-check (token-only
+        // sign-in) would only add a partial refresh over it.
+        visible: root.authenticationState !== "checking"
         height: visible ? theme.topBarHeight : 0
         z: 1000
-        color: theme.background
-        readonly property string challengeShortcutLabel: root.hasToken && screenLoader.item
-            ? screenLoader.item.challengeShortcutLabel || "" : ""
-
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 2
-            color: theme.divider
-        }
-
-        // Filled dot = online, hollow ring = offline/connecting -- a solid-vs-open
-        // shape reads at a glance on e-ink even where the text color barely shifts.
-        Rectangle {
-            id: statusDot
-            anchors.left: parent.left
-            anchors.leftMargin: theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
-            width: theme.fontLabel * 0.48
-            height: width
-            radius: width / 2
-            color: root.online ? theme.text : "transparent"
-            border.width: root.online ? 0 : 2
-            border.color: (root.connectivityKnown && !root.online)
-                ? theme.errorText
-                : theme.textMuted
-        }
-
-        Text {
-            anchors.left: statusDot.right
-            anchors.leftMargin: theme.spacingXs
-            anchors.right: variationRecovery.visible ? variationRecovery.left
-                : challengeShortcut.visible ? challengeShortcut.left : parent.right
-            anchors.rightMargin: variationRecovery.visible || challengeShortcut.visible ? theme.spacingSmall : theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.connectivityLabel(variationRecovery.visible || challengeShortcut.visible)
-            elide: Text.ElideRight
-            font.pixelSize: theme.fontLabel
-            font.bold: root.connectivityKnown && !root.online
-            color: (!root.connectivityKnown || root.online)
-                ? theme.textMuted
-                : theme.errorText
-        }
-
-        // Use the fixed status bar to keep Home's page in view. A new row would
-        // resize the pager, and opening the invitation automatically would move it.
-        AppButton {
-            id: challengeShortcut
-            objectName: "homeChallengeShortcut"
-            anchors.right: parent.right
-            anchors.rightMargin: theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
-            compact: true
-            topInset: theme.spacingXs / 2
-            bottomInset: theme.spacingXs / 2
-            highlighted: true
-            visible: text.length > 0
-            text: topBar.challengeShortcutLabel
-            onClicked: if (visible) screenLoader.item.showOffscreenChallenge()
-        }
+        darkMode: root.darkMode
+        readonly property var currentScreen: screenLoader.item
+        readonly property string challengeShortcutLabel: root.hasToken && currentScreen
+            ? currentScreen.challengeShortcutLabel || "" : ""
+        title: currentScreen && currentScreen.navigationTitle ? currentScreen.navigationTitle : ""
+        backLabel: currentScreen && currentScreen.navigationBackLabel ? currentScreen.navigationBackLabel : ""
+        account: root.hasToken ? root.username : ""
+        connectivityKnown: root.connectivityKnown
+        online: root.online
+        connectivityText: root.connectivityLabel(actionsShown)
+        actionsShown: challengeShortcut.visible || variationRecovery.visible
+        onBackClicked: root.navigateBack()
 
         AppButton {
             id: variationRecovery
             objectName: "variationRecoveryButton"
-            anchors.right: challengeShortcut.visible ? challengeShortcut.left : parent.right
-            anchors.rightMargin: challengeShortcut.visible ? theme.spacingSmall : theme.pageSideMargin
-            anchors.verticalCenter: parent.verticalCenter
             compact: true
+            topInset: theme.spacingXs / 2
+            bottomInset: theme.spacingXs / 2
             highlighted: true
             visible: root.hasToken && (root.openingVariationDraft || !!root.recoverableVariationDraft) &&
                 (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft"))
@@ -1597,9 +1826,18 @@ Rectangle {
             }
         }
 
-        EinkRefreshArea {
-            anchors.fill: parent
-            displayMethod: EinkRefreshArea.UI
+        // Use the fixed bar to keep Home's page in view. A new row would
+        // resize the pager, and opening the invitation automatically would move it.
+        AppButton {
+            id: challengeShortcut
+            objectName: "homeChallengeShortcut"
+            compact: true
+            topInset: theme.spacingXs / 2
+            bottomInset: theme.spacingXs / 2
+            highlighted: true
+            visible: text.length > 0
+            text: topBar.challengeShortcutLabel
+            onClicked: if (visible) screenLoader.item.showOffscreenChallenge()
         }
     }
 }

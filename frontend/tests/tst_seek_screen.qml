@@ -1,6 +1,7 @@
 import QtQuick 2.5
 import QtTest 1.2
 import "../ui"
+import "../ui/SeekMemory.js" as SeekMemory
 
 TestCase {
     id: testCase
@@ -13,31 +14,90 @@ TestCase {
     property var sentMessages: []
     property int requestSequence: 0
 
-    SeekScreen {
-        id: seek
+    // The app's persistent top bar takes the first 96 px of the Paper Pro
+    // Move's 1696 px canvas; screens fill the rest.
+    Item {
+        id: screenArea
         width: 960
-        height: 1696
-        backendSender: function(message) { testCase.sentMessages.push(message) }
-        nextRequestId: function() { return ++testCase.requestSequence }
-        navigateTo: function() {}
+        height: 1600
+
+        SeekScreen {
+            id: seek
+            backendSender: function(message) { testCase.sentMessages.push(message) }
+            nextRequestId: function() { return ++testCase.requestSequence }
+            navigateTo: function() {}
+        }
     }
+
+    Theme { id: theme }
+
+    readonly property var sampleRatings: [
+        {speed: "bullet", rating: 1310}, {speed: "blitz", rating: 1405},
+        {speed: "rapid", rating: 1520}, {speed: "classical", rating: 1650, provisional: true},
+        {speed: "correspondence", rating: 1700}
+    ]
 
     function init() {
         sentMessages = []
+        seek.speedRatings = []
         seek.pendingAction = ""
         seek.formError = ""
+        seek.rated = false
         seek.selectedColor = "random"
         seek.openChallengeUrls = null
+        seek.openChallengeSummary = ""
+        seek.matchSummary = ""
         seek.clearWaiting()
         seek.seekEnded = false
+        seek.mode = "seek"
+        seek.customClock = false
+        seek.correspondence = false
+        seek.computerLevel = 3
+        seek.ratingRangeDelta = 0
         findChild(seek, "minutesField").text = "10"
         findChild(seek, "incrementField").text = "0"
+        findChild(seek, "daysField").text = "3"
         findChild(seek, "usernameField").text = ""
-        findChild(seek, "aiLevelField").text = "3"
         seek.dismissKeyboard()
+        // Resetting the form above writes it to the session memory; forget
+        // it so a screen created by a test starts from the defaults.
+        SeekMemory.reset()
+    }
+
+    function inPage(item) {
+        var pager = findChild(seek, "seekFlickable")
+        var y = item.mapToItem(pager, 0, 0).y
+        return item.visible && y >= -0.5 && y + item.height <= pager.visiblePageHeight + 0.5
+    }
+
+    // Where Back ends the screen, or the screen's own bottom without it.
+    function screenBottom(screen) {
+        var back = findChild(screen, "matchBackButton")
+        return back && back.visible ? back.y : screen.height
+    }
+
+    // A docked action shows whole below the page and its feedback.
+    function docked(item, screen) {
+        screen = screen || seek
+        var pager = findChild(screen, "seekFlickable")
+        var error = findChild(screen, "seekErrorText")
+        var top = item.mapToItem(screen, 0, 0).y
+        return item.visible && top >= pager.y + pager.height - 0.5 &&
+            (!error.visible || top >= error.y + error.height - 0.5) &&
+            top + item.height <= screenBottom(screen) + 0.5
+    }
+
+    function inView(item) {
+        return seek.inSetupPager(item) ? inPage(item) : docked(item)
+    }
+
+    function primaryButton(mode) {
+        return findChild(seek, {seek: "findOpponentButton", challenge: "challengePlayerButton",
+                                open: "openChallengeButton", computer: "computerGameButton"}[mode])
     }
 
     function test_doneTypingClearsFieldFocus() {
+        findChild(seek, "timeControlCustom").clicked()
         var minutes = findChild(seek, "minutesField")
         var done = findChild(seek, "timeKeyboardDoneButton")
         verify(minutes !== null)
@@ -55,6 +115,7 @@ TestCase {
     }
 
     function test_pageNavigationDismissesTheKeyboard() {
+        seek.selectMode("challenge")
         var username = findChild(seek, "usernameField")
         var pager = findChild(seek, "seekFlickable")
         username.forceActiveFocus()
@@ -63,29 +124,379 @@ TestCase {
         verify(!seek.keyboardActive)
     }
 
-    function test_secondPageBeginsAtPlayerChallenge() {
-        var pager = findChild(seek, "seekFlickable")
-        var challenge = findChild(seek, "playerChallengeSection")
-        verify(pager !== null)
-        verify(challenge !== null)
-        tryCompare(pager, "pageCount", 2)
-        pager.moveTo(0)
-        pager.pageDown()
-        tryCompare(pager, "currentPage", 2)
-        fuzzyCompare(pager.contentY, challenge.y, 1)
-        fuzzyCompare(challenge.mapToItem(pager, 0, 0).y, 0, 1)
+    function test_everyModeFitsOnOnePage_data() {
+        return [
+            {tag: "quick pairing", mode: "seek"},
+            {tag: "challenge", mode: "challenge"},
+            {tag: "link", mode: "open"},
+            {tag: "computer", mode: "computer"},
+            {tag: "challenge with custom clock", mode: "challenge", custom: true},
+            {tag: "computer with custom clock", mode: "computer", custom: true},
+            {tag: "link with its QR code", mode: "open", share: true},
+            {tag: "quick pairing with a rating", mode: "seek", rating: true},
+            {tag: "challenge with custom clock and a rating", mode: "challenge", custom: true, rating: true},
+            {tag: "link with a rating", mode: "open", rating: true},
+            {tag: "computer with custom clock and ratings known", mode: "computer", custom: true, rating: true}
+        ]
     }
 
-    function test_timeControlUsesExplicitUnits() {
-        var summary = findChild(seek, "timeControlSummary")
-        verify(summary !== null)
-        compare(summary.text, "10 minutes + 0 seconds per move")
+    function qrMatrix(size) {
+        var rows = []
+        for (var y = 0; y < size; ++y) rows.push(new Array(size + 1).join(y % 2 ? "10" : "01").slice(0, size))
+        return {size: size, rows: rows}
+    }
 
-        findChild(seek, "minutesField").text = "1"
-        findChild(seek, "incrementField").text = "1"
-        compare(summary.text, "1 minute + 1 second per move")
-        verify(findChild(seek, "minutesField").height >= 96)
-        verify(findChild(seek, "incrementField").height >= 96)
+    // Each way to start a game is one page: its form and its action are
+    // visible together, so nothing needs Previous/Next on the Paper Pro Move.
+    function test_everyModeFitsOnOnePage(data) {
+        var pager = findChild(seek, "seekFlickable")
+        var picker = findChild(seek, "seekModePicker")
+        var tab = findChild(picker, "seekMode_" + data.mode)
+        verify(waitForRendering(seek))
+        mouseClick(tab, tab.width / 2, tab.height / 2)
+        compare(seek.mode, data.mode)
+        if (data.custom) findChild(seek, "timeControlCustom").clicked()
+        if (data.rating) seek.speedRatings = sampleRatings
+        if (data.share) {
+            seek.submitOpenChallenge()
+            // A real link is ~33 modules; the QR keeps whole-pixel modules.
+            var url = "https://lichess.org/ovdODEHx"
+            seek.handleMessage({type: "OpenChallengeCreated", request_id: sentMessages[0].request_id,
+                                game_id: "ovdODEHx", url: url, url_white: url + "?color=white",
+                                url_black: url + "?color=black",
+                                qr_codes: {join: qrMatrix(33), white: qrMatrix(33), black: qrMatrix(33)}})
+        }
+        verify(waitForRendering(seek))
+        compare(pager.pageCount, 1)
+        verify(!findChild(pager, "pageBar").visible)
+        if (data.share) {
+            verify(inPage(findChild(seek, "openChallengeShare")))
+            verify(findChild(seek, "openChallengeQr").width >= 400)
+            return
+        }
+        verify(docked(primaryButton(data.mode)))
+        verify(inPage(findChild(seek, "timeControlGrid")))
+        if (data.custom) verify(inPage(findChild(seek, "customClockEditor")))
+        var rating = findChild(seek, "seekSpeedRating")
+        compare(rating.visible, data.rating === true && data.mode !== "computer")
+        if (rating.visible) verify(inPage(rating))
+    }
+
+    function chooseClock(minutes, increment) {
+        findChild(seek, "timeControlCustom").clicked()
+        findChild(seek, "minutesField").text = String(minutes)
+        findChild(seek, "incrementField").text = String(increment)
+    }
+
+    // Positioners lay out before the next frame; settle the form first.
+    function placeOf(name) {
+        var section = findChild(seek, "timeControlSection")
+        section.forceLayout()
+        section.parent.forceLayout()
+        return findChild(seek, name).mapToItem(seek, 0, 0).y
+    }
+
+    // Lichess's own setup shows your rating at the chosen speed; New game
+    // does too, as one quiet line in the time-control group.
+    function test_showsYourRatingForTheChosenSpeed() {
+        var line = findChild(seek, "seekSpeedRating")
+        var slot = findChild(seek, "seekSpeedRatingSlot")
+        verify(!line.visible && !slot.visible)
+        seek.speedRatings = sampleRatings
+        verify(waitForRendering(seek))
+        verify(inPage(line))
+        compare(line.text, "Your Rapid rating: 1520")
+        compare(line.lineCount, 1)
+        verify(!line.truncated)
+        verify(line.font.pixelSize >= 30)
+        compare(line.font.family, theme.fontFamily)
+        verify(Qt.colorEqual(line.color, theme.textMuted))
+        verify(slot.parent === findChild(seek, "timeControlSection"))
+        var grid = findChild(seek, "timeControlGrid")
+        verify(placeOf("seekSpeedRating") >= grid.mapToItem(seek, 0, 0).y + grid.height)
+        verify(placeOf("seekSpeedRating") + line.height <= placeOf("gamePreferences"))
+
+        // A provisional rating reads with "?", as on Home.
+        findChild(seek, "timeControl_30+0").clicked()
+        compare(line.text, "Your Classical rating: 1650?")
+        seek.selectMode("challenge")
+        findChild(seek, "timeControl_3+2").clicked()
+        compare(line.text, "Your Blitz rating: 1405")
+        // Matchmaking and opponents see the rating in casual games too.
+        seek.rated = true
+        compare(line.text, "Your Blitz rating: 1405")
+        seek.rated = false
+        verify(line.visible)
+        seek.selectMode("open")
+        compare(line.text, "Your Blitz rating: 1405")
+        // Computer games are unrated.
+        seek.selectMode("computer")
+        verify(!line.visible && !slot.visible)
+    }
+
+    function test_ratingFollowsLichessSpeedBands_data() {
+        // minutes × 60 + 40 × increment: below 180 s Bullet, below 480 s
+        // Blitz, below 1500 s Rapid, otherwise Classical.
+        return [
+            {tag: "0+1", clock: [0, 1], text: "Your Bullet rating: 1310"},
+            {tag: "2+0", clock: [2, 0], text: "Your Bullet rating: 1310"},
+            {tag: "1+2", clock: [1, 2], text: "Your Bullet rating: 1310"},
+            {tag: "3+0", clock: [3, 0], text: "Your Blitz rating: 1405"},
+            {tag: "0+5", clock: [0, 5], text: "Your Blitz rating: 1405"},
+            {tag: "7+1", clock: [7, 1], text: "Your Blitz rating: 1405"},
+            {tag: "8+0", clock: [8, 0], text: "Your Rapid rating: 1520"},
+            {tag: "7+2", clock: [7, 2], text: "Your Rapid rating: 1520"},
+            {tag: "24+1", clock: [24, 1], text: "Your Rapid rating: 1520"},
+            {tag: "25+0", clock: [25, 0], text: "Your Classical rating: 1650?"},
+            {tag: "20+15", clock: [20, 15], text: "Your Classical rating: 1650?"},
+            {tag: "180+60", clock: [180, 60], text: "Your Classical rating: 1650?"},
+            {tag: "half-typed", clock: ["1x", 0], text: ""},
+            {tag: "no time at all", clock: [0, 0], text: ""}
+        ]
+    }
+
+    function test_ratingFollowsLichessSpeedBands(data) {
+        seek.speedRatings = sampleRatings
+        seek.selectMode("challenge")
+        chooseClock(data.clock[0], data.clock[1])
+        var line = findChild(seek, "seekSpeedRating")
+        compare(line.text, data.text)
+        compare(line.visible, data.text.length > 0)
+    }
+
+    // A speed without a rating hides the line but keeps its place, so
+    // picking another tile never moves the controls below the tiles.
+    function test_ratingLineHoldsItsPlace() {
+        seek.speedRatings = [{speed: "rapid", rating: 1520}]
+        var line = findChild(seek, "seekSpeedRating")
+        var slot = findChild(seek, "seekSpeedRatingSlot")
+        var place = placeOf("gamePreferences")
+        verify(line.visible)
+        findChild(seek, "timeControl_30+0").clicked()
+        verify(!line.visible)
+        verify(slot.visible)
+        compare(placeOf("gamePreferences"), place)
+        findChild(seek, "timeControl_10+5").clicked()
+        verify(line.visible)
+        compare(placeOf("gamePreferences"), place)
+        // An account with no ratings at all keeps no empty line.
+        seek.speedRatings = []
+        verify(!slot.visible)
+        verify(placeOf("gamePreferences") < place)
+    }
+
+    // Smaller canvases still page, but only between groups: a page never
+    // starts inside the tiles, a form section, or an action.
+    function test_overflowPagesBetweenGroups() {
+        var pager = findChild(seek, "seekFlickable")
+        var column = findChild(seek, "timeControlSection").parent
+        seek.selectMode("computer")
+        findChild(seek, "timeControlCustom").clicked()
+        screenArea.height = 900
+        try {
+            verify(waitForRendering(seek))
+            verify(pager.pageCount > 1)
+            var starts = []
+            for (var i = 0; i < column.children.length; ++i) {
+                if (column.children[i].visible) starts.push(column.children[i].y)
+            }
+            var stops = pager.effectivePageStops
+            for (var page = 1; page < stops.length - 1; ++page) {
+                verify(starts.some(function(y) { return Math.abs(y - stops[page]) < 1 }),
+                       "page " + (page + 1) + " starts at " + stops[page])
+            }
+            // The action is docked, so every page of the form can send it.
+            var start = findChild(seek, "computerGameButton")
+            verify(docked(start), "page 1")
+            while (pager.currentPage < pager.pageCount) {
+                pager.pageDown()
+                verify(docked(start), "page " + pager.currentPage)
+            }
+            seek.selectMode("challenge")
+            compare(pager.contentY, 0)
+        } finally {
+            screenArea.height = 1600
+        }
+    }
+
+    function test_modeShowsOnlyItsOwnControls_data() {
+        return [
+            {tag: "quick pairing", mode: "seek", rated: true, color: true, username: false, level: false},
+            {tag: "challenge", mode: "challenge", rated: true, color: true, username: true, level: false},
+            {tag: "link", mode: "open", rated: true, color: false, username: false, level: false},
+            {tag: "computer", mode: "computer", rated: false, color: true, username: false, level: true}
+        ]
+    }
+
+    function test_modeShowsOnlyItsOwnControls(data) {
+        seek.selectMode(data.mode)
+        compare(findChild(seek, "gameTypeControl").visible, data.rated)
+        compare(findChild(seek, "colorControl").visible, data.color)
+        compare(findChild(seek, "playerChallengeSection").visible, data.username)
+        compare(findChild(seek, "computerSection").visible, data.level)
+        var actions = ["seek", "challenge", "open", "computer"]
+        for (var i = 0; i < actions.length; ++i)
+            compare(primaryButton(actions[i]).visible, actions[i] === data.mode, actions[i])
+    }
+
+    function test_presetsAreLichessPoolsTheModeAccepts_data() {
+        return [
+            {tag: "quick pairing", mode: "seek", type: "CreateSeek",
+             clocks: ["10+0", "10+5", "15+10", "30+0", "30+20"]},
+            {tag: "challenge", mode: "challenge", type: "CreateChallenge",
+             clocks: ["3+0", "3+2", "5+0", "5+3", "10+0", "10+5", "15+10", "30+0", "30+20"]},
+            {tag: "link", mode: "open", type: "CreateOpenChallenge",
+             clocks: ["3+0", "3+2", "5+0", "5+3", "10+0", "10+5", "15+10", "30+0", "30+20"]},
+            {tag: "computer", mode: "computer", type: "ChallengeAi",
+             clocks: ["3+0", "3+2", "5+0", "5+3", "10+0", "10+5", "15+10", "30+0", "30+20"]}
+        ]
+    }
+
+    // Every tile must pass the same limits the backend enforces, and send the
+    // unchanged minutes/increment fields.
+    function test_presetsAreLichessPoolsTheModeAccepts(data) {
+        seek.selectMode(data.mode)
+        var grid = findChild(seek, "timeControlGrid")
+        compare(grid.presets.map(function(p) { return p.minutes + "+" + p.increment }), data.clocks)
+        verify(!findChild(seek, "timeControl_1+0"))
+        verify(!findChild(seek, "timeControl_2+1"))
+        findChild(seek, "usernameField").text = "opponent"
+        for (var i = 0; i < data.clocks.length; ++i) {
+            var tile = findChild(grid, "timeControl_" + data.clocks[i])
+            verify(tile && tile.visible, data.clocks[i])
+            verify(tile.height >= 96 && tile.width >= 96, data.clocks[i])
+            verify(waitForRendering(grid))
+            mouseClick(tile, tile.width / 2, tile.height / 2)
+            verify(tile.selected, data.clocks[i])
+            verify(!findChild(seek, "customClockEditor").visible, data.clocks[i])
+            var parts = data.clocks[i].split("+").map(Number)
+            sentMessages = []
+            seek.openChallengeUrls = null
+            primaryButton(data.mode).clicked()
+            compare(seek.formError, "", data.clocks[i])
+            compare(sentMessages.length, 1, data.clocks[i])
+            compare(sentMessages[0].type, data.type)
+            compare(sentMessages[0].minutes, parts[0])
+            compare(sentMessages[0].increment, parts[1])
+            seek.cancelWaiting()
+            seek.mode = data.mode
+        }
+    }
+
+    function test_tilesNameTheirSpeed_data() {
+        return [
+            {tag: "3+0", mode: "computer", caption: "Blitz"},
+            {tag: "5+3", mode: "computer", caption: "Blitz"},
+            {tag: "10+0", mode: "seek", caption: "Rapid"},
+            {tag: "15+10", mode: "seek", caption: "Rapid"},
+            {tag: "30+0", mode: "seek", caption: "Classical"},
+            {tag: "30+20", mode: "challenge", caption: "Classical"}
+        ]
+    }
+
+    function test_tilesNameTheirSpeed(data) {
+        seek.selectMode(data.mode)
+        var tile = findChild(seek, "timeControl_" + data.tag)
+        verify(tile)
+        compare(tile.caption, data.caption)
+        compare(tile.clock, data.tag)
+    }
+
+    function test_defaultIsTenMinuteRapidWithoutTheKeyboard() {
+        var tile = findChild(seek, "timeControl_10+0")
+        verify(tile.selected)
+        verify(!findChild(seek, "timeControlCustom").selected)
+        verify(!findChild(seek, "customClockEditor").visible)
+        seek.submitSeek()
+        compare(sentMessages[0], {type: "CreateSeek", request_id: sentMessages[0].request_id,
+                                  minutes: 10, increment: 0, rated: false, color: "random"})
+    }
+
+    function test_customKeepsTheTypedPath() {
+        var custom = findChild(seek, "timeControlCustom")
+        var editor = findChild(seek, "customClockEditor")
+        var minutes = findChild(seek, "minutesField")
+        var increment = findChild(seek, "incrementField")
+        mouseClick(custom, custom.width / 2, custom.height / 2)
+        verify(custom.selected)
+        verify(!findChild(seek, "timeControl_10+0").selected)
+        verify(editor.visible)
+        verify(minutes.height >= 96)
+        verify(increment.height >= 96)
+        compare(minutes.text, "10")
+
+        minutes.text = "1"
+        increment.text = "1"
+        compare(custom.caption, "Bullet")
+        minutes.text = "12"
+        increment.text = "8"
+        compare(custom.caption, "Rapid")
+        seek.submitSeek()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].minutes, 12)
+        compare(sentMessages[0].increment, 8)
+    }
+
+    function test_steppersAvoidTheKeyboardAndStayInCustom() {
+        findChild(seek, "timeControlCustom").clicked()
+        verify(waitForRendering(seek))
+        var minutes = findChild(seek, "minutesField")
+        var fewer = findChild(seek, "minutesFieldDecrease")
+        var more = findChild(seek, "minutesFieldIncrease")
+        verify(fewer.width >= 96 && fewer.height >= 96)
+        verify(more.width >= 96 && more.height >= 96)
+        minutes.text = "9"
+        mouseClick(more, more.width / 2, more.height / 2)
+        compare(minutes.text, "10")
+        verify(!minutes.activeFocus)
+        // Reaching a preset's value keeps the editor open mid-adjustment.
+        verify(findChild(seek, "customClockEditor").visible)
+        verify(findChild(seek, "timeControlCustom").selected)
+        mouseClick(more, more.width / 2, more.height / 2)
+        compare(minutes.text, "11")
+        minutes.text = "22"
+        more.clicked()
+        compare(minutes.text, "25")
+        fewer.clicked()
+        compare(minutes.text, "20")
+        minutes.text = "180"
+        verify(!more.enabled)
+        minutes.text = "0"
+        verify(!fewer.enabled)
+
+        var preset = findChild(seek, "timeControl_15+10")
+        verify(waitForRendering(seek))
+        mouseClick(preset, preset.width / 2, preset.height / 2)
+        verify(!findChild(seek, "customClockEditor").visible)
+        compare(minutes.text, "15")
+        compare(findChild(seek, "incrementField").text, "10")
+    }
+
+    function test_incrementStepperStopsAtTheModeLimit_data() {
+        return [{tag: "quick pairing", mode: "seek", limit: 180},
+                {tag: "challenge", mode: "challenge", limit: 60}]
+    }
+
+    function test_incrementStepperStopsAtTheModeLimit(data) {
+        seek.selectMode(data.mode)
+        findChild(seek, "timeControlCustom").clicked()
+        var increment = findChild(seek, "incrementField")
+        var more = findChild(seek, "incrementFieldIncrease")
+        increment.text = "45"
+        while (more.enabled) more.clicked()
+        compare(increment.text, String(data.limit))
+    }
+
+    function test_tooFastClockForMatchmakingShowsAsCustom() {
+        seek.selectMode("computer")
+        findChild(seek, "timeControl_3+0").clicked()
+        seek.selectMode("seek")
+        verify(findChild(seek, "timeControlCustom").selected)
+        compare(findChild(seek, "timeControlCustom").caption, "Blitz")
+        verify(findChild(seek, "customClockEditor").visible)
+        seek.submitSeek()
+        compare(sentMessages.length, 0)
+        verify(seek.formError.indexOf("Rapid or slower") >= 0)
     }
 
     function test_invalidTimeNeverLeavesTheDevice() {
@@ -119,13 +530,13 @@ TestCase {
 
     function test_clockMinimumMatchesTheChosenAction_data() {
         return [
-            {tag: "public seek", button: "findOpponentButton", type: "CreateSeek",
+            {tag: "public seek", mode: "seek", button: "findOpponentButton", type: "CreateSeek",
              minutes: 0, below: 11, valid: 12, speed: "Rapid"},
-            {tag: "direct challenge", button: "challengePlayerButton", type: "CreateChallenge",
+            {tag: "direct challenge", mode: "challenge", button: "challengePlayerButton", type: "CreateChallenge",
              minutes: 1, below: 2, valid: 3, speed: "Blitz"},
-            {tag: "share link", button: "openChallengeButton", type: "CreateOpenChallenge",
+            {tag: "share link", mode: "open", button: "openChallengeButton", type: "CreateOpenChallenge",
              minutes: 2, below: 1, valid: 2, speed: "Blitz"},
-            {tag: "computer", button: "computerGameButton", type: "ChallengeAi",
+            {tag: "computer", mode: "computer", button: "computerGameButton", type: "ChallengeAi",
              minutes: 0, below: 4, valid: 5, speed: "Blitz"}
         ]
     }
@@ -135,15 +546,11 @@ TestCase {
         var button = findChild(seek, data.button)
         var error = findChild(seek, "seekErrorText")
         var increment = findChild(seek, "incrementField")
+        // Docked actions never page; the error must leave them whole too.
         function revealButton() {
-            var top = button.mapToItem(pager, 0, 0).y + pager.contentY
-            pager.showPageContaining(top, button.height)
-            pager.reveal(top, button.height)
-            tryVerify(function() {
-                var y = button.mapToItem(pager, 0, 0).y
-                return button.visible && y >= -0.5 && y + button.height <= pager.visiblePageHeight + 0.5
-            })
+            tryVerify(function() { return docked(button) })
         }
+        seek.selectMode(data.mode)
         findChild(seek, "minutesField").text = String(data.minutes)
         findChild(seek, "usernameField").text = "opponent"
         increment.text = String(data.below)
@@ -169,19 +576,23 @@ TestCase {
 
     function test_challengeRequiresAUsername() {
         var pager = findChild(seek, "seekFlickable")
-        var section = findChild(seek, "playerChallengeSection")
         var error = findChild(seek, "seekErrorText")
-        var back = findChild(seek, "matchBackButton")
-        pager.moveTo(section.y)
+        var send = findChild(seek, "challengePlayerButton")
+        seek.selectMode("challenge")
+        verify(waitForRendering(seek))
         var offset = pager.contentY
-        verify(offset > 0)
 
         seek.submitChallenge()
         compare(sentMessages.length, 0)
         compare(seek.formError, "Enter the Lichess username you want to challenge.")
         tryVerify(function() { return error.visible && error.y >= pager.y + pager.height })
-        verify(error.y + error.height <= back.y)
+        verify(error.y + error.height <= seek.height)
         compare(pager.contentY, offset)
+        verify(waitForRendering(seek))
+        // The message reads as feedback on the action right below it.
+        verify(docked(send))
+        var gap = send.mapToItem(seek, 0, 0).y - (error.y + error.height)
+        verify(gap >= 0 && gap <= 96, "gap " + gap)
 
         var username = findChild(seek, "usernameField")
         username.forceActiveFocus()
@@ -193,6 +604,27 @@ TestCase {
         compare(sentMessages.length, 1)
         compare(sentMessages[0].type, "CreateChallenge")
         compare(sentMessages[0].username, "opponent")
+    }
+
+    function test_submittingAnActionShowsItsForm() {
+        compare(seek.mode, "seek")
+        findChild(seek, "usernameField").text = "x"
+        seek.submitChallenge()
+        compare(seek.mode, "challenge")
+        verify(seek.formError.indexOf("username") >= 0)
+        verify(findChild(seek, "challengePlayerButton").visible)
+
+        seek.submitComputerGame()
+        compare(seek.mode, "computer")
+        compare(sentMessages[0].type, "ChallengeAi")
+    }
+
+    function test_switchingModesClearsTheOtherActionsError() {
+        seek.selectMode("challenge")
+        seek.submitChallenge()
+        verify(seek.formError.length > 0)
+        seek.selectMode("computer")
+        compare(seek.formError, "")
     }
 
     function test_pendingRequestBlocksDuplicateSubmissionsAndRecovers() {
@@ -209,8 +641,41 @@ TestCase {
         compare(findChild(seek, "findOpponentButton").enabled, true)
     }
 
+    function test_waitingPanelSummarizesTheRequest_data() {
+        return [
+            {tag: "seek", direct: false, title: "Quick pairing",
+             summary: "15+10 Rapid · Rated · Black", status: "Waiting for an opponent…"},
+            {tag: "challenge", direct: true, title: "Challenge",
+             summary: "Friend_1 · 15+10 Rapid · Rated · Black", status: "Challenge sent, waiting for a reply…"}
+        ]
+    }
+
+    function test_waitingPanelSummarizesTheRequest(data) {
+        var panel = findChild(seek, "matchStatusPanel")
+        verify(!panel.visible)
+        findChild(seek, "timeControl_15+10").clicked()
+        seek.rated = true
+        seek.selectedColor = "black"
+        findChild(seek, "usernameField").text = "Friend_1"
+        if (data.direct) seek.submitChallenge()
+        else seek.submitSeek()
+        verify(panel.visible)
+        verify(!findChild(seek, "seekModePicker").visible)
+        verify(!findChild(seek, "timeControlGrid").visible)
+        compare(panel.title, data.title)
+        compare(findChild(panel, "matchSummary").text, data.summary)
+        seek.handleMessage({type: data.direct ? "ChallengeCreated" : "SeekCreated",
+                            game_id: "pending", request_id: seek.matchRequestId})
+        compare(findChild(panel, "matchStatusText").text, data.status)
+        compare(findChild(panel, "seekWaitingHint").visible, !data.direct)
+        compare(findChild(panel, "stopWaitingHint").visible, data.direct)
+        verify(inPage(findChild(seek, "cancelMatchButton")))
+    }
+
     function test_endedSeekCanStartAgain() {
         seek.seekEnded = true
+        verify(findChild(seek, "seekEndedNotice").visible)
+        compare(findChild(seek, "matchStatusText").text, "Search ended")
         findChild(seek, "findOpponentButton").clicked()
         compare(sentMessages.length, 1)
         compare(sentMessages[0].type, "CreateSeek")
@@ -220,6 +685,7 @@ TestCase {
     function test_openChallengeReplyClearsPendingAndShowsLinks() {
         seek.submitOpenChallenge()
         compare(seek.pendingAction, "open")
+        seek.selectMode("computer")
         seek.handleMessage({
             type: "OpenChallengeCreated",
             request_id: sentMessages[0].request_id,
@@ -229,25 +695,1112 @@ TestCase {
         })
         compare(seek.pendingAction, "")
         compare(seek.formError, "")
+        compare(seek.mode, "open")
         compare(seek.openChallengeUrls.url_white, "https://lichess.org/white")
         compare(findChild(seek, "openChallengeUrl").text, "https://lichess.org/open")
+        compare(findChild(seek, "openChallengeSummary").text, "10+0 Rapid · Casual")
         verify(!findChild(seek, "openChallengeQr").visible)
+        verify(!findChild(seek, "timeControlGrid").visible)
+        verify(!findChild(seek, "openChallengeButton").visible)
         findChild(seek, "openChallengeSide").selected("black")
         compare(findChild(seek, "openChallengeUrl").text, "https://lichess.org/black")
     }
 
     function test_computerLevelIsValidatedBeforeSending() {
-        findChild(seek, "aiLevelField").text = "9"
+        seek.computerLevel = 9
         seek.submitComputerGame()
         compare(sentMessages.length, 0)
         compare(seek.formError, "Computer level must be a whole number from 1 to 8.")
 
-        findChild(seek, "aiLevelField").text = "8"
+        var levels = findChild(seek, "computerLevelControl")
+        verify(levels.visible)
+        verify(levels.width / 8 >= 96 && levels.height >= 96)
+        mouseClick(levels, levels.width * 7.5 / 8, levels.height / 2)
+        compare(seek.computerLevel, 8)
         seek.selectedColor = "black"
         seek.submitComputerGame()
         compare(sentMessages.length, 1)
         compare(sentMessages[0].type, "ChallengeAi")
         compare(sentMessages[0].level, 8)
         compare(sentMessages[0].color, "black")
+    }
+
+    // The game-starting action keeps one place: every mode, the custom clock
+    // editor, an error, and an ended search leave it where it was.
+    function test_primaryActionHasOnePlace() {
+        verify(waitForRendering(seek))
+        var pager = findChild(seek, "seekFlickable")
+        var place = findChild(seek, "findOpponentButton").mapToItem(seek, 0, 0).y
+        var modes = ["seek", "challenge", "open", "computer"]
+        for (var i = 0; i < modes.length; ++i) {
+            seek.selectMode(modes[i])
+            var button = primaryButton(modes[i])
+            verify(docked(button), modes[i])
+            compare(button.mapToItem(seek, 0, 0).y, place, modes[i])
+            compare(button.width, pager.width, modes[i])
+            verify(button.highlighted, modes[i])
+            findChild(seek, "timeControlCustom").clicked()
+            verify(findChild(seek, "customClockEditor").visible, modes[i])
+            compare(button.mapToItem(seek, 0, 0).y, place, modes[i] + " with custom clock")
+            seek.customClock = false
+        }
+
+        seek.selectMode("challenge")
+        seek.submitChallenge()
+        verify(findChild(seek, "seekErrorText").visible)
+        verify(docked(primaryButton("challenge")))
+        compare(primaryButton("challenge").mapToItem(seek, 0, 0).y, place, "with an error")
+
+        seek.selectMode("seek")
+        seek.seekEnded = true
+        var again = findChild(seek, "findOpponentButton")
+        compare(again.text, "Search again")
+        verify(docked(again))
+        compare(again.mapToItem(seek, 0, 0).y, place, "search again")
+        // Status actions stay with their status, away from the docked spot.
+        verify(inPage(findChild(seek, "editSeekSetupButton")))
+    }
+
+    // A status or a link replaces the action, so no empty dock holds space.
+    function test_dockEmptiesForStatusAndLink() {
+        var dock = findChild(seek, "seekActionDock")
+        verify(dock.visible)
+        seek.submitSeek()
+        verify(!dock.visible)
+        verify(inPage(findChild(seek, "cancelMatchButton")))
+        seek.cancelWaiting()
+        verify(dock.visible)
+
+        seek.selectMode("open")
+        seek.submitOpenChallenge()
+        verify(dock.visible)
+        compare(findChild(seek, "openChallengeButton").text, "Creating link…")
+        seek.handleMessage({type: "OpenChallengeCreated", request_id: seek.matchRequestId,
+                            game_id: "link", url: "https://lichess.org/link",
+                            url_white: "https://lichess.org/link?color=white",
+                            url_black: "https://lichess.org/link?color=black"})
+        verify(!dock.visible)
+        seek.handleMessage({type: "GameStarted", game_id: "link", board_supported: false})
+        var error = findChild(seek, "seekErrorText")
+        verify(error.visible)
+        var pager = findChild(seek, "seekFlickable")
+        verify(error.y >= pager.y + pager.height)
+        verify(error.y + error.height <= screenBottom(seek))
+    }
+
+    // setupRetryInView() reads the pager's visible page. A group that the
+    // page's bottom edge would cut is hidden from its top, so an item inside
+    // it is not in view even though it ends above pageHeight.
+    function test_retryCutByThePageEdgeIsRevealed() {
+        var pager = findChild(seek, "seekFlickable")
+        var grid = findChild(seek, "timeControlGrid")
+        var column = findChild(seek, "timeControlSection").parent
+        findChild(seek, "timeControlCustom").clicked()
+        // Settle the form once; below, only the canvas height changes.
+        verify(waitForRendering(seek))
+        try {
+            var cut = false
+            for (var height = 1500; height >= 700 && !cut; height -= 10) {
+                screenArea.height = height
+                pager.moveTo(0)
+                var bottom = grid.mapToItem(column, 0, 0).y + grid.height
+                cut =pager.pageCount > 1 && bottom <= pager.pageHeight && bottom > pager.visiblePageHeight
+            }
+            verify(cut, "no canvas cuts the time-control group below its tiles")
+            verify(waitForRendering(seek))
+            verify(!inPage(grid))
+            verify(!seek.setupRetryInView(grid))
+            verify(seek.setupRetryInView(findChild(seek, "findOpponentButton")))
+
+            seek.showSetupError("Choose a clock again.", grid, true)
+            tryVerify(function() { return inPage(grid) })
+            verify(seek.setupRetryInView(grid))
+            verify(docked(findChild(seek, "findOpponentButton")))
+        } finally {
+            screenArea.height = 1600
+        }
+    }
+
+    function test_formMistakeTurnsToTheFieldToFix_data() {
+        return [
+            {tag: "missing username", mode: "challenge", target: "playerChallengeSection"},
+            {tag: "too fast for matchmaking", mode: "seek", clock: [3, 0], target: "customClockEditor"},
+            {tag: "too fast for the computer", mode: "computer", clock: [1, 0], target: "customClockEditor"},
+            {tag: "computer level", mode: "computer", level: 0, target: "computerSection"}
+        ]
+    }
+
+    // On a canvas that pages, the docked action stays in view, and a form
+    // mistake turns to the page with what needs fixing.
+    function test_formMistakeTurnsToTheFieldToFix(data) {
+        var pager = findChild(seek, "seekFlickable")
+        var target = findChild(seek, data.target)
+        seek.selectMode(data.mode)
+        if (data.clock) {
+            findChild(seek, "timeControlCustom").clicked()
+            findChild(seek, "minutesField").text = String(data.clock[0])
+            findChild(seek, "incrementField").text = String(data.clock[1])
+        }
+        if (data.level !== undefined) seek.computerLevel = data.level
+        // Short enough that the field to fix starts off the first page now
+        // that the top bar holds the header and Back (about 230 px freed).
+        screenArea.height = 670
+        try {
+            verify(waitForRendering(seek))
+            pager.moveTo(0)
+            verify(pager.pageCount > 1)
+            verify(!inPage(target), "starts on another page")
+            var action = primaryButton(data.mode)
+            verify(docked(action))
+            mouseClick(action, action.width / 2, action.height / 2)
+            verify(findChild(seek, "seekErrorText").visible)
+            tryVerify(function() { return inPage(target) })
+            verify(docked(action))
+            compare(sentMessages.length, 0)
+        } finally {
+            screenArea.height = 1600
+        }
+    }
+
+    Component {
+        id: nextVisit
+        SeekScreen {
+            backendSender: function(message) { testCase.sentMessages.push(message) }
+            nextRequestId: function() { return ++testCase.requestSequence }
+            navigateTo: function() {}
+        }
+    }
+
+    // The Loader creates a new screen on every visit, as this does.
+    function openAgain() {
+        var screen = createTemporaryObject(nextVisit, screenArea)
+        verify(screen)
+        verify(waitForRendering(screen))
+        return screen
+    }
+
+    // Positioners lay out before the next frame; tap what is drawn.
+    function tap(item, xFraction) {
+        verify(item && item.visible)
+        waitForRendering(item, 200)
+        mouseClick(item, item.width * (xFraction === undefined ? 0.5 : xFraction), item.height / 2)
+    }
+
+    function test_nextVisitOpensTheLastSetup_data() {
+        return [
+            {tag: "computer", mode: "computer", clock: "5+3", level: 6, color: "black",
+             button: "computerGameButton", type: "ChallengeAi"},
+            {tag: "challenge", mode: "challenge", clock: "3+2", rated: true, color: "white",
+             username: "Friend_1", button: "challengePlayerButton", type: "CreateChallenge"},
+            {tag: "link", mode: "open", clock: "15+10", rated: true,
+             button: "openChallengeButton", type: "CreateOpenChallenge"},
+            {tag: "quick pairing with a custom clock", mode: "seek", custom: [12, 8], color: "black",
+             button: "findOpponentButton", type: "CreateSeek"}
+        ]
+    }
+
+    function test_nextVisitOpensTheLastSetup(data) {
+        verify(waitForRendering(seek))
+        tap(findChild(seek, "seekMode_" + data.mode))
+        if (data.clock) tap(findChild(seek, "timeControl_" + data.clock))
+        if (data.custom) {
+            tap(findChild(seek, "timeControlCustom"))
+            findChild(seek, "minutesField").text = String(data.custom[0])
+            findChild(seek, "incrementField").text = String(data.custom[1])
+        }
+        if (data.level) tap(findChild(seek, "computerLevelControl"), (data.level - 0.5) / 8)
+        if (data.rated) tap(findChild(seek, "gameTypeControl"), 3 / 4)
+        if (data.color) seek.selectedColor = data.color
+        if (data.username) findChild(seek, "usernameField").text = data.username
+
+        var next = openAgain()
+        compare(next.mode, data.mode)
+        verify(findChild(next, "seekMode_" + data.mode).current)
+        var editor = findChild(next, "customClockEditor")
+        if (data.clock) {
+            verify(findChild(next, "timeControl_" + data.clock).selected)
+            verify(!editor.visible)
+        } else {
+            verify(findChild(next, "timeControlCustom").selected)
+            verify(editor.visible)
+            compare(findChild(next, "minutesField").text, String(data.custom[0]))
+            compare(findChild(next, "incrementField").text, String(data.custom[1]))
+        }
+        compare(next.rated, data.rated === true)
+        compare(next.selectedColor, data.color || "random")
+        compare(next.computerLevel, data.level || 3)
+        compare(findChild(next, "usernameField").text, data.username || "")
+
+        // The restored setup is what the next visit sends.
+        sentMessages = []
+        var action = findChild(next, data.button)
+        verify(docked(action, next))
+        action.clicked()
+        compare(next.formError, "")
+        compare(sentMessages.length, 1)
+        var sent = sentMessages[0]
+        compare(sent.type, data.type)
+        var clock = data.clock ? data.clock.split("+").map(Number) : data.custom
+        compare(sent.minutes, clock[0])
+        compare(sent.increment, clock[1])
+        if (data.type !== "ChallengeAi") compare(sent.rated, data.rated === true)
+        if (data.type !== "CreateOpenChallenge") compare(sent.color, data.color || "random")
+        if (data.level) compare(sent.level, data.level)
+        if (data.username) compare(sent.username, data.username)
+        next.cancelWaiting()
+    }
+
+    function test_freshSessionOpensTheDefaults() {
+        seek.selectMode("computer")
+        findChild(seek, "timeControl_3+0").clicked()
+        seek.selectedColor = "white"
+        SeekMemory.reset()
+
+        var next = openAgain()
+        compare(next.mode, "seek")
+        verify(findChild(next, "timeControl_10+0").selected)
+        verify(!findChild(next, "customClockEditor").visible)
+        compare(next.rated, false)
+        compare(next.selectedColor, "random")
+        compare(next.computerLevel, 3)
+        compare(findChild(next, "usernameField").text, "")
+    }
+
+    function test_unusableMemoryKeepsTheDefaults() {
+        SeekMemory.remember({mode: "bullet", minutes: 999, increment: 2, customClock: "yes",
+                             rated: "true", color: "green", computerLevel: 9, username: 42})
+        var next = openAgain()
+        compare(next.mode, "seek")
+        verify(findChild(next, "timeControl_10+0").selected)
+        compare(next.customClock, false)
+        compare(next.rated, false)
+        compare(next.selectedColor, "random")
+        compare(next.computerLevel, 3)
+        compare(findChild(next, "usernameField").text, "")
+    }
+
+    // Leaving mid-entry keeps the last whole clock rather than the typo.
+    function test_halfTypedClockKeepsTheLastWholeValue() {
+        findChild(seek, "timeControlCustom").clicked()
+        findChild(seek, "minutesField").text = "12"
+        findChild(seek, "incrementField").text = "8"
+        findChild(seek, "minutesField").text = "1x"
+        var next = openAgain()
+        verify(findChild(next, "timeControlCustom").selected)
+        compare(findChild(next, "minutesField").text, "12")
+        compare(findChild(next, "incrementField").text, "8")
+    }
+
+    // Errors and requests belong to the visit that made them.
+    function test_nextVisitForgetsTheLastRequest() {
+        seek.selectMode("challenge")
+        seek.submitChallenge()
+        verify(seek.formError.length > 0)
+        var next = openAgain()
+        compare(next.mode, "challenge")
+        compare(next.formError, "")
+        compare(next.pendingAction, "")
+        verify(next.showingSetup)
+        verify(!findChild(next, "seekErrorText").visible)
+    }
+
+    // --- Correspondence: days per move instead of a clock ---
+
+    function chooseDays(screen) {
+        screen = screen || seek
+        var tile = findChild(screen, "timeControlDays")
+        tap(tile)
+        verify(screen.correspondence)
+        return tile
+    }
+
+    function test_daysTileOnlyWhereTheActionTakesDays_data() {
+        return [
+            {tag: "quick pairing", mode: "seek", offered: true},
+            {tag: "challenge", mode: "challenge", offered: true},
+            {tag: "computer", mode: "computer", offered: true},
+            {tag: "link", mode: "open", offered: false}
+        ]
+    }
+
+    // The grid's last choice, on a row of its own below the clocks, named
+    // like the other tiles: the choice large, its speed underneath.
+    function test_daysTileOnlyWhereTheActionTakesDays(data) {
+        seek.selectMode(data.mode)
+        verify(waitForRendering(seek))
+        var grid = findChild(seek, "timeControlGrid")
+        var tile = findChild(grid, "timeControlDays")
+        compare(tile.visible, data.offered)
+        if (!data.offered) return
+        verify(inPage(tile))
+        compare(tile.clock, "Days")
+        compare(tile.caption, "Correspondence")
+        verify(tile.height >= 96)
+        var custom = findChild(grid, "timeControlCustom")
+        verify(tile.mapToItem(grid, 0, 0).y >= custom.mapToItem(grid, 0, 0).y + custom.height)
+        compare(tile.mapToItem(grid, 0, 0).x, 0)
+        verify(tile.width >= grid.width - grid.columns, "spans the grid: " + tile.width)
+        var label = tile.contentItem.children[0]
+        compare(label.children.length, 2)
+        for (var i = 0; i < label.children.length; ++i) {
+            var text = label.children[i]
+            verify(!text.truncated, text.text)
+            verify(text.font.pixelSize >= 30, text.text)
+            compare(text.font.family, theme.fontFamily)
+        }
+        verify(!tile.selected)
+    }
+
+    // Days chosen for a challenge give way to the clock in Link or QR code,
+    // whose request takes a clock only, and come back with the challenge.
+    function test_linkKeepsTheClockWhileDaysAreChosen() {
+        seek.selectMode("challenge")
+        chooseDays()
+        seek.selectMode("open")
+        verify(!findChild(seek, "timeControlDays").visible)
+        verify(findChild(seek, "timeControl_10+0").selected)
+        verify(!findChild(seek, "correspondenceEditor").visible)
+        seek.submitOpenChallenge()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0], {type: "CreateOpenChallenge", request_id: sentMessages[0].request_id,
+                                  minutes: 10, increment: 0, rated: false})
+        verify(!("days" in sentMessages[0]))
+        seek.cancelWaiting()
+        seek.selectMode("challenge")
+        verify(findChild(seek, "timeControlDays").selected)
+        verify(findChild(seek, "correspondenceEditor").visible)
+    }
+
+    // One stepper replaces minutes and seconds: Lichess's seven choices,
+    // 96 px buttons, a large value and no keyboard.
+    function test_daysReplaceTheClockSteppers() {
+        var speedNote = findChild(seek, "seekSpeedNote")
+        verify(speedNote.visible)
+        var tile = chooseDays()
+        verify(tile.selected)
+        verify(!findChild(seek, "timeControlCustom").selected)
+        verify(!findChild(seek, "timeControl_10+0").selected)
+        verify(!findChild(seek, "customClockEditor").visible)
+        // The Rapid-or-slower floor is about clocks; days have none.
+        verify(!speedNote.visible)
+        var editor = findChild(seek, "correspondenceEditor")
+        verify(editor.visible)
+        verify(waitForRendering(seek))
+        verify(inPage(editor))
+        var days = findChild(seek, "daysField")
+        var fewer = findChild(seek, "daysFieldDecrease")
+        var more = findChild(seek, "daysFieldIncrease")
+        compare(days.text, "3")
+        verify(fewer.width >= 96 && fewer.height >= 96)
+        verify(more.width >= 96 && more.height >= 96)
+        verify(days.height >= 96)
+        verify(days.font.pixelSize >= 36)
+        compare(days.font.family, theme.fontFamily)
+        // The value is stepped, never typed: tapping it opens no keyboard.
+        mouseClick(days, days.width / 2, days.height / 2)
+        verify(days.readOnly)
+        verify(!days.activeFocus)
+        verify(!seek.keyboardActive)
+
+        var seen = [days.text]
+        while (more.enabled) {
+            mouseClick(more, more.width / 2, more.height / 2)
+            seen.push(days.text)
+        }
+        compare(seen, ["3", "5", "7", "10", "14"])
+        seen = [days.text]
+        while (fewer.enabled) {
+            fewer.clicked()
+            seen.push(days.text)
+        }
+        compare(seen, ["14", "10", "7", "5", "3", "2", "1"])
+        verify(tile.selected)
+
+        // A clock tile or Custom goes back to the clock; the days stay set.
+        var preset = findChild(seek, "timeControl_15+10")
+        tap(preset)
+        verify(!seek.correspondence)
+        verify(preset.selected)
+        verify(!editor.visible)
+        verify(speedNote.visible)
+        chooseDays()
+        compare(days.text, "1")
+        tap(findChild(seek, "timeControlCustom"))
+        verify(!seek.correspondence)
+        verify(findChild(seek, "customClockEditor").visible)
+        verify(!editor.visible)
+    }
+
+    function test_daysAreSentInPlaceOfTheClock_data() {
+        return [
+            {tag: "quick pairing", mode: "seek",
+             expected: {type: "CreateSeek", days: 7, rated: true}, absent: ["minutes", "increment", "color"]},
+            {tag: "challenge", mode: "challenge",
+             expected: {type: "CreateChallenge", username: "Friend_1", days: 7, rated: true, color: "white"},
+             absent: ["minutes", "increment"]},
+            {tag: "computer", mode: "computer",
+             expected: {type: "ChallengeAi", level: 3, days: 7, color: "white"}, absent: ["minutes", "increment"]}
+        ]
+    }
+
+    // The API wants the clock left out with `days`, and a seek's color too.
+    function test_daysAreSentInPlaceOfTheClock(data) {
+        seek.selectMode(data.mode)
+        seek.rated = true
+        seek.selectedColor = "white"
+        findChild(seek, "usernameField").text = "Friend_1"
+        chooseDays()
+        findChild(seek, "daysFieldIncrease").clicked()
+        findChild(seek, "daysFieldIncrease").clicked()
+        var action = primaryButton(data.mode)
+        verify(waitForRendering(seek))
+        verify(docked(action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        compare(seek.formError, "")
+        compare(sentMessages.length, 1)
+        var sent = sentMessages[0]
+        compare(sent, Object.assign({request_id: sent.request_id}, data.expected))
+        for (var i = 0; i < data.absent.length; ++i) verify(!(data.absent[i] in sent), data.absent[i])
+    }
+
+    // Only Lichess's own choices leave the device.
+    function test_daysOutsideLichessChoicesNeverLeaveTheDevice() {
+        chooseDays()
+        findChild(seek, "daysField").text = "4"
+        seek.submitSeek()
+        compare(sentMessages.length, 0)
+        compare(seek.pendingAction, "")
+        compare(seek.formError, "Choose 1, 2, 3, 5, 7, 10 or 14 days per move.")
+        findChild(seek, "daysField").text = "5"
+        compare(seek.formError, "")
+        seek.submitSeek()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].days, 5)
+    }
+
+    function test_correspondenceSeekLeavesTheColorToLichess_data() {
+        return [
+            {tag: "quick pairing", mode: "seek", color: false},
+            {tag: "challenge", mode: "challenge", color: true},
+            {tag: "computer", mode: "computer", color: true}
+        ]
+    }
+
+    // The seek API offers a color to real-time seeks only. A challenge or a
+    // computer game by correspondence still lets you pick a side.
+    function test_correspondenceSeekLeavesTheColorToLichess(data) {
+        seek.selectMode(data.mode)
+        seek.selectedColor = "black"
+        var color = findChild(seek, "colorControl")
+        var note = findChild(seek, "seekColorNote")
+        verify(color.visible)
+        verify(!note.visible)
+        chooseDays()
+        compare(color.visible, data.color)
+        compare(note.visible, !data.color)
+        if (!data.color) {
+            verify(waitForRendering(seek))
+            verify(inPage(note))
+            compare(note.text, "Lichess picks your color.")
+            compare(note.lineCount, 1)
+            verify(note.font.pixelSize >= 30)
+            compare(note.font.family, theme.fontFamily)
+            // Rated still applies, beside the note.
+            var rated = findChild(seek, "gameTypeControl")
+            verify(rated.visible)
+            compare(rated.mapToItem(seek, 0, 0).y, note.mapToItem(seek, 0, 0).y)
+            verify(rated.mapToItem(seek, 0, 0).x + rated.width <= note.mapToItem(seek, 0, 0).x)
+        }
+        // Back on a clock, the side chosen before is still there.
+        tap(findChild(seek, "timeControl_10+0"))
+        verify(color.visible)
+        verify(!note.visible)
+        compare(seek.selectedColor, "black")
+    }
+
+    // Lichess rates correspondence on its own; the line follows the choice.
+    function test_correspondenceShowsTheCorrespondenceRating() {
+        seek.speedRatings = sampleRatings
+        var line = findChild(seek, "seekSpeedRating")
+        var slot = findChild(seek, "seekSpeedRatingSlot")
+        compare(line.text, "Your Rapid rating: 1520")
+        chooseDays()
+        compare(line.text, "Your Correspondence rating: 1700")
+        verify(waitForRendering(seek))
+        verify(inPage(line))
+        verify(!line.truncated)
+        seek.selectMode("challenge")
+        compare(line.text, "Your Correspondence rating: 1700")
+        // Links take a clock only, and computer games are unrated.
+        seek.selectMode("open")
+        compare(line.text, "Your Rapid rating: 1520")
+        seek.selectMode("computer")
+        verify(!line.visible && !slot.visible)
+        seek.selectMode("seek")
+        seek.speedRatings = [{speed: "correspondence", rating: 1500, provisional: true}]
+        compare(line.text, "Your Correspondence rating: 1500?")
+        // No correspondence rating yet: the line keeps its place, empty.
+        seek.speedRatings = [{speed: "rapid", rating: 1520}]
+        verify(!line.visible)
+        verify(slot.visible)
+    }
+
+    function test_correspondenceFitsOnOnePage_data() {
+        return [
+            {tag: "quick pairing", mode: "seek"},
+            {tag: "challenge", mode: "challenge"},
+            {tag: "computer", mode: "computer"}
+        ]
+    }
+
+    // The days stepper takes the clock steppers' place: on the Paper Pro
+    // Move's 954 × 1600 screen area every mode with days chosen is one page.
+    function test_correspondenceFitsOnOnePage(data) {
+        var pager = findChild(seek, "seekFlickable")
+        screenArea.width = 954
+        try {
+            seek.selectMode(data.mode)
+            seek.speedRatings = sampleRatings
+            chooseDays()
+            verify(waitForRendering(seek))
+            compare(pager.pageCount, 1)
+            verify(!findChild(pager, "pageBar").visible)
+            verify(docked(primaryButton(data.mode)))
+            verify(inPage(findChild(seek, "timeControlGrid")))
+            verify(inPage(findChild(seek, "correspondenceEditor")))
+            verify(inPage(findChild(seek, "gamePreferences")))
+            if (data.mode !== "computer") verify(inPage(findChild(seek, "seekSpeedRating")))
+            if (data.mode === "challenge") verify(inPage(findChild(seek, "playerChallengeSection")))
+            if (data.mode === "computer") verify(inPage(findChild(seek, "computerSection")))
+        } finally {
+            screenArea.width = 960
+        }
+    }
+
+    // A correspondence seek is posted once and stays open on Lichess, so
+    // New game never waits for an opponent: it goes Home, which says so.
+    function test_correspondenceSeekGoesHomeInsteadOfWaiting() {
+        var navigated = []
+        seek.navigateTo = function(screen) { navigated.push(screen) }
+        try {
+            seek.rated = true
+            chooseDays()
+            findChild(seek, "daysFieldIncrease").clicked()
+            seek.submitSeek()
+            compare(sentMessages.length, 1)
+            var requestId = sentMessages[0].request_id
+            // While it is sent the form stays, its action saying so.
+            verify(seek.showingSetup)
+            verify(!findChild(seek, "matchStatusPanel").visible)
+            verify(!findChild(seek, "cancelMatchButton").visible)
+            var button = findChild(seek, "findOpponentButton")
+            compare(button.text, "Posting seek…")
+            verify(!button.enabled)
+            seek.submitSeek()
+            compare(sentMessages.length, 1)
+
+            seek.handleMessage({type: "CorrespondenceSeekPosted", request_id: requestId + 1,
+                                seek_id: "other", days: 5})
+            compare(navigated, [])
+            compare(SeekMemory.postedSeeks(), [])
+            seek.handleMessage({type: "CorrespondenceSeekPosted", request_id: requestId,
+                                seek_id: "seek0001", days: 5})
+            compare(navigated, ["HomeScreen.qml"])
+            compare(SeekMemory.postedSeeks(), [{id: "seek0001", days: 5}])
+            compare(seek.pendingAction, "")
+            // Nothing is left to cancel when the screen closes.
+            compare(seek.matchRequestId, 0)
+            verify(!seek.waiting)
+            verify(findChild(seek, "matchStatusText").text !== "Waiting for an opponent…")
+        } finally {
+            seek.navigateTo = function() {}
+        }
+    }
+
+    // Back while a correspondence seek is sent does not cancel it: Lichess
+    // may already have it, and main.qml records its answer for Home.
+    function test_leavingWhileASeekIsPostedLeavesItToFinish() {
+        var navigated = []
+        seek.navigateTo = function(screen) { navigated.push(screen) }
+        try {
+            chooseDays()
+            seek.submitSeek()
+            compare(sentMessages.length, 1)
+            var requestId = sentMessages[0].request_id
+            seek.navigateBack()
+            compare(navigated, ["HomeScreen.qml"])
+            compare(sentMessages.length, 1)
+            compare(SeekMemory.recordPostedSeek(requestId, "seek0002", 3), true)
+            compare(SeekMemory.postedSeeks(), [{id: "seek0002", days: 3}])
+            // Taken once: a repeated answer records nothing more.
+            compare(SeekMemory.recordPostedSeek(requestId, "seek0003", 3), false)
+        } finally {
+            seek.navigateTo = function() {}
+        }
+    }
+
+    function test_aSeekStillBeingPostedHoldsBackEveryNewGame_data() {
+        return [
+            {tag: "quick pairing", mode: "seek"},
+            {tag: "challenge", mode: "challenge"},
+            {tag: "link", mode: "open"},
+            {tag: "computer", mode: "computer"}
+        ]
+    }
+
+    // Lichess takes no other game while a correspondence seek from an
+    // earlier New game is still sent, so New game says so instead of
+    // sending a request that fails with a generic reason.
+    function test_aSeekStillBeingPostedHoldsBackEveryNewGame(data) {
+        SeekMemory.rememberPostingSeek(9077, 3)
+        seek.selectMode(data.mode)
+        tap(findChild(seek, "timeControl_10+0"))
+        findChild(seek, "usernameField").text = "Friend_1"
+        var submit = {seek: seek.submitSeek, challenge: seek.submitChallenge,
+                      open: seek.submitOpenChallenge, computer: seek.submitComputerGame}[data.mode]
+        submit()
+        compare(sentMessages.length, 0)
+        compare(seek.formError, "Your correspondence seek is still being posted. Try again in a moment.")
+        compare(seek.pendingAction, "")
+        // Once it is answered, the same tap goes through.
+        SeekMemory.takePostingSeek(9077)
+        submit()
+        compare(sentMessages.length, 1)
+    }
+
+    // The backend gives up on the POST after 20 s; an entry far older has no
+    // answer coming and must not hold New game back.
+    function test_aLongUnansweredPostStopsHoldingBackNewGames() {
+        SeekMemory.rememberPostingSeek(9078, 3, Date.now() - 60000)
+        tap(findChild(seek, "timeControl_10+0"))
+        seek.submitSeek()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].type, "CreateSeek")
+        verify(!SeekMemory.hasPostingSeek())
+    }
+
+    // A real-time search still ends with the screen, as before.
+    function test_leavingWhileSearchingStillCancelsTheSearch() {
+        tap(findChild(seek, "timeControl_10+0"))
+        seek.submitSeek()
+        var requestId = sentMessages[0].request_id
+        seek.navigateBack()
+        compare(lastSent(), {type: "CancelMatch", request_id: requestId})
+    }
+
+    function test_correspondenceSeekFailureReturnsToItsSetup() {
+        chooseDays()
+        seek.submitSeek()
+        seek.handleMessage({type: "SeekFailed", request_id: sentMessages[0].request_id, message: "Too many seeks"})
+        compare(seek.formError, "Too many seeks")
+        compare(seek.pendingAction, "")
+        var button = findChild(seek, "findOpponentButton")
+        compare(button.text, "Find an opponent")
+        verify(button.enabled)
+        verify(seek.correspondence)
+        verify(findChild(seek, "correspondenceEditor").visible)
+        compare(SeekMemory.postedSeeks(), [])
+    }
+
+    // A challenge by correspondence waits for the friend's answer like any
+    // other, and says what was offered.
+    function test_challengeByCorrespondenceWaitsForAReply() {
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "Friend_1"
+        seek.rated = true
+        seek.selectedColor = "black"
+        chooseDays()
+        findChild(seek, "daysFieldDecrease").clicked()
+        findChild(seek, "daysFieldDecrease").clicked()
+        seek.submitChallenge()
+        var panel = findChild(seek, "matchStatusPanel")
+        verify(panel.visible)
+        compare(panel.title, "Challenge")
+        compare(findChild(panel, "matchSummary").text, "Friend_1 · 1 day per move · Rated · Black")
+        seek.handleMessage({type: "ChallengeCreated", game_id: "corr01", request_id: seek.matchRequestId})
+        compare(findChild(panel, "matchStatusText").text, "Challenge sent, waiting for a reply…")
+        verify(findChild(panel, "stopWaitingHint").visible)
+        verify(findChild(seek, "cancelMatchButton").visible)
+    }
+
+    function test_nextVisitRemembersDaysPerMove() {
+        seek.selectMode("challenge")
+        chooseDays()
+        findChild(seek, "daysFieldIncrease").clicked()
+        findChild(seek, "daysFieldIncrease").clicked()
+        findChild(seek, "usernameField").text = "Friend_1"
+        var saved = SeekMemory.recall()
+        compare(saved.correspondence, true)
+        compare(saved.days, 7)
+
+        var next = openAgain()
+        compare(next.mode, "challenge")
+        verify(next.correspondence)
+        verify(findChild(next, "timeControlDays").selected)
+        verify(findChild(next, "correspondenceEditor").visible)
+        verify(!findChild(next, "customClockEditor").visible)
+        compare(findChild(next, "daysField").text, "7")
+        sentMessages = []
+        var action = findChild(next, "challengePlayerButton")
+        verify(docked(action, next))
+        action.clicked()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].days, 7)
+        verify(!("minutes" in sentMessages[0]))
+        next.cancelWaiting()
+
+        // A clock chosen later wins on the visit after, with the days kept.
+        tap(findChild(next, "timeControl_5+3"))
+        var last = openAgain()
+        verify(!last.correspondence)
+        verify(findChild(last, "timeControl_5+3").selected)
+        compare(findChild(last, "daysField").text, "7")
+    }
+
+    function test_unusableDaysMemoryKeepsTheDefaults() {
+        SeekMemory.remember({mode: "seek", minutes: 10, increment: 0, correspondence: "yes", days: 4})
+        var next = openAgain()
+        verify(!next.correspondence)
+        verify(findChild(next, "timeControl_10+0").selected)
+        compare(findChild(next, "daysField").text, "3")
+        SeekMemory.remember({mode: "seek", minutes: 10, increment: 0, correspondence: true, days: "7"})
+        next = openAgain()
+        verify(next.correspondence)
+        compare(findChild(next, "daysField").text, "3")
+    }
+
+    // --- Opponents: a rating range for Quick pairing ---
+
+    // Tap a segment of the range control as a finger would: Any, ±200, ±400.
+    function chooseRange(delta, screen) {
+        screen = screen || seek
+        var control = findChild(screen, "ratingRangeControl")
+        tap(control, ([0, 200, 400].indexOf(delta) + 0.5) / 3)
+        compare(screen.ratingRangeDelta, delta)
+        return control
+    }
+
+    function lastSent() {
+        return sentMessages[sentMessages.length - 1]
+    }
+
+    function test_opponentsOnlyForQuickPairing_data() {
+        return [
+            {tag: "quick pairing", mode: "seek", shown: true},
+            {tag: "challenge", mode: "challenge", shown: false},
+            {tag: "link", mode: "open", shown: false},
+            {tag: "computer", mode: "computer", shown: false}
+        ]
+    }
+
+    // A friend, a link or the computer is no pairing, so only Quick pairing
+    // offers the range, by clock and by days alike.
+    function test_opponentsOnlyForQuickPairing(data) {
+        seek.speedRatings = sampleRatings
+        seek.selectMode(data.mode)
+        var row = findChild(seek, "seekRatingRange")
+        compare(row.visible, data.shown)
+        if (data.mode !== "open") {
+            chooseDays()
+            compare(row.visible, data.shown)
+        }
+        // A pending search shows what was asked for instead of the form.
+        if (data.shown) {
+            tap(findChild(seek, "timeControl_10+0"))
+            seek.submitSeek()
+            verify(!row.visible)
+            seek.cancelWaiting()
+            verify(row.visible)
+        }
+    }
+
+    // It sits under the rating line it is centred on, in the columns of
+    // Casual/Rated and the color below, as a segmented control like theirs.
+    function test_opponentsSitUnderTheRatingLine() {
+        seek.speedRatings = sampleRatings
+        verify(waitForRendering(seek))
+        var row = findChild(seek, "seekRatingRange")
+        var label = findChild(seek, "seekRatingRangeLabel")
+        var control = findChild(seek, "ratingRangeControl")
+        var note = findChild(seek, "seekRatingRangeNote")
+        verify(inPage(row))
+        verify(control.visible)
+        verify(!note.visible)
+        verify(placeOf("seekSpeedRating") + findChild(seek, "seekSpeedRating").height <= placeOf("seekRatingRange"))
+        verify(placeOf("seekRatingRange") + row.height <= placeOf("gamePreferences"))
+
+        compare(label.text, "Opponents")
+        verify(!label.truncated)
+        verify(label.font.pixelSize >= 30)
+        compare(label.font.family, theme.fontFamily)
+        compare(control.options.map(function(option) { return option.label }), ["Any", "±200", "±400"])
+        compare(control.value, "0")
+        verify(control.height >= theme.touchTarget)
+        compare(control.height, findChild(seek, "gameTypeControl").height)
+        // The same two columns as Casual/Rated and the color choice.
+        var rated = findChild(seek, "gameTypeControl")
+        var color = findChild(seek, "colorControl")
+        compare(label.mapToItem(seek, 0, 0).x, rated.mapToItem(seek, 0, 0).x)
+        compare(label.width, rated.width)
+        compare(control.mapToItem(seek, 0, 0).x, color.mapToItem(seek, 0, 0).x)
+        compare(control.width, color.width)
+    }
+
+    // A segment inverts and refreshes Fast only while it is held, like
+    // every other control; at rest the control refreshes as UI.
+    function test_opponentsRefreshFastOnlyWhilePressed() {
+        seek.speedRatings = sampleRatings
+        verify(waitForRendering(seek))
+        var control = findChild(seek, "ratingRangeControl")
+        var area = null
+        for (var i = 0; i < control.children.length; ++i) {
+            if (control.children[i].hasOwnProperty("platformContentMethod")) area = control.children[i]
+        }
+        verify(area)
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        mousePress(control, control.width / 2, control.height / 2)
+        compare(area.displayMethod, EinkRefreshArea.Fast)
+        mouseRelease(control, control.width / 2, control.height / 2)
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        compare(seek.ratingRangeDelta, 200)
+    }
+
+    function test_rangeIsSentAroundYourRating_data() {
+        // sampleRatings: Rapid 1520, Correspondence 1700.
+        return [
+            {tag: "rapid ±200", clock: "10+0", delta: 200, rated: true, color: "white",
+             expected: {type: "CreateSeek", minutes: 10, increment: 0, rated: true, color: "white",
+                        rating_range: {min: 1320, max: 1720}}},
+            {tag: "rapid ±400", clock: "15+10", delta: 400, rated: false, color: "random",
+             expected: {type: "CreateSeek", minutes: 15, increment: 10, rated: false, color: "random",
+                        rating_range: {min: 1120, max: 1920}}},
+            {tag: "correspondence ±200", days: true, delta: 200, rated: true,
+             expected: {type: "CreateSeek", days: 3, rated: true, rating_range: {min: 1500, max: 1900}}},
+            {tag: "correspondence ±400", days: true, delta: 400, rated: false,
+             expected: {type: "CreateSeek", days: 3, rated: false, rating_range: {min: 1300, max: 2100}}}
+        ]
+    }
+
+    // Your rating at the chosen speed ± the choice, as Lichess mobile works
+    // it out; the API takes it for real-time and correspondence seeks alike.
+    function test_rangeIsSentAroundYourRating(data) {
+        seek.speedRatings = sampleRatings
+        if (data.clock) tap(findChild(seek, "timeControl_" + data.clock))
+        if (data.days) chooseDays()
+        seek.rated = data.rated
+        if (data.color) seek.selectedColor = data.color
+        chooseRange(data.delta)
+        var action = findChild(seek, "findOpponentButton")
+        verify(waitForRendering(seek))
+        verify(docked(action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        compare(seek.formError, "")
+        compare(sentMessages.length, 1)
+        compare(lastSent(), Object.assign({request_id: lastSent().request_id}, data.expected))
+    }
+
+    function test_anyOpponentSendsNoRange_data() {
+        return [
+            {tag: "by clock", days: false,
+             expected: {type: "CreateSeek", minutes: 10, increment: 0, rated: false, color: "random"}},
+            {tag: "by days", days: true, expected: {type: "CreateSeek", days: 3, rated: false}}
+        ]
+    }
+
+    // "Any" leaves the range out, as the API advises ("Better left empty").
+    function test_anyOpponentSendsNoRange(data) {
+        seek.speedRatings = sampleRatings
+        if (data.days) chooseDays()
+        chooseRange(400)
+        chooseRange(0)
+        seek.submitSeek()
+        compare(sentMessages.length, 1)
+        compare(lastSent(), Object.assign({request_id: lastSent().request_id}, data.expected))
+        verify(!("rating_range" in lastSent()))
+    }
+
+    function test_onlyAnEstablishedRatingCentresARange_data() {
+        return [
+            {tag: "provisional rating", ratings: "sample", clock: "30+0",
+             note: "Any: your rating is provisional."},
+            {tag: "no rating at this speed", ratings: [{speed: "rapid", rating: 1520}], clock: "30+0",
+             note: "Any: no Classical rating yet."},
+            {tag: "ratings not known", ratings: [], clock: "10+0", note: "Any: no Rapid rating yet."},
+            {tag: "provisional correspondence", days: true,
+             ratings: [{speed: "rapid", rating: 1520}, {speed: "correspondence", rating: 1500, provisional: true}],
+             note: "Any: your rating is provisional."},
+            {tag: "no correspondence rating", days: true, ratings: [{speed: "rapid", rating: 1520}],
+             note: "Any: no Correspondence rating yet."}
+        ]
+    }
+
+    // As in Lichess mobile, a provisional rating or none at the chosen speed
+    // offers any opponent only. A note holds the control's place and says
+    // why; the choice is kept for a speed that has a settled rating.
+    function test_onlyAnEstablishedRatingCentresARange(data) {
+        seek.speedRatings = sampleRatings
+        chooseRange(200)
+        if (data.clock) tap(findChild(seek, "timeControl_" + data.clock))
+        if (data.days) chooseDays()
+        var control = findChild(seek, "ratingRangeControl")
+        var note = findChild(seek, "seekRatingRangeNote")
+        // Where the controls below sit while this speed offers a range.
+        var speed = data.days ? "correspondence" : seek.speedKey(seek.clockMinutes, seek.clockIncrement)
+        seek.speedRatings = [{speed: speed, rating: 1600}]
+        verify(control.visible)
+        var place = placeOf("gamePreferences")
+        seek.speedRatings = data.ratings === "sample" ? sampleRatings : data.ratings
+        verify(waitForRendering(seek))
+        verify(!control.visible)
+        verify(note.visible)
+        verify(inPage(note))
+        compare(note.text, data.note)
+        verify(!note.truncated)
+        verify(note.font.pixelSize >= 30)
+        compare(note.font.family, theme.fontFamily)
+        verify(Qt.colorEqual(note.color, theme.textMuted))
+        compare(note.x, control.x)
+        compare(note.height, control.height)
+        // Swapping the control for the note never moves what is below.
+        if (data.ratings.length > 0 || data.ratings === "sample") compare(placeOf("gamePreferences"), place)
+        compare(seek.ratingRangeDelta, 200)
+
+        seek.submitSeek()
+        compare(sentMessages.length, 1)
+        verify(!("rating_range" in lastSent()))
+        seek.cancelWaiting()
+
+        // Back at a speed with a settled rating, the choice is still there.
+        seek.speedRatings = sampleRatings
+        tap(findChild(seek, "timeControl_10+0"))
+        verify(control.visible)
+        verify(!note.visible)
+        compare(control.value, "200")
+    }
+
+    function test_rangeStaysWithinLichessRatings_data() {
+        return [
+            {tag: "near the floor", rating: 520, delta: 400, range: {min: 400, max: 920}},
+            {tag: "at the floor", rating: 400, delta: 200, range: {min: 400, max: 600}},
+            {tag: "near the ceiling", rating: 3850, delta: 200, range: {min: 3650, max: 4000}},
+            {tag: "an ordinary rating", rating: 2284, delta: 400, range: {min: 1884, max: 2684}}
+        ]
+    }
+
+    // Lichess ratings run from 400 to 4000, so the range is clamped there
+    // and never inverts.
+    function test_rangeStaysWithinLichessRatings(data) {
+        seek.speedRatings = [{speed: "rapid", rating: data.rating}]
+        chooseRange(data.delta)
+        compare(seek.seekRatingRange, data.range)
+        seek.submitSeek()
+        compare(lastSent().rating_range, data.range)
+    }
+
+    // lila reads a high end of 2900 or more as no upper limit, so the panel
+    // names only the low end rather than a ceiling Lichess does not apply.
+    function test_aRangeReachingLichessOpenCeilingNamesOnlyItsLowEnd() {
+        seek.speedRatings = [{speed: "rapid", rating: 2800}]
+        chooseRange(200)
+        seek.submitSeek()
+        compare(lastSent().rating_range, {min: 2600, max: 3000})
+        compare(findChild(findChild(seek, "matchStatusPanel"), "matchSummary").text,
+                "10+0 Rapid · Casual · Random color · Opponents\u00a02600+")
+        seek.cancelWaiting()
+        seek.speedRatings = [{speed: "rapid", rating: 2600}]
+        seek.submitSeek()
+        compare(findChild(findChild(seek, "matchStatusPanel"), "matchSummary").text,
+                "10+0 Rapid · Casual · Random color · Opponents\u00a02400–2800")
+    }
+
+    // The waiting panel says which opponents were asked for.
+    function test_waitingPanelNamesTheRange() {
+        seek.speedRatings = sampleRatings
+        seek.rated = true
+        chooseRange(200)
+        seek.submitSeek()
+        var panel = findChild(seek, "matchStatusPanel")
+        verify(panel.visible)
+        // A no-break space keeps "Opponents" with its numbers on one line.
+        compare(findChild(panel, "matchSummary").text, "10+0 Rapid · Rated · Random color · Opponents\u00a01320–1720")
+        seek.handleMessage({type: "SeekCreated", request_id: seek.matchRequestId})
+        compare(findChild(panel, "matchStatusText").text, "Waiting for an opponent…")
+        verify(inPage(findChild(seek, "cancelMatchButton")))
+    }
+
+    // Kept for the app session, like the rest of the setup; sign-out's
+    // reset() starts from any opponent again.
+    function test_nextVisitRemembersTheRange() {
+        seek.speedRatings = sampleRatings
+        chooseRange(400)
+        compare(SeekMemory.recall().ratingRangeDelta, 400)
+
+        var next = openAgain()
+        next.speedRatings = sampleRatings
+        compare(next.ratingRangeDelta, 400)
+        verify(waitForRendering(next))
+        compare(findChild(next, "ratingRangeControl").value, "400")
+        sentMessages = []
+        var action = findChild(next, "findOpponentButton")
+        verify(docked(action, next))
+        action.clicked()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].rating_range, {min: 1120, max: 1920})
+        next.cancelWaiting()
+
+        chooseRange(200, next)
+        compare(openAgain().ratingRangeDelta, 200)
+        SeekMemory.reset()
+        compare(openAgain().ratingRangeDelta, 0)
+    }
+
+    function test_unusableRangeMemoryMeansAnyOpponent() {
+        for (var i = 0; i < 4; ++i) {
+            var saved = [300, "200", -200, null][i]
+            SeekMemory.remember({mode: "seek", minutes: 10, increment: 0, ratingRangeDelta: saved})
+            compare(openAgain().ratingRangeDelta, 0, String(saved))
+        }
+    }
+
+    function test_opponentsFitOnOnePage_data() {
+        return [
+            {tag: "preset with a range", ratings: "sample", delta: 200},
+            {tag: "custom clock with a range", ratings: "sample", custom: true, delta: 400},
+            {tag: "custom clock while typing", ratings: "sample", custom: true, typing: true, delta: 200},
+            {tag: "days with a range", ratings: "sample", days: true, delta: 200},
+            {tag: "provisional note", ratings: "sample", clock: "30+0"},
+            {tag: "no ratings", ratings: []},
+            {tag: "days with an error", ratings: "sample", days: true, delta: 400,
+             error: "Lichess could not create the seek. You already have a game in progress."}
+        ]
+    }
+
+    // Quick pairing gains a row; on the Paper Pro Move's 954 × 1600 screen
+    // area every variant of it is still one page with its action docked.
+    function test_opponentsFitOnOnePage(data) {
+        var pager = findChild(seek, "seekFlickable")
+        screenArea.width = 954
+        try {
+            seek.speedRatings = data.ratings === "sample" ? sampleRatings : data.ratings
+            if (data.delta) chooseRange(data.delta)
+            if (data.clock) tap(findChild(seek, "timeControl_" + data.clock))
+            if (data.custom) tap(findChild(seek, "timeControlCustom"))
+            if (data.typing) findChild(seek, "minutesField").forceActiveFocus()
+            if (data.days) chooseDays()
+            if (data.error) seek.formError = data.error
+            verify(waitForRendering(seek))
+            compare(pager.pageCount, 1)
+            verify(!findChild(pager, "pageBar").visible)
+            verify(docked(findChild(seek, "findOpponentButton")))
+            verify(inPage(findChild(seek, "timeControlGrid")))
+            verify(inPage(findChild(seek, "seekRatingRange")))
+            verify(inPage(findChild(seek, "gamePreferences")))
+            if (data.custom) verify(inPage(findChild(seek, "customClockEditor")))
+            if (data.typing) verify(inPage(findChild(seek, "timeKeyboardDoneButton")))
+            if (data.days) verify(inPage(findChild(seek, "correspondenceEditor")))
+        } finally {
+            seek.dismissKeyboard()
+            screenArea.width = 960
+        }
     }
 }

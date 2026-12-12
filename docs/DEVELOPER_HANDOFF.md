@@ -1,6 +1,6 @@
 # Developer handoff
 
-Last updated: 2026-08-21
+Last updated: 2026-12-05
 
 This is the fastest path to understanding, running, and safely extending
 `remarkable-lichess`.
@@ -13,13 +13,17 @@ HTTP/streaming APIs, chess rules, persistence, and the AppLoad message protocol.
 
 The current UI supports:
 
-- token setup, home ratings, ongoing games, seeks, direct/open/AI challenges;
+- token setup, home ratings, ongoing games, seeks (optionally limited to
+  opponents near your rating), direct/open/AI challenges;
 - live games with tap or drag input, legal targets, premoves, promotion,
-  move confirmation, clocks, both players' names/titles/ratings, provisional
+  move confirmation (never, correspondence only, always) with the move shown
+  on the board, engine-free Explore in correspondence and untimed games,
+  clocks, both players' names/titles/ratings, provisional
   markers, one-shot presence/profile metadata,
   contract-gated draw/takeback,
   abort/resign, opponent-left claims, time gifts, typed action-completion
-  feedback, reconnect and game-over states;
+  feedback, the opponent's chat line and one-tap preset chat, reconnect and
+  game-over states;
 - game-history filters, finished-game review, and local PGN export;
 - clickable move notation, first/previous/next/last, board flip, annotations,
   locally saved branches in Explore, on-demand opening statistics, and cached
@@ -34,12 +38,15 @@ The current UI supports:
 | --- | --- | --- |
 | Frontend shell | `frontend/ui/main.qml` | AppLoad endpoint, message routing, navigation, shared state |
 | Live board | `frontend/ui/BoardScreen.qml` | Game interaction and live-game actions |
+| Live chat | `frontend/ui/GameChat.qml`, `ChatPresetGrid.qml`, `backend/src/chat.rs` | Opponent's player-room line and preset-only, once-per-game chat |
 | Review | `frontend/ui/GameReviewScreen.qml` | Replay navigation, clickable moves, candidate exploration |
+| Review marks | `frontend/ui/BoardArrows.qml`, `ReviewMemory.js`, `backend/src/game/replay.rs` | Best-move and cloud arrows, judgment badges, judged-move jumps; legal `best` moves only |
 | Review variations | `frontend/ui/VariationTree.js`, `backend/src/variations.rs` | Branch navigation and per-account, per-game persistence |
 | Opening explorer | `frontend/ui/OpeningExplorerDialog.qml`, `backend/src/game/replay.rs` | On-demand database results and legal continuation moves |
 | PGN export | `frontend/ui/PgnExportDialog.qml`, `backend/src/pgn_export.rs` | Scoped download, raw file validation, and atomic save |
 | Visual system | `frontend/ui/Theme.qml`, `BoardStyle.qml`, `BoardPreview.qml`, `ChessDisplay.qml` | App chrome, board appearance, settings preview, and API-to-display mappings |
-| Shared controls | `frontend/ui/AppButton.qml`, `AppDialog.qml`, `BoardToolButton.qml`, `ConfirmAction.qml`, `EinkRefreshArea.qml`, `MoveRequestGate.qml`, `MoveListRow.qml`, `MoveListCell.qml`, `PromotionDialog.qml`, `AppTextField.qml` | Consistent actions, confirmations, overlays, refresh policy, move submission, score-sheet rows, promotion choices, and inputs |
+| Shared controls | `frontend/ui/AppButton.qml`, `AppDialog.qml`, `BoardToolButton.qml`, `ConfirmAction.qml`, `EinkRefreshArea.qml`, `MoveRequestGate.qml`, `MoveListRow.qml`, `MoveListCell.qml`, `PromotionDialog.qml`, `AppTextField.qml`, `ListRow.qml`, `Icon.qml`, `CardAction.qml` | Consistent actions, confirmations, overlays, refresh policy, move submission, score-sheet rows, promotion choices, inputs, list rows, icons, and press-scoped card buttons |
+| App chrome | `frontend/ui/TopBar.qml`, `main.qml` | The one top bar: Back, the screen title, and connection state with the account |
 | Wire contract | `backend/src/protocol.rs` | Every frontend/backend JSON message |
 | Backend router | `backend/src/backend_app.rs` | Dispatches frontend requests and backend events |
 | Live chess state | `backend/src/game/session.rs` | Lichess game stream and authoritative board state |
@@ -169,7 +176,7 @@ git diff --check
 
 Minimum emulator smoke test:
 
-1. Home → Game history → open a game → Back to Game History → Back to Home.
+1. Home → History → open a game → top bar ‹ History → top bar ‹ Home.
 2. In review, tap moves in the score sheet and use previous/next plus first/last from Menu.
 3. Request Cloud evaluation from Menu and verify the eval and best line.
    Open Opening explorer from an early position, compare the two databases,
@@ -180,15 +187,17 @@ Minimum emulator smoke test:
    try another move, then select both lines. Reopen the review and verify the
    saved lines are listed under Lines from any move. Delete one line.
 5. Start or resume a game and verify orientation, legal targets, promotion,
-   premove behavior, fixed-width clock alignment, top status, and that Back to
-   Home appears only after GameOver.
+   premove behavior, fixed-width clock alignment, top status, and that the top
+   bar's ‹ Home appears only after GameOver in a timed game. In a
+   correspondence game it appears between moves, and Next game opens the next
+   game awaiting your move.
 6. Verify abort is shown only through the first ply; after both players move,
    verify draw/takeback availability and that resign replaces abort.
 7. In a casual human clock game, verify Give opponent 15s; confirm it is absent
    for rated, AI, tournament, and untimed games.
 8. Verify incoming draw/takeback accept and decline, outgoing takeback cancel,
-   and opponent-left claim actions. Against Stockfish, verify a takeback is
-   offered after two plies, rewinds the board without a pending offer, and that
+   and opponent-left claim actions. Against Stockfish, verify Take back move
+   appears after two plies, rewinds the board without a pending offer, and that
    no draw offer appears.
 9. Open Actions, Moves, move confirmation, and review Menu;
    verify each shared in-canvas dialog fits and scrolls.
@@ -199,9 +208,36 @@ Minimum emulator smoke test:
 12. In a casual computer game, submit a move and immediately tap a second move.
     Verify `Submitting e2–e4` appears, only the first request reaches Lichess,
     and input unlocks when that exact move arrives in `BoardState`.
-13. Check both light and dark modes.
-14. In Settings, select every board palette and piece set; verify the mini board,
+13. With Settings → Confirm moves on Correspondence only, play a move in a
+    correspondence game: the board shows it played (try a capture, castling
+    and a promotion), Cancel restores the game, Confirm sends it without a
+    second repaint. A real-time game sends at once; Always confirms there too.
+    In the same game, open Actions → Explore position, try moves for both
+    sides, step back with previous, and return with Back to game. Nothing may
+    reach Lichess while exploring.
+14. Check both light and dark modes.
+15. In Settings, select every board palette and piece set; verify the mini board,
     live board, review board, captured pieces, and promotion picker stay in sync.
+16. In New game, choose Days and post a Quick pairing seek: the action reads
+    `Posting seek…`, then Home shows `Seek posted: N days per move` until
+    Dismiss. Post another and tap Back while it is posting: the notice still
+    appears once Lichess answers (or `Seek not posted` if Lichess refuses it),
+    and New game says the seek is still being posted until then. Challenge a
+    friend by Days and verify the usual wait.
+17. With an established rating at the chosen speed, choose Opponents ±200 and
+    find an opponent: the waiting panel names the range (one reaching 2900
+    reads `Opponents N+`). A provisional rating shows the note instead.
+18. After a seek game, verify the result card's Rematch challenges the same
+    opponent with the same terms and colors swapped, and New opponent seeks the
+    same clock. Tap one during Lichess's game-creation cooldown: the terms wait
+    in New game's form. Send a chat preset from Actions and from the result
+    card, and verify the opponent's line shows on the status line.
+19. In an analysed review, use Next inaccuracy/mistake/blunder in Review
+    options and Next › in the judgment line; verify the best-move arrow and the
+    judgment badge on the board, and Refresh screen in Review options.
+20. On Home, New game, Settings, Game History and a paged dialog, swipe
+    left/right (at least 160 px, away from the screen edges) to turn one page
+    each way; a swipe on the board or a text field must not turn a page.
 
 ## UI rules that matter
 
@@ -218,13 +254,39 @@ Minimum emulator smoke test:
   names, and omit the analysis line when the game has no analysis.
 - `EinkPagedFlickable` uses the same page starts for navigation and numbering.
   It keeps supplied section starts, adds pages across gaps, and reaches the
-  final content. Review can still reveal a particular row between starts.
+  final content. A page never starts in the spacing above a block, and in the
+  default mode a card taller than a page breaks between its own rows (also for
+  `rowPageStops(items, true)`, which `pageByRow` dialogs use). Review can
+  still reveal a particular row between starts.
 - Live play keeps a fixed two-control strip below the board: Actions and Moves.
   Draw/takeback offers and disconnect claims change and highlight the Actions
-  label.
+  label. A correspondence or untimed game adds a third equal slot, Next game
+  (N), while another ongoing game awaits your move (the next one after this
+  in Home's order, wrapping round); never with a move on its way, an
+  opponent's offer, or a past position shown. It opens through
+  `openGame(gameId, true)`, which leaves this game and starts a new board, as
+  Back to Home and Resume would, instead of switching the board in place.
 - Turn, submission, check, premove, and connection status share one compact
-  Fast-refresh line in the top player bar. Live games cannot navigate Home;
-  GameOver enables and reveals the bottom navigation action.
+  Fast-refresh line in the top player bar. A real-time game cannot navigate
+  Home while playable; GameOver reveals the top bar's Back and the result
+  card's Home. A game whose BoardState has `initial_clock_ms: null`
+  (correspondence, untimed) shows Back between moves, but not while a move
+  waits for Confirm, a promotion piece, or `MoveRequestGate`.
+- Chat has no keyboard and no history (`GameChat.qml`, `backend/src/chat.rs`).
+  The backend forwards a `chatLine` as `ChatLine` only when it is the player
+  room's line from the opponent's own user ID in the attached game, flattened
+  to one plain line; spectator, `lichess` system, your own echoed lines and AI
+  games never arrive. The status line's right slot shows it, plain and elided
+  at 30 px in its own UI refresh area, until your next move lands; the
+  final-position notice outranks it. `SendChat` accepts only lila's presets
+  (`START_PRESETS`, `END_PRESETS`) and keeps a sent log for the 32 games used
+  most recently, outside the game stream, so neither a reloaded frontend nor a
+  return from another game (each visit is a new board) can send one twice;
+  main.qml's `chatMemory` shows those presets sent on the new board. Start
+  presets sit in Actions until your second move (the strip slot holds the
+  recent moves); end presets take the blank status band beside the result
+  card, above the result dock and behind the same `TapGuard`, so the card is
+  not changed.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   Presence, streaming, patron, and flair use one asynchronous `/api/users/status`
   request after that snapshot; never block or poll the authoritative game stream.
@@ -237,10 +299,50 @@ Minimum emulator smoke test:
   every 5 seconds above 15 seconds through 60 seconds, and every second at 15
   seconds or less.
   A refresh is aligned with each transition into a faster cadence.
-- Page actions use the 144 px `AppButton`; the board strip uses the visually
+- Page actions use the 128 px `AppButton`; the board strip uses the visually
   smaller 96 px `BoardToolButton`, still about a 9 mm touch target.
+- Every screen declares the top bar instead of drawing its own header or a
+  bottom Back button: `readonly property string navigationTitle`,
+  `readonly property string navigationBackLabel` (the destination in sentence
+  case, empty for no Back) and `function navigateBack()`, which runs the
+  screen's own exit (Seek cancels its search, Review closes its session).
+  `main.qml` reads them from the loaded screen. TopBar objectNames:
+  `connectivityBar`, `topBarBackButton`, `topBarTitle`, `topBarStatusDot`,
+  `topBarAccount`, `connectivityLabel`.
+- Icons come from the bundled `AppIconGlyphs.ttf` (a Material Symbols subset,
+  rebuilt with `scripts/build-icon-font.py`). Use `Icon { name }` or a button's
+  `icon.name` with `iconOnly`; do not draw glyphs from the device font.
+- List rows use `ListRow` (whole row is the target, pressed inverts with Fast,
+  96 px minimum); group two or more inside a `SectionCard`, or use
+  `SectionCard { framed: false }` with `ListRow { flat: true }`.
+- `AppDialog` asks `EinkFlash.js` for one Content refresh of the covered area
+  when an overlay larger than a third of the screen opens or closes. A full
+  manual refresh goes through `main.qml`'s `refreshWindow()` (a
+  `ScreenRefresh` over the whole window, top bar included); screens receive it
+  the way they receive `navigateTo` and fall back to their own area when
+  created standalone in tests.
+- Account-wide data that several screens show lives on the `main.qml` root and
+  is bound into screens that declare the property, e.g. `speedRatings`
+  (filled only from the newest ratings request, cleared on sign-out) for
+  New game's "Your Rapid rating" line, and `accountOngoingGames` (game_id,
+  is_my_turn and board_supported in Home's order, from the newest RequestHome;
+  finishes remove a row and BoardState keeps its game's turn) for the live
+  board's Next game.
+- The live board's recent-moves strip under Actions/Moves takes no part in
+  board sizing: it hides when the canvas leaves no room, and docked prompts
+  (confirmation, promotion, result) cover it.
+- Buttons on Home's list cards are `CardAction`s: a press only fires for the
+  card it started on, even if the list reorders under the pen. Result and
+  offer buttons sit behind BoardScreen's inline `TapGuard` for a second after
+  they appear.
+- Type and spacing come from `Theme.qml`: five sizes (caption 30, body 36,
+  title 44, heading 56, display 72) with weight, not a few pixels, carrying
+  emphasis, and gaps on a 12 px unit. Text uses the bundled Inter through
+  `font.family: theme.fontFamily`, with `font.bold` as the only weight switch.
+  `tst_theme_contrast.qml` holds every text color to at least 4.5:1 on the
+  surfaces it sits on.
 - Overlays use `AppDialog`, promotion uses `PromotionDialog`, and live/review
-  notation uses `MoveTokenButton`. Extend these components instead of creating
+  notation uses `MoveListRow`. Extend these components instead of creating
   screen-local popup or button styles.
   Promotion Cancel discards the draft in live play and Explore. Choosing a
   promotion for a premove replaces the previous queue only after piece selection.
@@ -252,6 +354,12 @@ Minimum emulator smoke test:
 - Accepting or claiming a draw and gifting clock time also use
   `ConfirmAction`. Critical confirmations use the shared dark full-fill state;
   do not add screen-local warning colors.
+  The exception is the opponent's open draw or takeback offer, which is also
+  answered on the top card's status line: Accept and Decline take one tap each.
+  Those buttons and the result card's ignore taps for
+  `Theme.liveDecisionArmDelay` after they appear (`TapGuard` in `BoardScreen`).
+- Confirmation and promotion prompts name the move in SAN from
+  `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one
   action per board at a time and returns a matching `GameActionCompleted` or
   `GameActionFailed` while the board remains active. A resumed snapshot carries
@@ -276,6 +384,34 @@ Minimum emulator smoke test:
   including through a full reconnect snapshot. Takebacks cancel the queue.
   A premove can be queued once the preview of your own move shows; a rejected
   move cancels it.
+- Confirm moves is a choice persisted as `confirm_moves` (`never`,
+  `correspondence`, `always`; Lichess's submitMove) and validated in
+  `settings.rs`. `correspondence` is the default and confirms only games
+  without a real-time clock (`noRealtimeClock`). An older settings file keeps
+  its `move_confirmation` switch: true loads as `always`, false as `never`;
+  the next save writes only `confirm_moves`. Settings shows it as a `ListRow`
+  that opens a three-row chooser.
+- A move parked for Confirm is shown played. `BoardScreen.requestMove` sends
+  the stateless `MakeAnalysisMove` from the live FEN, and its `AnalysisMove`
+  reply (`fen`, `in_check`, `captured_piece`) becomes `confirmationPreview`:
+  the board shows that FEN, marks from and to whatever the highlight setting,
+  and adds the capture to the tray. Only the changed squares clear. Confirm
+  keeps it on screen until the backend's `MovePreview` or a rollback, so
+  confirming repaints nothing. Cancel, a new position, a history tap or a
+  rejection restores the live position. If the reply fails or is stale, the
+  prompt still works without the preview. Nothing reaches `MoveRequestGate`
+  before Confirm.
+- Explore in a live game is BoardScreen-local, for `noRealtimeClock` games
+  only, offered as Actions → Explore position. Moves for either side go
+  through `RequestAnalysisPosition`/`MakeAnalysisMove` (no engine, cloud eval
+  or opening explorer, no review session) and never through
+  `MoveRequestGate`. The strip becomes Back to game plus previous/next, and
+  the recent-moves row shows the explored line. Entering cancels a premove,
+  move prompts and annotations. If a `BoardState` arrives while exploring,
+  the board stays on the explored position; the live snapshot, player bars
+  and clocks keep updating, and the status line names the change ("Opponent
+  played 15… Qe7"). Back to game shows the real position. Game over, a stream
+  failure or another game ends Explore.
 - `Premove.js` follows chessground's premove geometry, ignoring other pieces.
   An own piece is a premove target only when the opponent attacks it now (a
   recapture), so tapping it still selects it. Castling premoves need the FEN
@@ -319,6 +455,61 @@ Minimum emulator smoke test:
   the scaled canvas. Use an in-canvas, high-`z` `Item` overlay instead.
 - Keep navigation centralized through `main.qml`. Background game-stream events
   must not force a user who returned Home back onto the board.
+- Correspondence games send `days` (1, 2, 3, 5, 7, 10, 14) and no clock
+  (`GameClock` in `client.rs`); the backend rejects a request with both. A
+  correspondence seek is a one-shot POST: the app goes Home and shows
+  `PostedSeeksNotice` until dismissed, never "Waiting for an opponent…",
+  because the API documents no cancel. Back or closing New game while it is
+  posted sends no `CancelMatch` (that would abort a POST Lichess may already
+  have): `SeekMemory` keeps the posts in flight and `main.qml` records a late
+  `CorrespondenceSeekPosted` for Home's notice, or a late `SeekFailed` for
+  Home's "Seek not posted" note. Lichess takes no other game while a post is
+  sent, so New game refuses to submit meanwhile and says why; an entry older
+  than 45 s (the POST times out after 20 s) stops counting. Link or QR code
+  mode stays real-time.
+- Rematch and New opponent (on the result card, and in Actions after a finish)
+  read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
+  built by `GameSession::rematch_terms`). Personal tokens have no rematch
+  endpoint, so Rematch is a `CreateChallenge`, or `ChallengeAi` at the same
+  level, with the same clock or days, mode and From Position `fen`, colors
+  swapped. New opponent is a `CreateSeek` with the same clock and mode, only for
+  `lobby`/`pool` games at Rapid or slower; `gameFull` has no `source`, so
+  `HomeGameList` records it from the playing list and `gameStart`. No terms are
+  sent for arena games, unlimited or part-minute clocks, or an unverified side.
+  BoardScreen queues the request in `SeekMemory.js` and opens New game, which
+  takes it once (after `main.qml` connects the screen) and submits it through
+  its own form; during Lichess's game-creation cooldown it only fills the
+  form, which waits for the player's tap. Waiting, Stop waiting, a decline and
+  a retry then work as for
+  Challenge a friend. A kept position start shows as a note, and another mode
+  or Rated drops it. The card's two rows go three-up at `fontSmall` instead of
+  gaining a third row, which would push the card over the board.
+- Quick pairing's Opponents row (Any, ±200, ±400) sits under the rating line
+  and sends `CreateSeek.rating_range: {min, max}`: your rating at the chosen
+  speed (correspondence for Days) ± the choice, clamped to lila's Glicko
+  bounds 400–4000. "Any" leaves the field out, and so does a provisional or
+  missing rating, as in Lichess mobile; a muted note then holds the row's
+  place. The backend sends `ratingRange=min-max` for real-time and
+  correspondence seeks alike (the spec puts it in their shared part) and
+  answers min ≥ max or a bound outside 400–4000 with `SeekFailed`, never
+  posting it. lila reads a high end of 2900 or more (`RatingRange.max`) as no
+  upper limit, so the summary names such a range `Opponents N+`. The choice
+  is kept in `SeekMemory` as `ratingRangeDelta`.
+- Swipes are judged once, on release (`SwipeGesture.js`): west/east turns one
+  pager page (≥ 160 px across, more than twice the vertical travel), a short
+  diagonal anywhere off the board refreshes the window (`RefreshSwipe.qml`).
+  Neither starts within 100 px of a screen edge, on a `BoardSquare`
+  (`blocksSwipes`), the board input, a text field, or under a dialog. A pager
+  with more than one page takes presses on its blank space.
+- Pagers of five or more pages add « / » page jumps (`firstPage`/`lastPage`
+  icons), never the |< >| `first`/`last` glyphs, which mean first and last
+  move on the board strip. Rebuild the icon font with
+  `scripts/build-icon-font.py` after adding a glyph.
+- Review's overlay (badge plus best-move arrow, blue first cloud move) reuses
+  the live board's `BoardArrows.qml`. Every ink is opaque: alpha brushes dither
+  on the colour panel. Only a board step pulses the overlay squares; a cloud
+  reply or the Show arrows toggle redraws without one. Judged-move jumps count
+  only the mover's own moves, read from each position's side to move.
 
 ## Build and deploy to a tablet
 

@@ -1,0 +1,250 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui"
+
+// Sign-in layout on the Paper Pro Move canvas: 954 px wide, 1696 px tall less
+// the persistent 96 px top bar. Shown, so geometry and visibility are real.
+TestCase {
+    id: testCase
+    name: "LoginLayout"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    property var sent: []
+    property int sequence: 0
+
+    Theme {
+        id: theme
+    }
+
+    // Stands in for main.qml's Loader under the top bar. LoginScreen fills its
+    // parent, so a size set on the screen itself would be ignored.
+    Item {
+        y: theme.topBarHeight
+        width: 954
+        height: 1696 - theme.topBarHeight
+
+        LoginScreen {
+            id: login
+            backendSender: function(msg) { sent.push(msg) }
+            nextRequestId: function() { return ++sequence }
+        }
+    }
+
+    // A real sign-in URL encodes to 73 modules (version 14, level M).
+    function challenge(size) {
+        var rows = []
+        for (var y = 0; y < size; ++y) {
+            var row = ""
+            for (var x = 0; x < size; ++x) row += ((x * 7 + y * 3) % 5 < 2) ? "1" : "0"
+            rows.push(row)
+        }
+        return {type: "LoginChallenge", authorize_url: "https://lichess.org/oauth?response_type=code",
+                qr_size: size, qr_rows: rows, expires_in_secs: 300, request_id: login.signInRequestId}
+    }
+
+    function init() {
+        login.signInCoolingDown = false
+        login.savedSignInError = ""
+        login.phase = "idle"
+        login.startLogin()
+        sent = []
+    }
+
+    function pager() {
+        return findChild(login, "loginPager")
+    }
+
+    function topOf(name) {
+        var item = findChild(login, name)
+        return item.mapToItem(login, 0, 0).y
+    }
+
+    function visibleButtons(item, found) {
+        found = found || []
+        if (!item || !item.visible) return found
+        if (item.hasOwnProperty("naturalWidth") && item.hasOwnProperty("critical")) found.push(item)
+        var children = item.children || []
+        for (var i = 0; i < children.length; ++i) visibleButtons(children[i], found)
+        return found
+    }
+
+    function verifyOnePageWithTouchTargets(state) {
+        verify(waitForRendering(login))
+        verify(!pager().pagingNeeded, state + " should fit one page")
+        var buttons = visibleButtons(login)
+        verify(buttons.length > 0)
+        for (var i = 0; i < buttons.length; ++i) {
+            verify(buttons[i].height >= theme.touchTarget, state + ": " + buttons[i].text)
+            verify(buttons[i].width >= theme.touchTarget, state + ": " + buttons[i].text)
+            verify(buttons[i].contentItem.implicitWidth <= buttons[i].width - buttons[i].leftPadding -
+                   buttons[i].rightPadding + 1, state + ": label fits " + buttons[i].text)
+        }
+    }
+
+    function test_theCodeIsTheLargestThingOnThePage() {
+        login.handleMessage(challenge(73))
+        verify(login.showingQr)
+        var qr = findChild(login, "loginQrCode")
+        var plate = findChild(login, "qrPlate")
+        verify(plate.visible)
+        // 8 px modules on a 229 PPI panel: ~0.9 mm, a ~70 mm code.
+        compare(qr.moduleSize, 8)
+        compare(qr.width, (73 + 2 * qr.quietZone) * 8)
+        verify(plate.width >= login.width * 0.65)
+        var left = plate.mapToItem(login, 0, 0).x
+        verify(left >= theme.pageSideMargin && left + plate.width <= login.width - theme.pageSideMargin)
+        // Centred to the pixel.
+        verify(Math.abs(left + plate.width / 2 - login.width / 2) <= 1)
+        verifyOnePageWithTouchTargets("code shown")
+    }
+
+    function test_theCodeSlotHoldsItsPlaceAcrossStates() {
+        var slotTop = topOf("qrSlot")
+        var slotSize = login.qrSlotSize
+        var alternativeTop = topOf("manualEntryButton")
+        verifyOnePageWithTouchTargets("preparing")
+
+        login.handleMessage(challenge(73))
+        compare(topOf("qrSlot"), slotTop)
+        compare(login.qrSlotSize, slotSize)
+        compare(topOf("manualEntryButton"), alternativeTop)
+
+        login.handleMessage({type: "LoginVerifying", request_id: login.signInRequestId})
+        verify(findChild(login, "qrStatusPanel").visible)
+        compare(topOf("qrSlot"), slotTop)
+        compare(topOf("manualEntryButton"), alternativeTop)
+        verifyOnePageWithTouchTargets("verifying")
+
+        login.handleMessage({type: "LoginFailed", request_id: login.signInRequestId,
+                             reason: "Could not verify your sign-in. Check your connection and try again."})
+        compare(topOf("qrSlot"), slotTop)
+        compare(topOf("manualEntryButton"), alternativeTop)
+        verify(findChild(login, "retryLoginButton").visible)
+        verifyOnePageWithTouchTargets("failed")
+    }
+
+    function test_aRejectedSavedSignInStillFitsAScannableCode() {
+        login.savedSignInError = "Lichess rejected the current sign-in. Sign in again."
+        login.handleMessage(challenge(73))
+        verify(findChild(login, "savedSignInErrorText").visible)
+        verify(findChild(login, "loginQrCode").moduleSize >= 5)
+        verifyOnePageWithTouchTargets("saved sign-in rejected")
+    }
+
+    function test_cooldownExplainsTheWaitInPlace() {
+        login.signInCoolingDown = true
+        login.signInCooldownMessage = "Lichess is limiting sign-in requests."
+        login.phase = "failed"
+        verify(findChild(login, "qrStatusPanel").visible)
+        compare(findChild(login, "qrStatusText").text, "Lichess is limiting sign-⁠in requests.")
+        verify(!findChild(login, "retryLoginButton").enabled)
+        verifyOnePageWithTouchTargets("cooldown")
+    }
+
+    // The on-screen keyboard rises from the bottom edge. Keep the field, its
+    // Done button and Sign in in the upper two thirds of the full canvas.
+    function test_tokenEntryKeepsItsActionsAboveTheKeyboard() {
+        login.showManualEntry()
+        var field = findChild(login, "tokenField")
+        field.forceActiveFocus()
+        verify(findChild(login, "tokenKeyboardDoneButton").visible)
+        var save = findChild(login, "saveTokenButton")
+        var bottom = save.mapToItem(login, 0, save.height).y + theme.topBarHeight
+        verify(bottom <= 1696 * 2 / 3, "Sign in ends at " + bottom)
+        verifyOnePageWithTouchTargets("token entry")
+        login.dismissKeyboard()
+
+        login.errorMessage = "Create a Lichess token with Board play (board:play) permission."
+        verify(findChild(login, "tokenErrorText").visible)
+        verifyOnePageWithTouchTargets("token error")
+    }
+
+    function rectOf(name) {
+        var item = findChild(login, name)
+        var origin = item.mapToItem(login, 0, 0)
+        return {x: origin.x, y: origin.y, width: item.width, height: item.height,
+                right: origin.x + item.width, bottom: origin.y + item.height}
+    }
+
+    // The token code shares the top of the page with the steps it belongs
+    // to: beside them, inside the margins, and at a size phones read.
+    function test_tokenCodeSitsBesideItsSteps() {
+        login.showManualEntry()
+        verify(waitForRendering(login))
+        var qr = findChild(login, "tokenQrCode")
+        var plate = rectOf("tokenQrPlate")
+        var steps = rectOf("tokenSteps")
+        var link = rectOf("tokenLinkText")
+        // 6 px modules with the page header above: a ~40 mm code.
+        verify(qr.moduleSize >= 6, "module " + qr.moduleSize)
+        compare(plate.width, qr.totalModules * qr.moduleSize)
+        compare(plate.x, Math.floor(plate.x))
+        compare(plate.y, Math.floor(plate.y))
+        compare(plate.right, login.width - theme.pageSideMargin)
+        verify(steps.x >= theme.pageSideMargin && steps.right < plate.x)
+        // The steps never make the row taller than the code.
+        verify(steps.height <= plate.height, steps.height + " > " + plate.height)
+        compare(steps.y, plate.y)
+        // The typed link and the field follow below the code.
+        verify(link.y >= plate.bottom && link.bottom <= rectOf("tokenField").y)
+        verify(findChild(login, "tokenLinkText").visible)
+        verifyOnePageWithTouchTargets("token code")
+    }
+
+    // Opening the keyboard must not move anything: the field, Done typing
+    // (beside the field) and Sign in stay put and above the keyboard in
+    // every state the form can be in, and the code gives way, never below
+    // 4 px modules.
+    // A saved sign-in's notice and an attempt's error never show together:
+    // every attempt clears the saved one first.
+    function test_tokenStatesKeepSignInAboveTheKeyboard_data() {
+        return [
+            {tag: "empty"},
+            {tag: "missing permission", error: "Create a Lichess token with Board play (board:play) permission."},
+            {tag: "rejected", error: "Lichess rejected this sign-in. Check the token and its permissions."},
+            {tag: "network", error: "Could not verify your sign-in. Check your connection and try again."},
+            {tag: "rate limited", wait: true},
+            {tag: "saved sign-in rejected", saved: "Lichess rejected the current sign-in. Sign in again."}
+        ]
+    }
+
+    function test_tokenStatesKeepSignInAboveTheKeyboard(data) {
+        login.showManualEntry()
+        if (data.saved) login.savedSignInError = data.saved
+        if (data.wait) {
+            login.signInCoolingDown = true
+            login.signInCooldownMessage = "Lichess limited sign-in requests."
+        }
+        if (data.error) login.errorMessage = data.error
+        verify(waitForRendering(login))
+        var fieldTop = rectOf("tokenField").y
+        var saveTop = rectOf("saveTokenButton").y
+
+        var field = findChild(login, "tokenField")
+        field.forceActiveFocus()
+        verifyOnePageWithTouchTargets(data.tag)
+        var done = rectOf("tokenKeyboardDoneButton")
+        var save = rectOf("saveTokenButton")
+        verify(findChild(login, "tokenKeyboardDoneButton").visible)
+        compare(rectOf("tokenField").y, fieldTop)
+        compare(save.y, saveTop)
+        compare(done.y, fieldTop)
+        compare(done.right, login.width - theme.pageSideMargin)
+        verify(rectOf("tokenField").right < done.x)
+        var keyboardTop = 1696 - theme.loginKeyboardHeight - theme.topBarHeight
+        verify(save.bottom <= keyboardTop, "Sign in ends at " + save.bottom + ", keyboard at " + keyboardTop)
+        verify(save.bottom + theme.topBarHeight <= 1696 * 2 / 3)
+        var qr = findChild(login, "tokenQrCode")
+        verify(qr.moduleSize >= theme.loginQrModuleMin)
+        // The steps beside the code never make that row taller than it.
+        verify(rectOf("tokenSteps").height <= qr.height, data.tag + ": steps taller than the code")
+        login.dismissKeyboard()
+        login.signInCoolingDown = false
+        login.signInCooldownMessage = ""
+        login.errorMessage = ""
+        login.savedSignInError = ""
+    }
+}

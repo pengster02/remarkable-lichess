@@ -18,6 +18,18 @@ TestCase {
         compare(display.terminationLabel("insufficientMaterialClaim"), "Insufficient material")
     }
 
+    function test_mateJudgmentCommentsAreShortenedAndOthersKept() {
+        compare(display.judgmentComment("Checkmate is now unavoidable. Nf6 was best."), "Allows mate. Nf6 was best.")
+        compare(display.judgmentComment("Lost forced checkmate sequence. Qxf7+ was best."), "Misses mate. Qxf7+ was best.")
+        compare(display.judgmentComment("Not the best checkmate sequence. Qh8# was best."), "Slower mate. Qh8# was best.")
+        compare(display.judgmentComment("Checkmate is now unavoidable."), "Allows mate.")
+        compare(display.judgmentComment("Blunder. Nxg6 was best."), "Blunder. Nxg6 was best.")
+        compare(display.judgmentComment("Développer le cavalier."), "Développer le cavalier.")
+        compare(display.judgmentComment("The checkmate is now unavoidable."), "The checkmate is now unavoidable.")
+        compare(display.judgmentComment(null), "")
+        compare(display.judgmentComment(undefined), "")
+    }
+
     function test_speedAndVariantIdentifiersAreReadable() {
         compare(display.speedLabel("ultraBullet"), "UltraBullet")
         compare(display.speedLabel("kingOfTheHill"), "King of the Hill")
@@ -56,6 +68,47 @@ TestCase {
         compare(display.moveRowIndex(1, initialFen), 0)
         compare(display.moveRowIndex(2, initialFen), 1)
         compare(display.moveRows([], [], [], initialFen).length, 0)
+    }
+
+    function test_ratingChangesUseATrueMinusSign() {
+        compare(display.ratingChangeLabel(7), "+7")
+        compare(display.ratingChangeLabel(-12), "\u221212")
+        compare(display.ratingChangeLabel(0), "\u00b10")
+        compare(display.ratingChangeLabel(null), "")
+        compare(display.ratingChangeLabel(undefined), "")
+    }
+
+    function test_moveEntriesSplitTheJudgmentGlyph() {
+        var rows = display.moveRows(["e4", "e5"], [], [{judgment: "Inaccuracy"}, {judgment: null}])
+        compare(rows[0].white.san, "e4?!")
+        compare(rows[0].white.baseSan, "e4")
+        compare(rows[0].white.glyph, "?!")
+        compare(rows[0].black.baseSan, "e5")
+        compare(rows[0].black.glyph, "")
+    }
+
+    function test_moveLabelsNumberFromTheStartingPosition() {
+        var moves = ["e4", "e5", "Nf3"]
+        compare(display.moveLabel(moves, 1), "1. e4")
+        compare(display.moveLabel(moves, 2), "1… e5")
+        compare(display.moveLabel(moves, 3, "", [{}, {}, {judgment: "Blunder"}]), "2. Nf3??")
+        compare(display.moveLabel(moves, 0), "")
+        compare(display.moveLabel(moves, 4), "")
+        var custom = "4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"
+        compare(display.moveLabel(["e5", "a4"], 1, custom), "17… e5")
+        compare(display.moveLabel(["e5", "a4"], 2, custom), "18. a4")
+    }
+
+    function test_archiveSummaryKeepsTheHeaderToOneLine() {
+        var date = 1795500619000
+        var shortDate = new Date(date).toLocaleDateString(Qt.locale(), "d MMM yyyy")
+        compare(display.archiveSummaryLabel({rated: true, speed: "blitz", result: "win", termination: "Checkmate",
+                                             opening_name: "Ruy Lopez: Closed", created_at_ms: date}),
+                "Rated Blitz · Checkmate · " + shortDate)
+        compare(display.archiveSummaryLabel({rated: false, variant: "chess960", result: "draw", termination: "draw"}),
+                "Casual · Chess960")
+        compare(display.archiveSummaryLabel({speed: "rapid"}), "Rapid")
+        compare(display.archiveSummaryLabel(null), "")
     }
 
     function test_plyLabelMatchesTheScoreSheet() {

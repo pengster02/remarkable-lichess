@@ -6,6 +6,9 @@ use std::num::NonZeroU32;
 
 pub const MSG_TYPE_FRONTEND_TO_BACKEND: u32 = 1;
 pub const MSG_TYPE_BACKEND_TO_FRONTEND: u32 = 2;
+/// The backend package version, shown in Settings' About section. The frontend
+/// ships in the same bundle, so one version describes both.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn default_true() -> bool {
     true
@@ -19,11 +22,21 @@ fn default_piece_set() -> String {
     "cburnett".to_owned()
 }
 
+fn default_random_color() -> String {
+    "random".to_owned()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LegalMove {
     pub from: String,
     pub to: String,
     pub promotion: Option<String>,
+    // SAN with its check or mate suffix ("Nf3", "exd6", "O-O", "e8=Q#") lets a
+    // move prompt name the move. Squares alone read as "g1–f3", and a second
+    // SAN generator in QML would duplicate disambiguation and suffix rules.
+    // Optional so older snapshots and hand-written fixtures still parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub san: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -71,6 +84,16 @@ pub struct OfferRequest {
     pub request_id: Option<u32>,
     pub offer_intent: Option<OfferIntent>,
     pub expected_position_id: Option<PositionId>,
+}
+
+// The opponents' ratings a seek accepts, both ends included: the API's
+// `ratingRange` ("1500-1800"). New game works it out from your rating, as
+// Lichess mobile does; the backend checks it before it is sent. Numbers
+// instead of the API's string keep a malformed range from reaching Lichess.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub struct RatingRange {
+    pub min: u32,
+    pub max: u32,
 }
 
 // A delay alone would label maintenance as rate limiting. A separate
@@ -137,23 +160,55 @@ pub enum FrontendMessage {
     LeaveGame { game_id: String },
     // `color` is "white"/"black"/"random" -- same enum Lichess's own
     // ChallengeColor.yaml uses for both /api/board/seek and /api/challenge/{username}.
+    // `days` (correspondence, days per move) replaces the omitted clock fields.
+    // A separate correspondence message would duplicate each action's scoped
+    // replies, while an enum on the wire drops a bad value before that reply.
+    // A correspondence seek omits `color` too: the spec offers it only for
+    // real-time seeks. `rating_range` is left out for any opponent; the spec
+    // offers it to both kinds of seek.
     CreateSeek {
+        #[serde(default)]
         minutes: u32,
+        #[serde(default)]
         increment: u32,
+        #[serde(default)]
+        days: Option<u32>,
         rated: bool,
+        #[serde(default = "default_random_color")]
         color: String,
+        #[serde(default)]
+        rating_range: Option<RatingRange>,
         request_id: Option<u32>,
     },
+    // `fen` restarts a game from a position (a Rematch of one). The challenge
+    // specs take it for unrated games (FromPositionFEN.yaml), and Lichess makes
+    // a non-initial position From Position itself (lila ApiConfig.autoVariant).
     CreateChallenge {
-        username: String, minutes: u32, increment: u32, rated: bool, color: String,
+        username: String,
+        #[serde(default)]
+        minutes: u32,
+        #[serde(default)]
+        increment: u32,
+        #[serde(default)]
+        days: Option<u32>,
+        rated: bool,
+        color: String,
+        #[serde(default)]
+        fen: Option<String>,
         request_id: Option<u32>,
     },
     ChallengeAi {
         level: u8,
+        #[serde(default)]
         minutes: u32,
+        #[serde(default)]
         increment: u32,
+        #[serde(default)]
+        days: Option<u32>,
         // Omission keeps the legacy random choice. A required field breaks older clients, and a wire enum drops invalid choices before the scoped reply.
         color: Option<String>,
+        #[serde(default)]
+        fen: Option<String>,
         request_id: Option<u32>,
     },
     #[serde(alias = "CancelSeek")]
@@ -167,6 +222,11 @@ pub enum FrontendMessage {
     AddTime { seconds: u32, request_id: Option<u32> },
     ClaimVictory { request_id: Option<u32> },
     ClaimDraw { request_id: Option<u32> },
+    // One of chat::START_PRESETS or chat::END_PRESETS, to the player room of
+    // the open board's game. Any other text is refused before any request.
+    // Answered by ChatSent or ChatFailed, keyed by game and text: each preset
+    // goes once per game, so the pair names the request.
+    SendChat { game_id: String, text: String },
     RequestChallenges {
         // A fresh Home needs the account snapshot. Always replaying adds traffic on
         // manual retry, and a frontend copy misses changes while detached.
@@ -184,8 +244,13 @@ pub enum FrontendMessage {
         #[serde(default)]
         dark_mode: Option<bool>,
         auto_queen_promotion: bool,
+        // "never", "correspondence" or "always" (settings::ConfirmMoves), checked
+        // by the backend. A string keeps a bad value from rejecting the whole
+        // save; older clients send only the switch it replaced.
         #[serde(default)]
-        move_confirmation: bool,
+        confirm_moves: Option<String>,
+        #[serde(default)]
+        move_confirmation: Option<bool>,
         #[serde(default)]
         minimal_highlights: bool,
         #[serde(default)]
@@ -207,8 +272,12 @@ pub enum FrontendMessage {
     },
     // Clears the saved token (see backend/src/settings.rs's sibling token file)
     // and resets to the logged-out state -- there was previously no in-app way
-    // to do this at all short of editing files on the device directly.
+    // to do this at all short of editing files on the device directly. The
+    // token is also revoked at Lichess; SignedOut reports whether that worked.
     LogOut,
+    // Settings' About section. Asked for on demand: a startup field would sit
+    // in main.qml's state only for one screen to read.
+    RequestAppInfo,
     // Match replies to one filter request. Comparing filter values fails
     // when a filter is reused, while FIFO replies can expose stale rows.
     RequestGameHistory {
@@ -359,6 +428,7 @@ pub struct OngoingGameSummary {
     pub correspondence_seconds_left: Option<u32>,
     // An optional per-game age preserves both clocks' phases. A single age
     // resets one clock, while subtracting whole seconds loses its next tick.
+    // A running real-time clock (clock_running) is aged the same way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub correspondence_age_ms: Option<u64>,
     // As with invitations, keep the label key and the backend's compatibility
@@ -369,6 +439,26 @@ pub struct OngoingGameSummary {
     pub board_supported: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board_unavailable_reason: Option<String>,
+    // Home's board thumbnail: the FEN's validated placement field, the
+    // account's side ("white"/"black", the thumbnail's orientation), and the
+    // last move's two squares ("e2e4"). Absent fields leave a text-only row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_move: Option<String>,
+    // A known Lichess speed key. Home names real-time speeds; correspondence
+    // keeps its deadline wording.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    // The account's real-time clock on its turn, like correspondence_seconds_left
+    // for deadlines. It runs only after the account's first move: before that
+    // Lichess counts the first-move timer instead, so a ticking label would lie.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_seconds_left: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clock_running: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -402,6 +492,10 @@ pub struct PlayerIdentity {
     pub title: Option<String>,
     pub rating: Option<u32>,
     pub provisional: bool,
+    // Stockfish's level (1-8) for a computer opponent. Lichess answers some
+    // actions differently there, e.g. it takes a move back at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_level: Option<u8>,
 }
 
 // Delivered separately so optional profile enrichment can never delay or enlarge
@@ -477,6 +571,15 @@ pub struct HistoryGameSummary {
     pub speed: Option<String>,
     pub opening_name: Option<String>,
     pub created_at_ms: Option<i64>,
+    // Lichess's clock terms in seconds ("Blitz 3+2"), or correspondence days
+    // per move. Omitted when the export has none, so older rows are unchanged;
+    // a preformatted label would hide the units from the frontend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_initial_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_increment_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days_per_turn: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -501,9 +604,13 @@ pub struct MoveAnalysis {
     // "Inaccuracy"/"Mistake"/"Blunder", or None for an unremarkable move.
     pub judgment: Option<String>,
     // e.g. "Blunder. Nxg6 was best." -- Lichess's own ready-made caption,
-    // shown as-is rather than reconstructed from separate best-move/variation
-    // fields this app doesn't otherwise model.
+    // shown as-is rather than reconstructed from the best move and variation.
     pub judgment_comment: Option<String>,
+    // Lichess's best move from the position before this ply ("d5e4",
+    // "e7e8q"), checked legal there; castling is the king's own move. Review
+    // draws it as the judged move's arrow. Omitted when absent or illegal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -520,6 +627,48 @@ impl GameOutcome {
     pub(crate) fn with_rating_diff(mut self, rating_diff: Option<i32>) -> Self {
         self.rating_diff = rating_diff.filter(|_| self.result != "aborted");
         self
+    }
+}
+
+// What the result card's Rematch and New opponent send, built from the
+// finished game in CreateChallenge/ChallengeAi/CreateSeek's own fields.
+// Personal tokens have no rematch offer, so a rematch is an ordinary challenge
+// with the sides swapped, as lila's ChallengeMaker builds one. Parsing
+// game_details would couple the card to display copy, and a separate message
+// could arrive after the card.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RematchTerms {
+    // The opponent's Lichess username, or the computer's level (1-8). Neither
+    // for an opponent who cannot be challenged (anonymous), which leaves only
+    // a new pairing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
+    // The game's clock in whole minutes and seconds per move, or its days per
+    // move; never both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub increment: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+    pub rated: bool,
+    // The side the account takes in the rematch: the one it did not play.
+    pub color: &'static str,
+    // A From Position game's start, which its rematch keeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fen: Option<String>,
+    // The game came from an open seek (lobby or pool) at a speed this device
+    // seeks (Rapid or slower), so a seek with the same clock and mode finds a
+    // new opponent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new_opponent: bool,
+}
+
+impl RematchTerms {
+    pub fn challenges_opponent(&self) -> bool {
+        self.username.is_some() || self.level.is_some()
     }
 }
 
@@ -571,6 +720,10 @@ pub struct CloudEvaluationLine {
     pub depth: u32,
     pub knodes: u64,
     pub best_line: Vec<String>,
+    // The line's first move as from-to UCI (castling as the king's move), so
+    // Review can draw it: SAN alone does not say which piece moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best_move: Option<String>,
 }
 
 // A typed database selects a fixed API route. A free-form path can leave the
@@ -699,6 +852,11 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
     },
     LogoutFailed { message: String },
+    // The local sign-in is gone either way. `token_revoked` is false only when
+    // Lichess could not confirm the revocation, so the old token may still work
+    // until it is revoked on the website.
+    SignedOut { token_revoked: bool },
+    AppInfo { version: String },
     TokenVerified {
         username: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -794,6 +952,15 @@ pub enum BackendMessage {
         wait_reason: Option<ReadWaitReason>,
     },
     SeekEnded {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<u32>,
+    },
+    // A correspondence seek is posted once and stays open on Lichess until
+    // someone joins; the game then arrives like any other on Home. SeekCreated
+    // would start a search screen that only a closed connection ends.
+    CorrespondenceSeekPosted {
+        seek_id: String,
+        days: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
     },
@@ -1034,6 +1201,10 @@ pub enum BackendMessage {
         // execute a queued premove between updates, while a second snapshot type duplicates board data.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<Box<GameOutcome>>,
+        // Only beside an outcome: the result card is the one reader, and
+        // every move's snapshot would otherwise repeat it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rematch: Option<Box<RematchTerms>>,
     },
     // An outcome can be valid even when its position cannot be replayed.
     // BoardState would mislabel the previous position and a stream error loses the result.
@@ -1125,6 +1296,13 @@ pub enum BackendMessage {
     // Lichess refreshes the countdown in these events. Zero enables the claim
     // controls without a local timer, and the endpoint still verifies the claim.
     OpponentGone { game_id: String, gone: bool, claim_win_in_seconds: Option<u64> },
+    // The opponent's newest player-room line (chat::opponent_line): one
+    // plain, untrusted line. Spectator, system and your own lines never come.
+    ChatLine { game_id: String, username: String, text: String },
+    // A SendChat preset Lichess accepted, now or earlier in the game.
+    ChatSent { game_id: String, text: String },
+    // A SendChat that was refused or failed; the preset can be tried again.
+    ChatFailed { game_id: String, text: String, message: String },
     PlayerStatuses { game_id: String, players: Box<[PlayerStatusSummary]> },
     PendingChallenges { challenges: Vec<ChallengeInfo> },
     SettingsState {
@@ -1324,6 +1502,10 @@ pub enum BackendMessage {
         legal_moves: Box<[LegalMove]>,
         in_check: bool,
         status: String,
+        // The piece this move takes ("bN"), as MovePreview names it, so a
+        // board showing the move can add it to the captured pieces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        captured_piece: Option<String>,
     },
     AnalysisFailed { request_id: u32, message: String },
     // Sent when the account event stream's `gameFinish` (see
@@ -1396,6 +1578,35 @@ mod tests {
     }
 
     #[test]
+    fn home_game_thumbnail_and_clock_fields_are_optional_on_the_wire() {
+        let mut game = OngoingGameSummary {
+            game_id: "g1".into(), opponent_name: None, opponent_rating: None, is_my_turn: true,
+            correspondence_seconds_left: None, correspondence_age_ms: None, variant: None,
+            board_supported: None, board_unavailable_reason: None, fen: None, color: None,
+            last_move: None, speed: None, clock_seconds_left: None, clock_running: false,
+        };
+        // An older-style row serializes exactly as before.
+        assert_eq!(serde_json::to_value(&game).unwrap(), serde_json::json!({
+            "game_id": "g1", "opponent_name": null, "opponent_rating": null, "is_my_turn": true,
+        }));
+        game.fen = Some("8/8/8/8/8/8/8/K6k".into());
+        game.color = Some("black".into());
+        game.last_move = Some("a2a1".into());
+        game.speed = Some("blitz".into());
+        game.clock_seconds_left = Some(151);
+        game.clock_running = true;
+        let message = BackendMessage::HomeGameUpdated { game: Box::new(game) };
+        assert_eq!(serde_json::to_value(&message).unwrap(), serde_json::json!({
+            "type": "HomeGameUpdated",
+            "game": {
+                "game_id": "g1", "opponent_name": null, "opponent_rating": null, "is_my_turn": true,
+                "fen": "8/8/8/8/8/8/8/K6k", "color": "black", "last_move": "a2a1", "speed": "blitz",
+                "clock_seconds_left": 151, "clock_running": true,
+            },
+        }));
+    }
+
+    #[test]
     fn a_home_challenge_request_can_opt_into_replaying_the_account_cache() {
         for (json, replay_cached) in [
             (r#"{"type":"RequestChallenges"}"#, false),
@@ -1448,15 +1659,30 @@ mod tests {
                 from: "e7".into(),
                 to: "e5".into(),
                 promotion: None,
+                san: None,
             }]
             .into_boxed_slice(),
             in_check: false,
             status: "playing".into(),
+            captured_piece: None,
         })
         .unwrap();
         assert!(json.contains(r#""type":"AnalysisMove""#));
         assert!(json.contains(r#""request_id":7"#));
         assert!(json.contains(r#""san":"e4""#));
+        assert!(!json.contains("captured_piece"));
+        let capture_json = serde_json::to_string(&BackendMessage::AnalysisMove {
+            request_id: Some(8),
+            from_fen: "before-exd5".into(),
+            fen: "after-exd5".into(),
+            san: "exd5".into(),
+            legal_moves: vec![].into_boxed_slice(),
+            in_check: false,
+            status: "playing".into(),
+            captured_piece: Some("bP".into()),
+        })
+        .unwrap();
+        assert!(capture_json.contains(r#""captured_piece":"bP""#));
         let position_json = serde_json::to_string(&BackendMessage::AnalysisPosition {
             request_id: None,
             requested_fen: "startpos".into(),
@@ -1477,12 +1703,14 @@ mod tests {
                 depth: 31,
                 knodes: 123456,
                 best_line: vec!["e4".into(), "e5".into()],
+                best_move: Some("e2e4".into()),
             },
         })
         .unwrap();
         assert!(cloud_json.contains(r#""type":"CloudEvaluation""#));
         assert!(cloud_json.contains(r#""request_id":8"#));
         assert!(cloud_json.contains(r#""best_line":["e4","e5"]"#));
+        assert!(cloud_json.contains(r#""best_move":"e2e4""#));
     }
 
     #[test]
@@ -1572,7 +1800,8 @@ mod tests {
                 request_id: None,
                 dark_mode: None,
                 auto_queen_promotion: true,
-                move_confirmation: false,
+                confirm_moves: None,
+                move_confirmation: None,
                 minimal_highlights: false,
                 premoves_enabled: false,
                 live_clock_enabled: true,
@@ -1593,7 +1822,8 @@ mod tests {
                 request_id: Some(17),
                 dark_mode: Some(true),
                 auto_queen_promotion: false,
-                move_confirmation: true,
+                confirm_moves: None,
+                move_confirmation: Some(true),
                 minimal_highlights: true,
                 premoves_enabled: true,
                 live_clock_enabled: true,
@@ -1611,7 +1841,8 @@ mod tests {
             settings: crate::settings::AppSettings {
                 dark_mode: true,
                 auto_queen_promotion: true,
-                move_confirmation: true,
+                confirm_moves: crate::settings::ConfirmMoves::Always,
+                minimal_highlights: true,
                 premoves_enabled: true,
                 live_clock_enabled: false,
                 board_theme: "blue".to_owned(),
@@ -1626,12 +1857,30 @@ mod tests {
         assert!(json.contains(r#""request_id":17"#));
         assert!(json.contains(r#""dark_mode":true"#));
         assert!(json.contains(r#""auto_queen_promotion":true"#));
-        assert!(json.contains(r#""move_confirmation":true"#));
+        assert!(json.contains(r#""confirm_moves":"always""#));
+        assert!(!json.contains("move_confirmation"));
         assert!(json.contains(r#""minimal_highlights":true"#));
         assert!(json.contains(r#""premoves_enabled":true"#));
         assert!(json.contains(r#""live_clock_enabled":false"#));
         assert!(json.contains(r#""board_theme":"blue""#));
         assert!(json.contains(r#""piece_set":"merida""#));
+    }
+
+    #[test]
+    fn save_settings_carries_the_confirm_moves_choice_as_sent() {
+        // Any string parses; the backend checks it (settings::ConfirmMoves),
+        // so a bad value cannot reject the other settings in the same save.
+        for choice in ["never", "correspondence", "always", "sometimes"] {
+            let message = serde_json::from_str::<FrontendMessage>(&format!(
+                r#"{{"type":"SaveSettings","auto_queen_promotion":false,"confirm_moves":"{choice}"}}"#
+            ))
+            .unwrap();
+            let FrontendMessage::SaveSettings { confirm_moves, move_confirmation, .. } = message else {
+                panic!("expected SaveSettings");
+            };
+            assert_eq!(confirm_moves.as_deref(), Some(choice));
+            assert_eq!(move_confirmation, None);
+        }
     }
 
     #[test]
@@ -1679,6 +1928,55 @@ mod tests {
     }
 
     #[test]
+    fn history_rows_carry_time_control_terms_only_when_known() {
+        let row = HistoryGameSummary {
+            game_id: "abcd1234".into(),
+            opponent_name: Some("Bob".into()),
+            opponent_rating: Some(1500),
+            your_color: Some("white"),
+            result: "win".into(),
+            termination: "Checkmate".into(),
+            rating_diff: Some(7),
+            your_analysis: None,
+            rated: Some(true),
+            variant: Some("standard".into()),
+            review_supported: Some(true),
+            speed: Some("blitz".into()),
+            opening_name: None,
+            created_at_ms: Some(1),
+            clock_initial_seconds: None,
+            clock_increment_seconds: None,
+            days_per_turn: None,
+        };
+        let history = |games| serde_json::to_value(BackendMessage::GameHistory {
+            request_id: Some(1), games, has_unavailable_games: false, next_cursor: None,
+        }).unwrap();
+
+        // Rows without terms keep the earlier wire shape.
+        let legacy = history(vec![row.clone()]);
+        let fields = legacy["games"][0].as_object().unwrap();
+        for key in ["clock_initial_seconds", "clock_increment_seconds", "days_per_turn"] {
+            assert!(!fields.contains_key(key), "{key} should be omitted");
+        }
+        assert_eq!(legacy["games"][0]["speed"], "blitz");
+        assert_eq!(legacy["games"][0]["opening_name"], serde_json::Value::Null);
+
+        let clock = HistoryGameSummary {
+            clock_initial_seconds: Some(30), clock_increment_seconds: Some(0), ..row.clone()
+        };
+        let correspondence = HistoryGameSummary {
+            game_id: "corr1234".into(), speed: Some("correspondence".into()), days_per_turn: Some(3), ..row
+        };
+        let wire = history(vec![clock, correspondence]);
+        assert_eq!(wire["games"][0]["clock_initial_seconds"], 30);
+        assert_eq!(wire["games"][0]["clock_increment_seconds"], 0);
+        assert!(wire["games"][0].get("days_per_turn").is_none());
+        assert_eq!(wire["games"][1]["days_per_turn"], 3);
+        assert!(wire["games"][1].get("clock_initial_seconds").is_none());
+        assert!(wire["games"][1].get("clock_increment_seconds").is_none());
+    }
+
+    #[test]
     fn computer_challenge_accepts_explicit_and_legacy_color_choices() {
         for color in [None, Some("white"), Some("black"), Some("random")] {
             let mut payload = serde_json::json!({
@@ -1694,11 +1992,123 @@ mod tests {
                     level: 3,
                     minutes: 10,
                     increment: 2,
+                    days: None,
                     color: color.map(str::to_owned),
+                    fen: None,
                     request_id: Some(7),
                 },
             );
         }
+    }
+
+    // Correspondence omits the clock, and a seek omits the color it cannot use.
+    // The days value is checked later, so a bad one still gets a scoped reply.
+    #[test]
+    fn match_requests_accept_days_in_place_of_a_clock() {
+        let parse = |json: &str| serde_json::from_str::<FrontendMessage>(json).unwrap();
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","days":3,"rated":true,"request_id":4}"#),
+            FrontendMessage::CreateSeek {
+                minutes: 0, increment: 0, days: Some(3), rated: true, color: "random".into(), rating_range: None,
+                request_id: Some(4),
+            },
+        );
+        assert_eq!(
+            parse(r#"{"type":"CreateChallenge","username":"friend","days":7,"rated":false,"color":"white","request_id":5}"#),
+            FrontendMessage::CreateChallenge {
+                username: "friend".into(), minutes: 0, increment: 0, days: Some(7), rated: false,
+                color: "white".into(), fen: None, request_id: Some(5),
+            },
+        );
+        assert_eq!(
+            parse(r#"{"type":"ChallengeAi","level":2,"days":14,"color":"black","request_id":6}"#),
+            FrontendMessage::ChallengeAi {
+                level: 2, minutes: 0, increment: 0, days: Some(14), color: Some("black".into()), fen: None, request_id: Some(6),
+            },
+        );
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","days":4,"rated":false}"#),
+            FrontendMessage::CreateSeek {
+                minutes: 0, increment: 0, days: Some(4), rated: false, color: "random".into(), rating_range: None,
+                request_id: None,
+            },
+        );
+        // Real-time requests are unchanged.
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","minutes":10,"increment":5,"rated":false,"color":"black"}"#),
+            FrontendMessage::CreateSeek {
+                minutes: 10, increment: 5, days: None, rated: false, color: "black".into(), rating_range: None,
+                request_id: None,
+            },
+        );
+    }
+
+    // A Rematch of a From Position game sends its start; older clients send none.
+    #[test]
+    fn challenges_carry_an_optional_start_position() {
+        const ODDS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1";
+        let parse = |json: serde_json::Value| serde_json::from_value::<FrontendMessage>(json).unwrap();
+        assert_eq!(
+            parse(serde_json::json!({"type": "CreateChallenge", "username": "Friend", "minutes": 10, "increment": 5,
+                "rated": false, "color": "black", "fen": ODDS, "request_id": 9})),
+            FrontendMessage::CreateChallenge {
+                username: "Friend".into(), minutes: 10, increment: 5, days: None, rated: false,
+                color: "black".into(), fen: Some(ODDS.into()), request_id: Some(9),
+            },
+        );
+        assert_eq!(
+            parse(serde_json::json!({"type": "ChallengeAi", "level": 4, "days": 3, "color": "white", "fen": ODDS})),
+            FrontendMessage::ChallengeAi {
+                level: 4, minutes: 0, increment: 0, days: Some(3), color: Some("white".into()),
+                fen: Some(ODDS.into()), request_id: None,
+            },
+        );
+    }
+
+    // Both kinds of seek may carry a range; leaving it out (or null) means
+    // any opponent. Its bounds are checked later, so a bad one still gets a
+    // scoped reply.
+    #[test]
+    fn seeks_take_an_optional_rating_range() {
+        let parse = |json: &str| serde_json::from_str::<FrontendMessage>(json);
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","minutes":10,"increment":0,"rated":true,"color":"random",
+                "rating_range":{"min":1320,"max":1720},"request_id":3}"#).unwrap(),
+            FrontendMessage::CreateSeek {
+                minutes: 10, increment: 0, days: None, rated: true, color: "random".into(),
+                rating_range: Some(RatingRange { min: 1320, max: 1720 }), request_id: Some(3),
+            },
+        );
+        assert_eq!(
+            parse(r#"{"type":"CreateSeek","days":3,"rated":false,"rating_range":{"min":1300,"max":2100}}"#).unwrap(),
+            FrontendMessage::CreateSeek {
+                minutes: 0, increment: 0, days: Some(3), rated: false, color: "random".into(),
+                rating_range: Some(RatingRange { min: 1300, max: 2100 }), request_id: None,
+            },
+        );
+        assert!(matches!(
+            parse(r#"{"type":"CreateSeek","minutes":10,"increment":0,"rated":false,"rating_range":null}"#).unwrap(),
+            FrontendMessage::CreateSeek { rating_range: None, .. }
+        ));
+        // Out of order still parses: the match request answers it.
+        assert!(matches!(
+            parse(r#"{"type":"CreateSeek","minutes":10,"increment":0,"rated":false,"rating_range":{"min":1700,"max":1300}}"#)
+                .unwrap(),
+            FrontendMessage::CreateSeek { rating_range: Some(RatingRange { min: 1700, max: 1300 }), .. }
+        ));
+        // The API's own string form, a half range or a negative rating is not a range.
+        for range in [r#""1500-1800""#, r#"{"min":1500}"#, r#"{"min":-100,"max":300}"#] {
+            let json = format!(r#"{{"type":"CreateSeek","minutes":10,"increment":0,"rated":false,"rating_range":{range}}}"#);
+            assert!(parse(&json).is_err(), "{range}");
+        }
+    }
+
+    #[test]
+    fn correspondence_seek_posted_names_the_seek_and_its_days() {
+        let reply = BackendMessage::CorrespondenceSeekPosted { seek_id: "seek0001".into(), days: 3, request_id: Some(8) };
+        assert_eq!(serde_json::to_value(reply).unwrap(), serde_json::json!({
+            "type": "CorrespondenceSeekPosted", "seek_id": "seek0001", "days": 3, "request_id": 8,
+        }));
     }
 
     #[test]
@@ -1913,6 +2323,13 @@ mod tests {
                 mate_in: Some(3),
                 judgment: Some("Blunder".into()),
                 judgment_comment: Some("Blunder. Nxg6 was best.".into()),
+                best: Some("h4g6".into()),
+            }, MoveAnalysis {
+                eval_cp: Some(20),
+                mate_in: None,
+                judgment: None,
+                judgment_comment: None,
+                best: None,
             }],
             your_color: None,
             archive_opponent: None,
@@ -1938,6 +2355,9 @@ mod tests {
         assert!(json.contains(r#""clock_ms":[4294967300,null,29900]"#));
         assert!(json.contains(r#""mate_in":3"#));
         assert!(json.contains(r#""judgment":"Blunder""#));
+        // Only the ply with a best move carries one.
+        assert!(json.contains(r#""best":"h4g6""#));
+        assert_eq!(json.matches(r#""best":"#).count(), 1);
     }
 
     #[test]
@@ -1949,6 +2369,23 @@ mod tests {
         assert!(json.contains(r#""type":"RatingDiff""#));
         assert!(json.contains(r#""game_id":"g1""#));
         assert!(json.contains(r#""rating_diff":-9"#));
+    }
+
+    #[test]
+    fn chat_messages_keep_their_wire_shape() {
+        assert_eq!(
+            serde_json::from_str::<FrontendMessage>(r#"{"type":"SendChat","game_id":"g1","text":"Good luck"}"#).unwrap(),
+            FrontendMessage::SendChat { game_id: "g1".into(), text: "Good luck".into() }
+        );
+        assert!(serde_json::from_str::<FrontendMessage>(r#"{"type":"SendChat","text":"Good luck"}"#).is_err());
+        let line = BackendMessage::ChatLine { game_id: "g1".into(), username: "MagnusFan".into(), text: "Good luck!".into() };
+        assert_eq!(serde_json::to_string(&line).unwrap(),
+            r#"{"type":"ChatLine","game_id":"g1","username":"MagnusFan","text":"Good luck!"}"#);
+        let sent = BackendMessage::ChatSent { game_id: "g1".into(), text: "Hello".into() };
+        assert_eq!(serde_json::to_string(&sent).unwrap(), r#"{"type":"ChatSent","game_id":"g1","text":"Hello"}"#);
+        let failed = BackendMessage::ChatFailed { game_id: "g1".into(), text: "Hello".into(), message: "Not sent".into() };
+        assert_eq!(serde_json::to_string(&failed).unwrap(),
+            r#"{"type":"ChatFailed","game_id":"g1","text":"Hello","message":"Not sent"}"#);
     }
 
     #[test]
@@ -2074,7 +2511,8 @@ mod tests {
             turn: "white".into(),
             white_time_ms: 600_000,
             black_time_ms: 600_000,
-            legal_moves: vec![LegalMove { from: "e2".into(), to: "e4".into(), promotion: None }].into_boxed_slice(),
+            legal_moves: vec![LegalMove { from: "e2".into(), to: "e4".into(), promotion: None, san: Some("e4".into()) }]
+                .into_boxed_slice(),
             last_move: None,
             your_color: "white",
             your_color_unverified: false,
@@ -2104,6 +2542,7 @@ mod tests {
                 title: Some("IM".into()),
                 rating: Some(1700),
                 provisional: true,
+                ai_level: None,
             }),
             opponent_player: Box::new(PlayerIdentity {
                 id: None,
@@ -2111,6 +2550,7 @@ mod tests {
                 title: None,
                 rating: None,
                 provisional: false,
+                ai_level: None,
             }),
             game_description: "Casual Rapid • 10 min + 0 sec/move".into(),
             game_details: "Rapid • 10 min + 0 sec/move".into(),
@@ -2119,9 +2559,11 @@ mod tests {
             main_clock_paused: false,
             initial_clock_ms: Some(Box::new(600_000)),
             outcome: None,
+            rematch: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"BoardState""#));
+        assert!(!json.contains("rematch"));
         assert!(json.contains(r#""game_id":"g1""#));
         assert!(json.contains(r#""rated":false"#));
         assert!(json.contains(r#""game_details":"Rapid • 10 min + 0 sec/move""#));
@@ -2133,6 +2575,18 @@ mod tests {
         assert!(json.contains(r#""fen":"startpos""#));
         assert!(json.contains(r#""initial_in_check":false"#));
         assert!(json.contains(r#""your_player":{"id":"alice","name":"Alice","title":"IM","rating":1700,"provisional":true}"#));
+        assert!(json.contains(r#""legal_moves":[{"from":"e2","to":"e4","promotion":null,"san":"e4"}]"#));
+    }
+
+    #[test]
+    fn legal_move_san_is_optional_on_the_wire() {
+        let bare = LegalMove { from: "g1".into(), to: "f3".into(), promotion: None, san: None };
+        assert_eq!(serde_json::to_string(&bare).unwrap(), r#"{"from":"g1","to":"f3","promotion":null}"#);
+        let parsed: LegalMove = serde_json::from_str(r#"{"from":"g1","to":"f3","promotion":null}"#).unwrap();
+        assert_eq!(parsed, bare);
+        let named: LegalMove =
+            serde_json::from_str(r#"{"from":"e7","to":"e8","promotion":"q","san":"e8=Q+"}"#).unwrap();
+        assert_eq!(named.san.as_deref(), Some("e8=Q+"));
     }
 
     #[test]
@@ -2141,6 +2595,26 @@ mod tests {
         assert_eq!(json, r#"{"type":"AuthenticationRequired"}"#);
         let request = serde_json::from_str::<FrontendMessage>(r#"{"type":"RetryAuthentication"}"#).unwrap();
         assert_eq!(request, FrontendMessage::RetryAuthentication);
+    }
+
+    #[test]
+    fn signing_out_reports_whether_lichess_revoked_the_token() {
+        for revoked in [true, false] {
+            let json = serde_json::to_string(&BackendMessage::SignedOut { token_revoked: revoked }).unwrap();
+            assert_eq!(json, format!(r#"{{"type":"SignedOut","token_revoked":{revoked}}}"#));
+        }
+        let json = serde_json::to_string(&BackendMessage::LogoutFailed { message: "denied".into() }).unwrap();
+        assert_eq!(json, r#"{"type":"LogoutFailed","message":"denied"}"#);
+    }
+
+    #[test]
+    fn app_info_carries_the_package_version() {
+        let request = serde_json::from_str::<FrontendMessage>(r#"{"type":"RequestAppInfo"}"#).unwrap();
+        assert_eq!(request, FrontendMessage::RequestAppInfo);
+        assert!(!APP_VERSION.is_empty());
+        assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));
+        let json = serde_json::to_string(&BackendMessage::AppInfo { version: APP_VERSION.into() }).unwrap();
+        assert_eq!(json, format!(r#"{{"type":"AppInfo","version":"{APP_VERSION}"}}"#));
     }
 
     #[test]

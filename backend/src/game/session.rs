@@ -3,10 +3,12 @@ use crate::game::rules::{
     advance_uci_game, apply_uci_move, captured_piece_code, legal_moves, replay_uci_game_from_position,
     resolve_uci_move, starting_position, supports_variant,
 };
+use crate::lichess::client::CORRESPONDENCE_DAYS;
 use crate::lichess::models::{GameFull, GameState, ParticipantPerspective};
 use crate::protocol::{
     BackendMessage, CaptureHistoryUpdate, GameAction, GameActionRequest, GameOutcome, HistoryCapture,
     LegalMove, OfferIntent, OfferRequest, OpponentDeparture, PlayerIdentity, PlayerStatusSummary, PositionId,
+    RematchTerms,
 };
 use shakmaty::{uci::UciMove, Chess, Color, Move, Position, Square};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -96,6 +98,12 @@ pub struct GameSession {
     lapsed_draw_offer: Option<(String, Color)>,
     // Lichess ignores a new offer until 20 plies after your last one.
     own_draw_offer_ply: Option<usize>,
+    // The result card's terms, fixed from gameFull like opponent_player; the
+    // mode and seek origin are filled in when the outcome is sent.
+    rematch: Option<RematchTerms>,
+    // gameFull has no source. The account's game list and gameStart do, so
+    // the stream sets this when it builds the session.
+    pub from_seek: bool,
 }
 
 fn next_position_id() -> PositionId {
@@ -159,6 +167,49 @@ fn you<'a>(full: &'a GameFull, your_color: &str) -> &'a crate::lichess::models::
     if your_color == "black" { &full.black } else { &full.white }
 }
 
+// The same game again with the sides swapped, as lila's ChallengeMaker builds
+// a rematch: clock or days, mode, From Position start. None where the account's
+// side is a guess, for arena games (no rematch there), and where New game's
+// form, which a rematch fills, cannot carry the time control: unlimited games,
+// and clocks that are not whole minutes. The challenge API takes both (no clock
+// and no days; a 15, 30, 45 or 90 s limit), but the form offers neither, so
+// the app creates no such game either. The opponent is left out where the
+// challenge specs refuse the increment (above 60 s), which a lobby seek allows
+// up to 180 s.
+fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<RematchTerms> {
+    let your_color = known_color?;
+    if full.tournament_id.is_some() {
+        return None;
+    }
+    let (minutes, increment, days) = match (&full.clock, full.days_per_turn) {
+        (Some(clock), _) if clock.initial % 60_000 == 0 && clock.increment % 1_000 == 0 => (
+            Some(u32::try_from(clock.initial / 60_000).ok()?),
+            Some(u32::try_from(clock.increment / 1_000).ok()?),
+            None,
+        ),
+        (None, Some(days)) if CORRESPONDENCE_DAYS.contains(&days) => (None, None, Some(days)),
+        _ => return None,
+    };
+    let opponent = opponent(full, your_color);
+    let challengeable = increment.is_none_or(|seconds| seconds <= 60);
+    // Lichess's own capitalization reads better in the waiting panel; the
+    // ID still names the account if the name is something else.
+    let username = opponent.id.as_ref()
+        .filter(|_| challengeable && opponent.ai_level.is_none())
+        .map(|id| opponent.name.clone().filter(|name| name.eq_ignore_ascii_case(id)).unwrap_or_else(|| id.clone()));
+    Some(RematchTerms {
+        username,
+        level: opponent.ai_level.filter(|_| challengeable),
+        minutes,
+        increment,
+        days,
+        rated: full.rated,
+        color: if your_color == "white" { "black" } else { "white" },
+        fen: (full.variant.key == "fromPosition" && full.initial_fen != "startpos").then(|| full.initial_fen.clone()),
+        new_opponent: false,
+    })
+}
+
 struct OfferState {
     by_you: bool,
     by_opponent: bool,
@@ -185,6 +236,7 @@ fn player_identity(player: &crate::lichess::models::Player) -> PlayerIdentity {
         title: player.title.clone(),
         rating: player.rating,
         provisional: player.provisional.unwrap_or(false),
+        ai_level: player.ai_level,
     }
 }
 
@@ -361,6 +413,7 @@ fn to_board_state(
             }
             Box::new(result.with_rating_diff(session.result_rating_diff()))
         }),
+        rematch: state.is_terminal().then(|| session.finished_rematch_terms()).flatten().map(Box::new),
     }
 }
 
@@ -446,6 +499,8 @@ impl GameSession {
             clock_started,
             lapsed_draw_offer: None,
             own_draw_offer_ply: None,
+            rematch: rematch_terms(full, known_color),
+            from_seek: false,
         };
         session.note_own_draw_offer();
         let msg = session.board_state();
@@ -458,6 +513,15 @@ impl GameSession {
 
     fn result_rating_diff(&self) -> Option<i32> {
         self.your_rating_diff.filter(|_| self.rated)
+    }
+
+    // The finish can correct the mode (see the account stream), and only the
+    // stream knows the source. Nothing to offer leaves the card as it was.
+    fn finished_rematch_terms(&self) -> Option<RematchTerms> {
+        let mut terms = self.rematch.clone()?;
+        terms.rated = self.rated;
+        terms.new_opponent = self.from_seek;
+        (terms.challenges_opponent() || terms.new_opponent).then_some(terms)
     }
 
     pub fn full_outcome_without_position(full: &GameFull, my_id: &str) -> BackendMessage {
@@ -987,6 +1051,29 @@ mod tests {
             }
             _ => panic!("expected BoardState"),
         }
+    }
+
+    #[test]
+    fn board_state_names_each_legal_move_in_san_after_a_stream_update() {
+        let full = sample_full("e2e4 e7e5");
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let json = serde_json::to_value(session.board_state()).unwrap();
+        let named = |from: &str, to: &str| {
+            json["legal_moves"].as_array().unwrap().iter()
+                .find(|m| m["from"] == from && m["to"] == to)
+                .map(|m| m["san"].clone())
+        };
+        assert_eq!(named("g1", "f3"), Some(serde_json::json!("Nf3")));
+        assert_eq!(named("d1", "h5"), Some(serde_json::json!("Qh5")));
+        assert!(json["legal_moves"].as_array().unwrap().iter().all(|m| m["san"].is_string()));
+
+        // The next position's moves are named against that position.
+        let mut state = full.state;
+        state.moves.push_str(" g1f3");
+        let after = serde_json::to_value(session.apply_state_update(state).unwrap()).unwrap();
+        let replies = after["legal_moves"].as_array().unwrap();
+        assert!(replies.iter().any(|m| m["from"] == "b8" && m["to"] == "c6" && m["san"] == "Nc6"));
+        assert!(replies.iter().all(|m| m["san"].is_string()));
     }
 
     #[test]
@@ -1976,8 +2063,13 @@ mod tests {
         full.black.id = None;
         let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         match msg {
-            BackendMessage::BoardState { opponent_player, .. } => {
+            BackendMessage::BoardState { opponent_player, your_player, .. } => {
                 assert_eq!(opponent_player.name.as_deref(), Some("Stockfish level 3"));
+                assert_eq!(opponent_player.ai_level, Some(3));
+                assert_eq!(your_player.ai_level, None);
+                let json = serde_json::to_value(&*opponent_player).unwrap();
+                assert_eq!(json["ai_level"], 3);
+                assert!(serde_json::to_value(&*your_player).unwrap().get("ai_level").is_none());
             }
             _ => panic!("expected BoardState"),
         }
@@ -2719,6 +2811,140 @@ mod lichess_round_tests {
         session.apply_stream_update(state("f1h1")).unwrap();
         assert_eq!(session.position_id, predicted);
         assert_eq!(session.state.moves, "f1h1");
+    }
+}
+
+#[cfg(test)]
+mod rematch_tests {
+    use super::*;
+    use crate::lichess::models::GameWinner;
+    use serde_json::{json, Value};
+
+    const ODDS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1";
+
+    // A rated 10+5 game the account won as White against Bob.
+    fn finished(changes: Value) -> GameFull {
+        let mut game = json!({
+            "type": "gameFull", "id": "g1", "variant": {"key": "standard", "name": "Standard"},
+            "speed": "rapid", "rated": true, "initialFen": "startpos",
+            "clock": {"initial": 600000, "increment": 5000},
+            "white": {"id": "my-id", "name": "My-Id"}, "black": {"id": "bob", "name": "Bob"},
+            "state": {"type": "gameState", "moves": "e2e4 e7e5", "wtime": 600000, "btime": 600000,
+                      "winc": 5000, "binc": 5000, "status": "resign", "winner": "white"}
+        });
+        for (key, value) in changes.as_object().unwrap() {
+            game[key] = value.clone();
+        }
+        serde_json::from_value(game).unwrap()
+    }
+
+    fn board_json(full: &GameFull, from_seek: bool) -> String {
+        let (mut session, _) = GameSession::from_game_full(full, "my-id").unwrap();
+        session.from_seek = from_seek;
+        serde_json::to_string(&session.board_state()).unwrap()
+    }
+
+    fn rematch(full: &GameFull, from_seek: bool) -> Value {
+        serde_json::from_str::<Value>(&board_json(full, from_seek)).unwrap()["rematch"].clone()
+    }
+
+    fn in_progress(full: &GameFull) -> GameFull {
+        let mut live = full.clone();
+        live.state.status = "started".into();
+        live.state.winner = GameWinner::Missing;
+        live
+    }
+
+    #[test]
+    fn a_finished_friend_game_offers_the_same_terms_with_the_sides_swapped() {
+        assert!(board_json(&finished(json!({})), false).contains(
+            r#""rematch":{"username":"Bob","minutes":10,"increment":5,"rated":true,"color":"black"}"#));
+        // As Black the rematch is played as White. A display name that is not
+        // the account's own spelling is not trusted as its username.
+        let as_black = finished(json!({
+            "white": {"id": "bob", "name": "Robert"}, "black": {"id": "my-id"},
+        }));
+        assert_eq!(rematch(&as_black, false),
+            json!({"username": "bob", "minutes": 10, "increment": 5, "rated": true, "color": "white"}));
+    }
+
+    #[test]
+    fn a_game_in_progress_carries_no_rematch() {
+        assert!(!board_json(&in_progress(&finished(json!({}))), true).contains("rematch"));
+    }
+
+    #[test]
+    fn the_board_update_that_ends_the_game_carries_the_rematch() {
+        let full = finished(json!({}));
+        let (mut session, _) = GameSession::from_game_full(&in_progress(&full), "my-id").unwrap();
+        // Lichess can correct the mode at the finish (the account stream).
+        session.rated = false;
+        let reply = serde_json::to_value(session.apply_state_update(full.state).unwrap()).unwrap();
+        assert_eq!(reply["rematch"],
+            json!({"username": "Bob", "minutes": 10, "increment": 5, "rated": false, "color": "black"}));
+    }
+
+    #[test]
+    fn a_computer_rematch_keeps_the_level_and_clock() {
+        let full = finished(json!({"rated": false, "black": {"aiLevel": 3}}));
+        assert_eq!(rematch(&full, false),
+            json!({"level": 3, "minutes": 10, "increment": 5, "rated": false, "color": "black"}));
+    }
+
+    #[test]
+    fn a_correspondence_rematch_keeps_the_days_per_move() {
+        let full = finished(json!({"speed": "correspondence", "clock": null, "daysPerTurn": 3}));
+        assert_eq!(rematch(&full, false), json!({"username": "Bob", "days": 3, "rated": true, "color": "black"}));
+        // Days outside the challenge set cannot be sent back.
+        let odd = finished(json!({"speed": "correspondence", "clock": null, "daysPerTurn": 4}));
+        assert!(rematch(&odd, true).is_null());
+    }
+
+    #[test]
+    fn a_from_position_rematch_restarts_from_the_same_position() {
+        let full = finished(json!({
+            "rated": false, "variant": {"key": "fromPosition", "name": "From Position"}, "initialFen": ODDS,
+        }));
+        assert_eq!(rematch(&full, false),
+            json!({"username": "Bob", "minutes": 10, "increment": 5, "rated": false, "color": "black", "fen": ODDS}));
+    }
+
+    #[test]
+    fn games_the_challenge_form_cannot_repeat_offer_nothing() {
+        for changes in [
+            // Arena games have no rematch on Lichess either.
+            json!({"tournamentId": "arena001"}),
+            // Unlimited time: no clock and no days.
+            json!({"speed": "correspondence", "clock": null}),
+            // Clocks that are not whole minutes and whole seconds.
+            json!({"clock": {"initial": 90000, "increment": 5000}}),
+            json!({"clock": {"initial": 600000, "increment": 500}}),
+            // An anonymous opponent cannot be challenged.
+            json!({"black": {"name": "Anonymous"}}),
+            // The account's side is a guess.
+            json!({"white": {"id": "someone"}}),
+        ] {
+            assert!(rematch(&finished(changes.clone()), false).is_null(), "{changes}");
+        }
+        // A seek cannot repeat a guessed side or an arena pairing either.
+        assert!(rematch(&finished(json!({"tournamentId": "arena001"})), true).is_null());
+        assert!(rematch(&finished(json!({"white": {"id": "someone"}})), true).is_null());
+    }
+
+    // GameSource.yaml's lobby and pool games can seek again with the same
+    // clock and mode. A challenge takes at most 60 s per move, a seek 180 s.
+    #[test]
+    fn a_seek_game_also_offers_a_new_opponent() {
+        assert_eq!(rematch(&finished(json!({})), true), json!({
+            "username": "Bob", "minutes": 10, "increment": 5, "rated": true, "color": "black", "new_opponent": true,
+        }));
+        let slow_increment = finished(json!({"clock": {"initial": 600000, "increment": 120000}}));
+        assert!(rematch(&slow_increment, false).is_null());
+        assert_eq!(rematch(&slow_increment, true),
+            json!({"minutes": 10, "increment": 120, "rated": true, "color": "black", "new_opponent": true}));
+        let anonymous = finished(json!({"black": {"name": "Anonymous"}}));
+        assert_eq!(rematch(&anonymous, true),
+            json!({"minutes": 10, "increment": 5, "rated": true, "color": "black", "new_opponent": true}));
     }
 }
 

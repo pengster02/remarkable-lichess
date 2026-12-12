@@ -1,5 +1,6 @@
 import QtQuick 2.9
 import "VariationTree.js" as VariationTree
+import "ReviewMemory.js" as ReviewMemory
 
 // Read-only replay of a finished game's move list, opened from
 // GameHistoryScreen.
@@ -22,7 +23,7 @@ Rectangle {
     // Visual bindings preserve legal moves and clearing pulses. Alternatives are separate replay settings or filtering board state.
     property bool showCoordinates: true
     property bool highlightLastMove: true
-    property bool minimalHighlights: true
+    property bool minimalHighlights: false
 
     BoardStyle {
         id: boardStyle
@@ -41,6 +42,7 @@ Rectangle {
     // visible without borrowing the next move's time.
     property var clockMs: []
     property var analysis: []
+    onAnalysisChanged: gameReviewScreen.refreshOverlay()
     // The HistoryGameSummary the user actually tapped (see main.qml's
     // selectGameForReview) -- GameMoves itself only carries moves/fens, so
     // this is what lets the header below show who was played and how it
@@ -63,8 +65,24 @@ Rectangle {
     // Commit pieces and markers together. Separate bindings can lag during a transition,
     // and a full-board clear spends a refresh on unchanged squares.
     property var boardAppearance: ({fen: "", previousFen: "", pieces: {}, previousPieces: {},
-                                    lastMove: {}, checkedKing: ""})
-    onFensChanged: gameReviewScreen.boardAppearance = gameReviewScreen.buildBoardAppearance()
+                                    lastMove: {}, moveSquares: [], checkedKing: ""})
+    // Board overlay (lila's autoShape): the judged move's badge and, with
+    // Show arrows, its best alternative and the cloud line's first move.
+    // Committed only when its content changes, so the canvas never repaints
+    // an unchanged overlay; a board step's clearing pulse covers its squares.
+    property var overlayArrows: []
+    property var overlayBadge: null
+    property var overlaySquareList: []
+    // Review options' Show arrows, kept for the app session (ReviewMemory.js).
+    property bool showArrows: ReviewMemory.showArrows()
+    onShowArrowsChanged: {
+        ReviewMemory.setShowArrows(gameReviewScreen.showArrows)
+        gameReviewScreen.refreshOverlay()
+    }
+    onFensChanged: {
+        gameReviewScreen.boardAppearance = gameReviewScreen.buildBoardAppearance()
+        gameReviewScreen.refreshOverlay()
+    }
     onInitialInCheckChanged: gameReviewScreen.refreshBoard()
     onMovesChanged: gameReviewScreen.refreshBoard()
     onCurrentIndexChanged: {
@@ -100,6 +118,9 @@ Rectangle {
     property var pendingVariationSnapshot: null
     property var rememberVariationDraft
     property var activeVariationNode: null
+    // Nodes stepped back over in Explore, nearest last, so the next chevron
+    // can walk the same candidate line forward again (browser-style history).
+    property var exploreForwardNodes: []
     property string exploreRootFen: ""
     readonly property var activeVariation: VariationTree.position(
         reviewVariations, currentIndex, fens[currentIndex] || "")
@@ -108,9 +129,10 @@ Rectangle {
     })
     // Like Lichess, the game's move is the first child of an archived position.
     readonly property bool canExplorePrevious: activeVariationNode !== null || currentIndex > 0
-    readonly property bool canExploreNext: activeVariationNode !== null
+    // A line stepped back over (exploreForwardNodes) is always ahead.
+    readonly property bool canExploreNext: exploreForwardNodes.length > 0 || (activeVariationNode !== null
         ? VariationTree.firstChild(activeVariation, activeVariationNode) >= 0
-        : currentIndex < fens.length - 1 || VariationTree.firstChild(activeVariation, null) >= 0
+        : currentIndex < fens.length - 1 || VariationTree.firstChild(activeVariation, null) >= 0)
     // A pending load can still merge the node back, and a failed load keeps it in drafts.
     readonly property bool canDeleteVariation: exploreMode && activeVariationNode !== null &&
         (variationStoreState === "ready" || variationStoreState === "")
@@ -168,7 +190,6 @@ Rectangle {
     readonly property var currentOpeningLookup: openingLookups[openingLookupKey] || null
     readonly property bool canTryOpeningMove: pendingAnalysisRequestId === 0 && variationStoreState !== "loading"
     onOpeningPositionKeyChanged: showOpeningExplorer = false
-    readonly property int coordinateGutter: 52
 
     Component.onDestruction: gameReviewScreen.closeReviewSession()
 
@@ -264,20 +285,154 @@ Rectangle {
         var previousFen = gameReviewScreen.previousFen()
         var pieces = gameReviewScreen.pieceMapFor(fen)
         var previousPieces = gameReviewScreen.pieceMapFor(previousFen)
+        var moveSquares = chessDisplay.moveEndpoints(previousFen, previousPieces, pieces)
         return {
             fen: fen,
             previousFen: previousFen,
             pieces: pieces,
             previousPieces: previousPieces,
-            lastMove: gameReviewScreen.squareLookup(chessDisplay.moveEndpoints(previousFen, previousPieces, pieces)),
+            lastMove: gameReviewScreen.squareLookup(moveSquares),
+            moveSquares: moveSquares,
             checkedKing: gameReviewScreen.checkedKingSquare(fen, pieces)
         }
+    }
+
+    // A UCI move ("d5e4", "e7e8q") as an arrow's squares, or null.
+    function uciArrow(uci) {
+        return typeof uci === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)
+            ? {from: uci.slice(0, 2), to: uci.slice(2, 4)} : null
+    }
+
+    // lila's placement: on the judged move, its glyph on the move's
+    // destination and an arrow for Lichess's best move from the position
+    // before it; for a cloud evaluation of the shown position, its first move.
+    // The cloud state is read by FEN, not through cloudFen, whose binding may
+    // not have caught up with a step yet.
+    function buildOverlay(appearance) {
+        var arrows = []
+        var badge = null
+        var entry = gameReviewScreen.variationMoves.length === 0
+            ? gameReviewScreen.analysisAt(gameReviewScreen.currentIndex - 1) : null
+        var glyph = entry ? chessDisplay.judgmentSuffix(entry.judgment) : ""
+        var squares = appearance.moveSquares || []
+        if (glyph && squares.length === 2) badge = {square: squares[1], glyph: glyph, judgment: entry.judgment}
+        if (gameReviewScreen.showArrows) {
+            var best = glyph ? gameReviewScreen.uciArrow(entry.best) : null
+            if (best) arrows.push(best)
+            var cloudState = appearance.fen ? gameReviewScreen.cloudEvaluationByFen[appearance.fen] : null
+            var cloudMove = cloudState && cloudState.phase === "ready"
+                ? gameReviewScreen.uciArrow(cloudState.evaluation.best_move) : null
+            if (cloudMove) {
+                cloudMove.innerInk = String(theme.reviewCloudArrow)
+                arrows.push(cloudMove)
+            }
+        }
+        return {arrows: arrows, badge: badge}
+    }
+
+    // Commits an overlay and returns the squares its change touches (the
+    // old marks and the new), or none when it is unchanged.
+    function applyOverlay(overlay) {
+        var changed = false
+        if (JSON.stringify(overlay.arrows) !== JSON.stringify(gameReviewScreen.overlayArrows)) {
+            gameReviewScreen.overlayArrows = overlay.arrows
+            changed = true
+        }
+        if (JSON.stringify(overlay.badge) !== JSON.stringify(gameReviewScreen.overlayBadge)) {
+            gameReviewScreen.overlayBadge = overlay.badge
+            changed = true
+        }
+        if (!changed) return []
+        var previous = gameReviewScreen.overlaySquareList
+        gameReviewScreen.overlaySquareList = gameReviewScreen.overlaySquares(overlay.arrows, overlay.badge)
+        return previous.concat(gameReviewScreen.overlaySquareList)
+    }
+
+    // Outside a board step (analysis or a cloud result arriving, the arrows
+    // toggle): new ink on paper needs no clearing pulse, and the toggle's
+    // dialog flashes the board as it closes.
+    function refreshOverlay() {
+        gameReviewScreen.applyOverlay(gameReviewScreen.buildOverlay(gameReviewScreen.boardAppearance))
+    }
+
+    // Display-grid cell of a square: column left to right, row top to bottom.
+    function gridCell(square) {
+        var col = gameReviewScreen.fr.files.indexOf(square.charAt(0))
+        var row = gameReviewScreen.fr.ranks.indexOf(square.charAt(1))
+        return col < 0 || row < 0 ? null : {col: col, row: row}
+    }
+
+    // Squares an overlay draws on: along each arrow, wide enough for its
+    // halo and head, plus every square under the badge disc.
+    function overlaySquares(arrows, badge) {
+        var found = {}
+        var files = gameReviewScreen.fr.files
+        var ranks = gameReviewScreen.fr.ranks
+        function add(col, row) {
+            if (col >= 0 && col < 8 && row >= 0 && row < 8) found[files[col] + ranks[row]] = true
+        }
+        for (var i = 0; i < arrows.length; i++) {
+            var from = gameReviewScreen.gridCell(arrows[i].from)
+            var to = gameReviewScreen.gridCell(arrows[i].to)
+            if (!from || !to) continue
+            var dx = to.col - from.col
+            var dy = to.row - from.row
+            var length = Math.sqrt(dx * dx + dy * dy)
+            var nx = length > 0 ? -dy / length : 0
+            var ny = length > 0 ? dx / length : 0
+            var steps = Math.max(1, Math.ceil(length * 8))
+            for (var step = 0; step <= steps; step++) {
+                for (var side = -1; side <= 1; side++) {
+                    add(Math.floor(from.col + 0.5 + dx * step / steps + nx * side * 0.22),
+                        Math.floor(from.row + 0.5 + dy * step / steps + ny * side * 0.22))
+                }
+            }
+        }
+        if (badge) {
+            var cell = gameReviewScreen.gridCell(badge.square)
+            var disc = gameReviewScreen.badgeRect(badge.square)
+            var unit = grid.width / 8
+            if (cell) add(cell.col, cell.row)
+            if (disc && unit > 0) {
+                for (var col = Math.floor(disc.x / unit); col <= Math.floor((disc.x + disc.width - 1) / unit); col++) {
+                    for (var row = Math.floor(disc.y / unit); row <= Math.floor((disc.y + disc.height - 1) / unit); row++)
+                        add(col, row)
+                }
+            }
+        }
+        return Object.keys(found)
+    }
+
+    // The badge disc in board pixels: its centre reviewBadgeInset of a disc
+    // inside the square's top-right corner, kept on the board.
+    readonly property int badgeDiameter: Math.max(theme.reviewBadgeMinSize,
+        Math.round(grid.width / 8 * theme.reviewBadgeSquareShare))
+    function badgeRect(square) {
+        var cell = gameReviewScreen.gridCell(square)
+        if (!cell || grid.width <= 0) return null
+        var unit = grid.width / 8
+        var size = gameReviewScreen.badgeDiameter
+        var centerX = (cell.col + 1) * unit - size * theme.reviewBadgeInset
+        var centerY = cell.row * unit + size * theme.reviewBadgeInset
+        return {
+            x: Math.max(0, Math.min(grid.width - size, Math.round(centerX - size / 2))),
+            y: Math.max(0, Math.min(grid.height - size, Math.round(centerY - size / 2))),
+            width: size,
+            height: size
+        }
+    }
+
+    function badgeInk(judgment) {
+        if (judgment === "Blunder") return theme.reviewBadgeBlunder
+        if (judgment === "Mistake") return theme.reviewBadgeMistake
+        return theme.reviewBadgeInaccuracy
     }
 
     function refreshBoard() {
         var previous = gameReviewScreen.boardAppearance
         var current = gameReviewScreen.buildBoardAppearance()
         gameReviewScreen.boardAppearance = current
+        var overlayDirty = gameReviewScreen.applyOverlay(gameReviewScreen.buildOverlay(current))
         if (previous.fen.length === 0 || current.fen.length === 0) return
 
         var dirty = gameReviewScreen.changedSquares(previous.pieces, current.pieces)
@@ -289,6 +444,8 @@ Rectangle {
             gameReviewScreen.appendUniqueSquares(dirty,
                 [previous.checkedKing, current.checkedKing].filter(function(square) { return square.length > 0 }))
         }
+        // The step that moves the overlay clears its old marks with the pieces.
+        gameReviewScreen.appendUniqueSquares(dirty, overlayDirty)
         if (dirty.length === 0) return
         // Keep earlier squares active if a second transition arrives before the pulse ends.
         gameReviewScreen.appendUniqueSquares(dirty, gameReviewScreen.flashSquares)
@@ -320,6 +477,8 @@ Rectangle {
     // rank/file labels every redraw, each call allocating two fresh arrays --
     // same "compute once, index many" reasoning as the piece maps above.
     property var fr: gameReviewScreen.filesRanks()
+    onFrChanged: gameReviewScreen.overlaySquareList =
+        gameReviewScreen.overlaySquares(gameReviewScreen.overlayArrows, gameReviewScreen.overlayBadge)
 
     function sideToMove() {
         return chessDisplay.sideToMove(gameReviewScreen.currentFen())
@@ -442,7 +601,8 @@ Rectangle {
         exploreFen = line.fens[line.fens.length - 1]
     }
 
-    function selectVariationNode(nodeIndex, openingMove) {
+    function selectVariationNode(nodeIndex, openingMove, keepForward) {
+        if (!keepForward) exploreForwardNodes = []
         applyVariationLine(nodeIndex)
         gameReviewScreen.loadExplorationPosition(openingMove)
     }
@@ -517,6 +677,7 @@ Rectangle {
         gameReviewScreen.exploreMode = false
         gameReviewScreen.showVariations = false
         gameReviewScreen.activeVariationNode = null
+        gameReviewScreen.exploreForwardNodes = []
         gameReviewScreen.pendingAnalysisRequestId = 0
         gameReviewScreen.openingMoveAfterPosition = ""
         gameReviewScreen.exploreFen = ""
@@ -534,17 +695,62 @@ Rectangle {
     // At an archived position the game move is the parent and first child, as in
     // the Lichess tree. Stopping there would need Exit and archive arrows to continue.
     function undoExplorationMove() {
-        if (activeVariationNode !== null) selectVariationNode(activeVariation.nodes[activeVariationNode].parent)
-        else if (currentIndex > 0) currentIndex = currentIndex - 1
+        if (activeVariationNode !== null) {
+            exploreForwardNodes = exploreForwardNodes.concat([activeVariationNode])
+            selectVariationNode(activeVariation.nodes[activeVariationNode].parent, "", true)
+        } else if (currentIndex > 0) {
+            currentIndex = currentIndex - 1
+        }
     }
 
+    // The move just stepped back over comes first, at the line's archived
+    // position too, so Line start or Previous followed by Next walks the same
+    // line again instead of dropping it for the game. Otherwise, at an
+    // archived position the game's own move comes next, as on the score
+    // sheet; inside a line, the earliest saved child, as Lichess follows
+    // children[0].
     function redoExplorationMove() {
+        if (exploreForwardNodes.length > 0) {
+            var forward = exploreForwardNodes.slice()
+            var nodeIndex = forward.pop()
+            exploreForwardNodes = forward
+            selectVariationNode(nodeIndex, "", true)
+            return
+        }
         if (activeVariationNode === null && currentIndex < fens.length - 1) {
             currentIndex = currentIndex + 1
             return
         }
         var child = VariationTree.firstChild(activeVariation, activeVariationNode)
         if (child >= 0) selectVariationNode(child)
+    }
+
+    // Back to the archived position the line grew from, keeping the whole
+    // line available to step forward through again.
+    function exploreLineStart() {
+        var forward = exploreForwardNodes.slice()
+        for (var node = activeVariationNode; node !== null; node = activeVariation.nodes[node].parent)
+            forward.push(node)
+        if (forward.length === exploreForwardNodes.length) return
+        exploreForwardNodes = forward
+        selectVariationNode(null, "", true)
+    }
+
+    // The far end of what "next" would walk through, in one step: the move
+    // stepped back over, then earliest children; with nothing stepped back
+    // over, from an archived position the game's last move.
+    function exploreLineEnd() {
+        if (!canExploreNext) return
+        if (exploreForwardNodes.length === 0 && activeVariationNode === null && currentIndex < fens.length - 1) {
+            currentIndex = fens.length - 1
+            return
+        }
+        var node = exploreForwardNodes.length > 0 ? exploreForwardNodes[0] : activeVariationNode
+        for (var child = VariationTree.firstChild(activeVariation, node); child >= 0;
+                child = VariationTree.firstChild(activeVariation, node))
+            node = child
+        if (node === activeVariationNode) return
+        selectVariationNode(node)
     }
 
     function openSavedLine(ply, nodeIndex) {
@@ -568,21 +774,112 @@ Rectangle {
         selectVariationNode(parent === null ? null : updated.remap[parent])
     }
 
-    function positionLabel() {
-        if (currentIndex <= 0 || currentIndex > moves.length) return "Starting position"
-        return VariationTree.numberedLine(fens[0], [moves[currentIndex - 1]], currentIndex - 1)
-    }
-
     // `analysis` may be shorter than `moves` or empty.
     function analysisAt(plyIndex) {
         return plyIndex >= 0 && plyIndex < gameReviewScreen.analysis.length ? gameReviewScreen.analysis[plyIndex] : null
     }
 
+    // Lichess's judgments, lightest first, with their score-sheet glyphs.
+    readonly property var judgmentKinds: [
+        {judgment: "Inaccuracy", noun: "inaccuracy", glyph: "?!"},
+        {judgment: "Mistake", noun: "mistake", glyph: "?"},
+        {judgment: "Blunder", noun: "blunder", glyph: "??"}
+    ]
+
+    // The side that played ply `plyIndex`, read from the position it was
+    // played in, so a game from a custom position counts the right moves.
+    function moverAt(plyIndex) {
+        var fen = gameReviewScreen.fens[plyIndex]
+        return fen ? chessDisplay.sideToMove(fen) : ""
+    }
+
+    function isJudgedPly(plyIndex, judgment, side) {
+        var entry = gameReviewScreen.analysisAt(plyIndex)
+        return entry !== null && plyIndex < gameReviewScreen.moves.length &&
+            entry.judgment === judgment && gameReviewScreen.moverAt(plyIndex) === side
+    }
+
+    function judgmentCount(judgment, side) {
+        var count = 0
+        for (var ply = 0; ply < gameReviewScreen.moves.length; ply++) {
+            if (gameReviewScreen.isJudgedPly(ply, judgment, side)) count++
+        }
+        return count
+    }
+
+    // lila's nodeFinder.nextGlyphSymbol: the next game move by `side` with
+    // this judgment after the position `fromIndex`, wrapping round. The shown
+    // move itself comes last, so a lone match is still reached. -1 if none.
+    function nextJudgedIndex(judgment, side, fromIndex) {
+        var positions = gameReviewScreen.fens.length
+        for (var step = 1; step <= positions; step++) {
+            var index = (fromIndex + step) % positions
+            if (index > 0 && gameReviewScreen.isJudgedPly(index - 1, judgment, side)) return index
+        }
+        return -1
+    }
+
+    // Closes Review options and shows that move; the score sheet turns to
+    // its line (moveReveal). A jump from Explore returns to the game.
+    function jumpToJudgment(judgment, side) {
+        var target = gameReviewScreen.nextJudgedIndex(judgment, side, gameReviewScreen.currentIndex)
+        if (target < 0) return false
+        gameReviewScreen.showReviewOptions = false
+        if (gameReviewScreen.exploreMode) gameReviewScreen.stopExploration()
+        gameReviewScreen.currentIndex = target
+        return true
+    }
+
+    readonly property string yourSide: gameReviewScreen.game
+        ? chessDisplay.verifiedSide(gameReviewScreen.game.your_color) || "" : ""
+    // Review options' jump rows: your own judged moves by kind. Only with a
+    // known side and per-move analysis; otherwise the caption keeps counts.
+    readonly property var yourJudgmentRows: {
+        var side = gameReviewScreen.yourSide
+        if (!side || gameReviewScreen.analysis.length === 0) return []
+        return gameReviewScreen.judgmentKinds.map(function(kind) {
+            return {judgment: kind.judgment, noun: kind.noun, glyph: kind.glyph,
+                    count: gameReviewScreen.judgmentCount(kind.judgment, side)}
+        })
+    }
+    // The judged game move on the board, for the panel's "Next ›".
+    readonly property var shownJudgment: {
+        if (gameReviewScreen.exploreMode) return null
+        var ply = gameReviewScreen.currentIndex - 1
+        var entry = gameReviewScreen.analysisAt(ply)
+        if (!entry || !chessDisplay.judgmentSuffix(entry.judgment) || ply >= gameReviewScreen.moves.length) return null
+        var side = gameReviewScreen.moverAt(ply)
+        return {judgment: entry.judgment, side: side,
+                count: gameReviewScreen.judgmentCount(entry.judgment, side)}
+    }
+
     function judgmentColor(judgment) {
-        if (judgment === "Blunder") return theme.errorText
-        if (judgment === "Mistake") return theme.lossText
-        if (judgment === "Inaccuracy") return theme.textMuted
+        if (judgment === "Blunder") return theme.judgmentBlunder
+        if (judgment === "Mistake") return theme.judgmentMistake
+        if (judgment === "Inaccuracy") return theme.judgmentInaccuracy
         return theme.text
+    }
+
+    // Ink for icon or label content drawn inside a BoardToolButton, matching
+    // its own text states (disabled, pressed inversion, highlighted).
+    function toolInk(button) {
+        if (!button.enabled) return theme.textMuted
+        if (button.pressed) return theme.background
+        return button.highlighted ? theme.accentText : theme.text
+    }
+
+    // "14… b4" for the displayed archive move; the judgment glyph is drawn
+    // beside it in its own color.
+    function positionLabel() {
+        if (gameReviewScreen.currentIndex === 0 || gameReviewScreen.moves.length === 0) return "Starting position"
+        return chessDisplay.moveLabel(gameReviewScreen.moves, gameReviewScreen.currentIndex, gameReviewScreen.fens[0])
+    }
+
+    function exploreOriginLabel() {
+        var origin = gameReviewScreen.currentIndex === 0 ? "the starting position"
+            : chessDisplay.moveLabel(gameReviewScreen.moves, gameReviewScreen.currentIndex, gameReviewScreen.fens[0])
+        var count = gameReviewScreen.variationMoves.length
+        return "Line from " + origin + (count === 0 ? "" : " · " + count + (count === 1 ? " move" : " moves"))
     }
 
     // Centipawns (from White's perspective) -> "+0.85"/"-1.20", or "M3"/"-M2"
@@ -627,9 +924,50 @@ Rectangle {
         }
         var evaluation = gameReviewScreen.currentCloudEvaluation()
         if (!evaluation) return ""
+        // Lead with the score and the engine's first choice, as Lichess's
+        // ceval line does; node counts stay in the best-line dialog.
+        var first = chessDisplay.moveLabel(evaluation.best_line || [], 1, gameReviewScreen.cloudFen)
         return "Cloud " + gameReviewScreen.evalLabel(evaluation) +
-            " · depth " + evaluation.depth +
+            " · depth " + evaluation.depth + (first ? " · best " + first : "")
+    }
+
+    function cloudEvaluationDetails() {
+        var evaluation = gameReviewScreen.currentCloudEvaluation()
+        if (!evaluation) return ""
+        return gameReviewScreen.evalLabel(evaluation) + " · depth " + evaluation.depth +
             " · " + gameReviewScreen.formatCloudNodes(evaluation.knodes)
+    }
+
+    function cloudSlotTitle() {
+        var evaluation = gameReviewScreen.currentCloudEvaluation()
+        return evaluation ? "Cloud " + gameReviewScreen.evalLabel(evaluation) : "Cloud eval"
+    }
+
+    function cloudSlotDetail() {
+        var evaluation = gameReviewScreen.currentCloudEvaluation()
+        if (evaluation) {
+            var first = chessDisplay.moveLabel(evaluation.best_line || [], 1, gameReviewScreen.cloudFen)
+            return first ? "best " + first : "depth " + evaluation.depth
+        }
+        if (gameReviewScreen.cloudEvaluationPhase === "pending") return "loading…"
+        if (gameReviewScreen.cloudEvaluationPhase === "unavailable") return "not cached"
+        if (gameReviewScreen.cloudEvaluationCoolingDown) return "paused"
+        if (gameReviewScreen.cloudEvaluationPhase === "failed") return "try again"
+        return ""
+    }
+
+    // Panel copy for cloud problems only: the slot already shows loading,
+    // "not cached" and the result itself.
+    function cloudNoticeText() {
+        var phase = gameReviewScreen.cloudEvaluationPhase
+        if (phase === "ready" || phase === "pending" || phase === "unavailable") return ""
+        return gameReviewScreen.cloudEvaluationLabel()
+    }
+
+    function accuracyLabel() {
+        var accuracy = chessDisplay.playerAnalysisValue(gameReviewScreen.game && gameReviewScreen.game.your_analysis,
+                                                        "accuracy")
+        return accuracy === null ? "" : "Accuracy " + accuracy + "%"
     }
 
     function requestCloudEvaluation() {
@@ -652,6 +990,7 @@ Rectangle {
         if (!state || state.phase !== "pending" || state.requestId !== msg.request_id) return
         if (msg.type === "CloudEvaluation") {
             gameReviewScreen.setCloudState(msg.requested_fen, {phase: "ready", evaluation: msg.evaluation})
+            gameReviewScreen.refreshOverlay()
         } else if (msg.type === "CloudEvaluationUnavailable") {
             gameReviewScreen.setCloudState(msg.requested_fen, {phase: "unavailable"})
         } else {
@@ -721,6 +1060,15 @@ Rectangle {
         return chessDisplay.archiveDetailsLabel(gameReviewScreen.game)
     }
 
+    // Top bar (main.qml): title and Back, which also closes this replay.
+    readonly property string navigationTitle: "Review"
+    readonly property string navigationBackLabel: "History"
+
+    function navigateBack() {
+        gameReviewScreen.closeReviewSession()
+        gameReviewScreen.returnToGameHistory()
+    }
+
     function goFirst() { gameReviewScreen.currentIndex = 0 }
     function goPrev() { gameReviewScreen.currentIndex = Math.max(0, gameReviewScreen.currentIndex - 1) }
     function goNext() { gameReviewScreen.currentIndex = Math.min(gameReviewScreen.fens.length - 1, gameReviewScreen.currentIndex + 1) }
@@ -732,208 +1080,121 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: theme.pageSideMargin
-        anchors.topMargin: theme.pageTopMargin
+        anchors.topMargin: theme.spacingXs
         spacing: theme.spacingXs
 
-        Row {
-            id: reviewHeading
+        // Result, rating change and opponent over a single summary line; Back
+        // lives in the top bar. The opening and full details live in the
+        // position panel at the start and in Menu, so nothing wraps here.
+        Item {
+            id: reviewHeader
             width: parent.width
-            spacing: theme.spacingSmall
-            visible: gameReviewScreen.game !== null
-            Text {
-                id: reviewResult
-                objectName: "reviewResult"
-                text: gameReviewScreen.game ? chessDisplay.resultLabel(gameReviewScreen.game.result) : ""
-                font.pixelSize: theme.fontLabel
-                font.bold: true
-                color: gameReviewScreen.game ? gameReviewScreen.resultColor(gameReviewScreen.game.result) : theme.text
-            }
-            // Your own rating change from this one game (rated games only).
-            Text {
-                id: reviewRatingChange
-                objectName: "reviewRatingChange"
-                visible: gameReviewScreen.game !== null && gameReviewScreen.game.result !== "aborted" &&
-                    gameReviewScreen.game.rated !== false &&
-                    gameReviewScreen.game.rating_diff !== null && gameReviewScreen.game.rating_diff !== undefined
-                text: gameReviewScreen.game && gameReviewScreen.game.rating_diff > 0
-                    ? ("+" + gameReviewScreen.game.rating_diff)
-                    : ("" + (gameReviewScreen.game ? gameReviewScreen.game.rating_diff : ""))
-                font.pixelSize: theme.fontLabel
-                color: gameReviewScreen.game && gameReviewScreen.game.rating_diff > 0 ? theme.winText : theme.lossText
-            }
-            Row {
-                id: reviewOpponent
-                spacing: theme.spacingXs
-                width: Math.max(0, reviewHeading.width - reviewResult.width - reviewHeading.spacing -
-                    (reviewRatingChange.visible ? reviewRatingChange.width + reviewHeading.spacing : 0))
+            height: headerCopy.height
+
+            Column {
+                id: headerCopy
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+
+                Row {
+                    id: reviewHeading
+                    width: parent.width
+                    spacing: theme.spacingSmall
+                    visible: gameReviewScreen.game !== null
+                    Text {
+                        id: reviewResult
+                        objectName: "reviewResult"
+                        text: gameReviewScreen.game ? chessDisplay.resultLabel(gameReviewScreen.game.result) : ""
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontBody
+                        font.bold: true
+                        color: gameReviewScreen.game ? gameReviewScreen.resultColor(gameReviewScreen.game.result) : theme.text
+                    }
+                    // Your own rating change from this one game (rated games only).
+                    Text {
+                        id: reviewRatingChange
+                        objectName: "reviewRatingChange"
+                        y: reviewResult.baselineOffset - baselineOffset
+                        visible: gameReviewScreen.game !== null && gameReviewScreen.game.result !== "aborted" &&
+                            gameReviewScreen.game.rated !== false &&
+                            gameReviewScreen.game.rating_diff !== null && gameReviewScreen.game.rating_diff !== undefined
+                        text: gameReviewScreen.game ? chessDisplay.ratingChangeLabel(gameReviewScreen.game.rating_diff) : ""
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontLabel
+                        font.bold: true
+                        color: !gameReviewScreen.game || !gameReviewScreen.game.rating_diff ? theme.textMuted
+                            : gameReviewScreen.game.rating_diff > 0 ? theme.winText : theme.lossText
+                    }
+                    Row {
+                        id: reviewOpponent
+                        // A Row has no baseline of its own; line its text up with the result's.
+                        y: reviewResult.baselineOffset - reviewOpponentName.baselineOffset
+                        spacing: theme.spacingXs
+                        width: Math.max(0, reviewHeading.width - reviewResult.width - reviewHeading.spacing -
+                            (reviewRatingChange.visible ? reviewRatingChange.width + reviewHeading.spacing : 0))
+
+                        Text {
+                            id: reviewOpponentName
+                            objectName: "reviewOpponentName"
+                            // Eliding the combined label hides the rating, while wrapping pushes the board down.
+                            width: Math.min(Math.ceil(implicitWidth), Math.max(0, reviewOpponent.width -
+                                (reviewOpponentRating.visible ? reviewOpponentRating.width + reviewOpponent.spacing : 0)))
+                            text: chessDisplay.opponentLabel(gameReviewScreen.game)
+                            textFormat: Text.PlainText
+                            maximumLineCount: 1
+                            elide: Text.ElideRight
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontLabel
+                            color: theme.text
+                        }
+
+                        Text {
+                            id: reviewOpponentRating
+                            objectName: "reviewOpponentRating"
+                            visible: text.length > 0
+                            text: gameReviewScreen.game && gameReviewScreen.game.opponent_rating
+                                ? "(" + gameReviewScreen.game.opponent_rating + ")" : ""
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontLabel
+                            color: theme.textMuted
+                        }
+                    }
+                }
 
                 Text {
-                    objectName: "reviewOpponentName"
-                    // Eliding the combined label hides the rating, while wrapping pushes the board down.
-                    width: Math.min(Math.ceil(implicitWidth), Math.max(0, reviewOpponent.width -
-                        (reviewOpponentRating.visible ? reviewOpponentRating.width + reviewOpponent.spacing : 0)))
-                    text: chessDisplay.opponentLabel(gameReviewScreen.game)
+                    objectName: "reviewGameDetails"
+                    visible: text.length > 0
+                    text: chessDisplay.archiveSummaryLabel(gameReviewScreen.game)
                     textFormat: Text.PlainText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
                     maximumLineCount: 1
                     elide: Text.ElideRight
-                    font.pixelSize: theme.fontLabel
-                    color: theme.text
-                }
-
-                Text {
-                    id: reviewOpponentRating
-                    objectName: "reviewOpponentRating"
-                    visible: text.length > 0
-                    text: gameReviewScreen.game && gameReviewScreen.game.opponent_rating
-                        ? "(" + gameReviewScreen.game.opponent_rating + ")" : ""
-                    font.pixelSize: theme.fontLabel
-                    color: theme.text
+                    width: parent.width
+                    color: theme.textMuted
                 }
             }
-        }
-
-        Text {
-            objectName: "reviewGameDetails"
-            visible: gameReviewScreen.game !== null
-            text: gameReviewScreen.gameDetailsLabel()
-            textFormat: Text.PlainText
-            font.pixelSize: theme.fontSmall
-            wrapMode: Text.WordWrap
-            width: parent.width
-            color: theme.textMuted
-        }
-
-        Text {
-            objectName: "reviewPlayerAnalysis"
-            visible: text.length > 0
-            text: chessDisplay.playerAnalysisLabel(gameReviewScreen.game && gameReviewScreen.game.your_analysis, true)
-            font.pixelSize: theme.fontSmall
-            wrapMode: Text.WordWrap
-            width: parent.width
-            color: theme.textMuted
-        }
-
-        Text {
-            objectName: "variationRecoveryNotice"
-            width: parent.width
-            visible: text.length > 0
-            text: gameReviewScreen.variationRecoveryNotice
-            color: theme.errorText
-            font.pixelSize: theme.fontSmall
-            wrapMode: Text.WordWrap
-        }
-
-        Text {
-            objectName: "reviewVariationStorageStatus"
-            width: parent.width
-            visible: gameReviewScreen.exploreMode && text.length > 0
-            text: gameReviewScreen.variationStorageError
-            color: theme.errorText
-            font.pixelSize: theme.fontSmall
-            wrapMode: Text.WordWrap
-        }
-
-        Row {
-            spacing: theme.spacingSmall
-            Text {
-                objectName: "reviewPositionStatus"
-                // Score-sheet notation. A ply count disagrees with the sheet's
-                // numbers, and custom starts begin at their own move number.
-                text: gameReviewScreen.exploreMode
-                    ? gameReviewScreen.exploreStatus
-                    : gameReviewScreen.positionLabel()
-                font.pixelSize: theme.fontLabel
-                font.bold: gameReviewScreen.exploreMode
-                width: gameReviewScreen.exploreMode ? boardArea.width : implicitWidth
-                textFormat: Text.PlainText
-                wrapMode: gameReviewScreen.exploreMode ? Text.Wrap : Text.NoWrap
-                maximumLineCount: gameReviewScreen.exploreMode ? 2 : 1
-                elide: Text.ElideRight
-                color: theme.text
-            }
-            Text {
-                visible: !gameReviewScreen.exploreMode
-                text: gameReviewScreen.evalLabel(gameReviewScreen.displayedArchiveAnalysis)
-                font.pixelSize: theme.fontLabel
-                font.bold: true
-                color: theme.textMuted
-            }
-        }
-
-        Text {
-            objectName: "reviewMoveJudgment"
-            visible: text.length > 0
-            text: gameReviewScreen.displayedArchiveAnalysis
-                ? gameReviewScreen.displayedArchiveAnalysis.judgment_comment ||
-                  gameReviewScreen.displayedArchiveAnalysis.judgment || "" : ""
-            textFormat: Text.PlainText
-            font.pixelSize: theme.fontSmall
-            wrapMode: Text.WordWrap
-            width: parent.width
-            color: gameReviewScreen.judgmentColor(
-                gameReviewScreen.displayedArchiveAnalysis
-                    ? gameReviewScreen.displayedArchiveAnalysis.judgment : null
-            )
-        }
-
-        Text {
-            objectName: "reviewCloudNotice"
-            visible: text.length > 0
-            text: gameReviewScreen.cloudEvaluationLabel()
-            textFormat: Text.PlainText
-            font.pixelSize: theme.fontSmall
-            font.bold: gameReviewScreen.currentCloudEvaluation() !== null
-            width: parent.width
-            wrapMode: Text.Wrap
-            color: gameReviewScreen.cloudEvaluationPhase === "failed"
-                ? theme.errorText
-                : theme.textMuted
-        }
-
-        AppButton {
-            objectName: "cloudBestLineButton"
-            visible: gameReviewScreen.cloudBestMoves.length > 0
-            compact: true
-            text: "Cloud best line"
-            onClicked: gameReviewScreen.showCloudLine = true
         }
 
         Item {
             id: boardSection
             width: parent.width
             height: grid.height
-            // Reserve a complete row before sizing the board. Hiding metadata
-            // loses context, and a fixed smaller board wastes room on quiet screens.
-            readonly property real availableHeight: backButton.y - boardArea.y - y -
-                theme.touchTarget - boardArea.spacing -
-                (fileLabels.visible ? fileLabels.height + boardArea.spacing : 0) -
-                moveList.anchors.topMargin - moveList.anchors.bottomMargin - moveList.minimumUsableHeight
-
-            Column {
-                id: rankLabels
-                objectName: "boardRankLabels"
-                width: gameReviewScreen.coordinateGutter
-                anchors.right: boardSurface.left
-                anchors.rightMargin: theme.spacingXs
-                visible: gameReviewScreen.showCoordinates
-                Repeater {
-                    model: 8
-                    Text {
-                        required property int index
-                        width: rankLabels.width
-                        height: grid.height / 8
-                        verticalAlignment: Text.AlignVCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        text: gameReviewScreen.fr.ranks[index]
-                        font.pixelSize: theme.fontSmall
-                        color: theme.text
-                    }
-                }
-            }
+            // Size the board from fixed reservations so neither coordinates,
+            // notices, nor a judgment line can resize or move it; the score
+            // sheet keeps at least `reservedLines` lines and absorbs the rest.
+            readonly property real availableHeight: gameReviewScreen.height - boardArea.y - y -
+                boardArea.spacing * 2 - navigationStrip.height -
+                positionPanel.minimumHeight - moveList.anchors.topMargin -
+                moveList.anchors.bottomMargin - moveList.reservedHeight
 
             Item {
                 id: boardSurface
-                x: chessDisplay.boardLeft(parent.width, width, rankLabels.width + theme.spacingXs)
+                // Coordinates sit inside the edge squares, so the board needs no
+                // gutter and centers on the canvas.
+                x: Math.round((parent.width - width) / 2)
                 width: grid.width
                 height: grid.height
 
@@ -941,11 +1202,13 @@ Rectangle {
                 id: grid
                 columns: 8
                 rows: 8
-                width: Math.max(0, Math.min(
-                    boardArea.width - rankLabels.width - theme.spacingXs,
-                    gameReviewScreen.height * 0.42,
+                // A multiple of eight puts every square on whole pixels.
+                // Same rule as the live board: content width or the room left,
+                // so a finished game opens its review at the size it was played.
+                width: Math.max(0, Math.floor(Math.min(
+                    boardArea.width,
                     boardSection.availableHeight
-                ))
+                ) / 8) * 8)
                 height: width
 
                 Repeater {
@@ -963,10 +1226,10 @@ Rectangle {
                         lightSquareColor: boardStyle.lightSquare
                         darkSquareColor: boardStyle.darkSquare
                         checkSquareColor: boardStyle.checkSquare
-                        highlightSquareColor: boardStyle.highlightSquare
                         lastMoveSquareColor: boardStyle.lastMoveSquare
-                        premoveSquareColor: boardStyle.premoveSquare
                         inkColor: boardStyle.ink
+                        rankLabel: gameReviewScreen.showCoordinates && fileIdx === 0 ? gameReviewScreen.fr.ranks[rankIdx] : ""
+                        fileLabel: gameReviewScreen.showCoordinates && rankIdx === 7 ? gameReviewScreen.fr.files[fileIdx] : ""
                         pieceSet: gameReviewScreen.pieceSet
                         pieceCode: gameReviewScreen.pieceCodeFor(gameReviewScreen.currentPieceMap[squareName] || "")
                         isHighlighted: isSelected || isLegalDestination
@@ -1008,110 +1271,480 @@ Rectangle {
                 onCanceled: pressSquare = ""
             }
 
+            // Static marks over the squares, repainted only when the
+            // overlay changes. No input: taps reach the board beneath.
+            BoardArrows {
+                id: reviewArrows
+                objectName: "reviewBoardArrows"
+                anchors.fill: grid
+                arrows: gameReviewScreen.overlayArrows
+                displayOrder: gameReviewScreen.fr
+                outerInk: theme.reviewArrowHalo
+                innerInk: theme.reviewBestArrow
+            }
+
+            // The judged move's glyph in its destination's top-right corner,
+            // where no coordinate sits: a paper disc with an ink ring.
+            Rectangle {
+                id: judgmentBadge
+                objectName: "reviewJudgmentBadge"
+                readonly property var place: gameReviewScreen.overlayBadge
+                    ? gameReviewScreen.badgeRect(gameReviewScreen.overlayBadge.square) : null
+                readonly property string square: gameReviewScreen.overlayBadge
+                    ? gameReviewScreen.overlayBadge.square : ""
+                visible: place !== null
+                x: place ? place.x : 0
+                y: place ? place.y : 0
+                width: gameReviewScreen.badgeDiameter
+                height: width
+                radius: width / 2
+                color: theme.reviewBadgePaper
+                border.width: theme.reviewBadgeRingWidth
+                border.color: theme.reviewBadgeRing
+
+                Text {
+                    objectName: "reviewJudgmentBadgeGlyph"
+                    anchors.fill: parent
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    text: gameReviewScreen.overlayBadge ? gameReviewScreen.overlayBadge.glyph : ""
+                    font.family: theme.fontFamily
+                    font.pixelSize: Math.max(theme.fontCaption, Math.round(parent.width * 0.58))
+                    font.bold: true
+                    color: gameReviewScreen.badgeInk(gameReviewScreen.overlayBadge
+                        ? gameReviewScreen.overlayBadge.judgment : "")
+                }
+            }
+
             }
         }
 
-        Row {
-            id: fileLabels
-            objectName: "boardFileLabels"
-            x: boardSurface.x
-            width: grid.width
-            visible: gameReviewScreen.showCoordinates
-            Repeater {
-                model: 8
-                Text {
-                    required property int index
-                    width: grid.width / 8
-                    horizontalAlignment: Text.AlignHCenter
-                    text: gameReviewScreen.fr.files[index]
-                    font.pixelSize: theme.fontSmall
-                    color: theme.text
+        // Navigation directly under the board (first, previous, next, last as
+        // on Lichess's analysis board): icon-only glyphs from the bundled icon
+        // font at 72 px, where the design grid lands on whole pixels.
+        Item {
+            id: navigationStrip
+            width: parent.width
+            height: theme.touchTarget
+            // Seven shared slots, so the arrows and Lines stay put when Explore
+            // toggles. The narrowest slot still clears the touch target.
+            readonly property real unit: (width - theme.spacingXs * 6) / 7.95
+
+            Row {
+                anchors.fill: parent
+                spacing: theme.spacingXs
+                visible: !gameReviewScreen.exploreMode
+
+                BoardToolButton {
+                    objectName: "reviewMenuButton"
+                    width: navigationStrip.unit * 1.1
+                    text: "Menu"
+                    onClicked: gameReviewScreen.showReviewOptions = true
+                }
+                BoardToolButton {
+                    objectName: "beginExplorationButton"
+                    width: navigationStrip.unit * 1.35
+                    text: gameReviewScreen.variationStoreState === "loading" ? "Loading…" : "Explore"
+                    enabled: gameReviewScreen.variationStoreState !== "loading"
+                    onClicked: gameReviewScreen.beginExploration()
+                }
+                BoardToolButton {
+                    id: firstButton
+                    objectName: "reviewFirstButton"
+                    width: navigationStrip.unit
+                    text: "First"
+                    enabled: gameReviewScreen.currentIndex > 0
+                    icon.name: "first"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
+                    onClicked: gameReviewScreen.goFirst()
+                }
+                BoardToolButton {
+                    id: previousButton
+                    objectName: "reviewPreviousButton"
+                    width: navigationStrip.unit * 1.2
+                    text: "Previous"
+                    enabled: gameReviewScreen.currentIndex > 0
+                    icon.name: "previous"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
+                    onClicked: gameReviewScreen.goPrev()
+                }
+                BoardToolButton {
+                    id: nextButton
+                    objectName: "reviewNextButton"
+                    width: navigationStrip.unit * 1.2
+                    text: "Next"
+                    enabled: gameReviewScreen.currentIndex < gameReviewScreen.fens.length - 1
+                    icon.name: "next"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
+                    onClicked: gameReviewScreen.goNext()
+                }
+                BoardToolButton {
+                    id: lastButton
+                    objectName: "reviewLastButton"
+                    width: navigationStrip.unit
+                    text: "Last"
+                    enabled: gameReviewScreen.currentIndex < gameReviewScreen.fens.length - 1
+                    icon.name: "last"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
+                    onClicked: gameReviewScreen.goLast()
+                }
+                // Saved branches stay reachable from any move of the game.
+                BoardToolButton {
+                    objectName: "archiveVariationsButton"
+                    width: navigationStrip.unit * 1.1
+                    text: "Lines"
+                    enabled: gameReviewScreen.variationStoreState !== "loading" &&
+                             (gameReviewScreen.hasSavedLines || gameReviewScreen.variationLoadError.length > 0)
+                    onClicked: gameReviewScreen.showVariations = true
+                }
+            }
+
+            // Explore keeps the same slots: the chevrons walk the candidate
+            // line (back to its root, one move back, forward, to its end). At
+            // the game's own position they follow the game, as on Lichess.
+            Row {
+                anchors.fill: parent
+                spacing: theme.spacingXs
+                visible: gameReviewScreen.exploreMode
+
+                BoardToolButton {
+                    width: navigationStrip.unit * 1.1
+                    text: "Menu"
+                    onClicked: gameReviewScreen.showReviewOptions = true
+                }
+                BoardToolButton {
+                    objectName: "stopExplorationButton"
+                    width: navigationStrip.unit * 1.35
+                    text: "Exit"
+                    highlighted: true
+                    onClicked: gameReviewScreen.stopExploration()
+                }
+                BoardToolButton {
+                    id: lineStartButton
+                    objectName: "variationLineStartButton"
+                    width: navigationStrip.unit
+                    text: "Line start"
+                    enabled: gameReviewScreen.variationMoves.length > 0
+                    icon.name: "first"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
+                    onClicked: gameReviewScreen.exploreLineStart()
+                }
+                BoardToolButton {
+                    id: variationPreviousButton
+                    objectName: "previousVariationPositionButton"
+                    width: navigationStrip.unit * 1.2
+                    text: "Previous"
+                    enabled: gameReviewScreen.canExplorePrevious
+                    icon.name: "previous"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
+                    onClicked: gameReviewScreen.undoExplorationMove()
+                }
+                BoardToolButton {
+                    id: variationNextButton
+                    objectName: "nextVariationPositionButton"
+                    width: navigationStrip.unit * 1.2
+                    text: "Next"
+                    enabled: gameReviewScreen.canExploreNext
+                    icon.name: "next"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
+                    onClicked: gameReviewScreen.redoExplorationMove()
+                }
+                BoardToolButton {
+                    id: lineEndButton
+                    objectName: "variationLineEndButton"
+                    width: navigationStrip.unit
+                    text: "Line end"
+                    enabled: gameReviewScreen.canExploreNext
+                    icon.name: "last"
+                    icon.width: theme.iconSizeLarge
+                    iconOnly: true
+                    onClicked: gameReviewScreen.exploreLineEnd()
+                }
+                BoardToolButton {
+                    objectName: "showVariationsButton"
+                    width: navigationStrip.unit * 1.1
+                    text: "Lines"
+                    enabled: gameReviewScreen.hasSavedLines ||
+                             gameReviewScreen.variationLoadError.length > 0 ||
+                             gameReviewScreen.variationSaveError.length > 0
+                    onClicked: gameReviewScreen.showVariations = true
                 }
             }
         }
 
-        // Both rows share slots, so the arrows and Lines stay put when Explore
-        // toggles. Lines here makes saved branches visible from any move.
-        Row {
+        // What the displayed position means: the move and its stored engine
+        // score, Lichess's judgment, then the cloud result. Fixed rows keep the
+        // score sheet still while stepping; only rare notices add a line, and
+        // they sit below the board so the board never moves.
+        Item {
+            id: positionPanel
+            objectName: "reviewPositionPanel"
             width: parent.width
-            spacing: theme.spacingXs
-            visible: !gameReviewScreen.exploreMode
+            readonly property real labelLine: Math.ceil(theme.fontLabel * 1.2)
+            readonly property real smallLine: Math.ceil(theme.fontSmall * 1.2)
+            // Two rows beside the cloud slot: what this position is, then what
+            // the analysis says about it. The cloud result lives in its slot.
+            readonly property real minimumHeight: Math.max(theme.touchTarget, labelLine + smallLine)
+            readonly property bool atStart: !gameReviewScreen.exploreMode && gameReviewScreen.currentIndex === 0
+            height: Math.max(minimumHeight, panelCopy.height)
 
-            BoardToolButton {
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "Menu"
-                onClicked: gameReviewScreen.showReviewOptions = true
+            Column {
+                id: panelCopy
+                anchors.left: parent.left
+                anchors.right: nextJudgmentButton.visible ? nextJudgmentButton.left : cloudActions.left
+                anchors.rightMargin: theme.spacingSmall
+
+                Item {
+                    width: parent.width
+                    height: positionPanel.labelLine
+
+                    Row {
+                        anchors.left: parent.left
+                        anchors.right: archiveEval.left
+                        anchors.rightMargin: theme.spacingSmall
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 0
+                        Text {
+                            id: positionStatus
+                            objectName: "reviewPositionStatus"
+                            width: Math.min(implicitWidth, parent.width - positionGlyph.width)
+                            text: gameReviewScreen.exploreMode
+                                ? gameReviewScreen.exploreStatus
+                                : gameReviewScreen.positionLabel()
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontLabel
+                            font.bold: true
+                            textFormat: Text.PlainText
+                            maximumLineCount: 1
+                            elide: Text.ElideRight
+                            color: theme.text
+                        }
+                        Text {
+                            id: positionGlyph
+                            objectName: "reviewPositionGlyph"
+                            visible: text.length > 0
+                            text: gameReviewScreen.exploreMode ? ""
+                                : chessDisplay.judgmentSuffix(gameReviewScreen.displayedArchiveAnalysis
+                                    ? gameReviewScreen.displayedArchiveAnalysis.judgment : null)
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontLabel
+                            font.bold: true
+                            color: gameReviewScreen.judgmentColor(gameReviewScreen.displayedArchiveAnalysis
+                                ? gameReviewScreen.displayedArchiveAnalysis.judgment : null)
+                        }
+                    }
+
+                    Text {
+                        id: archiveEval
+                        objectName: "reviewArchiveEval"
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !gameReviewScreen.exploreMode
+                        text: positionPanel.atStart
+                            ? gameReviewScreen.accuracyLabel()
+                            : gameReviewScreen.evalLabel(gameReviewScreen.displayedArchiveAnalysis)
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontLabel
+                        font.bold: !positionPanel.atStart
+                        color: theme.text
+                    }
+                }
+
+                // Explore names the archived position the candidate line grew
+                // from, so the board never looks like an unexplained game move.
+                Text {
+                    objectName: "reviewExploreOrigin"
+                    // At the archived position the judgment of the move there
+                    // says more, and keeps the panel to two rows.
+                    visible: gameReviewScreen.exploreMode && !gameReviewScreen.displayedArchiveAnalysis
+                    text: gameReviewScreen.exploreOriginLabel()
+                    textFormat: Text.PlainText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    width: parent.width
+                    color: theme.textMuted
+                }
+
+                // One line, so stepping onto a judged move never moves the
+                // score sheet. Lichess's long mate comments are shortened
+                // (ChessDisplay.judgmentComment); anything still too wide
+                // elides, and the badge and arrow keep the meaning.
+                Text {
+                    objectName: "reviewMoveJudgment"
+                    visible: text.length > 0
+                    text: gameReviewScreen.displayedArchiveAnalysis
+                        ? chessDisplay.judgmentComment(gameReviewScreen.displayedArchiveAnalysis.judgment_comment) ||
+                          gameReviewScreen.displayedArchiveAnalysis.judgment || "" : ""
+                    textFormat: Text.PlainText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    width: parent.width
+                    color: gameReviewScreen.judgmentColor(
+                        gameReviewScreen.displayedArchiveAnalysis
+                            ? gameReviewScreen.displayedArchiveAnalysis.judgment : null
+                    )
+                }
+
+                // At the start there is no move to describe, so the panel
+                // summarizes the game instead: opening, then your accuracy.
+                Text {
+                    objectName: "reviewOpeningName"
+                    visible: positionPanel.atStart && text.length > 0
+                    text: gameReviewScreen.game && gameReviewScreen.game.opening_name
+                        ? gameReviewScreen.game.opening_name : ""
+                    textFormat: Text.PlainText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    width: parent.width
+                    color: theme.text
+                }
+
+                Text {
+                    objectName: "reviewCloudNotice"
+                    visible: text.length > 0
+                    text: gameReviewScreen.cloudNoticeText()
+                    textFormat: Text.PlainText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    color: gameReviewScreen.cloudEvaluationPhase === "failed"
+                        ? theme.errorText
+                        : theme.text
+                }
+
+                Text {
+                    objectName: "variationRecoveryNotice"
+                    width: parent.width
+                    visible: text.length > 0
+                    text: gameReviewScreen.variationRecoveryNotice
+                    color: theme.errorText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    objectName: "reviewVariationStorageStatus"
+                    width: parent.width
+                    visible: gameReviewScreen.exploreMode && text.length > 0
+                    text: gameReviewScreen.variationStorageError
+                    color: theme.errorText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    wrapMode: Text.WordWrap
+                }
             }
+
+            // lila's jump to the next move of this kind by the same side,
+            // beside the judgment it continues. Disabled when this is the
+            // side's only one.
             BoardToolButton {
-                objectName: "beginExplorationButton"
-                width: (parent.width - parent.spacing * 4) / 5
-                text: gameReviewScreen.variationStoreState === "loading" ? "Loading…" : "Explore"
-                enabled: gameReviewScreen.variationStoreState !== "loading"
-                onClicked: gameReviewScreen.beginExploration()
+                id: nextJudgmentButton
+                objectName: "reviewNextJudgmentButton"
+                anchors.right: cloudActions.left
+                anchors.rightMargin: theme.spacingXs
+                anchors.top: cloudActions.top
+                width: theme.reviewNextJudgmentWidth
+                visible: gameReviewScreen.shownJudgment !== null
+                enabled: visible && gameReviewScreen.shownJudgment.count > 1
+                text: "Next ›"
+                Accessible.name: gameReviewScreen.shownJudgment
+                    ? "Next " + gameReviewScreen.shownJudgment.judgment.toLowerCase() : "Next"
+                onClicked: gameReviewScreen.jumpToJudgment(gameReviewScreen.shownJudgment.judgment,
+                                                           gameReviewScreen.shownJudgment.side)
             }
-            BoardToolButton {
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "‹"
-                enabled: gameReviewScreen.currentIndex > 0
-                onClicked: gameReviewScreen.goPrev()
-            }
-            BoardToolButton {
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "›"
-                enabled: gameReviewScreen.currentIndex < gameReviewScreen.fens.length - 1
-                onClicked: gameReviewScreen.goNext()
-            }
-            BoardToolButton {
-                objectName: "archiveVariationsButton"
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "Lines"
-                enabled: gameReviewScreen.variationStoreState !== "loading" &&
-                         (gameReviewScreen.hasSavedLines || gameReviewScreen.variationLoadError.length > 0)
-                onClicked: gameReviewScreen.showVariations = true
+
+            // One slot for the cloud: ask for this position's evaluation, then
+            // show its score and first move and open the full best line.
+            Item {
+                id: cloudActions
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: Math.max(0, (positionPanel.minimumHeight - height) / 2)
+                width: theme.touchTarget * 2.5
+                height: theme.touchTarget
+
+                BoardToolButton {
+                    id: cloudShortcut
+                    objectName: "cloudEvaluationShortcut"
+                    anchors.fill: parent
+                    visible: gameReviewScreen.cloudBestMoves.length === 0
+                    text: gameReviewScreen.cloudSlotTitle()
+                    enabled: gameReviewScreen.canRequestCloudEvaluation
+                    contentItem: Item {
+                        Column {
+                            anchors.centerIn: parent
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: cloudShortcut.text
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontSmall
+                                font.bold: gameReviewScreen.currentCloudEvaluation() !== null
+                                color: gameReviewScreen.toolInk(cloudShortcut)
+                            }
+                            Text {
+                                objectName: "cloudSlotDetail"
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                visible: text.length > 0
+                                text: gameReviewScreen.cloudSlotDetail()
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontSmall
+                                color: gameReviewScreen.toolInk(cloudShortcut)
+                            }
+                        }
+                    }
+                    onClicked: gameReviewScreen.requestCloudEvaluation()
+                }
+                BoardToolButton {
+                    id: cloudBestLine
+                    objectName: "cloudBestLineButton"
+                    anchors.fill: parent
+                    visible: gameReviewScreen.cloudBestMoves.length > 0
+                    text: gameReviewScreen.cloudSlotTitle()
+                    contentItem: Item {
+                        Column {
+                            anchors.centerIn: parent
+                            width: parent.width
+                            Text {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: cloudBestLine.text
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontSmall
+                                font.bold: true
+                                elide: Text.ElideRight
+                                color: gameReviewScreen.toolInk(cloudBestLine)
+                            }
+                            Text {
+                                objectName: "cloudBestLineDetail"
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: gameReviewScreen.cloudSlotDetail()
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontSmall
+                                elide: Text.ElideRight
+                                color: gameReviewScreen.toolInk(cloudBestLine)
+                            }
+                        }
+                    }
+                    onClicked: gameReviewScreen.showCloudLine = true
+                }
             }
         }
-
-        Row {
-            width: parent.width
-            spacing: theme.spacingXs
-            visible: gameReviewScreen.exploreMode
-
-            BoardToolButton {
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "Menu"
-                onClicked: gameReviewScreen.showReviewOptions = true
-            }
-            BoardToolButton {
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "Exit"
-                highlighted: true
-                onClicked: gameReviewScreen.stopExploration()
-            }
-            BoardToolButton {
-                objectName: "previousVariationPositionButton"
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "‹"
-                enabled: gameReviewScreen.canExplorePrevious
-                onClicked: gameReviewScreen.undoExplorationMove()
-            }
-            BoardToolButton {
-                objectName: "nextVariationPositionButton"
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "›"
-                enabled: gameReviewScreen.canExploreNext
-                onClicked: gameReviewScreen.redoExplorationMove()
-            }
-            BoardToolButton {
-                objectName: "showVariationsButton"
-                width: (parent.width - parent.spacing * 4) / 5
-                text: "Lines"
-                enabled: gameReviewScreen.hasSavedLines ||
-                         gameReviewScreen.variationLoadError.length > 0 ||
-                         gameReviewScreen.variationSaveError.length > 0
-                onClicked: gameReviewScreen.showVariations = true
-            }
-        }
-
     }
 
     // The paged dialog keeps the board fixed. Inline lines displace notation,
@@ -1153,35 +1786,64 @@ Rectangle {
         anchors.fill: parent
         visible: gameReviewScreen.showReviewOptions
         darkMode: gameReviewScreen.darkMode
-        title: "Board options"
+        title: "Review options"
         onDismissed: gameReviewScreen.showReviewOptions = false
 
-                AppButton {
+                // The header keeps one summary line; the complete details and
+                // your full analysis stay one tap away here.
+                Text {
+                    objectName: "reviewMenuDetails"
                     width: parent.width
-                    text: "First position"
-                    visible: !gameReviewScreen.exploreMode
-                    enabled: gameReviewScreen.currentIndex > 0
-                    onClicked: {
-                        gameReviewScreen.goFirst()
-                        gameReviewScreen.showReviewOptions = false
+                    visible: text.length > 0
+                    text: gameReviewScreen.gameDetailsLabel()
+                    textFormat: Text.PlainText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    wrapMode: Text.WordWrap
+                    color: theme.text
+                }
+                // Accuracy and average loss stay a caption; the counts become
+                // rows that jump to your next such move (lila's summary).
+                Text {
+                    objectName: "reviewPlayerAnalysis"
+                    width: parent.width
+                    visible: text.length > 0
+                    text: chessDisplay.playerAnalysisLabel(gameReviewScreen.game && gameReviewScreen.game.your_analysis,
+                                                           true, gameReviewScreen.yourJudgmentRows.length > 0)
+                    textFormat: Text.PlainText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    wrapMode: Text.WordWrap
+                    color: theme.textMuted
+                }
+                Repeater {
+                    model: gameReviewScreen.yourJudgmentRows
+                    ListRow {
+                        required property var modelData
+                        objectName: "reviewNext" + modelData.judgment
+                        darkMode: gameReviewScreen.darkMode
+                        title: "Next " + modelData.noun + " " + modelData.glyph + " (" + modelData.count + ")"
+                        enabled: modelData.count > 0
+                        onClicked: gameReviewScreen.jumpToJudgment(modelData.judgment, gameReviewScreen.yourSide)
                     }
                 }
-                AppButton {
-                    width: parent.width
-                    text: "Last position"
-                    visible: !gameReviewScreen.exploreMode
-                    enabled: gameReviewScreen.currentIndex < gameReviewScreen.fens.length - 1
-                    onClicked: {
-                        gameReviewScreen.goLast()
-                        gameReviewScreen.showReviewOptions = false
-                    }
+                SettingsToggle {
+                    objectName: "reviewShowArrowsToggle"
+                    darkMode: gameReviewScreen.darkMode
+                    label: "Show arrows"
+                    description: "Best move and cloud line on the board"
+                    value: gameReviewScreen.showArrows
+                    onToggled: gameReviewScreen.showArrows = !gameReviewScreen.showArrows
                 }
                 AppButton {
+                    objectName: "openOpeningExplorerButton"
                     width: parent.width
-                    text: "Flip board"
+                    text: "Opening explorer"
+                    enabled: gameReviewScreen.reviewRequestId > 0 && gameReviewScreen.currentFen().length > 0
                     onClicked: {
-                        gameReviewScreen.manualFlip = !gameReviewScreen.manualFlip
                         gameReviewScreen.showReviewOptions = false
+                        gameReviewScreen.showOpeningExplorer = true
+                        gameReviewScreen.requestOpeningStatistics()
                     }
                 }
                 AppButton {
@@ -1202,14 +1864,12 @@ Rectangle {
                     }
                 }
                 AppButton {
-                    objectName: "openOpeningExplorerButton"
+                    objectName: "flipBoardButton"
                     width: parent.width
-                    text: "Opening explorer"
-                    enabled: gameReviewScreen.reviewRequestId > 0 && gameReviewScreen.currentFen().length > 0
+                    text: "Flip board"
                     onClicked: {
+                        gameReviewScreen.manualFlip = !gameReviewScreen.manualFlip
                         gameReviewScreen.showReviewOptions = false
-                        gameReviewScreen.showOpeningExplorer = true
-                        gameReviewScreen.requestOpeningStatistics()
                     }
                 }
                 AppButton {
@@ -1222,11 +1882,38 @@ Rectangle {
                         gameReviewScreen.openPgnExport(gameReviewScreen.pgnGameId, true)
                     }
                 }
+                // Ghost cleanup outside live games too, as the live Actions'
+                // "Refresh screen": one flashing repaint of the whole window.
+                AppButton {
+                    objectName: "reviewRefreshScreenButton"
+                    width: parent.width
+                    text: "Refresh screen"
+                    onClicked: gameReviewScreen.refreshScreen()
+                }
                 AppButton {
                     width: parent.width
                     text: "Close"
                     onClicked: gameReviewScreen.showReviewOptions = false
                 }
+    }
+
+    // main.qml supplies `refreshWindow` (the whole window, top bar included),
+    // as it does for the live board; used without main.qml, the screen
+    // refreshes its own area.
+    property var refreshWindow: null
+
+    function refreshScreen() {
+        gameReviewScreen.showReviewOptions = false
+        if (typeof gameReviewScreen.refreshWindow === "function") gameReviewScreen.refreshWindow()
+        else reviewScreenRefresh.start()
+    }
+
+    ScreenRefresh {
+        id: reviewScreenRefresh
+        objectName: "reviewScreenRefresh"
+        anchors.fill: parent
+        z: 1000
+        darkMode: gameReviewScreen.darkMode
     }
 
     OpeningExplorerDialog {
@@ -1247,47 +1934,59 @@ Rectangle {
         onDismissed: gameReviewScreen.showOpeningExplorer = false
     }
 
-    AppButton {
-        id: backButton
-        objectName: "reviewBackButton"
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: theme.pageSideMargin
-        width: Math.min(parent.width - theme.pageSideMargin * 2,
-                        Math.max(theme.textFieldWidthMedium, naturalWidth))
-        compact: true
-        text: "Back to Game History"
-        onClicked: {
-            gameReviewScreen.closeReviewSession()
-            gameReviewScreen.returnToGameHistory()
-        }
-    }
-
     EinkPagedFlickable {
         id: moveList
         objectName: "reviewMoveList"
-        // Anchored between the board controls and the Back button (same
-        // pattern as GameHistoryScreen's own ListView) rather than sized by
-        // a fixed height -- a long finished game's move list (80+ plies for
-        // a 40-move game) would otherwise overflow a plain Column with no
-        // way to reach the Back button at all.
+        // A paper-style score sheet: on a wide canvas each line holds two (or
+        // more) numbered move pairs, read left to right, so a page holds a
+        // dozen moves instead of two. Every cell stays one touch target tall.
         anchors.top: boardArea.bottom
-        anchors.topMargin: theme.spacingSmall
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: backButton.top
-        anchors.margins: theme.pageSideMargin
-        anchors.bottomMargin: theme.spacingSmall
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: theme.pageSideMargin
+        anchors.rightMargin: theme.pageSideMargin
+        anchors.bottomMargin: theme.spacingXs
         contentHeight: moveRowsColumn.height
-        readonly property real minimumUsableHeight: Math.min(contentHeight, pageControlsHeight +
-            (gameReviewScreen.clockMs.length > 0 ? theme.moveRowWithClockHeight : theme.touchTarget))
+        // Pages hold whole lines (P1): the viewport is cut at the next page's
+        // first line, and every page starts on a line, the last one included,
+        // which may be short. The sheet is a single Flow, so the default
+        // mode's block breaks could not hide a line cut by the page bottom.
+        keepRowsTogether: true
+        // The board is sized so this many sheet lines and the page bar fit.
+        readonly property int reservedLines: 3
+        readonly property real reservedHeight: reservedLines * theme.touchTarget + pageControlsHeight
+        readonly property int pairsPerLine: Math.max(1, Math.floor(width / (theme.touchTarget * 4)))
+        readonly property real pairWidth: Math.floor(width / pairsPerLine)
         onPageHeightChanged: {
             updateMovePageStops()
             if (moveReveal) moveReveal.restart()
         }
 
         function updateMovePageStops() {
-            if (moveRowsColumn) pageStops = rowPageStops(moveRowsColumn.children)
+            if (moveRowsColumn) pageStops = rowPageStops(pageRows())
+        }
+
+        // Sheet items in reading order, for page breaks. A section heading
+        // travels with the first line under it, so no page ends on "Game
+        // moves" while its moves start the next one.
+        function pageRows() {
+            var rows = []
+            var heading = null
+            for (var i = 0; i < moveRowsColumn.children.length; ++i) {
+                var item = moveRowsColumn.children[i]
+                if (!item.visible || item.height <= 0) continue
+                if (item === candidateHeading || item === gameMovesHeading) {
+                    heading = item
+                } else if (heading) {
+                    rows.push({y: heading.y, height: item.y + item.height - heading.y, visible: true})
+                    heading = null
+                } else {
+                    rows.push(item)
+                }
+            }
+            if (heading) rows.push(heading)
+            return rows
         }
 
         function revealCurrentMove() {
@@ -1302,10 +2001,13 @@ Rectangle {
             var item = (hasCandidate ? candidateRepeater : moveRowRepeater).itemAt(rowIndex)
             if (!item) return
             moveRowsColumn.forceLayout()
-            moveList.reveal(item.y, item.height)
+            // Turn whole pages, like the page buttons: scrolling by a row would
+            // split lines and repaint the sheet on every step past an edge.
+            if (moveList.shows(item.y, item.height)) return
+            moveList.showPageContaining(item.y, item.height)
         }
 
-        Column {
+        Flow {
             id: moveRowsColumn
             width: parent.width
             spacing: 0
@@ -1314,53 +2016,74 @@ Rectangle {
             // One pager keeps archived moves reachable. A wrapping header shifts the board,
             // and separate panels need another way to switch between them.
             Text {
+                id: candidateHeading
                 width: parent.width
                 height: theme.fontSmall + theme.spacingXs
                 verticalAlignment: Text.AlignVCenter
                 visible: candidateRepeater.count > 0
                 text: "Candidate line"
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 font.bold: true
-                color: theme.textMuted
+                color: theme.text
             }
             Repeater {
                 id: candidateRepeater
                 model: gameReviewScreen.candidateRows
                 MoveListRow {
                     required property var modelData
+                    required property int index
                     objectName: "candidateMoveRow"
                     selectionEnabled: false
-                    width: parent.width
+                    width: moveList.pairWidth
                     darkMode: gameReviewScreen.darkMode
                     moveNumber: modelData.number
                     whiteMove: modelData.white
                     blackMove: modelData.black
                     currentIndex: gameReviewScreen.variationMoves.length
+                    // Column rule between move pairs, as on a printed score sheet.
+                    Rectangle {
+                        visible: index % moveList.pairsPerLine > 0
+                        width: 2
+                        height: parent.height
+                        color: theme.divider
+                    }
                 }
             }
             Text {
+                id: gameMovesHeading
                 width: parent.width
-                height: theme.fontSmall + theme.spacingXs
-                verticalAlignment: Text.AlignVCenter
+                height: theme.fontSmall + theme.spacingSmall
+                verticalAlignment: Text.AlignBottom
+                bottomPadding: theme.spacingXs / 2
                 visible: candidateRepeater.count > 0 && moveRowRepeater.count > 0
                 text: "Game moves"
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 font.bold: true
-                color: theme.textMuted
+                color: theme.text
             }
             Repeater {
                 id: moveRowRepeater
                 model: gameReviewScreen.moveRows()
                 MoveListRow {
                     required property var modelData
+                    required property int index
                     objectName: "archiveMoveRow"
-                    width: parent.width
+                    width: moveList.pairWidth
                     darkMode: gameReviewScreen.darkMode
                     moveNumber: modelData.number
                     whiteMove: modelData.white
                     blackMove: modelData.black
                     currentIndex: gameReviewScreen.currentIndex
                     onMoveSelected: (fenIndex) => gameReviewScreen.currentIndex = fenIndex
+                    // Column rule between move pairs, as on a printed score sheet.
+                    Rectangle {
+                        visible: index % moveList.pairsPerLine > 0
+                        width: 2
+                        height: parent.height
+                        color: theme.divider
+                    }
                 }
             }
         }
@@ -1379,6 +2102,17 @@ Rectangle {
                 title: "Cloud best line"
                 pageByRow: true
                 onDismissed: gameReviewScreen.showCloudLine = false
+
+                Text {
+                    objectName: "cloudBestLineDetails"
+                    width: parent.width
+                    text: gameReviewScreen.cloudEvaluationDetails()
+                    visible: text.length > 0
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    font.bold: true
+                    color: theme.text
+                }
 
                 Repeater {
                     model: chessDisplay.moveRows(gameReviewScreen.cloudBestMoves, [], [],
@@ -1489,6 +2223,11 @@ Rectangle {
             var updated = VariationTree.addMove(reviewVariations, activeVariation, activeVariationNode, msg.san, msg.fen)
             var added = updated.variations !== reviewVariations
             reviewVariations = updated.variations
+            // Replaying the move that was stepped back over keeps the rest of
+            // that line ahead; any other move starts a new forward history.
+            var forward = exploreForwardNodes
+            exploreForwardNodes = forward.length > 0 && forward[forward.length - 1] === updated.nodeIndex
+                ? forward.slice(0, -1) : []
             applyVariationLine(updated.nodeIndex)
             gameReviewScreen.exploreLegalMoves = msg.legal_moves || []
             gameReviewScreen.exploreInCheck = typeof msg.in_check === "boolean" ? msg.in_check : null

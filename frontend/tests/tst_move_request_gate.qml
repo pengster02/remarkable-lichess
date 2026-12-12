@@ -36,6 +36,17 @@ TestCase {
         compare(submitSpy.count, 1)
     }
 
+    function test_labelNamesThePendingMoveWithoutReachingLichess() {
+        verify(gate.submit("g1", "f3", null, 4, 7, "Nf3"))
+        compare(gate.pending.label, "Nf3")
+        var message = submitSpy.signalArguments[0][0]
+        compare(message.from + message.to, "g1f3")
+        verify(!message.hasOwnProperty("label"))
+        gate.clear()
+        verify(gate.submit("e7", "e8", "q", 5, 8))
+        compare(gate.pending.label, "")
+    }
+
     function test_onlyMatchingBoardResolutionReleasesGate() {
         gate.submit("e2", "e4", null, 2)
         verify(!gate.matches("g2", 2))

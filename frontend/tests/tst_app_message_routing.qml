@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import QtTest 1.2
+import "../ui/SeekMemory.js" as SeekMemory
 
 TestCase {
     name: "AppMessageRouting"
@@ -14,6 +15,9 @@ TestCase {
     property string startFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
     function init() {
+        // New game remembers its setup for the engine's lifetime; each test
+        // is a fresh app session.
+        SeekMemory.reset()
         width = 954
         height = 1696
         var component = Qt.createComponent("../ui/main.qml")
@@ -68,7 +72,7 @@ TestCase {
         verify(!findChild(board, "gameOverLoader").active)
         compare(board.topStatusText(), "Waiting for game to start")
         compare(board.activeTurnColor, "")
-        verify(findChild(board, "boardBackButton").visible)
+        verify(findChild(app, "topBarBackButton").visible)
         compare(board.displayClockFor("white"), 600000)
         var before = endpoint.sentMessages.length
         board.requestGameAction({type: "Resign"}, "Resign")
@@ -86,7 +90,7 @@ TestCase {
         endpoint.reply(snapshot)
         compare(board.topStatusText(), "Your move")
         compare(board.activeTurnColor, "white")
-        verify(!findChild(board, "boardBackButton").visible)
+        verify(!findChild(app, "topBarBackButton").visible)
         verify(board.canAbort)
         board.onBoardGesture("e2", "e4")
         var move = endpoint.sentMessages[endpoint.sentMessages.length - 1]
@@ -122,7 +126,7 @@ TestCase {
         verify(board.awaitingFinalPosition)
         verify(!board.gameOver)
         verify(!board.moveInputAvailable)
-        verify(findChild(board, "boardBackButton").visible)
+        verify(findChild(app, "topBarBackButton").visible)
         compare(board.fen, startFen)
         compare(board.pendingActionRequest, null)
         compare(board.topStatusText(), "Game ended · waiting for the final position")
@@ -175,6 +179,23 @@ TestCase {
         return origin.x
     }
 
+    // The live board draws coordinates inside its edge squares (BoardSquare's
+    // rankLabel/fileLabel): ranks down the left file, files along the bottom.
+    function verifyLiveSquareLabels(board, flipped, shown) {
+        var topLeft = findChild(board, flipped ? "boardSquare-h1" : "boardSquare-a8")
+        var bottomLeft = findChild(board, flipped ? "boardSquare-h8" : "boardSquare-a1")
+        var bottomRight = findChild(board, flipped ? "boardSquare-a8" : "boardSquare-h1")
+        var inner = findChild(board, "boardSquare-e4")
+        compare(topLeft.rankLabel, shown ? (flipped ? "1" : "8") : "")
+        compare(topLeft.fileLabel, "")
+        compare(bottomLeft.rankLabel, shown ? (flipped ? "8" : "1") : "")
+        compare(bottomLeft.fileLabel, shown ? (flipped ? "h" : "a") : "")
+        compare(bottomRight.fileLabel, shown ? (flipped ? "a" : "h") : "")
+        compare(bottomRight.rankLabel, "")
+        compare(inner.rankLabel + inner.fileLabel, "")
+        return topLeft.mapToItem(board, 0, 0).x
+    }
+
     function test_liveBoardKeepsItsPositionAndHitTargetsWhenCoordinatesAreHidden_data() {
         return [
             {tag: "Paper Pro", width: 1620, height: 2160, flipped: false},
@@ -192,13 +213,15 @@ TestCase {
         var board = screen.item
         board.manualFlip = data.flipped
         verify(waitForRendering(board))
-        var left = verifyBoardLabels(board, data.flipped)
+        var left = verifyLiveSquareLabels(board, data.flipped, true)
         var from = findChild(board, "boardSquare-e2")
         var to = findChild(board, "boardSquare-e4")
         var squareSize = from.width
         if (data.flipped) {
-            fuzzyCompare(left, 122, 0.5)
-            fuzzyCompare(squareSize * 8, 786, 0.5)
+            // The live board spans the exit-safe width in whole-pixel squares:
+            // 954 px less two 36 px page margins leaves 882, so 8 x 110 px.
+            fuzzyCompare(left, 37, 0.5)
+            compare(squareSize * 8, 880)
         } else {
             fuzzyCompare(left + squareSize * 4, width / 2, 0.5)
         }
@@ -206,8 +229,7 @@ TestCase {
         var start = from.mapToItem(board, from.width / 2, from.height / 2)
         var end = to.mapToItem(board, to.width / 2, to.height / 2)
         app.setShowCoordinates(false)
-        verify(!findChild(board, "boardFileLabels").visible)
-        verify(!findChild(board, "boardRankLabels").visible)
+        verifyLiveSquareLabels(board, data.flipped, false)
         compare(from.mapToItem(board, from.width / 2, from.height / 2), start)
         compare(to.mapToItem(board, to.width / 2, to.height / 2), end)
         compare(from.width, squareSize)
@@ -225,6 +247,27 @@ TestCase {
         compare(request.to, "e4")
     }
 
+    // Review draws coordinates inside the edge squares (rank top-left on the
+    // left file, file bottom-right on the bottom rank) instead of in a gutter.
+    function verifyReviewBoardLabels(board, flipped) {
+        var topLeft = findChild(board, flipped ? "boardSquare-h1" : "boardSquare-a8")
+        var bottomLeft = findChild(board, flipped ? "boardSquare-h8" : "boardSquare-a1")
+        var bottomRight = findChild(board, flipped ? "boardSquare-a8" : "boardSquare-h1")
+        compare(topLeft.rankLabel, flipped ? "1" : "8")
+        compare(topLeft.fileLabel, "")
+        compare(bottomLeft.rankLabel, flipped ? "8" : "1")
+        compare(bottomLeft.fileLabel, flipped ? "h" : "a")
+        compare(bottomRight.rankLabel, "")
+        compare(bottomRight.fileLabel, flipped ? "a" : "h")
+        compare(findChild(board, "boardSquare-e4").rankLabel + findChild(board, "boardSquare-e4").fileLabel, "")
+        return topLeft.mapToItem(board, 0, 0).x
+    }
+
+    function reviewCoordinatesShown(board) {
+        var corner = findChild(board, "boardSquare-a1") || findChild(board, "boardSquare-h8")
+        return corner.rankLabel.length > 0 && corner.fileLabel.length > 0
+    }
+
     function test_reviewAndExploreShareTheCenteredGrid() {
         width = 1620
         height = 2160
@@ -232,9 +275,10 @@ TestCase {
         endpoint.reply({type: "GameMoves", request_id: requestId, fens: [startFen], moves: []})
         var review = screen.item
         verify(waitForRendering(review))
-        var left = verifyBoardLabels(review, false)
+        var left = verifyReviewBoardLabels(review, false)
         var from = findChild(review, "boardSquare-e2")
         fuzzyCompare(left + from.width * 4, width / 2, 0.5)
+        compare(from.width, Math.round(from.width))
 
         review.manualFlip = true
         review.beginExploration()
@@ -242,7 +286,7 @@ TestCase {
                         requested_fen: startFen, fen: startFen,
                         legal_moves: [{from: "e2", to: "e4"}]})
         verify(review.exploreMode)
-        fuzzyCompare(verifyBoardLabels(review, true), left, 0.5)
+        fuzzyCompare(verifyReviewBoardLabels(review, true), left, 0.5)
         from = findChild(review, "boardSquare-e2")
         var to = findChild(review, "boardSquare-e4")
         mouseClick(from, from.width / 2, from.height / 2)
@@ -270,18 +314,16 @@ TestCase {
                         fens: [startFen, afterE4], moves: ["e4"]})
         var review = screen.item
         verify(waitForRendering(review))
-        var files = findChild(review, "boardFileLabels")
-        var ranks = findChild(review, "boardRankLabels")
         var pawn = findChild(review, "boardSquare-e4")
         var squarePosition = pawn.mapToItem(review, 0, 0)
         review.goNext()
         verify(pawn.flashRefresh)
         if (!data.beforeLoad) {
-            verify(files.visible && ranks.visible)
+            verify(reviewCoordinatesShown(review))
             verify(pawn.isLastMove)
             endpoint.reply(settings)
         }
-        verify(!files.visible && !ranks.visible)
+        verify(!reviewCoordinatesShown(review))
         verify(!pawn.isLastMove)
         verify(pawn.flashRefresh)
         compare(pawn.mapToItem(review, 0, 0), squarePosition)
@@ -297,10 +339,10 @@ TestCase {
         var candidatePosition = candidate.mapToItem(review, 0, 0)
         compare(review.variationMoves, ["e5"])
         verify(!candidate.isLastMove)
-        verify(!files.visible && !ranks.visible)
+        verify(!reviewCoordinatesShown(review))
 
         endpoint.reply({type: "SettingsState", show_coordinates: true, highlight_last_move: true})
-        verify(files.visible && ranks.visible)
+        verify(reviewCoordinatesShown(review))
         verify(candidate.isLastMove && findChild(review, "boardSquare-e7").isLastMove)
         compare(candidate.mapToItem(review, 0, 0), candidatePosition)
         compare(review.currentFen(), afterE5)
@@ -1130,10 +1172,11 @@ TestCase {
 
     function test_archiveReplayPagesWholeMoveRows_data() {
         return [
-            {tag: "Paper Pro Move timed", width: 954, height: 1696, timedPlies: 24},
-            {tag: "Paper Pro timed", width: 1620, height: 2160, timedPlies: 24},
-            {tag: "Paper Pro Move mixed", width: 954, height: 1696, timedPlies: 9},
-            {tag: "Paper Pro Move untimed", width: 954, height: 1696, timedPlies: 0}
+            {tag: "Paper Pro Move timed", width: 954, height: 1696, timedPlies: 24, plies: 24},
+            // The wide sheet holds three move pairs per line, so a longer game is needed to page.
+            {tag: "Paper Pro timed", width: 1620, height: 2160, timedPlies: 24, plies: 48},
+            {tag: "Paper Pro Move mixed", width: 954, height: 1696, timedPlies: 9, plies: 24},
+            {tag: "Paper Pro Move untimed", width: 954, height: 1696, timedPlies: 0, plies: 24}
         ]
     }
 
@@ -1144,7 +1187,7 @@ TestCase {
         var moves = []
         var fens = [startFen]
         var clocks = []
-        for (var i = 0; i < 24; i++) {
+        for (var i = 0; i < data.plies; i++) {
             moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][i % 4])
             fens.push(startFen)
             if (i < data.timedPlies) clocks.push(600000 - i * 1000)
@@ -1159,7 +1202,7 @@ TestCase {
             for (var i = 0; i < item.children.length; i++) collectRows(item.children[i])
         }
         collectRows(pager)
-        compare(rows.length, 12)
+        compare(rows.length, data.plies / 2)
         function rowFits(row) {
             var y = row.mapToItem(pager, 0, 0).y
             return y >= -0.5 && y + row.height <= pager.pageHeight + 0.5
@@ -1184,11 +1227,12 @@ TestCase {
         }
 
         review.goLast()
-        tryVerify(function() { return rowFits(rows[11]) })
-        verify(findChild(rows[11], "blackMoveCell").isCurrent)
-        var white = findChild(rows[11], "whiteMoveCell")
+        var lastRow = rows[rows.length - 1]
+        tryVerify(function() { return rowFits(lastRow) })
+        verify(findChild(lastRow, "blackMoveCell").isCurrent)
+        var white = findChild(lastRow, "whiteMoveCell")
         mouseClick(white, white.width / 2, white.height / 2)
-        compare(review.currentIndex, 23)
+        compare(review.currentIndex, data.plies - 1)
         verify(white.isCurrent)
         review.goFirst()
         tryCompare(pager, "contentY", 0)
@@ -1202,10 +1246,17 @@ TestCase {
                                         created_at_ms: 1795500619000, your_color: "white",
                                         your_analysis: {accuracy: 92, inaccuracies: 1, mistakes: 1, blunders: 0}})
         var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
-        var moves = ["Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6"]
+        // Enough plies to need a second page now that the sheet holds several pairs per line.
+        var moves = []
+        var fens = [startFen]
+        var clocks = []
+        for (var ply = 0; ply < 30; ply++) {
+            moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][ply % 4])
+            fens.push(startFen)
+            clocks.push(600000 - Math.floor(ply / 2) * 10000)
+        }
         endpoint.reply({type: "GameMoves", request_id: requestId, moves: moves,
-                        fens: [startFen, startFen, startFen, startFen, startFen, startFen, startFen],
-                        clock_ms: [600000, 600000, 590000, 590000, 580000, 580000],
+                        fens: fens, clock_ms: clocks,
                         analysis: [{eval_cp: 12, judgment: "Inaccuracy", judgment_comment: "Inaccuracy. d4 was best."}]})
         var review = screen.item
         review.goNext()
@@ -1633,6 +1684,216 @@ TestCase {
         verify(!home.loadedOnce)
     }
 
+    // New game shows the account's rating for the chosen speed. Home asks
+    // for ratings, and the reply can land while New game is open; as on
+    // Home, only the newest read that asks for ratings may set them.
+    function test_ratingsReachNewGame() {
+        app.navigateTo("HomeScreen.qml")
+        var first = latestHomeRequest()
+        endpoint.reply({type: "HomeRatings", request_id: first, ratings: [{speed: "rapid", rating: 1500}]})
+        app.navigateTo("SeekScreen.qml")
+        var line = findChild(screen.item, "seekSpeedRating")
+        verify(line.visible)
+        compare(line.text, "Your Rapid rating: 1500")
+
+        // A newer read is still open when New game opens. A games-only
+        // refresh after it leaves ratings to that read.
+        app.navigateTo("HomeScreen.qml")
+        var second = latestHomeRequest()
+        verify(second > first)
+        verify(screen.item.refreshGames(true))
+        verify(latestHomeRequest() > second)
+        app.navigateTo("SeekScreen.qml")
+        line = findChild(screen.item, "seekSpeedRating")
+        compare(line.text, "Your Rapid rating: 1500")
+        endpoint.reply({type: "HomeRatingsCached", request_id: second,
+                        ratings: [{speed: "rapid", rating: 1505, provisional: true}]})
+        compare(line.text, "Your Rapid rating: 1505?")
+        endpoint.reply({type: "HomeRatings", request_id: second, ratings: [{speed: "rapid", rating: 1512}]})
+        compare(line.text, "Your Rapid rating: 1512")
+        verify(String(screen.source).endsWith("SeekScreen.qml"))
+        // Replies to an older read, or a replay after the read settled, change nothing.
+        endpoint.reply({type: "HomeRatings", request_id: first, ratings: [{speed: "rapid", rating: 900}]})
+        endpoint.reply({type: "HomeRatingsCached", request_id: second, ratings: [{speed: "rapid", rating: 901}]})
+        compare(line.text, "Your Rapid rating: 1512")
+
+        // The next account starts without these.
+        endpoint.reply({type: "AuthenticationRequired"})
+        compare(app.speedRatings, [])
+        endpoint.reply({type: "HomeRatings", request_id: second, ratings: [{speed: "rapid", rating: 1512}]})
+        compare(app.speedRatings, [])
+        endpoint.reply({type: "TokenVerified", username: "other player"})
+        var third = latestHomeRequest()
+        verify(third > second)
+        app.navigateTo("SeekScreen.qml")
+        line = findChild(screen.item, "seekSpeedRating")
+        verify(!line.visible)
+        endpoint.reply({type: "HomeRatings", request_id: second, ratings: [{speed: "rapid", rating: 1512}]})
+        verify(!line.visible)
+        endpoint.reply({type: "HomeRatings", request_id: third, ratings: [{speed: "rapid", rating: 1610}]})
+        verify(line.visible)
+        compare(line.text, "Your Rapid rating: 1610")
+    }
+
+    // A ratings wait restored at startup is what Home shows without asking
+    // again; New game shows the same ratings.
+    function test_restoredRatingsWaitReachesNewGame() {
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "HomeReadCooldowns", username: "player",
+                        ratings: {message: "Lichess is limiting rating requests. Trying again shortly.",
+                                  retry_after_ms: 5000000000, ratings: [{speed: "rapid", rating: 1582}]}})
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        compare(screen.item.ratings.length, 1)
+        app.navigateTo("SeekScreen.qml")
+        compare(findChild(screen.item, "seekSpeedRating").text, "Your Rapid rating: 1582")
+    }
+
+    // The root's copy of the ongoing games, "id*" when it awaits your move.
+    function accountGames() {
+        return app.accountOngoingGames.map(function(game) { return game.game_id + (game.is_my_turn ? "*" : "") })
+    }
+
+    // The live board's Next game reads the account's ongoing games from the
+    // root. Home asks for them and, as with ratings, only the newest games
+    // read may set them, even once Home is gone. Sign-out clears them.
+    function test_ongoingGamesFollowTheNewestHomeRead() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: first, ongoing_games: [
+            {game_id: "a", is_my_turn: true, opponent_name: "Rival"}, {game_id: "b", is_my_turn: false}]})
+        compare(accountGames(), ["a*", "b"])
+        compare(Object.keys(app.accountOngoingGames[0]).sort(), ["board_supported", "game_id", "is_my_turn"])
+
+        verify(home.refreshGames(true))
+        var second = latestHomeRequest()
+        verify(second > first)
+        var cached = {games: [{game_id: "c", is_my_turn: true}], age_ms: 0}
+        endpoint.reply({type: "HomeGamesCached", request_id: first, cached_games: cached})
+        compare(accountGames(), ["a*", "b"])
+        endpoint.reply({type: "HomeGamesCached", request_id: second, cached_games: cached})
+        compare(accountGames(), ["c*"])
+
+        // The read lands after Home is gone, on the board that shows them.
+        app.openGame("c")
+        var board = screen.item
+        endpoint.reply({type: "HomeState", request_id: first, ongoing_games: [{game_id: "z", is_my_turn: true}]})
+        compare(accountGames(), ["c*"])
+        endpoint.reply({type: "HomeState", request_id: second, ongoing_games: [
+            {game_id: "c", is_my_turn: true}, {game_id: "d", is_my_turn: true, board_supported: false}]})
+        compare(accountGames(), ["c*", "d*"])
+        compare(board.accountOngoingGames, app.accountOngoingGames)
+        compare(board.accountOngoingGames[1].board_supported, false)
+        // A replay after the read settled changes nothing.
+        endpoint.reply({type: "HomeGamesCached", request_id: second, cached_games: cached})
+        compare(accountGames(), ["c*", "d*"])
+
+        // A failed read keeps the last games unless it brings a cache.
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is down"})
+        compare(accountGames(), ["c*", "d*"])
+        app.navigateTo("HomeScreen.qml")
+        var failed = latestHomeRequest()
+        endpoint.reply({type: "HomeLoadFailed", request_id: failed, message: "Lichess is down",
+                        cached_games: {games: [{game_id: "e", is_my_turn: false}], age_ms: 0}})
+        compare(accountGames(), ["e"])
+
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        compare(app.accountOngoingGames, [])
+        endpoint.reply({type: "HomeState", request_id: failed, ongoing_games: [{game_id: "e", is_my_turn: true}]})
+        compare(app.accountOngoingGames, [])
+    }
+
+    // A correspondence game ("days per move") with White, the account, to move.
+    function correspondenceState(gameId, extra) {
+        var state = boardState(gameId)
+        state.legal_moves = [{from: "e2", to: "e4", promotion: null, san: "e4"}]
+        state.initial_clock_ms = null
+        state.correspondence_time_ms = 172800000
+        state.white_time_ms = 259200000
+        state.black_time_ms = 259200000
+        state.game_description = "Casual Correspondence"
+        state.game_stream_connected = true
+        for (var key in extra) state[key] = extra[key]
+        return state
+    }
+
+    // Correspondence from end to end: the board offers Back and Next game
+    // between moves, Next game opens the next game awaiting your move as
+    // Home's Resume does, and the list follows the boards and account events.
+    function test_correspondenceBoardLeadsToTheNextGameAwaitingYou() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [
+            {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800},
+            {game_id: "corrB", is_my_turn: false, speed: "correspondence"},
+            {game_id: "corrC", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 86400},
+            {game_id: "corrD", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 3600}]})
+        findChild(home, "homeResumeButton").clicked()
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "ResumeGame", game_id: "corrA"})
+        var board = screen.item
+        var back = findChild(app, "topBarBackButton")
+        endpoint.reply(correspondenceState("corrA"))
+        var next = findChild(board, "boardNextGameButton")
+        verify(back.visible && next.visible)
+        compare(next.text, "Next game (2)")
+
+        board.onBoardGesture("e2", "e4")
+        // Correspondence moves wait for Confirm by default, and neither way
+        // off the board shows while one does.
+        verify(board.pendingMoveConfirmation !== null)
+        verify(!back.visible && !next.visible)
+        board.confirmPendingMove()
+        var move = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(move.type, "MakeMove")
+        verify(!back.visible && !next.visible)
+        var afterE4 ="rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: [],
+            last_move: ["e2", "e4"], position_history: [startFen, afterE4], move_history: ["e4"],
+            resolved_move_request_id: move.request_id}))
+        verify(back.visible && next.visible)
+        // The board's own snapshot says this game no longer awaits you.
+        compare(accountGames(), ["corrA", "corrB", "corrC*", "corrD*"])
+        compare(next.text, "Next game (2)")
+        compare(board.nextGameIds, ["corrC", "corrD"])
+
+        var sent = endpoint.sentMessages.length
+        tryVerify(function() { return findChild(board, "nextGameTapGuard").armed }, 3000)
+        mouseClick(next, next.width / 2, next.height / 2)
+        compare(endpoint.sentMessages.slice(sent), [{type: "LeaveGame", game_id: "corrA"},
+                                                    {type: "ResumeGame", game_id: "corrC"}])
+        var second = screen.item
+        verify(second !== board)
+        compare(second.requestedGameId, "corrC")
+        verify(second.awaitingBoard && back.visible)
+        next = findChild(second, "boardNextGameButton")
+        verify(!next.visible)
+        endpoint.reply(correspondenceState("corrC"))
+        verify(back.visible && next.visible)
+        compare(second.nextGameIds, ["corrD"])
+        compare(next.text, "Next game (1)")
+
+        // A finish elsewhere drops that game, and an account event brings
+        // another round: after corrC the list wraps past corrA to corrB.
+        endpoint.reply({type: "GameFinished", game_id: "corrD"})
+        compare(accountGames(), ["corrA", "corrB", "corrC*"])
+        verify(!next.visible)
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "corrB", is_my_turn: true}})
+        compare(second.nextGameIds, ["corrB"])
+        verify(next.visible)
+        compare(next.text, "Next game (1)")
+
+        // Back still leads Home, which reads the games afresh.
+        verify(waitForRendering(back))
+        mouseClick(back, back.width / 2, back.height / 2)
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        compare(endpoint.sentMessages.filter(function(message) {
+            return message.type === "LeaveGame"
+        }).map(function(message) { return message.game_id }), ["corrA", "corrC"])
+    }
+
     function test_ratingsCacheUsesThePendingRatingsRequest() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
@@ -1650,7 +1911,7 @@ TestCase {
         verify(home.ratingsLoadPending && home.gamesLoadPending && !app.connectivityKnown)
         var status = findChild(home, "homeRatingsStatus")
         compare(status.text, "Refreshing ratings…\nShowing the last loaded ratings.")
-        compare(findChild(home, "homeRating_rapid").text, "Rapid  <b>1520?</b>")
+        compare(findChild(home, "homeRating_rapid").text, "1520?")
 
         var updated = [{speed: "rapid", rating: 1530}]
         endpoint.reply({type: "HomeRatings", request_id: request.request_id, ratings: updated})
@@ -1974,9 +2235,12 @@ TestCase {
         endpoint.reply({type: "HomeRatings", request_id: request,
                         ratings: cached, message: maintenance, retry_after_ms: 150})
         compare(home.ratings, cached)
-        compare(findChild(home, "homeRating_ultraBullet").text, "UltraBullet  <b>1688?</b>")
-        compare(findChild(home, "homeRating_rapid").text, "Rapid  <b>1510</b>")
-        compare(findChild(home, "homeRating_correspondence").text, "Correspondence  <b>1960</b>")
+        compare(findChild(home, "homeRatingLabel_ultraBullet").text, "UltraBullet")
+        compare(findChild(home, "homeRating_ultraBullet").text, "1688?")
+        compare(findChild(home, "homeRatingLabel_rapid").text, "Rapid")
+        compare(findChild(home, "homeRating_rapid").text, "1510")
+        compare(findChild(home, "homeRatingLabel_correspondence").text, "Correspondence")
+        compare(findChild(home, "homeRating_correspondence").text, "1960")
         verify(app.online && resume.enabled && refresh.enabled)
         var status = findChild(home, "homeRatingsStatus")
         var retryButton = findChild(home, "homeRatingsRetryButton")
@@ -1997,7 +2261,7 @@ TestCase {
         endpoint.reply({type: "HomeRatings", request_id: retry.request_id,
                         ratings: [{speed: "ultraBullet", rating: 1550}]})
         compare(home.ratings[0].rating, 1550)
-        compare(findChild(home, "homeRating_ultraBullet").text, "UltraBullet  <b>1550</b>")
+        compare(findChild(home, "homeRating_ultraBullet").text, "1550")
         verify(!status.visible && app.online)
         compare(findChild(home, "homeResumeButton"), resume)
     }
@@ -2067,7 +2331,8 @@ TestCase {
         endpoint.reply({type: "HomeState", request_id: first,
                         ongoing_games: [{game_id: "corresp1", opponent_name: "Opponent", is_my_turn: false}]})
         var summary = findChild(home, "homeGameSummary")
-        compare(summary.text, "Opponent — waiting")
+        compare(findChild(home, "homeGameOpponent").text, "Opponent")
+        compare(summary.text, "Their move")
         verify(refresh.enabled && waitForRendering(refresh))
 
         mouseClick(refresh, refresh.width / 2, refresh.height / 2)
@@ -2075,12 +2340,12 @@ TestCase {
         var second = latestHomeRequest()
         mouseClick(refresh, refresh.width / 2, refresh.height / 2)
         compare(latestHomeRequest(), second)
-        compare(summary.text, "Opponent — waiting")
+        compare(summary.text, "Their move")
         endpoint.reply({type: "GameStarted", game_id: "other", from_realtime_lobby: false})
         endpoint.reply({type: "HomeState", request_id: second, ongoing_games: [
             {game_id: "corresp1", opponent_name: "Opponent", is_my_turn: true, correspondence_seconds_left: 90061}
         ]})
-        compare(findChild(home, "homeGameSummary").text, "Opponent — your move ·\u00a01d\u00a01h\u00a0left")
+        compare(findChild(home, "homeGameSummary").text, "Your move ·\u00a01d\u00a01h\u00a0left")
         tryVerify(function() { return latestHomeRequest() > second })
         compare(endpoint.sentMessages.length, sent + 3)
         compare(endpoint.sentMessages[sent + 2],
@@ -2414,7 +2679,7 @@ TestCase {
         verify(home.ongoingGames[0].is_my_turn)
         compare(home.correspondenceTimeLeftMs(waiting.game_id), 100000)
         compare(home.correspondenceTimeLeftMs(other.game_id), 279000)
-        verify(findChild(home, "homeGameSummary").text.indexOf("your move") !== -1)
+        verify(findChild(home, "homeGameSummary").text.indexOf("Your move") !== -1)
 
         var resume = findChild(home, "homeResumeButton")
         endpoint.reply({type: "HomeGameUpdated", game: Object.assign({}, nowPlaying, {correspondence_seconds_left: 80})})
@@ -2449,7 +2714,7 @@ TestCase {
                        is_my_turn: false, board_supported: true}
         endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [waiting]})
         verify(!home.displayingGamesCache && !home.loadError && !home.gamesLoadPending)
-        verify(findChild(home, "homeGameSummary").text.indexOf("waiting") !== -1)
+        verify(findChild(home, "homeGameSummary").text.indexOf("Their move") !== -1)
         if (data.pending) verify(home.refreshGames(true))
         endpoint.reply({type: "AccountEventsResumed"})
         var count = endpoint.sentMessages.length
@@ -2460,17 +2725,78 @@ TestCase {
         verify(home.gamesRefreshQueued)
         compare(home.gamesLoadPending, data.pending)
         compare(endpoint.sentMessages.length, count)
-        verify(findChild(home, "homeGameSummary").text.indexOf("your move") !== -1)
+        verify(findChild(home, "homeGameSummary").text.indexOf("Your move") !== -1)
         compare(home.correspondenceTimeLeftMs(waiting.game_id), 100000)
 
         endpoint.reply({type: "HomeGameUpdated", game: waiting})
-        verify(findChild(home, "homeGameSummary").text.indexOf("waiting") !== -1)
+        verify(findChild(home, "homeGameSummary").text.indexOf("Their move") !== -1)
         compare(home.correspondenceTimeLeftMs(waiting.game_id), null)
         tryVerify(function() { return home.gamesLoadPending })
         endpoint.reply({type: "GameFinished", game_id: waiting.game_id})
         endpoint.reply({type: "HomeGameUpdated", game: nowPlaying})
         compare(home.ongoingGames, [])
         compare(home.correspondenceTimeLeftMs(waiting.game_id), null)
+        app.setLiveClockEnabled(true)
+    }
+
+    function test_homeThumbnailsFollowSettingsAndPreviewsWithoutRebuildingTheRow() {
+        app.setPieceSet("merida")
+        app.setBoardTheme("green")
+        app.navigateTo("HomeScreen.qml")
+        app.setLiveClockEnabled(false)
+        var home = screen.item
+        var waiting = {game_id: "thumb001", opponent_name: "Opponent", is_my_turn: false, speed: "rapid",
+                       fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR", color: "white", last_move: "e2e4"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [waiting]})
+        var resume = findChild(home, "homeResumeButton")
+        var board = findChild(home, "homeGameBoard")
+        verify(board && board.visible)
+        compare(board.pieceSet, "merida")
+        compare(board.boardTheme, "green")
+        verify(board.highlightLastMove)
+        compare(board.lastMove, "e2e4")
+        compare(findChild(home, "homeGameSummary").text, "Their move · Rapid")
+
+        // The reply arrives as a preview: the same row redraws its position and clock.
+        var reply = Object.assign({}, waiting, {
+            is_my_turn: true, fen: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR", last_move: "e7e5",
+            clock_seconds_left: 300, clock_running: true})
+        endpoint.reply({type: "HomeGameUpdated", game: reply})
+        compare(findChild(home, "homeResumeButton"), resume)
+        compare(findChild(home, "homeGameBoard"), board)
+        compare(board.fen, reply.fen)
+        compare(board.lastMove, "e7e5")
+        compare(findChild(home, "homeGameSummary").text, "Your move · Rapid · 5:00 left")
+
+        app.setHighlightLastMove(false)
+        app.setPieceSet("cburnett")
+        verify(!board.highlightLastMove)
+        compare(board.pieceSet, "cburnett")
+        app.setHighlightLastMove(true)
+        app.setBoardTheme("brown")
+        app.setLiveClockEnabled(true)
+    }
+
+    function test_homeCachedRealTimeClockAgesOnlyWhileRunning() {
+        app.navigateTo("HomeScreen.qml")
+        app.setLiveClockEnabled(false)
+        var home = screen.item
+        var running = {game_id: "running1", is_my_turn: true, speed: "blitz",
+                       clock_seconds_left: 100, clock_running: true}
+        var waiting = {game_id: "waiting1", is_my_turn: true, speed: "blitz", clock_seconds_left: 100}
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 5000,
+                        message: "Games paused", cached_games: {games: [running, waiting], age_ms: 20000}})
+        compare(home.realtimeClockMs(running.game_id), 80000)
+        compare(home.realtimeClockMs(waiting.game_id), 100000)
+        compare(home.correspondenceTimeLeftMs(running.game_id), null)
+
+        // The cooldown keeps both clocks for a remounted Home.
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        home = screen.item
+        compare(home.ongoingGames, [running, waiting])
+        compare(home.realtimeClockMs(running.game_id), 80000)
+        compare(home.realtimeClockMs(waiting.game_id), 100000)
         app.setLiveClockEnabled(true)
     }
 
@@ -2891,7 +3217,7 @@ TestCase {
         verify(retry.request_id !== request.request_id)
         replyWithMoves(retry.request_id, "broken01")
         verify(String(screen.source).endsWith("GameReviewScreen.qml"))
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var restoredCard = findChild(screen.item, "historyGameRow")
         verify(restoredCard && waitForRendering(restoredCard))
         compare(restoredCard.modelData.game_id, "broken01")
@@ -2917,7 +3243,7 @@ TestCase {
         endpoint.reply({type: "GameHistory", request_id: history.pendingHistoryRequest, games: games})
         if (data.restored) {
             replyWithMoves(choose(games[0].game_id), "e4")
-            findChild(screen.item, "reviewBackButton").clicked()
+            findChild(app, "topBarBackButton").clicked()
             history = screen.item
         }
         var pager = findChild(history, "historyList")
@@ -2976,6 +3302,8 @@ TestCase {
         verify(exportButton && waitForRendering(exportButton))
         compare(pgnRequests().length, 0)
         compare(gameMoveRequests().length, 0)
+        // Result buttons take taps once their arming delay has passed.
+        tryVerify(function() { return board.resultActionsArmed })
         mouseClick(exportButton, exportButton.width / 2, exportButton.height / 2)
 
         var dialog = findChild(app, "pgnExportDialog")
@@ -3189,7 +3517,7 @@ TestCase {
 
         var reviewRequest = choose(games[19].game_id)
         replyWithMoves(reviewRequest, "e4")
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         var returnedPager = findChild(returned, "historyList")
         var returnedOlder = findChild(returned, "loadOlderGamesButton")
@@ -3318,7 +3646,7 @@ TestCase {
             verify(initialCards[rowIndex] === appendedCards[rowIndex], "Recreated archive card " + rowIndex)
         }
         var card = appendedCards[20]
-        compare(findChild(card, "historyAnalysis").text, "Accuracy 95% · 1 blunders, 2 mistakes")
+        compare(findChild(card, "historyAnalysis").text, "Accuracy 95% · 1 blunder, 2 mistakes")
         pager.showPageContaining(card.y, card.height)
         verify(waitForRendering(card))
         mouseClick(card, card.width / 2, card.height / 2)
@@ -3327,7 +3655,7 @@ TestCase {
         compare(review.game_id, olderGame.game_id)
         var requestCount = historyRequests().length
         replyWithMoves(review.request_id, "e4")
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(historyRequests().length, requestCount)
         compare(returned.games.length, 21)
@@ -3336,7 +3664,7 @@ TestCase {
         var restoredCards = archiveRows(returned)
         compare(restoredCards.length, 21)
         compare(findChild(restoredCards[20], "historyAnalysis").text,
-                "Accuracy 95% · 1 blunders, 2 mistakes")
+                "Accuracy 95% · 1 blunder, 2 mistakes")
         returned.loadOlderGames()
         var last = historyRequests().slice(-1)[0]
         compare(last.cursor, nextCursor)
@@ -3371,7 +3699,7 @@ TestCase {
         var count = historyRequests().length
         replyWithMoves(choose(game.game_id), "e4")
         width = 620
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         history = screen.item
         older = findChild(history, "loadOlderGamesButton")
         compare(historyRequests().length, count)
@@ -3488,7 +3816,7 @@ TestCase {
         replyWithMoves(current, "e4")
         compare(screen.item.game.game_id, game.game_id)
         compare(screen.item.moves, ["e4"])
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         compare(screen.item.filterRated, data.action === "apply" ? "rated" : "all")
         compare(screen.item.games, [game])
         compare(screen.item.nextHistoryCursor, cursor)
@@ -3528,7 +3856,7 @@ TestCase {
 
     function test_backFromArchiveReviewRestoresTheLoadedPage_data() {
         return [{tag: "same tablet size", width: 954, lastPage: false},
-                {tag: "narrower on return", width: 620, lastPage: false},
+                {tag: "narrower and shorter on return", width: 620, height: 1500, lastPage: false},
                 {tag: "same tablet size on the last page", width: 954, lastPage: true}]
     }
 
@@ -3545,7 +3873,9 @@ TestCase {
         var requestsBefore = historyRequests().length
         replyWithMoves(request, "e4")
         width = data.width
-        findChild(screen.item, "reviewBackButton").clicked()
+        // History rows no longer wrap, so a narrower tablet alone keeps the same page breaks.
+        if (data.height) height = data.height
+        findChild(app, "topBarBackButton").clicked()
 
         var returned = screen.item
         compare(returned.filterSummary(), "Rated · Rapid · Played Black")
@@ -3587,7 +3917,7 @@ TestCase {
                 return message.type === "CancelGameHistory" && message.request_id === interrupted
             })
         })
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
 
         var returned = screen.item
         compare(historyRequests().length, count)
@@ -3610,7 +3940,7 @@ TestCase {
     function test_backFromReviewKeepsTheVerifiedArchiveFields_data() {
         return [
             {tag: "corrected result and rating", exact: true, outcome: {result: "loss", termination: "Resignation"},
-             rating: 0, result: "Loss", reason: "Resignation", change: "0"},
+             rating: 0, result: "Loss", reason: "Resignation", change: "±0"},
             {tag: "reason only", exact: true, outcome: {termination: "Time forfeit"},
              rating: null, result: "Win", reason: "Time forfeit", change: "+6"},
             {tag: "decisive reason cannot replace draw detail", exact: true, priorResult: "draw",
@@ -3624,7 +3954,7 @@ TestCase {
              rating: null, result: "Draw", reason: "Variant ending", change: "+6"},
             {tag: "unspecified partial reason preserves checkmate", exact: true,
              outcome: {termination: "Unknown finish", termination_unspecified: true, draw_compatible: true},
-             rating: 0, result: "Win", reason: "Checkmate", change: "0"},
+             rating: 0, result: "Win", reason: "Checkmate", change: "±0"},
             {tag: "unspecified partial reason preserves draw detail", exact: true, priorResult: "draw",
              priorReason: "Stalemate",
              outcome: {termination: "Unknown finish", termination_unspecified: true, draw_compatible: true},
@@ -3634,7 +3964,7 @@ TestCase {
              rating: null, result: "Win", reason: "Unknown finish", change: "+6"},
             {tag: "verified replacement clears unmatched prior reason", exact: true, priorResult: "draw",
              priorReason: "Stalemate", outcome: {result: "loss", termination: " "}, expectedTermination: "",
-             rating: 0, result: "Loss", reason: "", change: "0"},
+             rating: 0, result: "Loss", reason: "", change: "±0"},
             {tag: "verified equivalent outcome keeps the reason", exact: true, priorResult: "black", side: "black",
              archiveSide: "black", outcome: {result: "win"},
              rating: null, result: "Win", reason: "Checkmate", change: "+6"},
@@ -3650,7 +3980,7 @@ TestCase {
             {tag: "corrected side clears old rating and uses the exact name", exact: true, side: "white", archiveSide: "black",
              priorOpponentRating: 1495, archiveOpponent: {name: "Archive Owl"},
              expectedOpponent: "Archive Owl", expectedOpponentRating: null,
-             outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "0"},
+             outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "±0"},
             {tag: "archive opponent needs exact scope", exact: false, side: "black", archiveSide: "black",
              priorOpponentRating: 1495, archiveOpponent: {name: "Wrong reply", rating: 2000}, expectedOpponentRating: 1495,
              rating: null, result: "Win", reason: "Checkmate", change: "+6"},
@@ -3666,7 +3996,7 @@ TestCase {
             {tag: "corrected side replaces the other seat analysis", exact: true, side: "white", archiveSide: "black",
              expectedOpponent: null, priorAnalysis: {accuracy: 93, mistakes: 3}, archiveAnalysis: {acpl: 0},
              expectedAnalysis: {acpl: 0}, reviewAnalysis: "Average centipawn loss 0", historyAnalysis: "",
-             outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "0"},
+             outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "±0"},
             {tag: "sparse same-seat export retains prior analysis", exact: true, side: "black", archiveSide: "black",
              priorAnalysis: {accuracy: 87}, expectedAnalysis: {accuracy: 87},
              reviewAnalysis: "Your accuracy: 87%", historyAnalysis: "Accuracy 87%",
@@ -3684,10 +4014,10 @@ TestCase {
              rating: null, result: "Win", reason: "Checkmate", change: "+6"},
             {tag: "verified clock draw revises its reason", exact: true, priorResult: "draw",
              priorReason: "Stalemate", outcome: {result: "draw", termination: "Time expired"},
-             rating: 0, result: "Draw", reason: "Time expired", change: "0"},
+             rating: 0, result: "Draw", reason: "Time expired", change: "±0"},
             {tag: "verified winner can replace a draw", exact: true, priorResult: "draw",
              priorReason: "Time expired", outcome: {result: "loss", termination: "Resignation"},
-             rating: 0, result: "Loss", reason: "Resignation", change: "0"},
+             rating: 0, result: "Loss", reason: "Resignation", change: "±0"},
             {tag: "aborted", exact: true, outcome: {result: "aborted", termination: "Aborted"},
              rating: null, result: "Aborted", reason: "", change: ""},
             {tag: "verified Black with omitted ID", exact: true, side: "black",
@@ -3756,7 +4086,7 @@ TestCase {
             if (!data.change) verify(!findChild(review, "reviewRatingChange").visible)
         }
         var requestsBefore = historyRequests().length
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(returned.filterSummary(), "Rated · Rapid · Played Black")
         compare(returned.nextHistoryCursor, cursor)
@@ -3825,7 +4155,7 @@ TestCase {
         compare(review.gameDetailsLabel(), labels.join(" · "))
 
         var requestsBefore = historyRequests().length
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(returned.nextHistoryCursor, cursor)
         compare(returned.filterSummary(), "Rated · Rapid · Played Black")
@@ -3889,7 +4219,7 @@ TestCase {
         compare(review.filesRanks().files[0], side === "black" ? "a" : "h")
 
         var count = historyRequests().length
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(historyRequests().length, count)
         compare(returned.filterColor, data.filter)
@@ -3949,7 +4279,7 @@ TestCase {
         }
         compare(findChild(review, "reviewRatingChange").visible, data.change !== null)
         var count = historyRequests().length
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(returned.filterRated, data.filter)
         compare(returned.nextHistoryCursor, cursor)
@@ -3971,7 +4301,7 @@ TestCase {
         var count = historyRequests().length
         endpoint.reply({type: "GameMoves", request_id: requestId, game_id: requested,
                         moves: [], fens: [startFen], your_color: "white"})
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         var returned = screen.item
         compare(historyRequests().length, count)
         compare(returned.filterColor, "black")
@@ -4012,7 +4342,7 @@ TestCase {
         compare(leaves, [{type: "LeaveGame", game_id: "finished"}])
 
         var count = historyRequests().length
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         compare(historyRequests().length, count + 1)
         compare(screen.item.filterSummary(), "All games · All speeds · Both sides")
         compare(screen.item.games.length, 0)
@@ -4332,7 +4662,7 @@ TestCase {
         compare(findChild(dialog, "variationLine-1").title, "1. e4 e5")
         compare(findChild(dialog, "variationLine-2").title, "1. d4")
 
-        var back = findChild(review, "reviewBackButton")
+        var back = findChild(app, "topBarBackButton")
         back.clicked()
         reviewId = choose("saved-branches")
         endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen],
@@ -4471,7 +4801,7 @@ TestCase {
                         message: data.message, retry_after_ms: delay})
         var deadline = app.openingExplorerRetryAt
         verify(deadline >= before + delay && deadline <= Date.now() + delay)
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         reviewId = choose("new-opening")
         replyWithMoves(reviewId, "d4")
         review = screen.item
@@ -4624,7 +4954,9 @@ TestCase {
         compare(status.text, "10 games")
         var move = findChild(dialog, "openingMove-e7e5")
         compare(move.subtitle, "8 games\n50% White · 25% Draw · 25% Black")
-        verify(!findChild(move, "menuRowSubtitle").truncated)
+        compare(findChild(move, "openingMoveGames").text, "8")
+        compare(move.shares, [50, 25, 25])
+        verify(!findChild(move, "openingMoveGames").truncated)
 
         findChild(dialog, "closeOpeningExplorerButton").clicked()
         open.clicked()
@@ -4651,7 +4983,7 @@ TestCase {
         var next = requests()[3]
         compare(next.played_san, ["e4", "e5"])
         compare(next.fen, e5)
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         tryVerify(function() {
             return endpoint.sentMessages.some(function(message) {
                 return message.type === "CancelGameReview" && message.request_id === reviewId
@@ -4725,7 +5057,7 @@ TestCase {
         compare(save.type, "SaveReviewVariations")
         compare(save.review_id, reviewId)
         var afterSave = endpoint.sentMessages.length
-        if (data.exit === "back") findChild(review, "reviewBackButton").clicked()
+        if (data.exit === "back") findChild(app, "topBarBackButton").clicked()
         else if (data.exit === "home") app.navigateTo("HomeScreen.qml")
         else endpoint.reply({type: "TokenInvalid", reason: "Session expired"})
 
@@ -4778,7 +5110,7 @@ TestCase {
         review.saveVariations()
         var unsaved = endpoint.sentMessages.slice(-1)[0]
         verify(previous.request_id < unsaved.request_id)
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         if (data.path === "home") app.navigateTo("HomeScreen.qml")
 
         var recover = findChild(app, "variationRecoveryButton")
@@ -4809,7 +5141,7 @@ TestCase {
         if (data.path === "different") {
             compare(reopened.reviewVariations, saved)
             verify(findChild(reopened, "variationRecoveryNotice").visible)
-            findChild(reopened, "reviewBackButton").clicked()
+            findChild(app, "topBarBackButton").clicked()
             verify(recover.visible)
             return
         }
@@ -4822,7 +5154,7 @@ TestCase {
         endpoint.reply(fail)
         verify(!findChild(reopened, "variationRecoveryNotice").visible)
         endpoint.reply({type: "ReviewVariationsSaved", review_id: retry.request_id, request_id: resave.request_id})
-        findChild(reopened, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         verify(!recover.visible)
     }
 
@@ -4847,7 +5179,7 @@ TestCase {
         review.reviewVariations = {positions: [restoredRoot, matchingRoot]}
         review.saveVariations()
         var latest = endpoint.sentMessages.slice(-1)[0]
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: reviewId, request_id: latest.request_id})
 
         var recover = findChild(app, "variationRecoveryButton")
@@ -5040,7 +5372,7 @@ TestCase {
             nodes: [{parent: null, san: "e4", fen: afterE4}]}]}
         review.saveVariations()
         var save = endpoint.sentMessages.slice(-1)[0]
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         if (data.finish === "saved") {
             app.rememberVariationDraft("older-line", {gameId: game, revision: first, requestId: null,
                 variations: save.variations, error: ""})
@@ -5148,7 +5480,7 @@ TestCase {
         if (data.outcome === "standard") archive.archive_details = {variant: "standard"}
         endpoint.reply(archive)
         compare(screen.item.reviewVariations, tree)
-        findChild(screen.item, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         compare(screen.item.games[0].review_supported, true)
         compare(screen.item.games[0].variant, data.outcome === "standard" ? "standard" : null)
     }
@@ -5184,7 +5516,7 @@ TestCase {
                         san: "e4", legal_moves: []})
         compare(review.variationMoves, ["e4"])
         verify(!endpoint.sentMessages.some(function(msg) { return msg.type === "SaveReviewVariations" }))
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
 
         var recover = findChild(app, "variationRecoveryButton")
         if (data.legacy) {
@@ -5304,7 +5636,7 @@ TestCase {
         review.requestOpeningStatistics()
         compare(endpoint.sentMessages.slice(-1)[0].type, "RequestOpeningExplorer")
 
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         reviewId = choose("another-cloud-review")
         endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen]})
         review = screen.item
@@ -5497,7 +5829,7 @@ TestCase {
         compare(cooldown.interval, 2147483647)
         compare(board.pendingGameAction, "")
         compare(board.gameActionsLabel(), "Actions paused")
-        verify(findChild(board, "boardBackButton").visible)
+        verify(findChild(app, "topBarBackButton").visible)
         board.showGameActions = true
         var notice = findChild(board, "gameActionCooldownNotice")
         verify(notice && notice.visible)
@@ -5621,10 +5953,15 @@ TestCase {
         snapshot.position_history = [startFen, snapshot.fen]
         snapshot.move_history = ["e4"]
         endpoint.reply(snapshot)
-        compare(board.topStatusText(), "Waiting for opponent")
+        // The move clears the gift notice; the open offer names its
+        // Accept/Decline pair on the status line until it is answered.
+        compare(board.topStatusText(), "Draw offered")
 
         endpoint.reply({type: "ErrorMsg", message: "Temporary board error"})
         compare(board.topStatusText(), "Temporary board error")
+        endpoint.reply(snapshot)
+        compare(board.topStatusText(), "Draw offered")
+        delete snapshot.draw_offered_by_opponent
         endpoint.reply(snapshot)
         compare(board.topStatusText(), "Waiting for opponent")
     }
@@ -6047,7 +6384,7 @@ TestCase {
         compare(board.fen, snapshot.fen)
         compare(board.previewClock, null)
         compare(board.topStatusText(), data.notice)
-        verify(findChild(board, "boardBackButton").visible)
+        verify(findChild(app, "topBarBackButton").visible)
         var sent = endpoint.sentMessages.length
         board.onSquareTapped("e2")
         board.onBoardGesture("e2", "e4")
@@ -6123,6 +6460,10 @@ TestCase {
         board.moveConfirmation = true
         board.onBoardGesture("g1", "f3")
         verify(board.pendingMoveConfirmation !== null)
+        // Parking the move asks only for its preview on the board.
+        compare(endpoint.sentMessages.slice(sent).map(function(message) { return message.type }),
+                ["MakeAnalysisMove"])
+        sent = endpoint.sentMessages.length
         endpoint.reply({type: "MoveRejected", game_id: "old", request_id: 99,
                         reason: data.notice, retry_after_ms: 240, wait_reason: data.wait_reason})
         compare(board.pendingMoveConfirmation, null)
@@ -6140,7 +6481,8 @@ TestCase {
         var resume = findChild(home, "homeResumeButton")
         var summary = findChild(resume.parent, "homeGameSummary")
         verify(summary && summary.visible)
-        var prefix = "Opponent — your move ·\u00a0"
+        compare(findChild(resume.parent, "homeGameOpponent").text, "Opponent")
+        var prefix = "Your move ·\u00a0"
         compare(summary.text, prefix + "1d\u00a01h\u00a0left")
 
         home.refreshGames(true)
@@ -6160,7 +6502,7 @@ TestCase {
         delete game.correspondence_seconds_left
         endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [game]})
         compare(findChild(home, "homeResumeButton"), resume)
-        compare(summary.text, "Opponent — your move")
+        compare(summary.text, "Your move")
     }
 
     function test_homeKeepsResumePressedWhenAnotherGameUpdates_data() {
@@ -6266,8 +6608,9 @@ TestCase {
         var reason = findChild(unsupportedRow, "homeUnsupportedGame")
         var pager = findChild(home, "homePager")
         verify(pager && waitForRendering(pager))
+        compare(findChild(unsupportedRow, "homeGameOpponent").text, "VariantPlayer")
         compare(findChild(unsupportedRow, "homeGameSummary").text,
-                "VariantPlayer — your move · Atomic ·\u00a01d\u00a01h\u00a0left")
+                "Your move · Atomic ·\u00a01d\u00a01h\u00a0left")
         verify(!unsupportedResume.visible && reason.visible)
         var sent = endpoint.sentMessages.length
         mouseClick(reason, reason.width / 2, reason.height / 2)
@@ -6278,7 +6621,8 @@ TestCase {
             return row.modelData && row.modelData.game_id
         })
         compare(rows.length, 2)
-        compare(findChild(rows[1], "homeGameSummary").text, "ClassicPlayer — waiting" + data.suffix)
+        compare(findChild(rows[1], "homeGameOpponent").text, "ClassicPlayer")
+        compare(findChild(rows[1], "homeGameSummary").text, "Their move" + data.suffix)
         var resume = findChild(rows[1], "homeResumeButton")
         verify(resume.visible && resume.enabled)
         mouseClick(resume, resume.width / 2, resume.height / 2)
@@ -6307,7 +6651,8 @@ TestCase {
         verify(reason && pager && waitForRendering(pager))
         verify(reason.visible && !reason.truncated)
         compare(reason.text, games[0].board_unavailable_reason)
-        compare(findChild(reason.parent, "homeGameSummary").text, "PoolPlayer — your move")
+        compare(findChild(reason.parent, "homeGameOpponent").text, "PoolPlayer")
+        compare(findChild(reason.parent, "homeGameSummary").text, "Your move")
         verify(!findChild(reason.parent, "homeResumeButton").visible)
         var sent = endpoint.sentMessages.length
         mouseClick(reason, reason.width / 2, reason.height / 2)
@@ -6543,7 +6888,8 @@ TestCase {
             return row.modelData && row.modelData.game_id
         })
         compare(rows.length, 50)
-        compare(findChild(rows[49], "homeGameSummary").text, "Opponent 50 — your move ·\u00a00m\u00a0left")
+        compare(findChild(rows[49], "homeGameOpponent").text, "Opponent 50")
+        compare(findChild(rows[49], "homeGameSummary").text, "Your move ·\u00a00m\u00a0left")
         var pager = findChild(home, "homePager")
         verify(pager && waitForRendering(pager))
         var refresh = findChild(home, "homeGamesRefreshButton")
@@ -6552,17 +6898,19 @@ TestCase {
         verify(refreshBottom >= refresh.height && refreshBottom < pager.pageHeight)
         var refreshAll = findChild(home, "homeRefreshButton")
         verify(!refresh.contentItem.truncated && !refreshAll.contentItem.truncated)
-        compare(refreshAll.mapToItem(pager, 0, refreshAll.height).y, refreshBottom)
+        verify(refreshAll.visible && refreshAll.mapToItem(rows[49], 0, 0).y >= rows[49].height)
         var resume
         for (var i = 0; i < rows.length; ++i) {
             resume = findChild(rows[i], "homeResumeButton")
             compare(rows[i].modelData.game_id, "game" + (i + 1))
             var y = resume.mapToItem(pager, 0, resume.height / 2).y
-            while (y >= pager.pageHeight && pager.currentPage < pager.pageCount) {
+            // The viewport stops at the next page's first row, so a row can sit
+            // inside pageHeight yet be clipped until the next page.
+            while (y >= pager.visiblePageHeight && pager.currentPage < pager.pageCount) {
                 pager.pageDown()
                 y = resume.mapToItem(pager, 0, resume.height / 2).y
             }
-            verify(y >= 0 && y < pager.pageHeight, "Resume center is outside page for game " + (i + 1))
+            verify(y >= 0 && y < pager.visiblePageHeight, "Resume center is outside page for game " + (i + 1))
         }
         verify(pager.currentPage > 1)
         mouseClick(resume, resume.width / 2, resume.height / 2)
@@ -6637,7 +6985,7 @@ TestCase {
     function test_boardLoadingHasScopedStatusAndCanReturnHome() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("selected")
-        var back = findChild(screen.item, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         var loadingStatus = findChild(screen.item, "boardLoadingStatus")
         verify(back.visible)
         verify(loadingStatus.visible)
@@ -6701,10 +7049,10 @@ TestCase {
         compare(board.liveFen, snapshot.fen)
         verify(!board.moveInputAvailable)
 
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         var toolbar = findChild(board, "boardToolbar")
         tryVerify(function() {
-            return notice.y >= toolbar.y + toolbar.height && notice.y + notice.height <= back.y
+            return notice.y >= toolbar.y + toolbar.height && notice.y + notice.height <= board.height
         })
         verify(square.width > 0)
         if (data.shrinks) verify(square.width < originalSquareSize)
@@ -6715,7 +7063,9 @@ TestCase {
     }
 
     function test_shortBoardKeepsAPositionAndMakesConnectionDetailsReachable_data() {
-        return [{tag: "900 pixels", height: 900}, {tag: "1100 pixels", height: 1100}]
+        // Short enough that the notice does not fit beside the board. Back moved to
+        // the top bar, so 1100 px now leaves room for the inline notice.
+        return [{tag: "900 pixels", height: 900}, {tag: "1000 pixels", height: 1000}]
     }
 
     function test_shortBoardKeepsAPositionAndMakesConnectionDetailsReachable(data) {
@@ -6732,9 +7082,9 @@ TestCase {
         var square = findChild(board, "boardSquare-a8")
         var toolbar = findChild(board, "boardToolbar")
         var detailButton = findChild(board, "boardGameActionsButton")
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         var inlineNotice = findChild(board, "boardStreamFailureNotice")
-        tryVerify(function() { return toolbar.y + toolbar.height <= back.y })
+        tryVerify(function() { return toolbar.y + toolbar.height <= board.height })
         verify(square.width > 0)
         verify(back.visible && detailButton.enabled && !inlineNotice.visible)
         compare(detailButton.text, "Connection details")
@@ -6783,7 +7133,7 @@ TestCase {
         } else if (data.phase === "rejected") {
             endpoint.reply({type: "GameStreamFailed", game_id: "selected", message: "Game unavailable"})
         }
-        var back = findChild(screen.item, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         verify(back.visible && back.enabled)
         back.clicked()
         verify(String(screen.source).endsWith("HomeScreen.qml"))
@@ -6807,7 +7157,7 @@ TestCase {
     function test_loadedBoardHidesBackUntilTheStreamIsRejected() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("selected")
-        var back = findChild(screen.item, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         endpoint.reply(boardState("selected"))
         verify(!back.visible)
         var before = endpoint.sentMessages.length
@@ -6845,7 +7195,7 @@ TestCase {
         app.navigateTo("HomeScreen.qml")
         app.openGame("selected")
         var board = screen.item
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
         endpoint.reply({type: "GameStreamReconnecting", game_id: "older",
                         retry_after_ms: 60000, wait_reason: data.reason})
         compare(board.topStatusText(), "Loading game...")
@@ -7028,6 +7378,18 @@ TestCase {
         ])
     }
 
+    // New game docks its game-starting action below the paged form and the
+    // form's feedback; it shows whole above Back (or the screen's bottom).
+    function seekActionInView(seek, action) {
+        var pager = findChild(seek, "seekFlickable")
+        var error = findChild(seek, "seekErrorText")
+        var back = findChild(seek, "matchBackButton")
+        var top = action.mapToItem(seek, 0, 0).y
+        return action.visible && top >= pager.y + pager.height - 0.5 &&
+            (!error.visible || top >= error.y + error.height - 0.5) &&
+            top + action.height <= (back && back.visible ? back.y : seek.height) + 0.5
+    }
+
     function test_matchmakingCanBeCancelledBeforeAcknowledgement_data() {
         return [{tag: "seek", direct: false}, {tag: "direct challenge", direct: true}]
     }
@@ -7100,12 +7462,12 @@ TestCase {
         var first = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
         endpoint.reply({type: "SeekCreated", request_id: first})
         endpoint.reply({type: "SeekEnded", request_id: first})
-        compare(screen.item.waitingLabel, "Checking for a match...")
+        compare(screen.item.waitingLabel, "Checking for a match…")
         tryCompare(screen.item, "waiting", false, 6500)
         verify(findChild(screen.item, "seekEndedNotice").visible)
         var pager = findChild(screen.item, "seekFlickable")
         var retry = findChild(screen.item, "findOpponentButton")
-        tryVerify(function() { return retry.mapToItem(pager, 0, retry.height).y <= pager.pageHeight })
+        tryVerify(function() { return seekActionInView(screen.item, retry) })
         compare(retry.text, "Search again")
         verify(findChild(screen.item, "editSeekSetupButton").visible)
 
@@ -7114,7 +7476,7 @@ TestCase {
         verify(first !== second)
         endpoint.reply({type: "SeekCreated", request_id: second})
         endpoint.reply({type: "SeekEnded", request_id: first})
-        compare(screen.item.waitingLabel, "Waiting for an opponent...")
+        compare(screen.item.waitingLabel, "Waiting for an opponent…")
         verify(screen.item.waiting)
     }
 
@@ -7124,7 +7486,7 @@ TestCase {
         var request = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
         endpoint.reply({type: "SeekCreated", request_id: request})
         endpoint.reply({type: "SeekEnded", request_id: request})
-        compare(screen.item.waitingLabel, "Checking for a match...")
+        compare(screen.item.waitingLabel, "Checking for a match…")
         endpoint.reply({type: "GameStarted", game_id: "late-match", from_realtime_lobby: true})
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
                 {type: "ResumeGame", game_id: "late-match"})
@@ -7136,6 +7498,7 @@ TestCase {
         var pager = findChild(seek, "seekFlickable")
         var section = findChild(seek, "playerChallengeSection")
         findChild(seek, "usernameField").text = "opponent"
+        seek.selectMode("challenge")
         tryVerify(function() { return section.y > 0 })
         pager.moveTo(section.y)
         screen.item.submitChallenge()
@@ -7151,10 +7514,9 @@ TestCase {
         compare(screen.item.formError, "Challenge declined.")
         verify(!screen.item.waiting)
         var retry = findChild(seek, "challengePlayerButton")
-        tryVerify(function() {
-            var y = retry.mapToItem(pager, 0, 0).y
-            return y >= 0 && y + retry.height <= pager.pageHeight
-        })
+        tryVerify(function() { return seekActionInView(seek, retry) })
+        // The declined challenge returns to its opponent field, shown whole.
+        tryVerify(function() { return pager.shows(section.mapToItem(section.parent, 0, 0).y, section.height) })
 
         screen.item.submitChallenge()
         var second = screen.item.matchRequestId
@@ -7249,7 +7611,7 @@ TestCase {
         var nextRequest = submitDirectChallenge()
         endpoint.reply({type: "ChallengeCreated", game_id: "direct02", request_id: nextRequest})
         endpoint.reply(lost)
-        compare(screen.item.waitingLabel, "Challenge sent, waiting for a reply...")
+        compare(screen.item.waitingLabel, "Challenge sent, waiting for a reply…")
         compare(screen.item.formError, "")
     }
 
@@ -7284,7 +7646,7 @@ TestCase {
     }
 
     function test_openChallengeQrFollowsTheSelectedLink_data() {
-        return [{tag: "Paper Pro Move", width: 954, height: 1696, nextPage: true},
+        return [{tag: "Paper Pro Move", width: 954, height: 1696, nextPage: false},
                 {tag: "Paper Pro in dark mode", width: 1620, height: 2160, darkMode: true, nextPage: false}]
     }
 
@@ -7296,6 +7658,7 @@ TestCase {
         var seek = screen.item
         var pager = findChild(seek, "seekFlickable")
         var create = findChild(seek, "openChallengeButton")
+        seek.selectMode("open")
         verify(waitForRendering(seek))
         pager.showPageContaining(create.y, create.height)
         mouseClick(create, create.width / 2, create.height / 2)
@@ -7353,9 +7716,7 @@ TestCase {
         var pager = findChild(seek, "seekFlickable")
         verify(waitForRendering(seek))
         var rating = findChild(seek, "gameTypeControl")
-        var label = findChild(seek, "playerGameTypeLabel")
-        verify(label.visible)
-        compare(label.text, "Games with other players")
+        verify(rating.visible)
         mouseClick(rating, rating.width * 3 / 4, rating.height / 2)
         compare(rating.value, "rated")
         var color = findChild(seek, "colorControl")
@@ -7364,10 +7725,16 @@ TestCase {
 
         findChild(seek, "minutesField").text = "7"
         findChild(seek, "incrementField").text = "3"
-        findChild(seek, "aiLevelField").text = "6"
+        var computerTab = findChild(seek, "seekMode_computer")
+        mouseClick(computerTab, computerTab.width / 2, computerTab.height / 2)
+        verify(waitForRendering(seek))
+        // Rated is a player-game choice; the computer form leaves it out.
+        verify(!rating.visible)
+        var levels = findChild(seek, "computerLevelControl")
+        mouseClick(levels, levels.width * 5.5 / 8, levels.height / 2)
         var section = findChild(seek, "computerSection")
         pager.showPageContaining(section.y, section.height)
-        var start = findChild(section, "computerGameButton")
+        var start = findChild(seek, "computerGameButton")
         verify(waitForRendering(start))
         compare(start.text, "Start casual computer game")
         verify(start.width >= start.naturalWidth)
@@ -7476,9 +7843,9 @@ TestCase {
              button: "computerGameButton", request: "ChallengeAi", failure: "MatchCreationFailed"},
             {tag: "computer level validation after a share link", width: 954, height: 1696, share: true,
              button: "computerGameButton", request: null},
-            {tag: "open challenge rejection", width: 1620, height: 2160,
+            {tag: "open challenge rejection", width: 1620, height: 2160, mode: "open",
              button: "openChallengeButton", request: "CreateOpenChallenge", failure: "MatchCreationFailed"},
-            {tag: "matchmaking rejection", width: 954, height: 1696,
+            {tag: "matchmaking rejection", width: 954, height: 1696, mode: "seek",
              button: "findOpponentButton", request: "CreateSeek", failure: "SeekFailed"}
         ]
     }
@@ -7490,6 +7857,7 @@ TestCase {
         var seek = screen.item
         var pager = findChild(seek, "seekFlickable")
         var action = findChild(seek, data.button)
+        seek.selectMode(data.share ? "open" : data.mode)
         verify(waitForRendering(seek))
         if (data.share) {
             var create = findChild(seek, "openChallengeButton")
@@ -7501,17 +7869,15 @@ TestCase {
             endpoint.reply({type: "OpenChallengeCreated", game_id: "open0001", request_id: share.request_id,
                             url: url, url_white: url + "?color=white", url_black: url + "?color=black",
                             qr_codes: {join: {size: 2, rows: ["10", "01"]}}})
-            verify(waitForRendering(action))
-            var next = findChild(pager, "pageDownButton")
-            mouseClick(next, next.width / 2, next.height / 2)
+            var computerTab = findChild(seek, "seekMode_computer")
+            verify(waitForRendering(computerTab))
+            mouseClick(computerTab, computerTab.width / 2, computerTab.height / 2)
             verify(waitForRendering(action))
         }
-        var computerLevel = findChild(seek, "aiLevelField")
-        if (!data.request) computerLevel.text = "0"
+        if (!data.request) seek.computerLevel = 0
 
         function actionInView() {
-            var y = action.mapToItem(pager, 0, 0).y
-            return action.visible && y >= -0.5 && y + action.height <= pager.pageHeight + 0.5
+            return seekActionInView(seek, action)
         }
         verify(actionInView())
         var sent = endpoint.sentMessages.length
@@ -7535,7 +7901,7 @@ TestCase {
         compare(error.text, reason)
         verify(action.enabled)
         tryVerify(actionInView)
-        if (!data.request) computerLevel.text = "4"
+        if (!data.request) seek.computerLevel = 4
         mouseClick(action, action.width / 2, action.height / 2)
         compare(endpoint.sentMessages[sent].type, data.request || "ChallengeAi")
     }
@@ -7550,7 +7916,7 @@ TestCase {
         var seek = screen.item
         var pager = findChild(seek, "seekFlickable")
         verify(waitForRendering(seek))
-        pager.pageDown()
+        seek.selectMode("computer")
         var action = findChild(seek, "computerGameButton")
         verify(waitForRendering(action))
         mouseClick(action, action.width / 2, action.height / 2)
@@ -7590,9 +7956,9 @@ TestCase {
         }
         app.navigateTo("SeekScreen.qml")
         var first = submit()
-        var back = findChild(screen.item, "matchBackButton")
+        var back = findChild(app, "topBarBackButton")
         verify(back.visible && back.enabled)
-        verify(back.mapToItem(screen.item, 0, back.height).y <= screen.item.height)
+        verify(back.mapToItem(app, 0, back.height).y <= findChild(app, "connectivityBar").height)
         verify(!findChild(screen.item, "cancelMatchButton").visible)
         back.clicked()
         verify(String(screen.source).endsWith("HomeScreen.qml"))
@@ -7613,8 +7979,7 @@ TestCase {
         compare(screen.item.pendingAction, "")
         var error = findChild(screen.item, "seekErrorText")
         verify(error.visible && error.text === "Try again")
-        compare(error.mapToItem(screen.item, 0, error.height).y <
-                findChild(screen.item, "matchBackButton").y, true)
+        compare(error.mapToItem(screen.item, 0, error.height).y <= screen.item.height, true)
         var third = submit()
         verify(third > second)
         endpoint.reply({type: data.success, game_id: "current", request_id: third,
@@ -7627,6 +7992,286 @@ TestCase {
             compare(screen.item.formError, "")
             compare(screen.item.pendingAction, "")
         }
+    }
+
+    function test_newGameReopensOnTheLastSetup_data() {
+        return [
+            {tag: "computer, after Home", mode: "computer", clock: "5+3", level: 6, color: "black"},
+            {tag: "challenge, after the game it started", mode: "challenge", clock: "3+2", rated: true,
+             username: "Friend_1", playGame: true}
+        ]
+    }
+
+    // The Loader recreates New game on every visit. Its setup comes back for
+    // the rest of the app session, so a second game is one tap away.
+    function test_newGameReopensOnTheLastSetup(data) {
+        function tap(item, xFraction) {
+            verify(item && item.visible)
+            waitForRendering(item, 200)
+            mouseClick(item, item.width * (xFraction === undefined ? 0.5 : xFraction), item.height / 2)
+        }
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        compare(seek.mode, "seek")
+        tap(findChild(seek, "seekMode_" + data.mode))
+        tap(findChild(seek, "timeControl_" + data.clock))
+        if (data.level) tap(findChild(seek, "computerLevelControl"), (data.level - 0.5) / 8)
+        if (data.rated) tap(findChild(seek, "gameTypeControl"), 3 / 4)
+        if (data.color) tap(findChild(seek, "colorControl"), data.color === "black" ? 1 / 2 : 1 / 6)
+        if (data.username) findChild(seek, "usernameField").text = data.username
+
+        if (data.playGame) {
+            findChild(seek, "challengePlayerButton").clicked()
+            var request = seek.matchRequestId
+            endpoint.reply({type: "ChallengeCreated", game_id: "friendly", request_id: request})
+            endpoint.reply({type: "ChallengeResolved", game_id: "friendly", request_id: request, error: null})
+            compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                    {type: "ResumeGame", game_id: "friendly"})
+        }
+        app.navigateTo("HomeScreen.qml")
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+
+        app.navigateTo("SeekScreen.qml")
+        seek = screen.item
+        verify(waitForRendering(seek))
+        compare(seek.mode, data.mode)
+        verify(findChild(seek, "seekMode_" + data.mode).current)
+        verify(findChild(seek, "timeControl_" + data.clock).selected)
+        verify(!findChild(seek, "customClockEditor").visible)
+        compare(seek.rated, data.rated === true)
+        compare(seek.selectedColor, data.color || "random")
+        compare(seek.computerLevel, data.level || 3)
+        compare(findChild(seek, "usernameField").text, data.username || "")
+        verify(seek.showingSetup)
+        verify(!findChild(seek, "seekErrorText").visible)
+
+        var clock = data.clock.split("+").map(Number)
+        var action = findChild(seek, data.mode === "computer" ? "computerGameButton" : "challengePlayerButton")
+        verify(seekActionInView(seek, action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        var sent = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        if (data.mode === "computer") {
+            compare(sent, {type: "ChallengeAi", request_id: seek.matchRequestId, level: data.level,
+                           minutes: clock[0], increment: clock[1], color: data.color})
+        } else {
+            compare(sent, {type: "CreateChallenge", request_id: seek.matchRequestId, username: data.username,
+                           minutes: clock[0], increment: clock[1], rated: true, color: "random"})
+        }
+    }
+
+    function tapNewGame(item, xFraction) {
+        verify(item && item.visible)
+        waitForRendering(item, 200)
+        mouseClick(item, item.width * (xFraction === undefined ? 0.5 : xFraction), item.height / 2)
+    }
+
+    function postedSeeksNotice() {
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        return findChild(screen.item, "postedSeeksNotice")
+    }
+
+    // A correspondence seek can wait days for an opponent, so nothing waits on
+    // it here: once Lichess has it, New game hands over to Home, which says
+    // where the game will appear until the note is dismissed.
+    function test_correspondenceSeekGoesHomeWithALastingNotice() {
+        app.navigateTo("HomeScreen.qml")
+        verify(!postedSeeksNotice().visible)
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        compare(seek.mode, "seek")
+        tapNewGame(findChild(seek, "timeControlDays"))
+        tapNewGame(findChild(seek, "daysFieldIncrease"))
+        compare(findChild(seek, "daysField").text, "5")
+        tapNewGame(findChild(seek, "gameTypeControl"), 3 / 4)
+        verify(!findChild(seek, "colorControl").visible)
+        var action = findChild(seek, "findOpponentButton")
+        verify(seekActionInView(seek, action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        var request = seek.matchRequestId
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                {type: "CreateSeek", request_id: request, days: 5, rated: true})
+        verify(!seek.waiting)
+        verify(!findChild(seek, "matchStatusPanel").visible)
+        compare(action.text, "Posting seek…")
+
+        var sent = endpoint.sentMessages.length
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request + 1, seek_id: "other", days: 5})
+        verify(String(screen.source).endsWith("SeekScreen.qml"))
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "seek0001", days: 5})
+        var notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 5 days per move")
+        compare(notice.text, "The game appears here when someone joins. Cancel it on lichess.org.")
+        // The seek stays open on Lichess; leaving New game must not cancel it.
+        var after = endpoint.sentMessages.slice(sent)
+        verify(!after.some(function(message) { return message.type === "CancelMatch" }),
+               JSON.stringify(after))
+        verify(after.some(function(message) { return message.type === "RequestHome" }))
+
+        // The note outlasts Home's refresh and a visit elsewhere.
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: [{game_id: "active", is_my_turn: true}]})
+        verify(postedSeeksNotice().visible)
+        app.navigateTo("SeekScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 5 days per move")
+
+        var dismiss = findChild(screen.item, "postedSeeksNoticeAction")
+        compare(dismiss.text, "Dismiss")
+        verify(dismiss.height >= 96)
+        tapNewGame(dismiss)
+        verify(!notice.visible)
+        app.navigateTo("SeekScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        verify(!postedSeeksNotice().visible)
+    }
+
+    // Back while a correspondence seek is sent leaves it to finish: Lichess
+    // may already have it, and only its answer gives Home something to name.
+    function test_aSeekPostedAfterLeavingNewGameStillReachesHome() {
+        app.navigateTo("HomeScreen.qml")
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "CreateSeek")
+        var sent = endpoint.sentMessages.length
+        findChild(app, "topBarBackButton").clicked()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        verify(!postedSeeksNotice().visible)
+        var after = endpoint.sentMessages.slice(sent)
+        verify(!after.some(function(message) { return message.type === "CancelMatch" }), JSON.stringify(after))
+
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "late0001", days: 3})
+        var notice = postedSeeksNotice()
+        verify(notice.visible)
+        compare(notice.title, "Seek posted: 3 days per move")
+        compare(SeekMemory.postedSeeks(), [{id: "late0001", days: 3}])
+        // An answer to no seek this session sent names nothing.
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request + 50, seek_id: "stray", days: 3})
+        compare(SeekMemory.postedSeeks(), [{id: "late0001", days: 3}])
+        compare(postedSeeksNotice().title, "Seek posted: 3 days per move")
+    }
+
+    // A post that fails after New game closed is no posted seek: Home says
+    // it was not posted, and its id cannot be answered again.
+    function test_aSeekFailingAfterLeavingNewGameSaysSoOnHome() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        findChild(app, "topBarBackButton").clicked()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        var failed = findChild(screen.item, "failedSeekNotice")
+        verify(!failed.visible)
+        endpoint.reply({type: "SeekFailed", request_id: request, message: "Too many seeks."})
+        verify(!postedSeeksNotice().visible)
+        verify(failed.visible)
+        compare(failed.title, "Seek not posted: 3 days per move")
+        compare(failed.text, "Too many seeks. Post it again from New game.")
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "stale", days: 3})
+        verify(!postedSeeksNotice().visible)
+        compare(SeekMemory.postedSeeks(), [])
+
+        // The note lasts across visits until dismissed.
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        failed = findChild(screen.item, "failedSeekNotice")
+        verify(failed.visible)
+        var dismiss = findChild(failed, "failedSeekNoticeAction")
+        verify(dismiss && dismiss.height >= 96)
+        tapNewGame(dismiss)
+        verify(!failed.visible)
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        verify(!findChild(screen.item, "failedSeekNotice").visible)
+    }
+
+    // New game shows its own failure, so Home gets no note for it; and a new
+    // post replaces an older failure's note.
+    function test_aSeekFailureNewGameShowsLeavesHomeClear() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        endpoint.reply({type: "SeekFailed", request_id: seek.matchRequestId, message: "Too many seeks."})
+        compare(seek.formError, "Too many seeks.")
+        compare(SeekMemory.lastFailedPost(), null)
+        app.navigateTo("HomeScreen.qml")
+        verify(!findChild(screen.item, "failedSeekNotice").visible)
+
+        SeekMemory.rememberFailedPost(5, "Too many seeks.")
+        app.navigateTo("SeekScreen.qml")
+        seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        compare(SeekMemory.lastFailedPost(), null)
+    }
+
+    // The note names a seek of this account; the next one to sign in must not see it.
+    function test_signOutForgetsPostedSeeks() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        endpoint.reply({type: "CorrespondenceSeekPosted", request_id: seek.matchRequestId,
+                        seek_id: "seek0001", days: 3})
+        verify(postedSeeksNotice().visible)
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        compare(SeekMemory.postedSeeks(), [])
+    }
+
+    function test_correspondenceGameOpensOnceLichessStartsIt_data() {
+        return [
+            {tag: "challenge", mode: "challenge", button: "challengePlayerButton",
+             expected: {type: "CreateChallenge", username: "Friend_1", days: 3, rated: false, color: "random"}},
+            {tag: "computer", mode: "computer", button: "computerGameButton",
+             expected: {type: "ChallengeAi", level: 3, days: 3, color: "random"}}
+        ]
+    }
+
+    // A challenge or a computer game by correspondence starts like any other,
+    // through its usual wait, and leaves no note on Home.
+    function test_correspondenceGameOpensOnceLichessStartsIt(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        tapNewGame(findChild(seek, "seekMode_" + data.mode))
+        tapNewGame(findChild(seek, "timeControlDays"))
+        findChild(seek, "usernameField").text = "Friend_1"
+        verify(findChild(seek, "colorControl").visible)
+        var action = findChild(seek, data.button)
+        verify(seekActionInView(seek, action))
+        mouseClick(action, action.width / 2, action.height / 2)
+        var request = seek.matchRequestId
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                Object.assign({request_id: request}, data.expected))
+
+        if (data.mode === "challenge") {
+            endpoint.reply({type: "ChallengeCreated", game_id: "corr", request_id: request})
+            verify(seek.waiting)
+            compare(seek.waitingLabel, "Challenge sent, waiting for a reply…")
+            compare(seek.matchSummary, "Friend_1 · 3 days per move · Casual · Random color")
+            endpoint.reply({type: "ChallengeResolved", game_id: "corr", request_id: request, error: null})
+        } else {
+            endpoint.reply({type: "ComputerGameCreated", game_id: "corr", request_id: request})
+        }
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "ResumeGame", game_id: "corr"})
+        compare(SeekMemory.postedSeeks(), [])
     }
 
     function test_acceptChallengeWaitsForTheMatchingAcknowledgment() {
@@ -7658,8 +8303,10 @@ TestCase {
             return row.modelData && row.modelData.id
         })
         compare(rows.length, 2)
-        compare(rows[0].children[0].text, "VariantPlayer challenges you (10+5 · Rated · Atomic)")
-        compare(rows[1].children[0].text, "ClassicPlayer challenges you (10+5 · Casual · Standard)")
+        compare(findChild(rows[0], "homeChallengeName").text, "VariantPlayer")
+        compare(findChild(rows[0], "homeChallengeDetails").text, "10+5 · Rated · Atomic")
+        compare(findChild(rows[1], "homeChallengeName").text, "ClassicPlayer")
+        compare(findChild(rows[1], "homeChallengeDetails").text, "10+5 · Casual · Standard")
         verify(findChild(rows[0], "homeUnsupportedChallenge").visible)
         verify(!findChild(rows[1], "homeUnsupportedChallenge").visible)
         var accept = findChild(rows[0], "homeAcceptChallenge")
@@ -7699,7 +8346,8 @@ TestCase {
         verify(decline && waitForRendering(home))
         var row = decline.parent.parent
         var explanation = findChild(row, "homeUnsupportedChallenge")
-        compare(row.children[0].text, "FastPlayer challenges you (1+0 · Rated · Standard)")
+        compare(findChild(row, "homeChallengeName").text, "FastPlayer")
+        compare(findChild(row, "homeChallengeDetails").text, "1+0 · Rated · Standard")
         verify(explanation.visible && !explanation.truncated)
         compare(explanation.text, reason)
         var blocked = findChild(row, "homeAcceptChallenge")
@@ -8073,15 +8721,18 @@ TestCase {
             app.navigateTo("SeekScreen.qml")
             var seek = screen.item
             verify(waitForRendering(seek))
-            findChild(seek, "seekFlickable").pageDown()
+            seek.selectMode("challenge")
+            verify(waitForRendering(seek))
         }
         var field = findChild(screen.item, data.password ? "tokenField" : "usernameField")
         var done = findChild(screen.item, data.password ? "tokenKeyboardDoneButton" : "usernameKeyboardDoneButton")
         var hint = findChild(field, "textFieldPlaceholder")
         verify(hint)
-        verify(waitForRendering(field))
-        verify(hint.visible)
-        compare(hint.text, data.password ? "lip_..." : "opponent username")
+        // The click's frame can already be out, and nothing else changes, so
+        // waiting for another one is best-effort (as in tapNewGame).
+        waitForRendering(field, 500)
+        tryVerify(function() { return hint.visible })
+        compare(hint.text, data.password ? "lip_..." : "Lichess username")
         compare(hint.color, field.placeholderTextColor)
         compare(hint.mapToItem(field, 0, 0), Qt.point(field.leftPadding, field.topPadding))
         compare(hint.width, field.width - field.leftPadding - field.rightPadding)
@@ -8097,7 +8748,8 @@ TestCase {
         verify(hint.visible)
 
         keyClick(Qt.Key_A)
-        verify(waitForRendering(done))
+        tryVerify(function() { return done.visible && done.enabled })
+        waitForRendering(done, 500)
         mouseClick(done, done.width / 2, done.height / 2)
         verify(!field.activeFocus && !hint.visible)
         compare(field.text, "a")
@@ -8451,6 +9103,75 @@ TestCase {
         compare(app.username, "replacement")
     }
 
+    function signOutFromSettings() {
+        app.navigateTo("SettingsScreen.qml")
+        var settings = screen.item
+        var primary = findChild(findChild(settings, "settingsLogOutAction"), "confirmActionPrimary")
+        primary.clicked()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestAppInfo")
+        primary.clicked()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "LogOut"})
+        verify(settings.logOutPending)
+        // Revocation runs before the reply; Settings stays until then.
+        verify(String(screen.source).endsWith("SettingsScreen.qml"))
+    }
+
+    function test_signOutReturnsToSignInOnceTheTokenIsRevoked() {
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        verify(!app.hasToken)
+        compare(app.username, "")
+        compare(app.authenticationState, "required")
+        verify(!findChild(screen.item, "savedSignInErrorText").visible)
+        compare(screen.item.savedSignInError, "")
+    }
+
+    // New game's remembered setup names the last challenged player; it must
+    // not follow the session to the next account that signs in.
+    function test_signOutForgetsTheLastNewGameSetup() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "Friend_1"
+        app.navigateTo("HomeScreen.qml")
+        compare(SeekMemory.recall().username, "Friend_1")
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        compare(SeekMemory.recall(), null)
+    }
+
+    function test_unrevokedTokenIsANoteOnSignInNotABlock() {
+        endpoint.reply({type: "SignInOptions", qr_available: false})
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: false})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        verify(!app.hasToken)
+        var notice = findChild(screen.item, "savedSignInErrorText")
+        verify(notice.visible)
+        compare(notice.text, "Signed out. Lichess could not be reached to revoke the token — " +
+                             "revoke it at lichess.org/account/oauth/token.")
+        // Signing in again stays available beside the note.
+        verify(screen.item.showingTokenEntry)
+        findChild(screen.item, "tokenField").text = "replacement_fixture_token"
+        screen.item.saveToken()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "SaveToken")
+    }
+
+    function test_appInfoReachesOnlyTheScreenShowing() {
+        app.navigateTo("SettingsScreen.qml")
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "RequestAppInfo"})
+        endpoint.reply({type: "AppInfo", version: "0.1.0"})
+        compare(screen.item.appVersion, "0.1.0")
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "AppInfo", version: "0.2.0"})
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        app.navigateTo("SettingsScreen.qml")
+        compare(screen.item.appVersion, "")
+    }
+
     function test_finalBoardOpensWithTheLastMoveAndFrozenClocks() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("g1")
@@ -8558,10 +9279,10 @@ TestCase {
             compare(status.text, "You lost · Checkmate · -5 rating")
             compare(notice.text, "Final position unavailable · showing last loaded position")
             verify(view.visible)
-            compare(view.text, "View last position")
+            compare(view.text, "Show last position")
             view.clicked()
             compare(board.fen, startFen)
-            var boardNotice = findChild(board, "gameDescriptionText")
+            var boardNotice = findChild(board, "finalPositionNoticeText")
             verify(boardNotice.visible)
             compare(boardNotice.text, notice.text)
             board.showGameOverDialog = true
@@ -8629,6 +9350,8 @@ TestCase {
         compare(gameMoveRequests().length, 0)
         var review = findChild(board, "reviewFinishedGameButton")
         verify(review.visible && waitForRendering(review))
+        // Result buttons take taps once their arming delay has passed.
+        tryVerify(function() { return board.resultActionsArmed })
         mouseClick(review, review.width / 2, review.height / 2)
         var request = gameMoveRequests().slice(-1)[0]
         compare(request.game_id, "finished")
@@ -8687,7 +9410,8 @@ TestCase {
             game_stream_connected: true
         })
         endpoint.reply(snapshot)
-        var description = findChild(board, "gameDescriptionText")
+        // The time control is the top bar's title; the screen does not repeat it.
+        var description = findChild(app, "topBarTitle")
         compare(description.text, snapshot.game_description)
         board.showGameActions = true
         var menuDescription = findChild(board, "gameActionsDescription")
@@ -8714,9 +9438,13 @@ TestCase {
         compare(description.text, casualDescription)
         compare(menuDescription.text, casualDescription)
         var actions = findChild(board, "boardGameActionsButton")
-        var back = findChild(board, "boardBackButton")
+        var back = findChild(app, "topBarBackButton")
+        var waitingReview = findChild(board, "reviewWaitingGameButton")
+        verify(back.visible)
         tryVerify(function() {
-            return actions.mapToItem(board, 0, actions.height).y <= back.mapToItem(board, 0, 0).y
+            var bottom = actions.mapToItem(board, 0, actions.height).y
+            return bottom <= board.height && (!waitingReview || !waitingReview.visible ||
+                bottom <= waitingReview.mapToItem(board, 0, 0).y)
         })
 
         app.openGame("other")
@@ -8726,11 +9454,11 @@ TestCase {
             game_description: "Rated Correspondence • 3 days/move"
         })
         endpoint.reply(other)
-        compare(findChild(screen.item, "gameDescriptionText").text, "Correspondence • 3 days/move")
+        compare(findChild(app, "topBarTitle").text, "Correspondence • 3 days/move")
         verify(screen.item.moveInputAvailable)
         delete other.game_details
         endpoint.reply(other)
-        compare(findChild(screen.item, "gameDescriptionText").text, other.game_description)
+        compare(findChild(app, "topBarTitle").text, other.game_description)
     }
 
     function test_retainedBoardReviewDuringExportCooldown_data() {
@@ -9477,9 +10205,9 @@ TestCase {
                             game_id: gameId})
             compare(screen.item, review)
             compare(attachment(), [resumed, left])
-            findChild(review, "reviewBackButton").clicked()
+            findChild(app, "topBarBackButton").clicked()
         } else if (data.mode === "back") {
-            findChild(review, "reviewBackButton").clicked()
+            findChild(app, "topBarBackButton").clicked()
         } else if (data.mode === "switch") {
             app.openGame("other001")
             endpoint.reply(terminal)

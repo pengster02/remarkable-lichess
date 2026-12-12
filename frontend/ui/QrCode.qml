@@ -85,6 +85,12 @@ Item {
         // something to count on.
         renderTarget: Canvas.Image
         renderStrategy: Canvas.Immediate
+        // The painted image is shown as a texture. Linear sampling blurs every
+        // module edge whenever a parent centres this on a half pixel (an odd
+        // leftover width), so sample nearest: edges stay one hard step from
+        // black to white wherever the code lands.
+        smooth: false
+        antialiasing: false
 
         // A Canvas drops requestPaint() while it's unavailable or hidden, and
         // shows its stale buffer when it later appears. This one starts hidden

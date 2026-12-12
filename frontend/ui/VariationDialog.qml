@@ -30,6 +30,7 @@ AppDialog {
         width: parent.width
         text: dialog.storageError
         visible: text.length > 0
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.errorText
         wrapMode: Text.WordWrap
@@ -74,6 +75,8 @@ AppDialog {
         onClicked: dialog.selected(null)
     }
 
+    // Numbered like the score sheet ("7… O-O 8. c3") so each line shows who
+    // moved first and where it sits in the game.
     Repeater {
         model: dialog.lines
         MenuRow {
@@ -91,6 +94,7 @@ AppDialog {
         width: parent.width
         visible: dialog.otherLines.length > 0
         text: "Elsewhere in the game"
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         font.bold: true
         color: theme.textMuted

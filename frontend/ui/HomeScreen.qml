@@ -1,4 +1,5 @@
 import QtQuick 2.5
+import "SeekMemory.js" as SeekMemory
 
 Rectangle {
     id: homeScreen
@@ -13,9 +14,14 @@ Rectangle {
     property var respondToChallenge
     property bool darkMode: false
     property bool liveClockEnabled: true
+    // Board settings, pushed by main.qml like on every board screen, so game
+    // thumbnails match the live board's palette, pieces and last-move marking.
+    property string boardTheme: "brown"
+    property string pieceSet: "cburnett"
+    property bool highlightLastMove: true
     readonly property var navigationActions: [
         {name: "homeNewGame", label: "New game", screen: "SeekScreen.qml", primary: true},
-        {name: "homeGameHistory", label: "Game history", screen: "GameHistoryScreen.qml", primary: false},
+        {name: "homeGameHistory", label: "History", screen: "GameHistoryScreen.qml", primary: false},
         {name: "homeSettings", label: "Settings", screen: "SettingsScreen.qml", primary: false}
     ]
     // Every now-playing game, not just one -- replaces the old singular
@@ -26,13 +32,19 @@ Rectangle {
     CardIds { id: gameCardIds; rows: homeScreen.ongoingGames; idField: "game_id" }
     // Update deadlines separately from the rows. Recreating buttons interrupts
     // taps, while one timer per row wakes independently for the same snapshot.
+    // Real-time clocks share the map (marked realtime) and the one timer.
     property var correspondenceClocks: ({})
     property double correspondenceNowMs: Date.now()
     readonly property double nextCorrespondenceRefreshMs: {
         var next = Infinity
         for (var i = 0; i < homeScreen.ongoingGames.length; ++i) {
-            var remaining = homeScreen.correspondenceRemainingMs(homeScreen.ongoingGames[i].game_id)
-            if (remaining > 0) {
+            var gameId = homeScreen.ongoingGames[i].game_id
+            var clock = homeScreen.correspondenceClocks[gameId]
+            var remaining = homeScreen.clockRemainingMs(gameId)
+            if (!clock || clock.running === false || !(remaining > 0)) continue
+            if (clock.realtime) {
+                next = Math.min(next, homeScreen.nextRealtimeTickMs(remaining))
+            } else {
                 var displayMs = Math.ceil(remaining / 1000) * 1000
                 next = Math.min(next, chessDisplay.nextCorrespondenceTickMs(displayMs) - (displayMs - remaining))
             }
@@ -47,10 +59,10 @@ Rectangle {
         var top = homePager.contentY
         var bottom = top + homePager.visiblePageHeight
         var tolerance = homePager.positionTolerance
-        for (var index = 0; index < challengesCard.content.length; ++index) {
-            var row = challengesCard.content[index]
+        for (var index = 0; index < challengesSection.children.length; ++index) {
+            var row = challengesSection.children[index]
             if (!row.modelData || !row.visible || row.height <= 0) continue
-            var y = challengesCard.y + challengesCard.contentTop + row.y
+            var y = challengesSection.y + row.y
             if (y < top - tolerance || y + row.height > bottom + tolerance) return y
         }
         return -1
@@ -150,16 +162,40 @@ Rectangle {
         onTriggered: homeScreen.correspondenceNowMs = Date.now()
     }
 
-    function correspondenceRemainingMs(gameId) {
+    function clockRemainingMs(gameId) {
         var clock = homeScreen.correspondenceClocks[gameId]
         if (!clock) return null
-        var elapsed = homeScreen.liveClockEnabled ? Math.max(0, homeScreen.correspondenceNowMs - clock.receivedAtMs) : 0
+        var elapsed = homeScreen.liveClockEnabled && clock.running !== false
+            ? Math.max(0, homeScreen.correspondenceNowMs - clock.receivedAtMs) : 0
         return Math.max(0, clock.remainingMs - elapsed)
+    }
+
+    function correspondenceRemainingMs(gameId) {
+        var clock = homeScreen.correspondenceClocks[gameId]
+        return clock && !clock.realtime ? homeScreen.clockRemainingMs(gameId) : null
     }
 
     function correspondenceTimeLeftMs(gameId) {
         var remaining = homeScreen.correspondenceRemainingMs(gameId)
         return remaining === null ? null : Math.ceil(remaining / 1000) * 1000
+    }
+
+    // The account's real-time clock, in whole seconds like the deadline.
+    function realtimeClockMs(gameId) {
+        var clock = homeScreen.correspondenceClocks[gameId]
+        return clock && clock.realtime ? Math.ceil(homeScreen.clockRemainingMs(gameId) / 1000) * 1000 : null
+    }
+
+    // The live board's cadence (every 10 s above a minute, every 5 s down to
+    // 15 s, then every second), each wake landing where the shown second
+    // changes. A per-second timer would repaint Home all game long.
+    function nextRealtimeTickMs(remainingMs) {
+        var toNextSecond = remainingMs % 1000 || 1000
+        if (remainingMs <= 15000) return toNextSecond
+        var boundary = remainingMs <= 60000 ? 15000 : 60000
+        var cadence = remainingMs <= 60000 ? 5000 : 10000
+        var toBoundary = toNextSecond + Math.max(0, Math.ceil((remainingMs - boundary) / 1000) - 1) * 1000
+        return Math.min(toNextSecond + cadence - 1000, toBoundary)
     }
 
     function acceptsHomeReply(msg) {
@@ -304,72 +340,121 @@ Rectangle {
         var rows = []
         for (var index = 0; index < contentColumn.children.length; ++index) {
             var item = contentColumn.children[index]
-            if (!item.visible) continue
-            if (item !== challengesCard && item !== gamesCard) {
+            if (!item.visible || item.height <= 0) continue
+            if (!item.pagedSection) {
                 rows.push(item)
                 continue
             }
 
-            // Keep the heading with the first row and include the card padding
-            // on the last row. Whole-card or fixed-count paging splits long lists.
+            // Keep the heading with the first entry and page every entry on its
+            // own. Whole-section or fixed-count paging splits long lists.
             var first = rows.length
-            var top = item.y
-            for (var childIndex = 0; childIndex < item.content.length; ++childIndex) {
-                var child = item.content[childIndex]
+            var headingSeen = false
+            for (var childIndex = 0; childIndex < item.children.length; ++childIndex) {
+                var child = item.children[childIndex]
                 if (!child.visible || child.height <= 0) continue
-                var childTop = item.y + item.contentTop + child.y
-                if (rows.length > first) top = childTop
+                if (!headingSeen) {
+                    headingSeen = true
+                    continue
+                }
+                var childTop = item.y + child.y
+                var top = rows.length > first ? childTop : item.y
                 rows.push({y: top, height: childTop + child.height - top, visible: true})
             }
-            if (rows.length > first) {
-                var last = rows[rows.length - 1]
-                last.height = item.y + item.height - last.y
-            }
+            if (rows.length === first) rows.push(item)
         }
         return rows
     }
 
-    // Keep destinations reachable from every page. A first-page menu requires
-    // paging back, and a separate menu adds a tap to every visit.
-    Row {
-        id: homeNavigation
+    // The top bar names the app and the account, so Home opens on its
+    // actions: one row with New game first and widest, filled, then the two
+    // secondary destinations. Keeping all three outside the pager keeps them
+    // reachable from every page; a first-page menu requires paging back. A
+    // second row for History and Settings would cost the games list a row.
+    readonly property string navigationTitle: "Lichess"
+
+    Item {
+        id: homeHeader
+        objectName: "homeHeader"
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.topMargin: theme.pageTopMargin
         anchors.leftMargin: theme.pageSideMargin
         anchors.rightMargin: theme.pageSideMargin
-        spacing: theme.spacingXs
+        height: Math.max(newGameButton.height, secondaryNavigation.height)
 
-        Repeater {
-            model: homeScreen.navigationActions
-            AppButton {
-                required property var modelData
-                objectName: modelData.name
-                width: (homeNavigation.width - homeNavigation.spacing * (homeScreen.navigationActions.length - 1))
-                    / homeScreen.navigationActions.length
-                compact: true
-                leftPadding: theme.spacingXs
-                rightPadding: theme.spacingXs
-                text: modelData.label
-                highlighted: modelData.primary
-                enabled: !!homeScreen.navigateTo
-                onClicked: homeScreen.navigateTo(modelData.screen)
+        AppButton {
+            id: newGameButton
+            readonly property var destination: homeScreen.navigationActions.find(function(action) { return action.primary })
+            objectName: destination.name
+            anchors.left: parent.left
+            anchors.right: secondaryNavigation.left
+            anchors.rightMargin: theme.spacingXs
+            anchors.verticalCenter: parent.verticalCenter
+            text: destination.label
+            highlighted: true
+            enabled: !!homeScreen.navigateTo
+            onClicked: homeScreen.navigateTo(destination.screen)
+        }
+
+        Row {
+            id: secondaryNavigation
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: theme.spacingXs
+
+            Repeater {
+                model: homeScreen.navigationActions.filter(function(action) { return !action.primary })
+                AppButton {
+                    required property var modelData
+                    objectName: modelData.name
+                    width: naturalWidth
+                    text: modelData.label
+                    enabled: !!homeScreen.navigateTo
+                    onClicked: homeScreen.navigateTo(modelData.screen)
+                }
             }
+        }
+    }
+
+    // The score-sheet rule from AppPageHeader, here marking where the fixed
+    // actions end and the paged content begins.
+    Row {
+        id: headerRule
+        anchors.top: homeHeader.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.topMargin: theme.spacingSmall
+        anchors.leftMargin: theme.pageSideMargin
+        anchors.rightMargin: theme.pageSideMargin
+        height: 6
+
+        Rectangle {
+            width: parent.width * 0.18
+            height: parent.height
+            color: theme.accentBackground
+        }
+
+        Rectangle {
+            width: parent.width * 0.82
+            height: 2
+            anchors.verticalCenter: parent.verticalCenter
+            color: theme.divider
         }
     }
 
     EinkPagedFlickable {
         id: homePager
         objectName: "homePager"
-        anchors.top: homeNavigation.bottom
+        anchors.top: headerRule.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.topMargin: theme.spacingSmall
         anchors.leftMargin: theme.pageSideMargin
         anchors.rightMargin: theme.pageSideMargin
-        anchors.bottomMargin: theme.pageSideMargin
+        anchors.bottomMargin: theme.pageBottomMargin
         contentHeight: contentColumn.height
         keepRowsTogether: true
         pageStops: rowPageStops(homeScreen.pageRows())
@@ -379,23 +464,6 @@ Rectangle {
             width: parent.width
             spacing: theme.spacingMedium
 
-            AppPageHeader {
-                width: parent.width
-                darkMode: homeScreen.darkMode
-                eyebrow: "Your board"
-                title: "Lichess"
-                detail: homeScreen.username
-                pieceSource: "../assets/pieces/cburnett/wN.png"
-            }
-
-            Text {
-                visible: !homeScreen.loadedOnce && (!homeScreen.displayingGamesCache || homeScreen.ongoingGames.length === 0)
-                text: "Loading your games..."
-                font.pixelSize: theme.fontLabel
-                font.italic: true
-                color: theme.textMuted
-            }
-
             SectionCard {
                 objectName: "challengeListStatusCard"
                 darkMode: homeScreen.darkMode
@@ -404,26 +472,43 @@ Rectangle {
                     : homeScreen.showingLastLoadedChallenges ? "Challenge refresh failed" : "Challenges unavailable"
                 visible: homeScreen.challengeRefreshPaused || homeScreen.challengeRefreshInFlight || homeScreen.challengesError.length > 0
 
-                Text {
-                    objectName: "challengeListWaitMessage"
+                // Message and its one action share a line, so a notice costs one
+                // row of the page rather than three stacked blocks.
+                Item {
                     width: parent.width
-                    text: homeScreen.challengeRefreshPaused
-                        ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
-                        : homeScreen.challengeRefreshInFlight
-                            ? (homeScreen.pendingChallenges.length > 0 ? "Showing the last loaded invitations." : "")
-                        : homeScreen.challengesError + (homeScreen.showingLastLoadedChallenges
-                            ? "\nShowing the last loaded invitations." : "")
-                    visible: text.length > 0
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontBody
-                    color: theme.errorText
-                }
-                AppButton {
-                    objectName: "retryChallengesButton"
-                    width: parent.width
-                    text: "Retry challenges"
-                    visible: homeScreen.challengesRetryable && !homeScreen.challengeRefreshPaused && !homeScreen.challengeRefreshInFlight
-                    onClicked: homeScreen.refreshChallenges()
+                    height: Math.max(challengeListMessage.visible ? challengeListMessage.height : 0,
+                        retryChallengesButton.visible ? retryChallengesButton.height : 0)
+
+                    Text {
+                        id: challengeListMessage
+                        objectName: "challengeListWaitMessage"
+                        anchors.left: parent.left
+                        anchors.right: retryChallengesButton.visible ? retryChallengesButton.left : parent.right
+                        anchors.rightMargin: retryChallengesButton.visible ? theme.spacingSmall : 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: homeScreen.challengeRefreshPaused
+                            ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
+                            : homeScreen.challengeRefreshInFlight
+                                ? (homeScreen.pendingChallenges.length > 0 ? "Showing the last loaded invitations." : "")
+                            : homeScreen.challengesError + (homeScreen.showingLastLoadedChallenges
+                                ? "\nShowing the last loaded invitations." : "")
+                        visible: text.length > 0
+                        wrapMode: Text.WordWrap
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontLabel
+                        color: theme.text
+                    }
+                    AppButton {
+                        id: retryChallengesButton
+                        objectName: "retryChallengesButton"
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        compact: true
+                        text: "Retry"
+                        visible: homeScreen.challengesRetryable && !homeScreen.challengeRefreshPaused &&
+                            !homeScreen.challengeRefreshInFlight
+                        onClicked: homeScreen.refreshChallenges()
+                    }
                 }
             }
 
@@ -433,28 +518,50 @@ Rectangle {
                 title: "Action not completed"
                 visible: homeScreen.actionError.length > 0
 
-                Text {
+                Item {
                     width: parent.width
-                    text: homeScreen.actionError
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontBody
-                    color: theme.errorText
-                }
-                AppButton {
-                    width: parent.width
-                    compact: true
-                    text: "Dismiss"
-                    onClicked: homeScreen.actionError = ""
+                    height: Math.max(actionErrorMessage.height, dismissActionError.height)
+
+                    Text {
+                        id: actionErrorMessage
+                        objectName: "homeActionErrorMessage"
+                        anchors.left: parent.left
+                        anchors.right: dismissActionError.left
+                        anchors.rightMargin: theme.spacingSmall
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: homeScreen.actionError
+                        wrapMode: Text.WordWrap
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontLabel
+                        color: theme.text
+                    }
+                    AppButton {
+                        id: dismissActionError
+                        objectName: "homeDismissActionError"
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        compact: true
+                        text: "Dismiss"
+                        onClicked: homeScreen.actionError = ""
+                    }
                 }
             }
 
             // Show invitations before the long game list so their actions are reachable
             // immediately. A banner or a separate screen would add another step.
-            SectionCard {
-                id: challengesCard
-                darkMode: homeScreen.darkMode
-                title: "Challenges"
+            Column {
+                id: challengesSection
+                objectName: "homeChallengesSection"
+                readonly property bool pagedSection: true
+                width: parent.width
+                spacing: theme.spacingXs
                 visible: homeScreen.pendingChallenges.length > 0 || homeScreen.pendingInvitation !== null
+
+                HomeSectionHeader {
+                    darkMode: homeScreen.darkMode
+                    title: "Challenges"
+                    count: homeScreen.pendingChallenges.length > 0 ? String(homeScreen.pendingChallenges.length) : ""
+                }
                 Text {
                     objectName: "challengeActionCooldownNotice"
                     width: parent.width
@@ -463,8 +570,9 @@ Rectangle {
                         ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
                         : "Lichess is limiting challenge responses. Try again shortly."
                     wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontBody
-                    color: theme.textMuted
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontLabel
+                    color: theme.text
                 }
                 Text {
                     objectName: "challengeDetailsCooldownNotice"
@@ -475,8 +583,9 @@ Rectangle {
                         })
                     text: "Lichess invitation details are temporarily unavailable. Try again shortly."
                     wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontBody
-                    color: theme.textMuted
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontLabel
+                    color: theme.text
                 }
                 Text {
                     objectName: "pendingInvitationStatus"
@@ -488,192 +597,139 @@ Rectangle {
                     text: homeScreen.pendingChallengeAction === "accept"
                         ? "Accepting challenge…" : "Declining challenge…"
                     wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontBody
-                    color: theme.textMuted
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontLabel
+                    color: theme.text
                 }
                 Repeater {
                     model: challengeCardIds
-                    // Stacked (text above buttons) rather than one Row -- a long
-                    // challenger name plus two buttons doesn't reliably fit the
-                    // device's ~400px content width, and a fixed-width Column
-                    // won't wrap an overflowing Row, it'll just clip.
-                    Column {
-                        id: invitationRow
-                        required property string cardId
-                        required property int index
-                        readonly property var modelData: challengeCardIds.rowsById.get(cardId) || ({})
-                        readonly property bool canAccept: modelData.board_supported !== false
-                        width: parent.width
-                        spacing: theme.spacingXs
-
-                        Text {
-                            text: modelData.challenger + " challenges you (" + homeScreen.invitationDetails(modelData) + ")"
-                            font.pixelSize: theme.fontLabel
-                            wrapMode: Text.WordWrap
-                            textFormat: Text.PlainText
-                            width: parent.width
-                            color: theme.text
+                    HomeChallengeRow {
+                        modelData: challengeCardIds.rowsById.get(cardId) || ({})
+                        darkMode: homeScreen.darkMode
+                        details: homeScreen.invitationDetails(modelData)
+                        canRespond: homeScreen.canRespondToChallenge
+                        canAccept: homeScreen.canAcceptChallenge(modelData)
+                        accepting: homeScreen.pendingChallengeId === modelData.id &&
+                            homeScreen.pendingChallengeAction === "accept"
+                        declining: homeScreen.pendingChallengeId === modelData.id &&
+                            homeScreen.pendingChallengeAction === "decline"
+                        onAcceptRequested: function(challengeId) {
+                            homeScreen.submitChallengeAction("accept", challengeId)
                         }
-                        Text {
-                            objectName: "homeUnsupportedChallenge"
-                            visible: !invitationRow.canAccept
-                            text: modelData.board_unavailable_reason || "This variant cannot be played on the tablet."
-                            textFormat: Text.PlainText
-                            width: parent.width
-                            wrapMode: Text.WordWrap
-                            font.pixelSize: theme.fontSmall
-                            color: theme.textMuted
-                        }
-                        Row {
-                            width: parent.width
-                            spacing: theme.spacingSmall
-                            // Two half-width targets filling the row -- Accept
-                            // gets the accent treatment as the primary action.
-                            CardAction {
-                                objectName: "homeAcceptChallenge"
-                                cardIndex: invitationRow.index
-                                width: (parent.width - theme.spacingSmall) / 2
-                                text: homeScreen.pendingChallengeId === modelData.id &&
-                                    homeScreen.pendingChallengeAction === "accept"
-                                    ? "Accepting…"
-                                    : "Accept"
-                                highlighted: true
-                                enabled: !!modelData.id && homeScreen.canRespondToChallenge && homeScreen.canAcceptChallenge(modelData)
-                                onActivated: homeScreen.submitChallengeAction("accept", invitationRow.cardId)
-                            }
-                            CardAction {
-                                objectName: "homeDeclineChallenge"
-                                cardIndex: invitationRow.index
-                                width: (parent.width - theme.spacingSmall) / 2
-                                text: homeScreen.pendingChallengeId === modelData.id &&
-                                    homeScreen.pendingChallengeAction === "decline"
-                                    ? "Declining…"
-                                    : "Decline"
-                                enabled: !!modelData.id && homeScreen.canRespondToChallenge
-                                onActivated: homeScreen.submitChallengeAction("decline", invitationRow.cardId)
-                            }
+                        onDeclineRequested: function(challengeId) {
+                            homeScreen.submitChallengeAction("decline", challengeId)
                         }
                     }
                 }
             }
 
-            SectionCard {
-                id: gamesCard
-                darkMode: homeScreen.darkMode
-                title: "Your games"
-                visible: homeScreen.loadedOnce || homeScreen.ongoingGames.length > 0
-                Text {
-                    objectName: "homeGamesLoadStatus"
-                    width: parent.width
-                    visible: homeScreen.loadError.length > 0
-                    text: homeScreen.loadError + (homeScreen.showingLastLoadedGames
-                        ? "\nShowing the last loaded games." : "")
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontBody
-                    color: theme.errorText
-                }
-                Text {
-                    objectName: "cachedHomeGamesStatus"
-                    width: parent.width
-                    visible: homeScreen.displayingGamesCache && homeScreen.ongoingGames.length > 0 && !homeScreen.loadError
-                    text: "Showing the last loaded games."
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontBody
-                    color: theme.textMuted
-                }
-                Text {
-                    visible: homeScreen.loadedOnce && !homeScreen.loadError && homeScreen.ongoingGames.length === 0
-                    text: "No games in progress"
-                    font.pixelSize: theme.fontLabel
-                    color: theme.textMuted
-                }
-                Row {
-                    width: parent.width
-                    spacing: theme.spacingSmall
+            Column {
+                id: gamesSection
+                objectName: "homeGamesSection"
+                readonly property bool pagedSection: true
+                width: parent.width
+                spacing: theme.spacingXs
+
+                HomeSectionHeader {
+                    darkMode: homeScreen.darkMode
+                    title: "Your games"
+                    count: homeScreen.ongoingGames.length > 0 ? String(homeScreen.ongoingGames.length) : ""
 
                     // Account events omit moves. Polling adds recurring HTTP reads and per-game
                     // streams keep sockets open, so refresh the visible list on demand.
                     AppButton {
                         objectName: "homeGamesRefreshButton"
-                        width: (parent.width - parent.spacing) / 2
                         compact: true
-                        text: homeScreen.gamesLoadPending ? "Refreshing games…" :
+                        // The first load already says so in the list itself.
+                        text: homeScreen.gamesLoadPending && !gamesLoading.visible ? "Refreshing games…" :
                             homeScreen.loadError ? "Retry games" : "Refresh games"
                         enabled: homeScreen.canRefreshGames
                         onClicked: homeScreen.queueGamesRefresh()
                     }
-                    AppButton {
-                        objectName: "homeRefreshButton"
-                        width: (parent.width - parent.spacing) / 2
-                        compact: true
-                        text: "Refresh all"
-                        enabled: homeScreen.canRefreshGames
-                        onClicked: homeScreen.refresh()
+                }
+                // A correspondence seek from New game waits on Lichess, not on a screen.
+                PostedSeeksNotice {
+                    id: postedSeeksNotice
+                    objectName: "postedSeeksNotice"
+                    darkMode: homeScreen.darkMode
+                }
+                // A seek New game was still sending when it closed, which
+                // Lichess then refused: nothing waits for an opponent.
+                HomeNotice {
+                    id: failedSeekNotice
+                    objectName: "failedSeekNotice"
+                    property var failure: SeekMemory.lastFailedPost()
+                    darkMode: homeScreen.darkMode
+                    error: true
+                    visible: failure !== null
+                    title: failure ? "Seek not posted: " + (failure.days === 1 ? "1 day" : failure.days + " days") +
+                        " per move" : ""
+                    text: failure ? (failure.message || "Lichess did not post it.") + " Post it again from New game." : ""
+                    actionText: "Dismiss"
+                    onActionClicked: {
+                        SeekMemory.forgetFailedPost()
+                        failedSeekNotice.failure = null
                     }
+                }
+                // Hold the rows' place while the first list loads. A bare line of
+                // text looked like an empty account and let the rows jump in.
+                HomeNotice {
+                    id: gamesLoading
+                    objectName: "homeGamesLoading"
+                    darkMode: homeScreen.darkMode
+                    visible: !homeScreen.loadedOnce && homeScreen.ongoingGames.length === 0
+                    text: "Loading your games…"
+                    bodyColor: theme.textMuted
+                }
+                HomeNotice {
+                    objectName: "homeGamesLoadStatus"
+                    darkMode: homeScreen.darkMode
+                    error: true
+                    visible: homeScreen.loadError.length > 0
+                    text: homeScreen.loadError + (homeScreen.showingLastLoadedGames
+                        ? "\nShowing the last loaded games." : "")
+                }
+                HomeNotice {
+                    objectName: "cachedHomeGamesStatus"
+                    darkMode: homeScreen.darkMode
+                    visible: homeScreen.displayingGamesCache && homeScreen.ongoingGames.length > 0 && !homeScreen.loadError
+                    text: "Showing the last loaded games."
+                    bodyColor: theme.textMuted
+                }
+                HomeNotice {
+                    objectName: "homeGamesEmpty"
+                    darkMode: homeScreen.darkMode
+                    visible: homeScreen.loadedOnce && !homeScreen.loadError && homeScreen.ongoingGames.length === 0
+                    title: "No games in progress"
+                    text: "Start one with New game: find an opponent, challenge a player, or play the computer."
                 }
                 Repeater {
                     model: gameCardIds
-                    Column {
-                        id: gameRow
-                        required property string cardId
-                        required property int index
-                        readonly property var modelData: gameCardIds.rowsById.get(cardId) || ({})
-                        readonly property bool canResume: !!modelData.game_id && modelData.board_supported !== false
-                        readonly property string variantLabel: chessDisplay.variantLabel(modelData.variant)
-                        readonly property var correspondenceMs: homeScreen.correspondenceTimeLeftMs(modelData.game_id)
-                        width: parent.width
-                        spacing: theme.spacingXs
-
-                        Text {
-                            objectName: "homeGameSummary"
-                            text: (modelData.opponent_name || "Opponent") +
-                                  (modelData.opponent_rating ? " (" + modelData.opponent_rating + ")" : "") +
-                                  (modelData.is_my_turn ? " — your move" : " — waiting") +
-                                  (gameRow.variantLabel ? " · " + gameRow.variantLabel : "") +
-                                  (gameRow.correspondenceMs === null ? "" :
-                                      " ·\u00a0" + chessDisplay.formatCorrespondenceClock(gameRow.correspondenceMs)
-                                          .replace(/ /g, "\u00a0") + "\u00a0left")
-                            font.pixelSize: theme.fontLabel
-                            font.bold: modelData.is_my_turn
-                            wrapMode: Text.WordWrap
-                            textFormat: Text.PlainText
-                            width: parent.width
-                            color: theme.text
-                        }
-                        // Keep the turn and deadline visible. Dropping the row loses them,
-                        // and a disabled Resume alone would leave its cause unclear.
-                        Text {
-                            objectName: "homeUnsupportedGame"
-                            visible: !gameRow.canResume
-                            text: modelData.board_unavailable_reason || "This variant is unavailable on the tablet."
-                            textFormat: Text.PlainText
-                            width: parent.width
-                            wrapMode: Text.WordWrap
-                            font.pixelSize: theme.fontSmall
-                            color: theme.textMuted
-                        }
-                        CardAction {
-                            objectName: "homeResumeButton"
-                            cardIndex: gameRow.index
-                            // Full-width row, not a shrink-wrapped button --
-                            // the e-ink list convention (KOReader et al.):
-                            // a row's hittability comes from spanning the
-                            // whole content width.
-                            width: parent.width
-                            visible: gameRow.canResume
-                            enabled: gameRow.canResume
-                            text: "Resume"
-                            highlighted: modelData.is_my_turn
-                            onActivated: homeScreen.openGame(gameRow.cardId)
-                        }
+                    HomeGameRow {
+                        modelData: gameCardIds.rowsById.get(cardId) || ({})
+                        darkMode: homeScreen.darkMode
+                        boardTheme: homeScreen.boardTheme
+                        pieceSet: homeScreen.pieceSet
+                        highlightLastMove: homeScreen.highlightLastMove
+                        correspondenceMs: homeScreen.correspondenceTimeLeftMs(modelData.game_id)
+                        clockMs: homeScreen.realtimeClockMs(modelData.game_id)
+                        onResumeRequested: function(gameId) { homeScreen.openGame(gameId) }
                     }
                 }
             }
 
-            SectionCard {
-                darkMode: homeScreen.darkMode
-                title: "Your ratings"
+            Column {
+                id: ratingsSection
+                objectName: "homeRatingsSection"
+                readonly property bool pagedSection: true
+                width: parent.width
+                spacing: theme.spacingSmall
                 visible: homeScreen.ratings.length > 0 || homeScreen.ratingsNotice.length > 0
+
+                HomeSectionHeader {
+                    darkMode: homeScreen.darkMode
+                    title: "Your ratings"
+                }
                 Text {
                     objectName: "homeRatingsStatus"
                     width: parent.width
@@ -683,23 +739,47 @@ Rectangle {
                         : homeScreen.ratingsLoadPending && homeScreen.ratings.length > 0
                             ? "Refreshing ratings…\nShowing the last loaded ratings." : ""
                     wrapMode: Text.WordWrap
-                    font.pixelSize: theme.fontBody
-                    color: theme.textMuted
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontLabel
+                    color: theme.text
                 }
-                Flow {
+                // Fixed columns keep every speed in the same place. A flowing line
+                // wrapped five speeds into a ragged second row.
+                Grid {
+                    id: ratingsGrid
+                    readonly property real minimumCellWidth: theme.touchTarget * 2.5
+                    readonly property real cellWidth: (width - columnSpacing * (columns - 1)) / columns
                     visible: homeScreen.ratings.length > 0
                     width: parent.width
-                    spacing: theme.spacingSmall
+                    columnSpacing: theme.spacingSmall
+                    rowSpacing: theme.spacingSmall
+                    columns: Math.max(1, Math.min(homeScreen.ratings.length,
+                        Math.floor((width + columnSpacing) / (minimumCellWidth + columnSpacing))))
+
                     Repeater {
                         model: homeScreen.ratings
-                        Text {
+                        Column {
                             required property var modelData
-                            objectName: "homeRating_" + modelData.speed
-                            text: chessDisplay.speedLabel(modelData.speed) + "  <b>" + modelData.rating +
-                                (modelData.provisional === true ? "?" : "") + "</b>"
-                            textFormat: Text.StyledText
-                            font.pixelSize: theme.fontBody
-                            color: theme.text
+                            width: ratingsGrid.cellWidth
+
+                            Text {
+                                objectName: "homeRatingLabel_" + modelData.speed
+                                width: parent.width
+                                text: chessDisplay.speedLabel(modelData.speed)
+                                elide: Text.ElideRight
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontSmall
+                                color: theme.textMuted
+                            }
+                            Text {
+                                objectName: "homeRating_" + modelData.speed
+                                width: parent.width
+                                text: modelData.rating + (modelData.provisional === true ? "?" : "")
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontLarge
+                                font.bold: true
+                                color: theme.text
+                            }
                         }
                     }
                 }
@@ -714,6 +794,18 @@ Rectangle {
                         if (homeScreen.canRetryRatings) homeScreen.refreshRatings()
                     }
                 }
+            }
+
+            // A full reload also re-reads ratings and challenges. It sits after
+            // everything it refreshes; next to Refresh games the pair read as
+            // two names for one action.
+            AppButton {
+                objectName: "homeRefreshButton"
+                anchors.horizontalCenter: parent.horizontalCenter
+                compact: true
+                text: "Refresh all of Home"
+                enabled: homeScreen.canRefreshGames
+                onClicked: homeScreen.refresh()
             }
         }
     }
@@ -756,27 +848,6 @@ Rectangle {
         }
     }
 
-    component CardAction: AppButton {
-        required property int cardIndex
-        property bool pressMoved: false
-        property var pressPoint: null
-        signal activated()
-
-        // Qt can keep the grab after a layout move. Rebuilding the button would
-        // lose valid presses, while trusting the grab can activate a displaced card.
-        onCardIndexChanged: if (pressed) pressMoved = true
-        onPressed: {
-            pressMoved = false
-            pressPoint = mapToItem(null, pressX, pressY)
-        }
-        onCanceled: pressPoint = null
-        onClicked: {
-            var point = pressPoint
-            pressPoint = null
-            if (enabled && !pressMoved && (point === null || contains(mapFromItem(null, point.x, point.y)))) activated()
-        }
-    }
-
     function showGamePreview(game, receivedAtMs) {
         if (homeScreen.finishedGameIds.indexOf(game.game_id) !== -1) return
         homeScreen.correspondenceNowMs = receivedAtMs
@@ -787,7 +858,13 @@ Rectangle {
     }
 
     function handleMessage(msg, receivedAtMs) {
-        if (msg.type === "HomeGamesCached") {
+        if (msg.type === "CorrespondenceSeekPosted") {
+            // A seek New game was still sending when it closed.
+            postedSeeksNotice.refresh()
+            failedSeekNotice.failure = SeekMemory.lastFailedPost()
+        } else if (msg.type === "SeekFailed") {
+            failedSeekNotice.failure = SeekMemory.lastFailedPost()
+        } else if (msg.type === "HomeGamesCached") {
             if (!homeScreen.gamesLoadPending || !homeScreen.acceptsHomeReply(msg)) return
             homeScreen.displayingGamesCache = true
             homeScreen.updateGames(msg.cached_games.games, msg.cached_games.age_ms)

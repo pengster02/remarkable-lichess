@@ -1,5 +1,6 @@
-import QtQuick 2.5
+import QtQuick 2.9
 import "Premove.js" as Premove
+import "SeekMemory.js" as SeekMemory
 
 Rectangle {
     id: boardScreen
@@ -9,6 +10,7 @@ Rectangle {
     ChessDisplay { id: chessDisplay }
     MoveRequestGate {
         id: moveRequestGate
+        objectName: "moveRequestGate"
         gameId: boardScreen.gameId
         onSubmitRequested: (message) => boardScreen.backendSender(message)
     }
@@ -37,6 +39,37 @@ Rectangle {
     property string gameId: ""
     property string requestedGameId: ""
     onRequestedGameIdChanged: streamFailure = null
+
+    // Player chat: the opponent's newest line on the status line, and lila's
+    // one-tap presets (Actions, and the status band beside the result).
+    // main.qml's record of presets sent per game, which outlives this board.
+    property var chatMemory: null
+    GameChat {
+        id: gameChat
+        objectName: "gameChat"
+        memory: boardScreen.chatMemory
+        gameId: boardScreen.gameId
+        available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified
+        onSendRequested: (message) => { if (boardScreen.backendSender) boardScreen.backendSender(message) }
+    }
+    // lila's two preset groups (ui/lib/src/chat/preset.ts): the start group
+    // until your second move, the end group with a result. An aborted game,
+    // with no result to remark on, gets neither.
+    readonly property string chatPresetGroup: !gameChat.available || boardScreen.awaitingBoard ? ""
+        : boardScreen.gameOver ? (boardScreen.abortedGameId === boardScreen.gameId ? "" : "end")
+        : boardScreen.awaitingFinalPosition ? ""
+        : boardScreen.movesMadeBy(boardScreen.liveFen, boardScreen.yourColor) < 2 ? "start" : ""
+    readonly property var chatPresets: boardScreen.chatPresetGroup === "start" ? gameChat.startPresets
+        : boardScreen.chatPresetGroup === "end" ? gameChat.endPresets : []
+
+    // Moves `color` has made by `fen`, from its move number: the history
+    // arrays can start mid-game after a reconnect.
+    function movesMadeBy(fen, color) {
+        var fields = (fen || "").split(" ")
+        var fullmove = parseInt(fields[5], 10)
+        if (!(fullmove >= 1)) return 0
+        return color === "white" && fields[1] === "b" ? fullmove : fullmove - 1
+    }
     readonly property string reviewSelectionId: boardScreen.requestedGameId || boardScreen.gameId
     onReviewSelectionIdChanged: {
         boardScreen.reviewOpenError = ""
@@ -102,6 +135,11 @@ Rectangle {
     // above to compute isLowTime()'s 1/8-of-total threshold correctly, since
     // the live values alone don't say what the total ever was.
     property var initialClockMs: null
+    // Correspondence (days per move) or untimed: the snapshot names no
+    // starting clock. The backend always sends initial_clock_ms, so only an
+    // explicit null counts; a snapshot without the field keeps the real-time
+    // rules (no Home while playing).
+    property bool noRealtimeClock: false
     property var legalMoves: []
     property string selectedSquare: ""
     // Position feedback survives metadata updates. A timeout can race the e-ink
@@ -160,6 +198,13 @@ Rectangle {
     property bool canOfferTakeback: false
     readonly property bool offerActionsAvailable: boardScreen.gameplayAvailable &&
         !boardScreen.streamReconnecting && boardScreen.streamError.length === 0
+    // The opponent's open offer, answered on the status line: "draw" first,
+    // as in the Actions label, then "takeback"; "" when there is none.
+    readonly property string incomingOffer: !boardScreen.offerActionsAvailable ? ""
+        : boardScreen.drawOfferedByOpponent ? "draw"
+        : boardScreen.takebackOfferedByOpponent ? "takeback" : ""
+    readonly property bool offerResponseEnabled: boardScreen.pendingGameAction.length === 0 &&
+        !boardScreen.gameActionCoolingDown
     property bool canGiveTime: false
     property var opponentDeparture: null
     readonly property bool opponentGone: boardScreen.opponentDeparture !== null &&
@@ -221,6 +266,9 @@ Rectangle {
     property string opponentName: ""
     property var opponentRating: null
     property string opponentId: ""
+    // Stockfish's level, 0 for a person: Lichess takes a move back at once
+    // against the computer, so there is no offer to make or wait on.
+    property int opponentAiLevel: 0
     property string opponentTitle: ""
     property string opponentStatusTitle: ""
     property bool opponentProvisional: false
@@ -246,25 +294,57 @@ Rectangle {
     // still gets the picker regardless of this setting.
     property bool autoQueenPromotion: false
     // Pushed from main.qml's root state, same pattern as autoQueenPromotion
-    // above -- when on, gates every legal move behind an explicit Confirm/
+    // above: "never", "correspondence" or "always", lichess's submitMove
+    // preference (lila Pref.scala; lichess mobile's moveToConfirm).
+    // "correspondence" covers every game without a real-time clock.
+    property string confirmMoves: "correspondence"
+    // Whether this game gates every legal move behind an explicit Confirm/
     // Cancel step (see requestMove/pendingMoveConfirmation) instead of
-    // sending MakeMove the instant a legal destination is tapped. Confirmed
-    // against the official lichess-org/mobile app's own moveToConfirm
-    // setting -- same off-by-default posture as auto-queen above.
-    property bool moveConfirmation: false
-    // {from, to, promotion} while a move is pending the user's explicit
-    // Confirm/Cancel (only when moveConfirmation is on), else null. Applied
-    // as the *last* gate before any network call -- the promotion picker
-    // above still resolves first if a promotion is involved, matching the
-    // official app's own ordering.
+    // sending MakeMove the instant a legal destination is tapped.
+    property bool moveConfirmation: boardScreen.confirmMoves === "always" ||
+        (boardScreen.confirmMoves === "correspondence" && boardScreen.noRealtimeClock)
+    // {from, to, promotion, previewRequestId} while a move is pending the
+    // user's explicit Confirm/Cancel (only when moveConfirmation is on), else
+    // null. Applied as the *last* gate before any network call -- the
+    // promotion picker above still resolves first if a promotion is
+    // involved, matching the official app's own ordering.
     property var pendingMoveConfirmation: null
+    // The parked move played on the board, as lichess mobile draws it:
+    // {fen, from, to, inCheck, capturedPiece} from the backend's stateless
+    // MakeAnalysisMove (the rules stay in Rust: castling, en passant and the
+    // chosen promotion piece come out right). It stays up after Confirm
+    // until the backend's MovePreview or a rollback replaces it, so
+    // confirming repaints nothing. Nothing in it reaches MoveRequestGate.
+    property var confirmationPreview: null
+    // Explore (correspondence and untimed games, lichess mobile's analysis
+    // board with the engine off): moves tried on this board only, from the
+    // game's position when Explore began. The backend checks each move with
+    // the same stateless messages Review's Explore uses; MakeMove and
+    // MoveRequestGate are never involved. Clocks, offers and the player bars
+    // stay live; the game's own position returns on Back to game.
+    property bool exploring: false
+    // {fen, legalMoves, inCheck, lastMove, capturedByWhite, capturedByBlack}
+    property var exploreRoot: null
+    // Steps after the root: {fen, san, lastMove, inCheck, legalMoves, capturedPiece}
+    property var exploreLine: []
+    property int exploreIndex: 0
+    // {id, from, to} while the backend works out a position, else null.
+    property var exploreRequest: null
+    // What the game did while you explored ("Opponent played 12… Nf6").
+    property string exploreGameChange: ""
+    readonly property var exploreStep: !boardScreen.exploring || boardScreen.exploreRoot === null ? null
+        : boardScreen.exploreIndex > 0 ? boardScreen.exploreLine[boardScreen.exploreIndex - 1] : boardScreen.exploreRoot
+    // The moves the board accepts: the game's, or the explored position's.
+    readonly property var activeLegalMoves: boardScreen.exploring
+        ? (boardScreen.exploreStep && boardScreen.exploreStep.legalMoves ? boardScreen.exploreStep.legalMoves : [])
+        : boardScreen.legalMoves
     // Pushed from main.qml's root state, same pattern as autoQueenPromotion/
-    // moveConfirmation above -- when on, tap-to-select highlights only the
-    // selected square itself, skipping the legal-destination fill (up to
-    // ~28 squares otherwise) to halve the damaged redraw area per selection.
-    // On by default for fewer e-ink redraws; turning it off shows every
-    // legal or premove target.
-    property bool minimalHighlights: true
+    // moveConfirmation above -- when on, tap-to-select marks only the selected
+    // square, without the legal-destination dots and capture wedges. Off by
+    // default: the marks are small (about 0.3 squares of redraw per tap on
+    // average, against 2.5 for the old full-square fills), so showing every
+    // legal or premove target costs little.
+    property bool minimalHighlights: false
     property bool premovesEnabled: false
     property bool showCoordinates: true
     property bool showCapturedPieces: true
@@ -280,6 +360,17 @@ Rectangle {
         }
     }
     property bool gameOver: false
+    // What Rematch and New opponent send, from the finished BoardState
+    // (protocol RematchTerms), or null. Personal tokens have no rematch
+    // offer, so Rematch challenges the same opponent with the same terms
+    // and the sides swapped; New opponent seeks again for a seek's game.
+    property var rematchTerms: null
+    readonly property bool rematchOffered: !!boardScreen.rematchTerms &&
+        ((typeof boardScreen.rematchTerms.username === "string" && boardScreen.rematchTerms.username.length > 0) ||
+         boardScreen.rematchTerms.level >= 1)
+    readonly property bool newOpponentOffered: !!boardScreen.rematchTerms &&
+        boardScreen.rematchTerms.new_opponent === true
+    readonly property bool replayActionsShown: boardScreen.rematchOffered || boardScreen.newOpponentOffered
     property bool finishedReviewSupported: true
     property string reviewInitialFenGameId: ""
     property string reviewInitialFen: ""
@@ -308,10 +399,49 @@ Rectangle {
     readonly property bool moveInputAvailable: boardScreen.gameplayAvailable &&
         !boardScreen.moveSubmissionCoolingDown && boardScreen.streamError.length === 0
     property bool showGameOverDialog: false
+    // A move on its way: parked for Confirm, waiting for its promotion piece,
+    // or submitted and not yet settled by a BoardState.
+    readonly property bool moveUnsettled: moveRequestGate.pending !== null ||
+        boardScreen.pendingMoveConfirmation !== null || boardScreen.pendingPromotion !== null
+    // As in lichess mobile, only a real-time game that is still playable keeps
+    // you on the board. Correspondence and untimed games let you leave between
+    // moves, but not with a move on its way.
     readonly property bool canNavigateHome: boardScreen.gameOver || boardScreen.awaitingBoard ||
         boardScreen.awaitingGameStart || boardScreen.awaitingFinalPosition ||
         boardScreen.streamWaitReason.length > 0 || boardScreen.moveSubmissionCoolingDown ||
-        boardScreen.gameActionCoolingDown || boardScreen.streamError.length > 0
+        boardScreen.gameActionCoolingDown || boardScreen.streamError.length > 0 ||
+        (boardScreen.noRealtimeClock && !boardScreen.moveUnsettled)
+    // The account's ongoing games in Home's order ([{game_id, is_my_turn,
+    // board_supported}]), kept on main.qml's root, and Home's way of opening one.
+    property var accountOngoingGames: []
+    property var openGame: function() {}
+    // lichess mobile's "Go to the next game": the other ongoing games where it
+    // is your move, starting after this one in Home's order and wrapping round.
+    // Only games Home can resume count.
+    readonly property var nextGameIds: {
+        var games = boardScreen.accountOngoingGames || []
+        var current = boardScreen.reviewSelectionId
+        var start = games.findIndex(function(row) { return row.game_id === current })
+        var ids = []
+        for (var step = 1; step <= games.length; ++step) {
+            var game = games[(start + step) % games.length]
+            if (game && game.game_id && game.game_id !== current && game.is_my_turn === true &&
+                    game.board_supported !== false && ids.indexOf(game.game_id) === -1) ids.push(game.game_id)
+        }
+        return ids
+    }
+    // Offered in the strip while this game is playable without a real-time
+    // clock, not with a move on its way or an offer waiting for your answer.
+    readonly property bool nextGameOffered: boardScreen.noRealtimeClock && boardScreen.gameplayAvailable &&
+        boardScreen.streamError.length === 0 && !boardScreen.viewingHistory && !boardScreen.moveUnsettled &&
+        !boardScreen.exploring &&
+        !boardScreen.drawOfferedByOpponent && !boardScreen.takebackOfferedByOpponent &&
+        boardScreen.nextGameIds.length > 0
+    // Explore is offered where lichess mobile offers its analysis board in a
+    // game: correspondence and untimed games, while playable, between moves.
+    readonly property bool exploreOffered: boardScreen.noRealtimeClock && boardScreen.gameplayAvailable &&
+        boardScreen.streamError.length === 0 && !boardScreen.moveUnsettled && !boardScreen.exploring &&
+        boardScreen.liveFen.length > 0 && !!boardScreen.backendSender && !!boardScreen.nextRequestId
     property string gameResult: ""
     property string gameReason: ""
     property string resultPerspective: ""
@@ -355,7 +485,7 @@ Rectangle {
     // calling submitMove directly, so the confirmation gate can't accidentally
     // be bypassed by one call site while another respects it.
     function requestMove(from, to, promotion) {
-        if (!boardScreen.moveInputAvailable || moveRequestGate.pending !== null) return
+        if (!boardScreen.moveInputAvailable || moveRequestGate.pending !== null || boardScreen.exploring) return
         if (boardScreen.moveConfirmation) {
             // A queued move may become legal during browsing. Confirming on the
             // old board hides its position, and dropping it loses the chosen move.
@@ -363,16 +493,43 @@ Rectangle {
                 boardScreen.returnToLive()
                 boardScreen.showMoves = false
             }
-            boardScreen.pendingMoveConfirmation = {from: from, to: to, promotion: promotion}
+            var parked = {from: from, to: to, promotion: promotion, previewRequestId: null}
+            var canPreview = !!boardScreen.backendSender && !!boardScreen.nextRequestId &&
+                boardScreen.liveFen.length > 0
+            if (canPreview) parked.previewRequestId = boardScreen.nextRequestId()
+            boardScreen.pendingMoveConfirmation = parked
+            // Asks for the position after the move; the dock names it at once
+            // and the board shows it when the reply lands (showConfirmationPreview).
+            if (canPreview) {
+                boardScreen.backendSender({type: "MakeAnalysisMove", fen: boardScreen.liveFen, from: from, to: to,
+                                           promotion: promotion || null, request_id: parked.previewRequestId})
+            }
         } else {
             boardScreen.submitMove(from, to, promotion)
         }
     }
 
+    function showConfirmationPreview(msg) {
+        var move = boardScreen.pendingMoveConfirmation
+        if (move === null || msg.request_id !== move.previewRequestId || msg.from_fen !== boardScreen.liveFen ||
+                boardScreen.viewingHistory || boardScreen.fen !== boardScreen.liveFen ||
+                boardScreen.confirmationPreview !== null) return
+        var previous = boardScreen.captureBoardAppearance()
+        boardScreen.confirmationPreview = {fen: msg.fen, from: move.from, to: move.to, inCheck: msg.in_check === true,
+                                           capturedPiece: msg.captured_piece || ""}
+        // The moved piece and the last-move marks now show the move, so the
+        // source frame and target mark go with the repaint of those squares.
+        boardScreen.selectedSquare = ""
+        boardScreen.fen = msg.fen
+        boardScreen.refreshBoard(previous)
+    }
+
     function submitMove(from, to, promotion) {
-        if (!boardScreen.moveInputAvailable || !boardScreen.nextRequestId || moveRequestGate.pending !== null) return false
+        if (!boardScreen.moveInputAvailable || !boardScreen.nextRequestId || moveRequestGate.pending !== null ||
+                boardScreen.exploring) return false
         if (!moveRequestGate.submit(from, to, promotion,
-                boardScreen.nextRequestId(), boardScreen.livePositionId)) return false
+                boardScreen.nextRequestId(), boardScreen.livePositionId,
+                boardScreen.moveLabel(from, to, promotion))) return false
         boardScreen.selectedSquare = ""
         boardScreen.boardNotice = null
         return true
@@ -383,6 +540,7 @@ Rectangle {
         var previous = deferRefresh ? null : boardScreen.captureBoardAppearance()
         boardScreen.previewFen = ""
         boardScreen.previewCapturedPiece = ""
+        boardScreen.confirmationPreview = null
         boardScreen.fen = boardScreen.liveFen
         boardScreen.turn = boardScreen.liveTurn
         boardScreen.previewClock = null
@@ -417,25 +575,91 @@ Rectangle {
         boardScreen.clearMovePrompts()
     }
 
+    // The legal move's SAN ("Nf3", "O-O", "exd8=Q+"), else its squares. The
+    // backend names every legal move; older snapshots and premoves (not yet
+    // legal) have no name, and their squares stay unambiguous.
+    function moveLabel(from, to, promotion) {
+        var wanted = promotion || null
+        for (var i = 0; i < boardScreen.legalMoves.length; i++) {
+            var move = boardScreen.legalMoves[i]
+            if (move.from === from && move.to === to && (move.promotion || null) === wanted && move.san)
+                return move.san
+        }
+        return from + "–" + to + (wanted ? "=" + wanted.toUpperCase() : "")
+    }
+
+    // What a promotion lands as, without the piece: "a8" or "bxa8" from the
+    // queen's SAN, else the squares. The picker then names the move it completes.
+    function promotionMoveLabel(from, to) {
+        for (var i = 0; i < boardScreen.activeLegalMoves.length; i++) {
+            var move = boardScreen.activeLegalMoves[i]
+            if (move.from === from && move.to === to && move.promotion && move.san) {
+                var cut = move.san.indexOf("=")
+                if (cut > 0) return move.san.substring(0, cut)
+            }
+        }
+        return from + "–" + to
+    }
+
     function confirmPendingMove() {
         if (boardScreen.pendingMoveConfirmation === null) return
         var move = boardScreen.pendingMoveConfirmation
+        var preview = boardScreen.confirmationPreview
         boardScreen.pendingMoveConfirmation = null
-        boardScreen.submitMove(move.from, move.to, move.promotion)
+        if (boardScreen.submitMove(move.from, move.to, move.promotion)) {
+            // The played position stays up: the backend's MovePreview repeats
+            // it, and MoveRejected rolls it back through previewFen.
+            if (preview !== null) {
+                boardScreen.previewFen = preview.fen
+                boardScreen.previewCapturedPiece = preview.capturedPiece
+            }
+        } else if (preview !== null) {
+            boardScreen.restoreLiveFromConfirmation(false)
+        }
     }
 
-    function cancelPendingMove() {
+    // Puts the game's position back after a parked move's preview.
+    function restoreLiveFromConfirmation(deferRefresh) {
+        if (boardScreen.confirmationPreview === null) return
+        var previous = deferRefresh ? null : boardScreen.captureBoardAppearance()
+        boardScreen.confirmationPreview = null
+        boardScreen.fen = boardScreen.liveFen
+        if (previous) boardScreen.refreshBoard(previous)
+    }
+
+    // deferRefresh: the caller repaints the squares itself (see rollbackMovePreview).
+    function cancelPendingMove(deferRefresh) {
+        var parked = boardScreen.pendingMoveConfirmation !== null
         boardScreen.pendingMoveConfirmation = null
+        // Only a parked move's preview: after Confirm it belongs to the
+        // submitted move until MovePreview or a rollback replaces it.
+        if (parked) boardScreen.restoreLiveFromConfirmation(deferRefresh)
         boardScreen.selectedSquare = ""
     }
 
-    function clearMovePrompts() {
-        boardScreen.cancelPendingMove()
+    function clearMovePrompts(deferRefresh) {
+        boardScreen.cancelPendingMove(deferRefresh)
         boardScreen.pendingPromotion = null
     }
 
     function moveRows() {
         return chessDisplay.moveRows(boardScreen.moveHistory, [], [], boardScreen.positionHistory[0])
+    }
+
+    // The last `count` score-sheet lines up to the displayed move: the latest
+    // move while live, the viewed one while browsing, so the strip under the
+    // toolbar always holds the move the board shows.
+    function recentMoveRows(count) {
+        // Explore lists its own line, numbered from the game's position.
+        var exploring = boardScreen.exploring && boardScreen.exploreRoot !== null
+        var rows = exploring ? boardScreen.exploreRows() : boardScreen.moveRows()
+        if (rows.length <= count) return rows
+        var shown = exploring ? boardScreen.exploreIndex
+            : boardScreen.historyIndex < 0 ? boardScreen.moveHistory.length : boardScreen.historyIndex
+        var initialFen = exploring ? boardScreen.exploreRoot.fen : boardScreen.positionHistory[0]
+        var shownRow = shown > 0 ? chessDisplay.moveRowIndex(shown, initialFen) : 0
+        var last = Math.min(rows.length - 1, Math.max(shownRow, count - 1))
+        return rows.slice(last - count + 1, last + 1)
     }
 
     function sameHistory(incoming, current) {
@@ -474,13 +698,14 @@ Rectangle {
         var previous = boardScreen.captureBoardAppearance()
         var latest = boardScreen.positionHistory.length - 1
         var bounded = Math.max(0, Math.min(index, latest))
+        // A parked move's preview goes before the frame is chosen.
+        boardScreen.clearMovePrompts(true)
         // Clear only the displayed preview when going back. Keeping it could
         // let a rejection replace a historical frame, while canceling the move
         // gate would let a second request overtake an in-flight POST.
         if (bounded < latest) boardScreen.rollbackMovePreview(true)
         boardScreen.historyIndex = bounded
         boardScreen.fen = boardScreen.previewFen || boardScreen.positionHistory[bounded]
-        boardScreen.clearMovePrompts()
         boardScreen.clearAnnotations()
         boardScreen.refreshBoard(previous)
     }
@@ -516,6 +741,12 @@ Rectangle {
 
     function checkedKingSquare() {
         var fen = boardScreen.fen
+        // A previewed or explored move gives check to the side it hands the move to.
+        var shown = boardScreen.confirmationPreview || boardScreen.exploreStep
+        if (shown) {
+            return shown.inCheck
+                ? chessDisplay.kingSquare(boardScreen.buildPieceMap(fen), chessDisplay.sideToMove(fen)) : ""
+        }
         if (boardScreen.isViewingHistory()) {
             var inCheck = boardScreen.historyIndex === 0 ? boardScreen.initialInCheck :
                 chessDisplay.moveGivesCheck(boardScreen.moveHistory[boardScreen.historyIndex - 1])
@@ -679,6 +910,12 @@ Rectangle {
         }
         if (boardScreen.awaitingBoard) return "Loading game..."
         if (boardScreen.gameOver) return "Game over"
+        // Names the decision its Accept/Decline pair answers on this line.
+        if (boardScreen.incomingOffer === "draw") return "Draw offered"
+        if (boardScreen.incomingOffer === "takeback") return "Takeback offered"
+        // Says that nothing here is sent, and what the game did meanwhile.
+        if (boardScreen.exploring)
+            return boardScreen.exploreGameChange || "Exploring · moves are not sent"
         if (boardScreen.viewingHistory) {
             if (boardScreen.historyIndex === 0) return "Viewing starting position"
             // Numbered like the Moves sheet. A ply count contradicts it after
@@ -692,17 +929,15 @@ Rectangle {
                 : "Lichess is limiting moves"
         }
         if (moveRequestGate.pending !== null) {
-            return "Submitting " + moveRequestGate.pending.from + "–" +
-                moveRequestGate.pending.to +
-                (moveRequestGate.pending.promotion
-                    ? "=" + moveRequestGate.pending.promotion.toUpperCase()
-                    : "")
+            var pending = moveRequestGate.pending
+            return "Submitting " + (pending.label || pending.from + "–" + pending.to +
+                (pending.promotion ? "=" + pending.promotion.toUpperCase() : ""))
         }
         if (boardScreen.pendingPremove !== null) {
-            return "Premove: " + boardScreen.pendingPremove.from + "–" +
+            return "Premove queued · " + boardScreen.pendingPremove.from + "–" +
                 boardScreen.pendingPremove.to
         }
-        if (boardScreen.annotationMode) return "Annotating board"
+        if (boardScreen.annotationMode) return "Drawing · tap or drag"
         if (boardScreen.inCheck) {
             return boardScreen.turn === boardScreen.yourColor
                 ? "Check — your move"
@@ -713,10 +948,39 @@ Rectangle {
             return "Move in ~" +
                 Math.ceil(boardScreen.displayFirstMoveTimeMs() / 1000) + "s"
         }
+        // Waiting on a player who left is misleading; say what can happen next.
+        if (boardScreen.opponentGone && boardScreen.turn !== boardScreen.yourColor) {
+            return boardScreen.canClaimDeparture
+                ? "Opponent left · claim in Actions"
+                : "Opponent left · claim in ~" + boardScreen.claimWinInSeconds + "s"
+        }
         return boardScreen.turn === boardScreen.yourColor
             ? "Your move"
             : "Waiting for opponent"
     }
+
+    // The status marker fills while the player has to act. Same source as the
+    // active clock, so the strip and the clock never disagree.
+    function statusNeedsYou() {
+        return boardScreen.incomingOffer.length > 0 || (boardScreen.activeTurnColor.length > 0 &&
+            boardScreen.activeTurnColor === boardScreen.yourColor)
+    }
+
+    // One tap from the status line. Same scoped request as the Actions
+    // dialog's buttons, so the backend checks the offer is still open.
+    function respondToOffer(intent) {
+        var action = boardScreen.incomingOffer === "draw" ? "Draw"
+            : boardScreen.incomingOffer === "takeback" ? "Takeback" : ""
+        if (action.length === 0 || !boardScreen.offerResponseEnabled) return
+        boardScreen.requestOfferAction(action, intent)
+    }
+
+    // A staged move's target stays marked on the board while its prompt is
+    // open, so the docked Confirm or promotion choice keeps its context.
+    // Once the board shows the parked move played, its last-move marks do.
+    readonly property string promptDestination: boardScreen.confirmationPreview !== null ? ""
+        : boardScreen.pendingMoveConfirmation ? boardScreen.pendingMoveConfirmation.to
+        : (boardScreen.pendingPromotion ? boardScreen.pendingPromotion.to : "")
 
     function requestGameAction(message, action) {
         if (boardScreen.gameId.length === 0 || boardScreen.awaitingBoard ||
@@ -790,7 +1054,12 @@ Rectangle {
     }
 
     function displayedLastMoveSquares() {
+        // The move waiting for Confirm is marked whatever the last-move
+        // setting, so its from and to squares always show what will be sent.
+        if (boardScreen.confirmationPreview !== null)
+            return [boardScreen.confirmationPreview.from, boardScreen.confirmationPreview.to]
         if (!boardScreen.highlightLastMove) return []
+        if (boardScreen.exploreStep) return boardScreen.exploreStep.lastMove || []
         if (!boardScreen.isViewingHistory()) return boardScreen.lastMove || []
         if (boardScreen.historyIndex === 0) return []
         var previousFen = boardScreen.positionHistory[boardScreen.historyIndex - 1]
@@ -887,9 +1156,20 @@ Rectangle {
 
     function capturedPiecesFor(color) {
         var capturedColor = color === "white" ? "b" : "w"
+        if (boardScreen.exploreStep) {
+            // The game's captures when Explore began, then the explored line's.
+            var root = boardScreen.exploreRoot
+            var explored = (color === "white" ? root.capturedByWhite : root.capturedByBlack) || []
+            for (var step = 0; step < boardScreen.exploreIndex; step++) {
+                var taken = boardScreen.exploreLine[step].capturedPiece
+                if (taken && taken.charAt(0) === capturedColor) explored = explored.concat([taken])
+            }
+            return explored
+        }
         if (!boardScreen.viewingHistory) {
             var confirmed = color === "white" ? boardScreen.capturedByWhite : boardScreen.capturedByBlack
-            var preview = boardScreen.previewCapturedPiece
+            var preview = boardScreen.previewCapturedPiece ||
+                (boardScreen.confirmationPreview ? boardScreen.confirmationPreview.capturedPiece : "")
             // Mutating live totals would require undo, and cached preview totals could miss new snapshots.
             return preview.charAt(0) === capturedColor ? confirmed.concat([preview]) : confirmed
         }
@@ -901,6 +1181,27 @@ Rectangle {
             if (capture.piece.charAt(0) === capturedColor) pieces.push(capture.piece)
         }
         return pieces
+    }
+
+    // Captures this side is ahead by: a capture the other side matched with
+    // the same role is a trade and drops out of both trays, as on Lichess.
+    // Listing every capture showed equal trays for equal material, and each
+    // traded pawn repainted both cards.
+    function materialDiffPiecesFor(color) {
+        var own = boardScreen.capturedPiecesFor(color)
+        var other = boardScreen.capturedPiecesFor(color === "white" ? "black" : "white")
+        var traded = {}
+        for (var i = 0; i < other.length; i++) {
+            var role = other[i].charAt(1)
+            traded[role] = (traded[role] || 0) + 1
+        }
+        var out = []
+        for (var j = 0; j < own.length; j++) {
+            var ownRole = own[j].charAt(1)
+            if (traded[ownRole] > 0) traded[ownRole] -= 1
+            else out.push(own[j])
+        }
+        return out
     }
 
     // FEN piece char -> cburnett filename code (e.g. "K" -> "wK", "q" -> "bQ"),
@@ -927,8 +1228,9 @@ Rectangle {
 
     function destinationsFrom(square) {
         var out = []
-        for (var i = 0; i < boardScreen.legalMoves.length; i++) {
-            if (boardScreen.legalMoves[i].from === square) out.push(boardScreen.legalMoves[i].to)
+        var moves = boardScreen.activeLegalMoves
+        for (var i = 0; i < moves.length; i++) {
+            if (moves[i].from === square) out.push(moves[i].to)
         }
         return out
     }
@@ -941,7 +1243,7 @@ Rectangle {
     // otherwise legal moves plus the rook square of each legal castle.
     function targetsFrom(square) {
         if (square === "") return []
-        if (boardScreen.turn !== boardScreen.yourColor) {
+        if (!boardScreen.exploring && boardScreen.turn !== boardScreen.yourColor) {
             return boardScreen.premovesEnabled && boardScreen.isOwnPiece(boardScreen.pieceAt(square))
                 ? Premove.premoveTargets(boardScreen.pieceMap, boardScreen.castlingRights(), square) : []
         }
@@ -959,8 +1261,8 @@ Rectangle {
     // underpromotion impossible -- every reference client offers a real choice.
     function promotionOptionsFor(from, to) {
         var opts = []
-        for (var i = 0; i < boardScreen.legalMoves.length; i++) {
-            var m = boardScreen.legalMoves[i]
+        for (var i = 0; i < boardScreen.activeLegalMoves.length; i++) {
+            var m = boardScreen.activeLegalMoves[i]
             if (m.from === from && m.to === to && m.promotion) opts.push(m.promotion)
         }
         return opts
@@ -1040,7 +1342,7 @@ Rectangle {
 
     function executePendingPremove() {
         if (boardScreen.pendingPremove === null || moveRequestGate.pending !== null ||
-                boardScreen.turn !== boardScreen.yourColor) return
+                boardScreen.turn !== boardScreen.yourColor || boardScreen.exploring) return
         var queued = boardScreen.pendingPremove
         boardScreen.pendingPremove = null
         boardScreen.selectedSquare = ""
@@ -1058,7 +1360,160 @@ Rectangle {
         }
     }
 
+    // --- Explore ---
+    function startExploring() {
+        if (!boardScreen.exploreOffered) return
+        boardScreen.showGameActions = false
+        boardScreen.showMoves = false
+        boardScreen.returnToLive()
+        // A queued premove would fire into the game while you explore.
+        boardScreen.cancelPremove()
+        boardScreen.clearMovePrompts()
+        boardScreen.annotationMode = false
+        boardScreen.clearAnnotations()
+        boardScreen.boardNotice = null
+        // The game's own marks stay: entering Explore repaints no square.
+        boardScreen.exploreRoot = {fen: boardScreen.liveFen, legalMoves: [], inCheck: boardScreen.liveInCheck,
+                                   lastMove: boardScreen.liveLastMove,
+                                   capturedByWhite: boardScreen.capturedByWhite,
+                                   capturedByBlack: boardScreen.capturedByBlack}
+        boardScreen.exploreLine = []
+        boardScreen.exploreIndex = 0
+        boardScreen.exploreGameChange = ""
+        boardScreen.exploreRequest = {id: boardScreen.nextRequestId(), from: "", to: ""}
+        boardScreen.exploring = true
+        // Either side's moves, whoever is to move in the game: ask for them.
+        boardScreen.backendSender({type: "RequestAnalysisPosition", fen: boardScreen.liveFen,
+                                   request_id: boardScreen.exploreRequest.id})
+    }
+
+    // Back to the game's position. deferRefresh: the caller repaints.
+    function stopExploring(deferRefresh) {
+        if (!boardScreen.exploring) return
+        var previous = deferRefresh ? null : boardScreen.captureBoardAppearance()
+        if (boardScreen.pendingPromotion !== null && boardScreen.pendingPromotion.explore)
+            boardScreen.pendingPromotion = null
+        boardScreen.exploring = false
+        boardScreen.exploreRoot = null
+        boardScreen.exploreLine = []
+        boardScreen.exploreIndex = 0
+        boardScreen.exploreRequest = null
+        boardScreen.exploreGameChange = ""
+        boardScreen.selectedSquare = ""
+        // An Explore failure is about the explored position, not the game:
+        // left in place it would stand in for the game's status, possibly
+        // for days in a correspondence game.
+        if (boardScreen.boardNotice !== null && boardScreen.boardNotice.explore === true)
+            boardScreen.boardNotice = null
+        boardScreen.fen = boardScreen.liveFen
+        if (previous) boardScreen.refreshBoard(previous)
+    }
+
+    function showExploreStep(index) {
+        if (!boardScreen.exploring || boardScreen.exploreRequest !== null) return
+        var bounded = Math.max(0, Math.min(index, boardScreen.exploreLine.length))
+        if (bounded === boardScreen.exploreIndex) return
+        var previous = boardScreen.captureBoardAppearance()
+        if (boardScreen.pendingPromotion !== null && boardScreen.pendingPromotion.explore)
+            boardScreen.pendingPromotion = null
+        boardScreen.selectedSquare = ""
+        boardScreen.exploreIndex = bounded
+        boardScreen.fen = boardScreen.exploreStep.fen
+        boardScreen.refreshBoard(previous)
+    }
+
+    // A piece of the side to move in the explored position.
+    function exploreMovable(square) {
+        var piece = boardScreen.pieceAt(square)
+        return piece !== "" && (piece === piece.toUpperCase()) === (chessDisplay.sideToMove(boardScreen.fen) === "white")
+    }
+
+    function beginExploreMove(from, to) {
+        if (boardScreen.exploreRequest !== null) return false
+        to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
+        if (boardScreen.destinationsFrom(from).indexOf(to) === -1) return false
+        var options = boardScreen.promotionOptionsFor(from, to)
+        if (options.length > 0 && boardScreen.autoQueenPromotion && options.indexOf("q") !== -1) {
+            boardScreen.playExploreMove(from, to, "q")
+        } else if (options.length > 0) {
+            boardScreen.pendingPromotion = {from: from, to: to, options: options, explore: true}
+        } else {
+            boardScreen.playExploreMove(from, to, null)
+        }
+        return true
+    }
+
+    // Stateless: the backend answers with the next position and nothing else.
+    function playExploreMove(from, to, promotion) {
+        if (!boardScreen.exploring || boardScreen.exploreRequest !== null || !boardScreen.exploreStep) return
+        boardScreen.exploreRequest = {id: boardScreen.nextRequestId(), from: from, to: to}
+        boardScreen.backendSender({type: "MakeAnalysisMove", fen: boardScreen.exploreStep.fen, from: from, to: to,
+                                   promotion: promotion || null, request_id: boardScreen.exploreRequest.id})
+    }
+
+    function exploreTap(squareName) {
+        if (boardScreen.exploreRequest !== null) return
+        var selected = boardScreen.selectedSquare
+        if (selected === squareName) {
+            boardScreen.selectedSquare = ""
+        } else if (selected === "" || !boardScreen.beginExploreMove(selected, squareName)) {
+            boardScreen.selectedSquare = boardScreen.exploreMovable(squareName) ? squareName : ""
+        }
+    }
+
+    function exploreGesture(from, to) {
+        if (from === to) {
+            boardScreen.exploreTap(to)
+        } else if (boardScreen.exploreRequest === null && boardScreen.exploreMovable(from)) {
+            boardScreen.selectedSquare = from
+            if (!boardScreen.beginExploreMove(from, to)) boardScreen.selectedSquare = ""
+        }
+    }
+
+    // Replies to Explore's and the confirmation preview's stateless requests.
+    function handleAnalysisReply(msg) {
+        var request = boardScreen.exploreRequest
+        if (!boardScreen.exploring || request === null || msg.request_id !== request.id) {
+            if (msg.type === "AnalysisMove") boardScreen.showConfirmationPreview(msg)
+            return
+        }
+        boardScreen.exploreRequest = null
+        // A later answer replaces an earlier failure's notice, so the status
+        // line goes back to "Exploring".
+        if (msg.type !== "AnalysisFailed" && boardScreen.boardNotice !== null && boardScreen.boardNotice.explore === true)
+            boardScreen.boardNotice = null
+        if (msg.type === "AnalysisFailed") {
+            boardScreen.selectedSquare = ""
+            boardScreen.boardNotice = {text: msg.message || "Could not explore that move.", positionBound: true,
+                                       explore: true}
+        } else if (msg.type === "AnalysisPosition") {
+            var root = Object.assign({}, boardScreen.exploreRoot)
+            root.legalMoves = msg.legal_moves || []
+            boardScreen.exploreRoot = root
+        } else if (msg.type === "AnalysisMove" && msg.from_fen === boardScreen.fen) {
+            var previous = boardScreen.captureBoardAppearance()
+            boardScreen.exploreLine = boardScreen.exploreLine.slice(0, boardScreen.exploreIndex).concat([{
+                fen: msg.fen, san: msg.san, lastMove: [request.from, request.to], inCheck: msg.in_check === true,
+                legalMoves: msg.legal_moves || [], capturedPiece: msg.captured_piece || ""
+            }])
+            boardScreen.selectedSquare = ""
+            boardScreen.exploreIndex = boardScreen.exploreLine.length
+            boardScreen.fen = msg.fen
+            boardScreen.refreshBoard(previous)
+        }
+    }
+
+    function exploreRows() {
+        if (!boardScreen.exploring || boardScreen.exploreRoot === null) return []
+        var sans = boardScreen.exploreLine.map(function(step) { return step.san })
+        return chessDisplay.moveRows(sans, [], [], boardScreen.exploreRoot.fen)
+    }
+
     function onSquareTapped(squareName) {
+        if (boardScreen.exploring) {
+            boardScreen.exploreTap(squareName)
+            return
+        }
         // A shown move preview passes the turn, so premoves can be queued while
         // the move is still being sent, as chessground allows after a move.
         if (!boardScreen.moveInputAvailable || boardScreen.viewingHistory ||
@@ -1120,7 +1575,12 @@ Rectangle {
     }
 
     function onBoardGesture(from, to) {
-        if (from === "" || to === "" || boardScreen.viewingHistory) return
+        if (from === "" || to === "") return
+        if (boardScreen.exploring) {
+            boardScreen.exploreGesture(from, to)
+            return
+        }
+        if (boardScreen.viewingHistory) return
         if (from === to) {
             boardScreen.onSquareTapped(to)
             return
@@ -1152,24 +1612,27 @@ Rectangle {
         visible: boardScreen.awaitingBoard
         text: visible ? boardScreen.topStatusText() : ""
         textFormat: Text.PlainText
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontLarge
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         color: theme.text
     }
 
-    Column {
-        // Fixed (non-scrolling) chess frame: opponent bar, board, your bar --
-        // the standard sides arrangement every reference client uses. The
-        // action buttons and move list below stay independently reachable; the
-        // board itself never scrolls off-screen.
+    Item {
+        // Fixed (non-scrolling) chess frame: opponent card with the game status
+        // strip, board, your card -- the standard sides arrangement every
+        // reference client uses. The board takes the whole exit-safe width;
+        // BoardSquare draws coordinates inside the edge squares, not a gutter.
         id: boardColumn
+        objectName: "boardColumn"
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: theme.pageSideMargin
         anchors.topMargin: theme.pageTopMargin
-        spacing: theme.spacingXs
+        readonly property int spacing: theme.spacingXs
+        height: bottomPlayerBar.y + bottomPlayerBar.height
         visible: !boardScreen.awaitingBoard
 
         PlayerBar {
@@ -1182,6 +1645,7 @@ Rectangle {
             rating: boardScreen.ratingFor(boardScreen.topColor)
             provisional: boardScreen.provisionalFor(boardScreen.topColor)
             presenceText: boardScreen.presenceFor(boardScreen.topColor)
+            presenceAlert: boardScreen.opponentGone && boardScreen.topColor !== boardScreen.yourColor
             streaming: boardScreen.streamingFor(boardScreen.topColor)
             patron: boardScreen.patronFor(boardScreen.topColor)
             flair: boardScreen.flairFor(boardScreen.topColor)
@@ -1192,58 +1656,115 @@ Rectangle {
             opponent: boardScreen.topColor !== boardScreen.yourColor
             lowTime: boardScreen.isLowTime(clockMs, boardScreen.initialClockMs)
             materialAdvantage: boardScreen.showCapturedPieces ? boardScreen.materialAdvantageFor(boardScreen.topColor) : 0
-            capturedPieces: boardScreen.showCapturedPieces ? boardScreen.capturedPiecesFor(boardScreen.topColor) : []
+            capturedPieces: boardScreen.showCapturedPieces ? boardScreen.materialDiffPiecesFor(boardScreen.topColor) : []
+            showStatusLine: true
+            // Stopped updates are final for this screen (the line goes blank
+            // and offers can't be answered), so the band hands its room to the
+            // failure notice rather than shrinking the board.
+            statusLineHeight: boardScreen.loadedStreamNotice.length > 0
+                ? theme.liveStatusLineHeight : theme.liveStatusBandHeight
             statusText: boardScreen.loadedStreamNotice.length > 0 ? "" : boardScreen.topStatusText()
-            statusEmphasized: boardScreen.activeTurnColor === boardScreen.yourColor
+            statusEmphasized: boardScreen.statusNeedsYou()
             pieceSet: boardScreen.pieceSet
-        }
+            // The opponent's offer is answered where it is named, one tap
+            // each, like lichess mobile's player table. The band is always
+            // this tall, so the buttons appear without moving the board.
+            statusActions: Item {
+                id: offerResponse
+                objectName: "offerResponse"
+                visible: boardScreen.incomingOffer.length > 0
+                width: offerButtons.width
+                height: parent ? parent.height : 0
 
-        // Keeps the server-confirmed time control in view without shrinking the
-        // board. Alternatives were putting it in a player name or the toolbar.
-        Text {
-            id: gameDescriptionText
-            objectName: "gameDescriptionText"
-            width: parent.width
-            height: theme.fontSmall + theme.spacingXs
-            text: boardScreen.finalPositionUnavailable ? boardScreen.finalPositionNotice : boardScreen.gameDescription
-            visible: text.length > 0
-            font.pixelSize: theme.fontSmall
-            font.bold: true
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-            color: theme.textMuted
+                Row {
+                    id: offerButtons
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: theme.spacingXs
+
+                    BoardToolButton {
+                        objectName: "offerAcceptButton"
+                        width: theme.liveOfferButtonWidth
+                        text: "Accept"
+                        highlighted: true
+                        enabled: boardScreen.offerResponseEnabled
+                        onClicked: boardScreen.respondToOffer("accept")
+                    }
+                    BoardToolButton {
+                        objectName: "offerDeclineButton"
+                        width: theme.liveOfferButtonWidth
+                        text: "Decline"
+                        enabled: boardScreen.offerResponseEnabled
+                        onClicked: boardScreen.respondToOffer("decline")
+                    }
+                }
+
+                TapGuard {
+                    objectName: "offerTapGuard"
+                    anchors.fill: parent
+                    armKey: boardScreen.incomingOffer
+                }
+            }
+            // A finish without its final position says so beside the status,
+            // right-aligned and yielding to it, without shrinking the board.
+            // Otherwise the opponent's newest chat line sits there until your
+            // next move. The time control is the top bar's title
+            // (navigationTitle), so this line does not repeat it.
+            statusAccessory: Item {
+                objectName: "statusDetail"
+                width: parent ? parent.width : 0
+                height: parent ? parent.height : 0
+                implicitWidth: finalPositionNoticeText.text.length > 0
+                    ? finalPositionNoticeText.implicitWidth : chatLineText.implicitWidth
+
+                Text {
+                    id: finalPositionNoticeText
+                    objectName: "finalPositionNoticeText"
+                    anchors.fill: parent
+                    text: boardScreen.finalPositionNotice
+                    // No visibility toggle: an elided Text that starts hidden keeps
+                    // a zero implicitWidth in Qt 6.4. Empty text already measures 0.
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    color: theme.textMuted
+                }
+                // Someone else's words: plain text on one elided line, in
+                // full ink because the opponent is talking to you.
+                Text {
+                    id: chatLineText
+                    objectName: "chatLineText"
+                    anchors.fill: parent
+                    text: finalPositionNoticeText.text.length > 0 ? "" : gameChat.line
+                    textFormat: Text.PlainText
+                    maximumLineCount: 1
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    color: theme.text
+                }
+                // A line arriving or clearing repaints only this slot.
+                EinkRefreshArea {
+                    objectName: "chatLineRefreshArea"
+                    anchors.fill: parent
+                    displayMethod: EinkRefreshArea.UI
+                }
+            }
         }
 
         Item {
+            id: boardFrame
+            objectName: "boardFrame"
+            y: topPlayerBar.height
             width: parent.width
             height: grid.height
 
-            Column {
-                id: rankLabels
-                objectName: "boardRankLabels"
-                width: 64
-                anchors.right: boardSurface.left
-                anchors.rightMargin: theme.spacingXs
-                visible: boardScreen.showCoordinates
-                Repeater {
-                    model: 8
-                    Text {
-                        required property int index
-                        width: rankLabels.width
-                        height: grid.height / 8
-                        verticalAlignment: Text.AlignVCenter
-                        horizontalAlignment: Text.AlignHCenter
-                        text: boardScreen.fr.ranks[index]
-                        font.pixelSize: theme.fontSmall
-                        color: theme.text
-                    }
-                }
-            }
-
             Item {
                 id: boardSurface
-                x: chessDisplay.boardLeft(parent.width, width, rankLabels.width + theme.spacingXs)
+                x: Math.max(0, (parent.width - width) / 2)
                 width: grid.width
                 height: grid.height
 
@@ -1251,21 +1772,29 @@ Rectangle {
                     id: grid
                     columns: 8
                     rows: 8
-                    readonly property real widthWithoutNotice: Math.min(
-                        boardColumn.width - rankLabels.width - theme.spacingXs, boardScreen.height * 0.5)
-                    readonly property real heightAboveBack: (waitingReviewAction.visible ? waitingReviewAction.y : backButton.y) - boardColumn.y -
-                        topPlayerBar.height - bottomPlayerBar.height - 2 * boardColumn.spacing -
-                        (gameDescriptionText.visible ? gameDescriptionText.height + boardColumn.spacing : 0) -
-                        (fileLabels.visible ? fileLabels.height + boardColumn.spacing : 0) -
+                    // Space for the board between the top card and the bottom
+                    // stack. Back lives in the top bar, so the game ending adds
+                    // nothing below and the board keeps its size.
+                    // From anchor margins, not y: reading an anchored item's y
+                    // here re-enters this binding while the column resizes.
+                    // A finish that is still waiting for its final position
+                    // docks Review at the bottom; the board yields that room.
+                    readonly property real heightAboveBack: boardScreen.height -
+                        theme.pageBottomMargin - boardColumn.anchors.topMargin -
+                        (waitingReviewAction.visible ? waitingReviewAction.height + theme.spacingXs : 0) -
+                        topPlayerBar.height - boardColumn.spacing - bottomPlayerBar.height -
                         boardToolbar.height - boardToolbar.anchors.topMargin - theme.spacingXs
+                    readonly property real widthWithoutNotice: Math.min(boardColumn.width, heightAboveBack)
                     readonly property real heightWithNotice: heightAboveBack -
                         streamFailureNotice.implicitHeight - streamFailureNotice.anchors.topMargin
-                    width: Math.max(0, Math.min(
+                    // Whole-pixel squares: fractional ones blur piece edges and
+                    // mark strokes on e-ink.
+                    width: Math.floor(Math.max(0, Math.min(
                         widthWithoutNotice,
                         boardScreen.awaitingFinalPosition ? heightAboveBack :
                         !boardScreen.loadedStreamNotice ? Infinity :
                             (boardScreen.streamFailureNeedsDetails ? heightAboveBack : heightWithNotice)
-                    ))
+                    )) / 8) * 8
                     height: width
 
                     Repeater {
@@ -1287,18 +1816,24 @@ Rectangle {
                             lightSquareColor: boardStyle.lightSquare
                             darkSquareColor: boardStyle.darkSquare
                             checkSquareColor: boardStyle.checkSquare
-                            highlightSquareColor: boardStyle.highlightSquare
                             lastMoveSquareColor: boardStyle.lastMoveSquare
-                            premoveSquareColor: boardStyle.premoveSquare
                             inkColor: boardStyle.ink
                             pieceSet: boardScreen.pieceSet
+                            // Lichess-style coordinates inside the edge squares
+                            // free the gutter, so the board takes the full width.
+                            rankLabel: boardScreen.showCoordinates && fileIdx === 0 ? boardScreen.fr.ranks[rankIdx] : ""
+                            fileLabel: boardScreen.showCoordinates && rankIdx === 7 ? boardScreen.fr.files[fileIdx] : ""
                             property bool isDestination:
                                 boardScreen.selectedDestinationLookup[squareName] === true
-                            isHighlighted: boardScreen.selectedSquare === squareName ||
-                                (!boardScreen.minimalHighlights && isDestination)
+                            // While a move prompt is open, only its target keeps a
+                            // target mark, next to the framed source square.
+                            property bool isPromptTarget: boardScreen.promptDestination === squareName
+                            property bool showsDestination: isPromptTarget ||
+                                (!boardScreen.minimalHighlights && isDestination &&
+                                 boardScreen.promptDestination.length === 0)
+                            isHighlighted: boardScreen.selectedSquare === squareName || showsDestination
                             isSelected: boardScreen.selectedSquare === squareName
-                            isLegalDestination: !boardScreen.minimalHighlights &&
-                                isDestination
+                            isLegalDestination: showsDestination
                             isLastMove: boardScreen.lastMoveSquareLookup[squareName] === true
                             isCheckSquare: squareName === boardScreen.checkedSquare
                             isPremoveSource: boardScreen.pendingPremove !== null &&
@@ -1314,7 +1849,7 @@ Rectangle {
                     id: boardInput
                     anchors.fill: grid
                     enabled: boardScreen.streamError.length === 0 &&
-                        (!boardScreen.moveSubmissionCoolingDown || boardScreen.annotationMode)
+                        (!boardScreen.moveSubmissionCoolingDown || boardScreen.annotationMode || boardScreen.exploring)
                     property string pressSquare: ""
                     property real pressX: 0
                     property real pressY: 0
@@ -1341,115 +1876,15 @@ Rectangle {
                     onCanceled: pressSquare = ""
                 }
 
-                Canvas {
+                // "Draw on board" marks, drawn by the board overlay that
+                // Review shares (BoardArrows.qml).
+                BoardArrows {
                     id: annotationCanvas
                     anchors.fill: parent
-                    property var annotations: boardScreen.boardAnnotations
-                    property var displayOrder: boardScreen.fr
-                    property color outerInk: theme.background
-                    property color innerInk: theme.text
-
-                    onAnnotationsChanged: requestPaint()
-                    onDisplayOrderChanged: requestPaint()
-                    onOuterInkChanged: requestPaint()
-                    onInnerInkChanged: requestPaint()
-
-                    function squareCenter(squareName) {
-                        var fileIndex = displayOrder.files.indexOf(squareName.charAt(0))
-                        var rankIndex = displayOrder.ranks.indexOf(squareName.charAt(1))
-                        if (fileIndex < 0 || rankIndex < 0) return null
-                        return {
-                            x: (fileIndex + 0.5) * width / 8,
-                            y: (rankIndex + 0.5) * height / 8
-                        }
-                    }
-
-                    function strokeLine(context, start, end, color, lineWidth) {
-                        context.beginPath()
-                        context.moveTo(start.x, start.y)
-                        context.lineTo(end.x, end.y)
-                        context.strokeStyle = color
-                        context.lineWidth = lineWidth
-                        context.lineCap = "round"
-                        context.lineJoin = "round"
-                        context.stroke()
-                    }
-
-                    function drawArrow(context, start, end, color, lineWidth) {
-                        var angle = Math.atan2(end.y - start.y, end.x - start.x)
-                        var squareSize = width / 8
-                        var tip = {
-                            x: end.x - Math.cos(angle) * squareSize * 0.18,
-                            y: end.y - Math.sin(angle) * squareSize * 0.18
-                        }
-                        var lineEnd = {
-                            x: tip.x - Math.cos(angle) * squareSize * 0.14,
-                            y: tip.y - Math.sin(angle) * squareSize * 0.14
-                        }
-                        strokeLine(context, start, lineEnd, color, lineWidth)
-                        context.beginPath()
-                        context.moveTo(tip.x, tip.y)
-                        context.lineTo(
-                            tip.x - Math.cos(angle - Math.PI / 5) * squareSize * 0.32,
-                            tip.y - Math.sin(angle - Math.PI / 5) * squareSize * 0.32
-                        )
-                        context.lineTo(
-                            tip.x - Math.cos(angle + Math.PI / 5) * squareSize * 0.32,
-                            tip.y - Math.sin(angle + Math.PI / 5) * squareSize * 0.32
-                        )
-                        context.closePath()
-                        context.fillStyle = color
-                        context.fill()
-                    }
-
-                    function drawRing(context, center, color, lineWidth) {
-                        context.beginPath()
-                        context.arc(center.x, center.y, width / 8 * 0.34, 0, Math.PI * 2)
-                        context.strokeStyle = color
-                        context.lineWidth = lineWidth
-                        context.stroke()
-                    }
-
-                    onPaint: {
-                        var context = getContext("2d")
-                        context.clearRect(0, 0, width, height)
-                        for (var i = 0; i < annotations.length; i++) {
-                            var annotation = annotations[i]
-                            var start = squareCenter(annotation.from)
-                            var end = squareCenter(annotation.to)
-                            if (start === null || end === null) continue
-                            if (annotation.from === annotation.to) {
-                                drawRing(context, start, outerInk, Math.max(14, width * 0.018))
-                                drawRing(context, start, innerInk, Math.max(7, width * 0.009))
-                            } else {
-                                drawArrow(context, start, end, outerInk, Math.max(18, width * 0.022))
-                                drawArrow(context, start, end, innerInk, Math.max(9, width * 0.011))
-                            }
-                        }
-                    }
-                }
-
-            }
-        }
-
-        Row {
-            id: fileLabels
-            objectName: "boardFileLabels"
-            x: boardSurface.x
-            width: grid.width
-            // The grid's height budget includes this row even when its cells reach zero width.
-            height: Math.ceil(fileLabelFont.height)
-            visible: boardScreen.showCoordinates
-            FontMetrics { id: fileLabelFont; font.pixelSize: theme.fontSmall }
-            Repeater {
-                model: 8
-                Text {
-                    required property int index
-                    width: grid.width / 8
-                    horizontalAlignment: Text.AlignHCenter
-                    text: boardScreen.fr.files[index]
-                    font.pixelSize: theme.fontSmall
-                    color: theme.text
+                    arrows: boardScreen.boardAnnotations
+                    displayOrder: boardScreen.fr
+                    outerInk: theme.background
+                    innerInk: theme.text
                 }
             }
         }
@@ -1457,6 +1892,7 @@ Rectangle {
         PlayerBar {
             id: bottomPlayerBar
             objectName: "bottomPlayerBar"
+            y: boardFrame.y + boardFrame.height + boardColumn.spacing
             width: parent.width
             darkMode: boardScreen.darkMode
             playerName: boardScreen.nameFor(boardScreen.bottomColor)
@@ -1464,6 +1900,7 @@ Rectangle {
             rating: boardScreen.ratingFor(boardScreen.bottomColor)
             provisional: boardScreen.provisionalFor(boardScreen.bottomColor)
             presenceText: boardScreen.presenceFor(boardScreen.bottomColor)
+            presenceAlert: boardScreen.opponentGone && boardScreen.bottomColor !== boardScreen.yourColor
             streaming: boardScreen.streamingFor(boardScreen.bottomColor)
             patron: boardScreen.patronFor(boardScreen.bottomColor)
             flair: boardScreen.flairFor(boardScreen.bottomColor)
@@ -1474,7 +1911,7 @@ Rectangle {
             opponent: boardScreen.bottomColor !== boardScreen.yourColor
             lowTime: boardScreen.isLowTime(clockMs, boardScreen.initialClockMs)
             materialAdvantage: boardScreen.showCapturedPieces ? boardScreen.materialAdvantageFor(boardScreen.bottomColor) : 0
-            capturedPieces: boardScreen.showCapturedPieces ? boardScreen.capturedPiecesFor(boardScreen.bottomColor) : []
+            capturedPieces: boardScreen.showCapturedPieces ? boardScreen.materialDiffPiecesFor(boardScreen.bottomColor) : []
             pieceSet: boardScreen.pieceSet
         }
     }
@@ -1496,10 +1933,17 @@ Rectangle {
             ? width - 2 * spacing - theme.touchTarget : width - spacing
         readonly property real gameActionWidth: sideActionWidth / 2 +
             (boardScreen.viewingHistory ? theme.spacingSmall : 0)
+        // Next game takes a third slot in the same row (never with the
+        // connection details or Return to live), so the board stays put.
+        readonly property real thirdWidth: (width - 2 * spacing) / 3
+
+        // Explore takes the row: the way back, then its own move steps.
+        readonly property real exploreBackWidth: width - 2 * (spacing + theme.touchTarget)
 
         BoardToolButton {
             objectName: "boardGameActionsButton"
-            width: boardToolbar.gameActionWidth
+            visible: !boardScreen.exploring
+            width: boardScreen.nextGameOffered ? boardToolbar.thirdWidth : boardToolbar.gameActionWidth
             text: boardScreen.streamFailureNeedsDetails ? "Connection details" : boardScreen.gameActionsLabel()
             enabled: boardScreen.streamError.length === 0 || boardScreen.streamFailureNeedsDetails
             highlighted: boardScreen.pendingGameAction.length > 0 ||
@@ -1517,7 +1961,9 @@ Rectangle {
         }
         BoardToolButton {
             objectName: "boardMovesButton"
-            width: boardScreen.viewingHistory ? theme.touchTarget : boardToolbar.gameActionWidth
+            visible: !boardScreen.exploring
+            width: boardScreen.viewingHistory ? theme.touchTarget
+                : boardScreen.nextGameOffered ? boardToolbar.thirdWidth : boardToolbar.gameActionWidth
             text: "Moves"
             onClicked: boardScreen.showMoves = true
         }
@@ -1528,6 +1974,55 @@ Rectangle {
             visible: boardScreen.viewingHistory
             highlighted: true
             onClicked: boardScreen.returnToLive()
+        }
+        // Correspondence and untimed games: the next game awaiting your move,
+        // with how many do.
+        BoardToolButton {
+            objectName: "boardNextGameButton"
+            width: boardToolbar.thirdWidth
+            text: "Next game (" + boardScreen.nextGameIds.length + ")"
+            visible: boardScreen.nextGameOffered
+            onClicked: boardScreen.openNextGame()
+
+            // It appears where Moves just was, so a tap aimed at Moves as
+            // your move settles cannot open another game.
+            TapGuard {
+                objectName: "nextGameTapGuard"
+                anchors.fill: parent
+                armKey: boardScreen.nextGameOffered ? "next" : ""
+            }
+        }
+        // Explore's controls come last so the game's own buttons keep their
+        // places in the row; none of those shows while exploring.
+        BoardToolButton {
+            objectName: "boardBackToGameButton"
+            width: boardToolbar.exploreBackWidth
+            text: "Back to game"
+            highlighted: true
+            visible: boardScreen.exploring
+            onClicked: boardScreen.stopExploring()
+        }
+        BoardToolButton {
+            objectName: "boardExplorePreviousButton"
+            width: theme.touchTarget
+            text: "Previous"
+            icon.name: "previous"
+            icon.width: theme.iconSizeLarge
+            iconOnly: true
+            visible: boardScreen.exploring
+            enabled: boardScreen.exploreIndex > 0 && boardScreen.exploreRequest === null
+            onClicked: boardScreen.showExploreStep(boardScreen.exploreIndex - 1)
+        }
+        BoardToolButton {
+            objectName: "boardExploreNextButton"
+            width: theme.touchTarget
+            text: "Next"
+            icon.name: "next"
+            icon.width: theme.iconSizeLarge
+            iconOnly: true
+            visible: boardScreen.exploring
+            enabled: boardScreen.exploreIndex < boardScreen.exploreLine.length && boardScreen.exploreRequest === null
+            onClicked: boardScreen.showExploreStep(boardScreen.exploreIndex + 1)
         }
     }
 
@@ -1544,8 +2039,141 @@ Rectangle {
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         horizontalAlignment: Text.AlignHCenter
+        font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.errorText
+    }
+
+    // Recent moves, like lichess mobile's move strip, so the game can be
+    // followed without opening Moves: score-sheet lines side by side with the
+    // displayed move outlined, and a tap on a move shows that position, as in
+    // Moves. It takes only the room the board leaves under the toolbar, so it
+    // never moves or shrinks the board, and steps aside when a short screen,
+    // the stopped-updates notice or the waiting Review leaves too little.
+    // Docked prompts cover it with the rest of their dock.
+    Item {
+        id: recentMoves
+        objectName: "recentMovesStrip"
+        anchors.top: streamFailureNotice.visible ? streamFailureNotice.bottom : boardToolbar.bottom
+        anchors.topMargin: theme.spacingXs
+        anchors.left: boardToolbar.left
+        anchors.right: boardToolbar.right
+        height: theme.touchTarget
+        readonly property real floor: waitingReviewAction.visible
+            ? waitingReviewAction.y - theme.spacingXs : boardScreen.height - theme.pageBottomMargin
+        readonly property bool fits: recentMoves.y + recentMoves.height <= recentMoves.floor
+        readonly property int lineCount: Math.max(1, Math.floor((recentMoves.width + theme.spacingXs) /
+            (theme.liveMoveStripLineMinWidth + theme.spacingXs)))
+        readonly property real lineWidth: (recentMoves.width - (recentMoves.lineCount - 1) * theme.spacingXs) /
+            recentMoves.lineCount
+        readonly property var lines: boardScreen.recentMoveRows(recentMoves.lineCount)
+        visible: !boardScreen.awaitingBoard && recentMoves.lines.length > 0 && recentMoves.fits
+
+        // Settled content refreshes as UI; a move cell turns Fast only while pressed.
+        EinkRefreshArea {
+            objectName: "recentMovesRefreshArea"
+            anchors.fill: parent
+            displayMethod: EinkRefreshArea.UI
+        }
+
+        Row {
+            anchors.fill: parent
+            spacing: theme.spacingXs
+
+            Repeater {
+                // Fixed slots: a new move rebinds the lines' text instead of
+                // rebuilding their cells and refresh areas on every ply.
+                model: recentMoves.lineCount
+
+                MoveListRow {
+                    required property int index
+                    readonly property var line: recentMoves.lines[index] || null
+                    objectName: "recentMoveLine"
+                    visible: line !== null
+                    width: recentMoves.lineWidth
+                    darkMode: boardScreen.darkMode
+                    moveNumber: line ? line.number : 0
+                    whiteMove: line ? line.white : null
+                    blackMove: line ? line.black : null
+                    currentIndex: boardScreen.exploring ? boardScreen.exploreIndex : boardScreen.historyIndex
+                    onMoveSelected: (fenIndex) => {
+                        if (boardScreen.exploring) boardScreen.showExploreStep(fenIndex)
+                        else boardScreen.showHistoryPosition(fenIndex)
+                    }
+                }
+            }
+        }
+    }
+
+    // Overlay composition. Menus and lists (Actions, Moves, connection details)
+    // open as a page: AppDialog's "page" backdrop hides the board, so no
+    // squares or buttons show around the card and closing it repaints the
+    // board once. Board prompts (move confirmation, promotion, result) dock
+    // below the board instead, so the position they are about stays in view --
+    // the lichess mobile pattern of confirming in the player area rather than
+    // over the board. Their page backdrop covers only the dock. Covers are flat
+    // theme fills: translucency is flat gray on e-ink.
+    readonly property bool pageOverlayOpen: boardScreen.showGameActions || boardScreen.showMoves ||
+        (boardScreen.streamFailureNeedsDetails && boardScreen.showStreamFailureDetails)
+    // Docks grow upward over the board only when a short screen leaves less
+    // than the minimum prompt height below it.
+    readonly property real promptDockTop: Math.max(0, Math.min(
+        boardColumn.y + boardFrame.y + boardFrame.height + boardColumn.spacing,
+        boardScreen.height - theme.liveDockedPromptMinHeight))
+    // Move confirmation keeps your clock in view: it docks under your card.
+    readonly property real confirmDockTop: Math.max(0, Math.min(
+        boardColumn.y + boardColumn.height + boardColumn.spacing,
+        boardScreen.height - theme.liveDockedPromptMinHeight * 2 / 3))
+    // A docked prompt whose card needs more room than its dock (a long notice,
+    // a narrow canvas) grows upward over the board instead of paging, because
+    // whole-row paging would move its action buttons onto a hidden page.
+    function dockTopFitting(top, loader) {
+        var item = loader.item
+        var needed = item && item.fitHeight !== undefined ? item.fitHeight : 0
+        return Math.max(0, Math.min(top, boardScreen.height - needed))
+    }
+    readonly property real promotionTop: dockTopFitting(promptDockTop, promotionLoader)
+    readonly property real confirmationTop: dockTopFitting(confirmDockTop, moveConfirmationLoader)
+    readonly property real resultDockTop: dockTopFitting(promptDockTop, gameOverLoader)
+
+    // A docked prompt's AppDialog paints the dock with its page backdrop;
+    // the rest of the screen stays visible but inert, as with a full dialog.
+    component PromptDock: MouseArea {
+        anchors.fill: parent
+    }
+
+    // Swallows taps for a moment each time `armKey` turns to a new non-empty
+    // value, so a tap aimed at the board as a decision appears cannot land on
+    // its buttons (lichess mobile arms its result actions after one second).
+    // Disabling the buttons instead would repaint them twice on e-ink.
+    component TapGuard: MouseArea {
+        id: guard
+        property string armKey: ""
+        property int delay: boardScreen.decisionArmDelay
+        readonly property bool armed: !armTimer.running
+        enabled: armTimer.running
+        onArmKeyChanged: {
+            if (guard.armKey.length > 0) armTimer.restart()
+            else armTimer.stop()
+        }
+        Component.onCompleted: if (guard.armKey.length > 0) armTimer.restart()
+        Timer {
+            id: armTimer
+            interval: guard.delay
+        }
+    }
+    property int decisionArmDelay: theme.liveDecisionArmDelay
+
+    PromptDock {
+        objectName: "boardPromptDock"
+        z: 99
+        visible: boardScreen.pendingPromotion !== null || boardScreen.pendingMoveConfirmation !== null
+    }
+
+    PromptDock {
+        objectName: "boardResultDock"
+        z: 299
+        visible: boardScreen.gameOver && boardScreen.showGameOverDialog
     }
 
     Loader {
@@ -1556,6 +2184,7 @@ Rectangle {
             objectName: "boardStreamFailureDialog"
             darkMode: boardScreen.darkMode
             title: "Connection lost"
+            backdrop: "page"
             onDismissed: boardScreen.showStreamFailureDetails = false
 
             Text {
@@ -1564,6 +2193,7 @@ Rectangle {
                 text: boardScreen.loadedStreamNotice
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
+                font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall
                 color: theme.errorText
             }
@@ -1586,6 +2216,8 @@ Rectangle {
         property string exportButtonName
         property bool pairActions: false
         readonly property bool paired: pairActions && exportAction.active
+        // A third of the result card's width (ResultCardButton).
+        property bool narrow: false
         property alias highlighted: actionButton.highlighted
         width: parent.width
         visible: gameId.length > 0 && (boardScreen.finishedReviewSupported || !!boardScreen.openPgnExport)
@@ -1597,6 +2229,7 @@ Rectangle {
             visible: text.length > 0
             text: boardScreen.reviewOpenError
             color: theme.errorText
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             wrapMode: Text.Wrap
             maximumLineCount: finishedAction.pairActions ? 2 : 2147483647
@@ -1613,13 +2246,24 @@ Rectangle {
                 id: actionButton
                 objectName: boardScreen.finishedReviewSupported ? finishedAction.reviewButtonName : finishedAction.exportButtonName
                 width: finishedAction.paired ? actions.width - exportAction.width - actions.spacing : actions.width
-                font.pixelSize: finishedAction.paired ? theme.fontEyebrow : compact ? theme.fontLabel : theme.fontButton
-                leftPadding: finishedAction.paired ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
+                font.family: theme.fontFamily
+                font.pixelSize: finishedAction.paired ? theme.fontEyebrow
+                    : finishedAction.narrow ? theme.fontSmall : compact ? theme.fontLabel : theme.fontButton
+                leftPadding: finishedAction.paired || finishedAction.narrow ? theme.spacingXs
+                    : compact ? theme.spacingSmall : theme.buttonPaddingH
                 rightPadding: leftPadding
                 text: !boardScreen.finishedReviewSupported ? "Export PGN"
                     : boardScreen.openingReview ? "Opening game…"
                     : boardScreen.reviewBlockedByCooldown ? "Retry available shortly"
                     : boardScreen.reviewOpenError ? "Retry review" : finishedAction.reviewText
+                // The cooldown label needs about 441 px on one line; a card
+                // cell is 255-390 px, so it takes two lines instead. The
+                // label is centred, so dropping the vertical padding leaves
+                // one-line labels where they were and gives two lines the
+                // 96 px they need.
+                maximumLabelLines: 2
+                topPadding: 0
+                bottomPadding: 0
                 enabled: !boardScreen.finishedReviewSupported || (!boardScreen.openingReview && !boardScreen.reviewBlockedByCooldown)
                 onClicked: boardScreen.openFinishedGame()
             }
@@ -1633,8 +2277,11 @@ Rectangle {
                 sourceComponent: AppButton {
                     objectName: finishedAction.exportButtonName
                     width: parent.width
-                    font.pixelSize: finishedAction.paired ? theme.fontEyebrow : compact ? theme.fontLabel : theme.fontButton
-                    leftPadding: finishedAction.paired ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
+                    font.family: theme.fontFamily
+                    font.pixelSize: finishedAction.paired ? theme.fontEyebrow
+                        : finishedAction.narrow ? theme.fontSmall : compact ? theme.fontLabel : theme.fontButton
+                    leftPadding: finishedAction.paired || finishedAction.narrow ? theme.spacingXs
+                        : compact ? theme.spacingSmall : theme.buttonPaddingH
                     rightPadding: leftPadding
                     text: "Export PGN"
                     onClicked: boardScreen.openPgnExport(finishedAction.gameId, false)
@@ -1643,10 +2290,22 @@ Rectangle {
         }
     }
 
+    // A result card button. Rematch and New opponent turn the card's two
+    // rows three-up instead of adding a third, which would push the card
+    // over the board; the labels take the smallest text size to fit.
+    component ResultCardButton: AppButton {
+        readonly property bool narrow: boardScreen.replayActionsShown
+        font.family: theme.fontFamily
+        font.pixelSize: narrow ? theme.fontSmall : compact ? theme.fontLabel : theme.fontButton
+        leftPadding: narrow ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
+        rightPadding: leftPadding
+    }
+
     Loader {
         id: gameActionsLoader
         objectName: "gameActionsLoader"
         anchors.fill: parent
+        z: 100
         active: boardScreen.showGameActions
         onActiveChanged: if (!active && boardScreen.openingReview) boardScreen.cancelGameReview()
         sourceComponent: Component {
@@ -1654,6 +2313,7 @@ Rectangle {
             anchors.fill: parent
             darkMode: boardScreen.darkMode
             title: "Game actions"
+            backdrop: "page"
             onDismissed: boardScreen.showGameActions = false
 
             function resetActions() {
@@ -1671,8 +2331,8 @@ Rectangle {
             width: parent.width
             text: boardScreen.gameDescription
             visible: text.length > 0
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
-            horizontalAlignment: Text.AlignHCenter
             color: theme.textMuted
         }
         Text {
@@ -1683,6 +2343,7 @@ Rectangle {
                 ? "Lichess game actions are temporarily unavailable. Try again shortly."
                 : "Lichess is limiting game actions. Try again shortly."
             wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontBody
             color: theme.textMuted
         }
@@ -1690,10 +2351,25 @@ Rectangle {
         FinishedGameAction {
             reviewButtonName: "reviewFinishedActionButton"
             exportButtonName: "exportFinishedActionButton"
-            reviewText: "Review this game"
+            reviewText: "Review game"
             highlighted: true
         }
         AppButton {
+            objectName: "rematchActionButton"
+            width: parent.width
+            text: "Rematch"
+            visible: boardScreen.gameOver && boardScreen.rematchOffered
+            onClicked: boardScreen.startRematch()
+        }
+        AppButton {
+            objectName: "newOpponentActionButton"
+            width: parent.width
+            text: "New opponent"
+            visible: boardScreen.gameOver && boardScreen.newOpponentOffered
+            onClicked: boardScreen.findNewOpponent()
+        }
+        AppButton {
+            objectName: "newGameActionButton"
             width: parent.width
             text: "New game"
             visible: boardScreen.gameOver
@@ -1731,7 +2407,7 @@ Rectangle {
             readonly property bool claimsThreefold: boardScreen.drawClaim === "threefold"
             actionText: claimsThreefold ? "Claim threefold repetition" : "Offer draw"
             confirmText: claimsThreefold ? "Confirm draw claim" : "Confirm draw offer"
-            cancelText: claimsThreefold ? "Keep playing" : "Cancel draw confirmation"
+            cancelText: claimsThreefold ? "Keep playing" : "Don't offer draw"
             busyText: claimsThreefold ? "Claiming draw" : "Sending draw offer"
             busy: boardScreen.pendingGameAction === "Draw"
             critical: claimsThreefold
@@ -1744,6 +2420,7 @@ Rectangle {
             width: parent.width
             text: "Draw offer sent"
             visible: boardScreen.offerActionsAvailable && boardScreen.drawOfferedByYou
+            font.family: theme.fontFamily
             font.pixelSize: theme.fontBody
             horizontalAlignment: Text.AlignHCenter
             color: theme.text
@@ -1770,7 +2447,7 @@ Rectangle {
         AppButton {
             objectName: "offerTakebackButton"
             width: parent.width
-            text: "Offer takeback"
+            text: boardScreen.opponentAiLevel > 0 ? "Take back move" : "Offer takeback"
             enabled: !boardScreen.gameActionCoolingDown
             visible: boardScreen.offerActionsAvailable && boardScreen.canOfferTakeback &&
                 !boardScreen.takebackOfferedByOpponent
@@ -1866,35 +2543,110 @@ Rectangle {
             }
         }
 
+        // Correspondence and untimed games: try moves on this board, as from
+        // lichess mobile's game menu (analysis board, engine off). Nothing
+        // tried there is sent; Back to game returns to the game's position.
         AppButton {
+            objectName: "exploreGameButton"
             width: parent.width
-            text: "Flip board"
-            onClicked: {
-                boardScreen.manualFlip = !boardScreen.manualFlip
-                boardScreen.showGameActions = false
-            }
+            text: "Explore position"
+            visible: boardScreen.exploreOffered
+            onClicked: boardScreen.startExploring()
         }
-        AppButton {
+
+        // lila's chat presets, one tap each and no keyboard. The page stays
+        // open so the tapped preset shows it went (a check) or failed.
+        Column {
+            objectName: "chatPresetSection"
             width: parent.width
-            text: boardScreen.annotationMode ? "Stop annotating" : "Annotate board"
-            highlighted: boardScreen.annotationMode
-            onClicked: {
-                boardScreen.setAnnotationMode(!boardScreen.annotationMode)
-                boardScreen.showGameActions = false
+            spacing: theme.spacingXs
+            visible: boardScreen.chatPresets.length > 0
+
+            Text {
+                objectName: "chatPresetCaption"
+                width: parent.width
+                text: gameChat.failure.length > 0 ? "Not sent · " + gameChat.failure
+                    : "Say to " + (boardScreen.opponentName || "your opponent")
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontSmall
+                color: gameChat.failure.length > 0 ? theme.errorText : theme.textMuted
             }
-        }
-        AppButton {
-            width: parent.width
-            text: "Clear marks"
-            visible: boardScreen.boardAnnotations.length > 0
-            onClicked: {
-                boardScreen.clearAnnotations()
-                boardScreen.showGameActions = false
+            ChatPresetGrid {
+                objectName: "actionsChatPresets"
+                width: parent.width
+                darkMode: boardScreen.darkMode
+                chat: gameChat
+                presets: boardScreen.chatPresets
             }
         }
 
+        // Board tools share a row: they are short, frequent and non-committal.
+        Row {
+            id: boardTools
+            width: parent.width
+            spacing: theme.spacingXs
+
+            AppButton {
+                objectName: "flipBoardButton"
+                width: (boardTools.width - boardTools.spacing) / 2
+                text: "Flip board"
+                onClicked: {
+                    boardScreen.manualFlip = !boardScreen.manualFlip
+                    boardScreen.showGameActions = false
+                }
+            }
+            AppButton {
+                objectName: "annotateBoardButton"
+                width: (boardTools.width - boardTools.spacing) / 2
+                text: boardScreen.annotationMode ? "Stop drawing" : "Draw on board"
+                highlighted: boardScreen.annotationMode
+                onClicked: {
+                    boardScreen.setAnnotationMode(!boardScreen.annotationMode)
+                    boardScreen.showGameActions = false
+                }
+            }
+        }
+        Row {
+            id: screenTools
+            width: parent.width
+            spacing: theme.spacingXs
+            readonly property real buttonWidth: clearDrawingsButton.visible
+                ? (screenTools.width - screenTools.spacing) / 2 : screenTools.width
+
+            AppButton {
+                objectName: "clearDrawingsButton"
+                id: clearDrawingsButton
+                width: screenTools.buttonWidth
+                text: "Clear drawings"
+                visible: boardScreen.boardAnnotations.length > 0
+                onClicked: {
+                    boardScreen.clearAnnotations()
+                    boardScreen.showGameActions = false
+                }
+            }
+            // Ghost cleanup, as chessmarkable's full refresh: one flashing
+            // repaint of the whole screen. Normal updates stay partial.
+            AppButton {
+                objectName: "refreshScreenButton"
+                width: screenTools.buttonWidth
+                text: "Refresh screen"
+                onClicked: boardScreen.refreshScreen()
+            }
+        }
+
+        // Resigning ends the game: a rule sets it apart from the board tools.
+        Rectangle {
+            objectName: "resignDivider"
+            width: parent.width
+            height: theme.ruleWidth
+            color: theme.divider
+            visible: resignAction.visible
+        }
         ConfirmAction {
             id: resignAction
+            objectName: "resignAction"
             width: parent.width
             actionText: "Resign"
             confirmText: "Confirm resignation"
@@ -1907,12 +2659,15 @@ Rectangle {
             visible: boardScreen.gameplayAvailable && !boardScreen.canAbort
             onConfirmed: boardScreen.requestGameAction({type: "Resign"}, "Resign")
         }
-        AppButton {
-            width: parent.width
-            objectName: "closeGameActionsButton"
-            text: "Close"
-            onClicked: boardScreen.showGameActions = false
-        }
+
+            // Pinned like the Moves footer, so Close never pages away.
+            footer: AppButton {
+                objectName: "closeGameActionsButton"
+                width: parent.width
+                text: "Close"
+                compact: true
+                onClicked: boardScreen.showGameActions = false
+            }
         }
         }
     }
@@ -1921,6 +2676,7 @@ Rectangle {
         id: moveHistoryLoader
         objectName: "moveHistoryLoader"
         anchors.fill: parent
+        z: 100
         active: boardScreen.showMoves
         sourceComponent: Component {
             AppDialog {
@@ -1928,6 +2684,7 @@ Rectangle {
                 anchors.fill: parent
                 darkMode: boardScreen.darkMode
                 title: "Moves"
+                backdrop: "page"
                 pageByRow: true
                 onDismissed: boardScreen.showMoves = false
 
@@ -1945,6 +2702,7 @@ Rectangle {
                     width: parent.width
                     text: boardScreen.moveHistoryIncomplete ? "Earlier moves unavailable" : "No moves yet"
                     visible: boardScreen.moveHistory.length === 0
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontBody
                     horizontalAlignment: Text.AlignHCenter
                     color: theme.textMuted
@@ -2018,35 +2776,43 @@ Rectangle {
         exportButtonName: "exportWaitingGameButton"
         reviewText: "Review game"
         width: Math.min(parent.width - 2 * theme.pageSideMargin, theme.textFieldWidthWide)
-        anchors.horizontalCenter: backButton.horizontalCenter
-        anchors.bottom: backButton.top
-        anchors.bottomMargin: theme.spacingXs
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: theme.pageBottomMargin
     }
 
-    AppButton {
-        id: backButton
-        objectName: "boardBackButton"
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottomMargin: theme.pageSideMargin
-        width: Math.min(parent.width - theme.pageSideMargin * 2,
-                        Math.max(theme.textFieldWidthMedium, naturalWidth))
-        compact: true
-        text: "Back to Home"
-        visible: boardScreen.canNavigateHome
-        enabled: boardScreen.canNavigateHome
-        onClicked: boardScreen.navigateTo("HomeScreen.qml")
+    // Top bar (main.qml): the game is the title. Back appears only once
+    // leaving cannot abandon a game in progress.
+    readonly property string navigationTitle: boardScreen.gameDescription || "Game"
+    readonly property string navigationBackLabel: boardScreen.canNavigateHome ? "Home" : ""
+
+    function navigateBack() {
+        if (boardScreen.canNavigateHome) boardScreen.navigateTo("HomeScreen.qml")
+    }
+
+    // Opens the next game the way Home's Resume does, on a new board.
+    function openNextGame() {
+        if (boardScreen.nextGameOffered) boardScreen.openGame(boardScreen.nextGameIds[0], true)
     }
 
     Loader {
+        id: promotionLoader
         objectName: "promotionLoader"
-        anchors.fill: parent
+        y: boardScreen.promotionTop
+        width: parent.width
+        height: parent.height - y
+        z: 100
         active: boardScreen.pendingPromotion !== null
         sourceComponent: Component {
             PromotionDialog {
                 anchors.fill: parent
                 darkMode: boardScreen.darkMode
+                backdrop: "page"
                 pieceSet: boardScreen.pieceSet
+                moveLabel: boardScreen.pendingPromotion
+                    ? boardScreen.promotionMoveLabel(boardScreen.pendingPromotion.from,
+                                                     boardScreen.pendingPromotion.to)
+                    : ""
                 options: boardScreen.pendingPromotion
                     ? boardScreen.pendingPromotion.options
                     : []
@@ -2060,6 +2826,8 @@ Rectangle {
                     boardScreen.pendingPromotion = null
                     if (move.premove) {
                         boardScreen.queuePremove(move.from, move.to, piece)
+                    } else if (move.explore) {
+                        boardScreen.playExploreMove(move.from, move.to, piece)
                     } else {
                         boardScreen.requestMove(move.from, move.to, piece)
                     }
@@ -2069,20 +2837,24 @@ Rectangle {
     }
 
     Loader {
+        id: moveConfirmationLoader
         objectName: "moveConfirmationLoader"
-        anchors.fill: parent
+        y: boardScreen.confirmationTop
+        width: parent.width
+        height: parent.height - y
+        z: 100
         active: boardScreen.pendingMoveConfirmation !== null
         sourceComponent: Component {
             AppDialog {
+                objectName: "moveConfirmationDialog"
                 anchors.fill: parent
                 darkMode: boardScreen.darkMode
                 dismissOnBackground: false
+                backdrop: "page"
+                // Named as the score sheet will show it ("Confirm Nf3").
                 title: boardScreen.pendingMoveConfirmation
-                    ? "Confirm " + boardScreen.pendingMoveConfirmation.from + "–" +
-                        boardScreen.pendingMoveConfirmation.to +
-                        (boardScreen.pendingMoveConfirmation.promotion
-                            ? "=" + boardScreen.pendingMoveConfirmation.promotion.toUpperCase()
-                            : "")
+                    ? "Confirm " + boardScreen.moveLabel(boardScreen.pendingMoveConfirmation.from,
+                        boardScreen.pendingMoveConfirmation.to, boardScreen.pendingMoveConfirmation.promotion)
                     : ""
 
                 Row {
@@ -2090,12 +2862,14 @@ Rectangle {
                     spacing: theme.spacingXs
 
                     AppButton {
+                        objectName: "confirmMoveButton"
                         width: (parent.width - parent.spacing) / 2
                         text: "Confirm"
                         highlighted: true
                         onClicked: boardScreen.confirmPendingMove()
                     }
                     AppButton {
+                        objectName: "cancelMoveButton"
                         width: (parent.width - parent.spacing) / 2
                         text: "Cancel"
                         onClicked: boardScreen.cancelPendingMove()
@@ -2106,8 +2880,11 @@ Rectangle {
     }
 
     Loader {
+        id: gameOverLoader
         objectName: "gameOverLoader"
-        anchors.fill: parent
+        y: boardScreen.resultDockTop
+        width: parent.width
+        height: parent.height - y
         active: boardScreen.gameOver && boardScreen.showGameOverDialog
         onActiveChanged: if (!active && boardScreen.openingReview) boardScreen.cancelGameReview()
         z: 300
@@ -2116,15 +2893,18 @@ Rectangle {
                 anchors.fill: parent
                 darkMode: boardScreen.darkMode
                 dismissOnBackground: false
-                title: "Game over"
+                backdrop: "page"
 
+                // The result is the headline (no "Game over" title above it:
+                // the result says so, and the card stays short enough to dock
+                // under the board); the final position stays visible above.
                 Text {
                     width: parent.width
                     objectName: "gameOverSummary"
                     text: boardScreen.statusText
                     wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
-                    font.pixelSize: theme.fontBody
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontLarge
                     font.bold: true
                     color: theme.text
                 }
@@ -2134,33 +2914,170 @@ Rectangle {
                     visible: boardScreen.finalPositionUnavailable
                     text: boardScreen.finalPositionNotice
                     wrapMode: Text.WordWrap
-                    horizontalAlignment: Text.AlignHCenter
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
                     color: theme.textMuted
                 }
-                AppButton {
+                // Two rows keep the card short enough to dock under the board:
+                // what to do with this game, then where to go next. Rematch
+                // and New opponent share the middle column, one per row.
+                Row {
+                    id: resultActions
                     width: parent.width
-                    text: "Back to Home"
-                    highlighted: true
-                    onClicked: {
-                        boardScreen.showGameOverDialog = false
-                        boardScreen.navigateTo("HomeScreen.qml")
+                    spacing: theme.spacingXs
+                    readonly property int columns: 1 + (resultReview.visible ? 1 : 0) + (rematchButton.visible ? 1 : 0)
+                    readonly property real cellWidth: (width - (columns - 1) * spacing) / columns
+
+                    FinishedGameAction {
+                        id: resultReview
+                        width: resultActions.cellWidth
+                        narrow: boardScreen.replayActionsShown
+                        reviewButtonName: "reviewFinishedGameButton"
+                        exportButtonName: "exportFinishedGameButton"
+                        reviewText: "Review game"
+                        highlighted: true
+                    }
+                    ResultCardButton {
+                        id: rematchButton
+                        objectName: "rematchButton"
+                        width: resultActions.cellWidth
+                        text: "Rematch"
+                        visible: boardScreen.rematchOffered
+                        onClicked: boardScreen.startRematch()
+                    }
+                    ResultCardButton {
+                        objectName: "gameOverNewGameButton"
+                        width: resultActions.cellWidth
+                        text: "New game"
+                        onClicked: {
+                            boardScreen.showGameOverDialog = false
+                            boardScreen.navigateTo("SeekScreen.qml")
+                        }
                     }
                 }
-                FinishedGameAction {
-                    reviewButtonName: "reviewFinishedGameButton"
-                    exportButtonName: "exportFinishedGameButton"
-                    reviewText: "Review game"
-                }
-                AppButton {
+                Row {
+                    id: leaveActions
                     width: parent.width
-                    objectName: "viewFinalBoardButton"
-                    text: boardScreen.finalPositionUnavailable ? "View last position" : "View final board"
-                    visible: !boardScreen.finalPositionUnavailable || boardScreen.liveFen.length > 0
-                    onClicked: boardScreen.showGameOverDialog = false
+                    spacing: theme.spacingXs
+                    readonly property int columns: 1 + (showBoardButton.visible ? 1 : 0) + (newOpponentButton.visible ? 1 : 0)
+                    readonly property real cellWidth: (width - (columns - 1) * spacing) / columns
+
+                    ResultCardButton {
+                        id: showBoardButton
+                        objectName: "viewFinalBoardButton"
+                        width: leaveActions.cellWidth
+                        text: !boardScreen.finalPositionUnavailable ? "Show board"
+                            : narrow ? "Last position" : "Show last position"
+                        visible: !boardScreen.finalPositionUnavailable || boardScreen.liveFen.length > 0
+                        onClicked: boardScreen.showGameOverDialog = false
+                    }
+                    ResultCardButton {
+                        id: newOpponentButton
+                        objectName: "newOpponentButton"
+                        width: leaveActions.cellWidth
+                        text: "New opponent"
+                        visible: boardScreen.newOpponentOffered
+                        onClicked: boardScreen.findNewOpponent()
+                    }
+                    ResultCardButton {
+                        objectName: "gameOverHomeButton"
+                        width: leaveActions.cellWidth
+                        text: "Home"
+                        onClicked: {
+                            boardScreen.showGameOverDialog = false
+                            boardScreen.navigateTo("HomeScreen.qml")
+                        }
+                    }
                 }
             }
         }
+    }
+
+    // The result card arrives as the last move lands, often under a pen that
+    // was aimed at the board; its buttons wait a moment before taking taps.
+    TapGuard {
+        id: resultTapGuard
+        objectName: "resultTapGuard"
+        y: boardScreen.resultDockTop
+        width: parent.width
+        height: parent.height - y
+        z: 301
+        armKey: gameOverLoader.active ? "result" : ""
+    }
+    readonly property bool resultActionsArmed: resultTapGuard.armed
+
+    // The end presets beside the result. Lichess takes player chat after
+    // the end, and the status band under the opponent's card is blank while
+    // the result card shows, so they take that band: the card keeps its
+    // layout and the final position stays uncovered. Above the result dock's
+    // tap catcher, opaque, and armed like the card's buttons.
+    Item {
+        id: resultChat
+        objectName: "resultChatPresets"
+        x: boardColumn.x
+        y: boardColumn.y + topPlayerBar.y + topPlayerBar.cardHeight
+        width: boardColumn.width
+        height: topPlayerBar.statusLineHeight
+        z: 300
+        visible: gameOverLoader.active && boardScreen.chatPresetGroup === "end" && boardColumn.visible &&
+            height >= theme.touchTarget
+        // The board's buttons are 96 px tall, like the offer's Accept/Decline.
+        readonly property bool denseActions: true
+
+        Rectangle {
+            anchors.fill: parent
+            color: theme.background
+        }
+        EinkRefreshArea {
+            anchors.fill: parent
+            displayMethod: EinkRefreshArea.UI
+        }
+        // Names the buttons as chat, not as more result actions.
+        Text {
+            id: resultChatLabel
+            objectName: "resultChatLabel"
+            anchors.left: parent.left
+            anchors.leftMargin: theme.spacingSmall
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Say"
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
+        ChatPresetGrid {
+            anchors.left: resultChatLabel.right
+            anchors.leftMargin: theme.spacingSmall
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            columns: gameChat.endPresets.length
+            darkMode: boardScreen.darkMode
+            chat: gameChat
+            presets: gameChat.endPresets
+        }
+        TapGuard {
+            objectName: "resultChatTapGuard"
+            anchors.fill: parent
+            armKey: resultChat.visible ? "result" : ""
+        }
+    }
+
+    // "Refresh screen" (ScreenRefresh.qml): main.qml supplies `refreshWindow`,
+    // which refreshes the whole window, top bar included, the way it supplies
+    // navigateTo. Used without main.qml, the screen refreshes its own area.
+    property var refreshWindow: null
+
+    function refreshScreen() {
+        boardScreen.showGameActions = false
+        if (typeof boardScreen.refreshWindow === "function") boardScreen.refreshWindow()
+        else screenRefresh.start()
+    }
+
+    ScreenRefresh {
+        id: screenRefresh
+        objectName: "boardScreenRefresh"
+        anchors.fill: parent
+        z: 1000
+        darkMode: boardScreen.darkMode
     }
 
     function resetPlayerStatuses() {
@@ -2203,6 +3120,7 @@ Rectangle {
     }
 
     function clearGameInput() {
+        boardScreen.stopExploring()
         boardScreen.rollbackMovePreview()
         boardScreen.legalMoves = []
         boardScreen.clearMovePrompts()
@@ -2267,10 +3185,40 @@ Rectangle {
         boardScreen.showGameOverDialog = true
     }
 
+    // New game opens with the finished game's terms queued and sends them
+    // through its own flow: waiting, Stop waiting, a decline, a retry.
+    function playAgain(request) {
+        SeekMemory.queueGame(request)
+        boardScreen.showGameOverDialog = false
+        boardScreen.showGameActions = false
+        boardScreen.navigateTo("SeekScreen.qml")
+    }
+
+    function startRematch() {
+        var terms = boardScreen.rematchTerms
+        if (!boardScreen.rematchOffered) return
+        boardScreen.playAgain({
+            kind: terms.username ? "challenge" : "computer",
+            username: terms.username || "", level: terms.level || 0,
+            minutes: terms.minutes, increment: terms.increment, days: terms.days,
+            rated: terms.rated === true, color: terms.color, fen: terms.fen || ""
+        })
+    }
+
+    function findNewOpponent() {
+        var terms = boardScreen.rematchTerms
+        if (!boardScreen.newOpponentOffered) return
+        boardScreen.playAgain({
+            kind: "seek", minutes: terms.minutes, increment: terms.increment, days: terms.days,
+            rated: terms.rated === true
+        })
+    }
+
     function showOutcomeWithoutFinalPosition(msg) {
         var gameChanged = boardScreen.gameId !== msg.game_id
         var outcome = msg.outcome || {}
         if (gameChanged) {
+            boardScreen.rematchTerms = null
             boardScreen.reviewInitialFen = ""
             boardScreen.reviewTerminalLineHash = ""
             boardScreen.reviewHistoryComplete = false
@@ -2417,6 +3365,10 @@ Rectangle {
             var startChanged = boardScreen.awaitingGameStart !== awaitingStart
             if (msg.outcome && msg.outcome.result === "aborted") boardScreen.rememberAbort(nextGameId)
             boardScreen.applyGameRating(nextGameId, msg.rated, msg.outcome ? msg.outcome.rating_diff : null)
+            // Only a finished snapshot carries terms, and a later one can
+            // correct them (a Casual finish) after the card is up.
+            if (msg.outcome || gameChanged)
+                boardScreen.rematchTerms = msg.outcome && msg.rematch && typeof msg.rematch === "object" ? msg.rematch : null
             if (!gameChanged && boardScreen.gameOver && !repairsFinishedHistory &&
                     (!boardScreen.finalPositionUnavailable || !msg.outcome)) return
             boardScreen.finalPositionUnavailable = false
@@ -2470,6 +3422,7 @@ Rectangle {
                  boardScreen.sameHistory(fullPositions.slice(0, viewedPly + 1),
                                          boardScreen.positionHistory.slice(0, viewedPly + 1))))
             if (gameChanged) {
+                boardScreen.stopExploring(true)
                 boardScreen.resetPlayerStatuses()
                 if (boardScreen.gameRatingChange !== null &&
                         boardScreen.gameRatingChange.gameId !== nextGameId) {
@@ -2483,6 +3436,9 @@ Rectangle {
                 boardScreen.captureHistory = null
             }
             boardScreen.gameId = nextGameId
+            // The opponent's chat line stays until your next move lands.
+            if (!gameChanged && positionChanged && msg.turn !== chessDisplay.verifiedSide(msg.your_color))
+                gameChat.clearLine()
             boardScreen.livePositionId = msg.position_id
             boardScreen.awaitingGameStart = awaitingStart
             boardScreen.opponentDeparture = msg.opponent_departure || null
@@ -2497,8 +3453,9 @@ Rectangle {
                     boardScreen.selectionSurvives(msg.fen) ? boardScreen.selectedSquare : ""
                 // Invalidate unsent prompts on the authoritative change. FEN
                 // alone misses rewrites, and rechecking legality could still
-                // submit a move selected on the old line.
-                boardScreen.clearMovePrompts()
+                // submit a move selected on the old line. Explore's own
+                // prompt and selection are about the explored board.
+                if (!boardScreen.exploring) boardScreen.clearMovePrompts()
                 if (promptScopeChanged && !keepViewedPosition) boardScreen.clearAnnotations()
                 boardScreen.resetGameActionControls()
                 var premove = boardScreen.pendingPremove
@@ -2514,7 +3471,7 @@ Rectangle {
                     }
                     if (!continuesPremove) boardScreen.cancelPremove()
                 }
-                boardScreen.selectedSquare = keptSelection
+                if (!boardScreen.exploring) boardScreen.selectedSquare = keptSelection
             }
             var initialInCheck = !gameChanged && boardScreen.initialInCheck
             if (hasFullHistory) {
@@ -2535,6 +3492,7 @@ Rectangle {
                 boardScreen.liveFen = msg.fen
                 boardScreen.previewFen = ""
                 boardScreen.previewCapturedPiece = ""
+                boardScreen.confirmationPreview = null
                 boardScreen.previewClock = null
                 // Full sync (game load/resume/takeback) carries the whole line and
                 // replaces our copy; a normal one-move advance sends neither array,
@@ -2559,7 +3517,19 @@ Rectangle {
                 }
                 if (!keepViewedPosition) {
                     boardScreen.historyIndex = boardScreen.positionHistory.length - 1
-                    boardScreen.fen = msg.fen
+                    // Explore keeps its board; the status line names the change.
+                    if (!boardScreen.exploring) boardScreen.fen = msg.fen
+                }
+                if (boardScreen.exploring) {
+                    // One more move on the same line is named; a takeback or a
+                    // resync is only reported.
+                    var played = continuesLine && boardScreen.moveHistory.length > 0
+                    var moverIsYou = (msg.turn === "white" ? "black" : "white") === boardScreen.yourColor
+                    boardScreen.exploreGameChange = played
+                        ? (moverIsYou ? "You played " : "Opponent played ") +
+                          chessDisplay.plyLabel(boardScreen.moveHistory.length, boardScreen.positionHistory[0],
+                                                boardScreen.moveHistory[boardScreen.moveHistory.length - 1])
+                        : "The game's position changed"
                 }
                 boardScreen.turn = msg.turn
                 boardScreen.liveTurn = msg.turn
@@ -2582,6 +3552,7 @@ Rectangle {
             }
             boardScreen.clockPulse += 1
             boardScreen.initialClockMs = msg.initial_clock_ms !== undefined ? msg.initial_clock_ms : null
+            boardScreen.noRealtimeClock = msg.initial_clock_ms === null
             var side = chessDisplay.verifiedSide(msg.your_color)
             boardScreen.yourColor = side || "white"
             boardScreen.yourColorUnverified = msg.your_color_unverified === true || !side
@@ -2607,6 +3578,7 @@ Rectangle {
             boardScreen.opponentId = opponentPlayer.id || ""
             boardScreen.opponentTitle = opponentPlayer.title || ""
             boardScreen.opponentProvisional = opponentPlayer.provisional || false
+            boardScreen.opponentAiLevel = typeof opponentPlayer.ai_level === "number" ? opponentPlayer.ai_level : 0
             boardScreen.gameDescriptionSource = {
                 gameId: nextGameId,
                 details: typeof msg.game_details === "string" ? msg.game_details : "",
@@ -2698,6 +3670,7 @@ Rectangle {
                     boardScreen.viewingHistory || !boardScreen.moveInputAvailable || boardScreen.streamError.length > 0) return
             if (typeof msg.request_id === "number" && !moveRequestGate.matches(msg.game_id, msg.request_id)) return
             var previousPreview = boardScreen.captureBoardAppearance()
+            boardScreen.confirmationPreview = null
             boardScreen.previewFen = msg.fen
             boardScreen.previewCapturedPiece = msg.captured_piece || ""
             boardScreen.fen = msg.fen
@@ -2741,6 +3714,7 @@ Rectangle {
         } else if (msg.type === "GameStreamFailed") {
             if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId) ||
                     (boardScreen.gameOver && boardScreen.gameId === msg.game_id)) return
+            boardScreen.stopExploring()
             boardScreen.rollbackMovePreview()
             moveRequestGate.clear()
             boardScreen.cancelPremove()
@@ -2752,6 +3726,10 @@ Rectangle {
             boardScreen.streamWaitReason = ""
             boardScreen.streamFailure = {gameId: msg.game_id, message: msg.message || "Could not load this game."}
             boardScreen.finishAfterStreamRefusal()
+        } else if (msg.type === "AnalysisPosition" || msg.type === "AnalysisMove" || msg.type === "AnalysisFailed") {
+            boardScreen.handleAnalysisReply(msg)
+        } else if (msg.type === "ChatLine" || msg.type === "ChatSent" || msg.type === "ChatFailed") {
+            gameChat.handleMessage(msg)
         } else if (msg.type === "OpponentGone") {
             if (msg.game_id !== boardScreen.gameId || !boardScreen.gameplayAvailable) return
             boardScreen.opponentDeparture = msg.gone

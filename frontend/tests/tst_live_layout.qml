@@ -1,0 +1,1052 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui"
+
+// Live game screen layout on the Paper Pro Move canvas: board size and
+// coordinates, player card stability, the status strip, and how prompts and
+// menus are composed over the board.
+TestCase {
+    id: testCase
+    name: "LiveLayout"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    readonly property string start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    readonly property string afterE5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+
+    property var app
+    property var endpoint
+    property var board
+
+    Theme { id: theme }
+
+    Component {
+        id: playerBarComponent
+        PlayerBar {}
+    }
+
+    function init() {
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        app = createTemporaryObject(component, testCase)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.openGame("layout")
+        board = findChild(app, "screenLoader").item
+    }
+
+    function snapshot(extra) {
+        var state = {
+            type: "BoardState", game_id: "layout", fen: afterE5, turn: "white", your_color: "white",
+            white_time_ms: 300000, black_time_ms: 300000, initial_clock_ms: 300000,
+            legal_moves: [{from: "g1", to: "f3", promotion: null}, {from: "b1", to: "c3", promotion: null}],
+            position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"],
+            last_move: ["e7", "e5"], game_description: "Rated Rapid 5+3",
+            your_player: {id: "player", name: "Player", rating: 1800},
+            opponent_player: {id: "rival", name: "Rival", rating: 1810}
+        }
+        if (extra) for (var key in extra) state[key] = extra[key]
+        return state
+    }
+
+    function open(extra) {
+        endpoint.reply(snapshot(extra))
+        verify(waitForRendering(board))
+    }
+
+    function rectIn(item, ancestor) {
+        var p = item.mapToItem(ancestor, 0, 0)
+        return {x: p.x, y: p.y, w: item.width, h: item.height}
+    }
+
+    // Visible Text items under `item` that read exactly `text`, or every
+    // non-empty one when `text` is undefined.
+    function visibleTexts(item, text) {
+        var found = []
+        if (!item || !item.visible) return found
+        if (item.elide !== undefined && item.width > 0 &&
+                (text === undefined ? item.text.length > 0 : item.text === text)) found.push(item)
+        for (var i = 0; i < item.children.length; i++)
+            found = found.concat(visibleTexts(item.children[i], text))
+        return found
+    }
+
+    function namedDescendants(item, name) {
+        var found = []
+        for (var i = 0; item && i < item.children.length; i++) {
+            var child = item.children[i]
+            if (child.objectName === name) found.push(child)
+            found = found.concat(namedDescendants(child, name))
+        }
+        return found
+    }
+
+    // The recent-moves strip's score-sheet lines that are showing, in order.
+    function shownLines(strip) {
+        return namedDescendants(strip, "recentMoveLine").filter(function(line) { return line.visible })
+    }
+
+    function test_boardSpansTheExitSafeWidth() {
+        open()
+        var topBar = findChild(board, "topPlayerBar")
+        var a8 = rectIn(findChild(board, "boardSquare-a8"), board)
+        var h1 = rectIn(findChild(board, "boardSquare-h1"), board)
+        // Whole-pixel squares, centered, losing under one square-pixel per side.
+        compare(a8.w, Math.floor(a8.w))
+        verify(topBar.width - a8.w * 8 < 8)
+        fuzzyCompare(a8.x - theme.pageSideMargin, board.width - theme.pageSideMargin - (h1.x + h1.w), 0.5)
+        verify(a8.x >= theme.pageSideMargin)
+        // The board starts right under the status strip, inside the frame.
+        fuzzyCompare(a8.y, rectIn(topBar, board).y + topBar.height, 0.5)
+    }
+
+    function test_coordinatesSitInsideTheEdgeSquares() {
+        open()
+        // No gutter: ranks run down the left file, files along the bottom rank.
+        compare(findChild(board, "boardSquare-a8").rankLabel, "8")
+        compare(findChild(board, "boardSquare-a1").rankLabel, "1")
+        compare(findChild(board, "boardSquare-a1").fileLabel, "a")
+        compare(findChild(board, "boardSquare-h1").fileLabel, "h")
+        compare(findChild(board, "boardSquare-h8").rankLabel + findChild(board, "boardSquare-h8").fileLabel, "")
+        board.manualFlip = true
+        compare(findChild(board, "boardSquare-h1").rankLabel, "1")
+        compare(findChild(board, "boardSquare-a8").fileLabel, "a")
+        board.manualFlip = false
+        var square = findChild(board, "boardSquare-e4")
+        var size = square.width
+        board.showCoordinates = false
+        compare(findChild(board, "boardSquare-a8").rankLabel, "")
+        compare(findChild(board, "boardSquare-a1").fileLabel, "")
+        compare(square.width, size)
+    }
+
+    function test_boardKeepsItsSizeWhenTheGameEnds() {
+        open()
+        var square = findChild(board, "boardSquare-e4")
+        var size = square.width
+        var back = findChild(app, "topBarBackButton")
+        verify(!back.visible)
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        board.showGameOverDialog = false
+        verify(back.visible)
+        compare(square.width, size)
+        var toolbar = findChild(board, "boardToolbar")
+        verify(toolbar.mapToItem(board, 0, toolbar.height).y <= board.height)
+    }
+
+    function test_turnChangeKeepsTextInPlace() {
+        open()
+        var bottom = findChild(board, "bottomPlayerBar")
+        var top = findChild(board, "topPlayerBar")
+        var name = findChild(bottom, "playerNameText")
+        var nameX = name.mapToItem(bottom, 0, 0).x
+        var nameY = name.mapToItem(bottom, 0, 0).y
+        verify(bottom.active && !top.active)
+        var activeCard = findChild(bottom, "playerCard")
+        var idleCard = findChild(top, "playerCard")
+        verify(activeCard.border.width > idleCard.border.width)
+        var activeChip = findChild(bottom, "playerClockChip")
+        var idleChip = findChild(top, "playerClockChip")
+        verify(activeChip.color.a > 0)
+        compare(idleChip.color.a, 0)
+        verify(idleChip.border.width > 0)
+
+        endpoint.reply(snapshot({fen: afterE4, turn: "black", position_history: [start, afterE4],
+                                 move_history: ["e4"], last_move: ["e2", "e4"]}))
+        verify(!bottom.active && top.active)
+        compare(name.mapToItem(bottom, 0, 0).x, nameX)
+        compare(name.mapToItem(bottom, 0, 0).y, nameY)
+        compare(activeChip.color.a, 0)
+        verify(idleChip.color.a > 0)
+    }
+
+    function test_statusStripMarksWhoActs() {
+        open()
+        var top = findChild(board, "topPlayerBar")
+        var status = findChild(top, "playerStatusText")
+        var marker = findChild(top, "playerStatusMarker")
+        var title = findChild(app, "topBarTitle")
+        var card = findChild(top, "playerCard")
+        compare(status.text, "Your move")
+        verify(status.font.bold)
+        verify(marker.color.a > 0)
+        // Strip sits under the card. The time control is the top bar's title,
+        // whole and above the strip, and the screen does not repeat it.
+        verify(status.mapToItem(top, 0, 0).y >= card.height)
+        compare(title.text, "Rated Rapid 5+3")
+        verify(title.visible && waitForRendering(title))
+        verify(!title.truncated)
+        verify(title.mapToItem(app, 0, title.height).y <= status.mapToItem(app, 0, 0).y)
+        var shown = visibleTexts(app, "Rated Rapid 5+3")
+        compare(shown.length, 1)
+        verify(shown[0] === title)
+
+        endpoint.reply(snapshot({fen: afterE4, turn: "black", position_history: [start, afterE4],
+                                 move_history: ["e4"], last_move: ["e2", "e4"]}))
+        compare(status.text, "Waiting for opponent")
+        verify(!status.font.bold)
+        compare(marker.color.a, 0)
+        verify(marker.border.width > 0)
+    }
+
+    function test_longStatusKeepsPriorityOverTheDescription() {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 862, showStatusLine: true, statusEmphasized: true,
+            statusText: "Lichess move submission is temporarily unavailable"
+        })
+        var detail = createTemporaryObject(textComponent, testCase)
+        bar.statusAccessory = detail
+        detail.text = "Rated Classical 30+20"
+        var status = findChild(bar, "playerStatusText")
+        tryVerify(function() { return status.width > 0 })
+        // The longest real status fits by stepping down to fontSmall at most.
+        verify(!status.truncated)
+        verify(status.font.pixelSize >= theme.fontSmall)
+        compare(detail.width, 0)
+        bar.statusText = "Your move"
+        tryVerify(function() { return detail.width > 0 })
+        verify(!status.truncated)
+        verify(detail.width >= detail.implicitWidth - 0.5)
+    }
+
+    Component {
+        id: textComponent
+        Text {
+            width: parent ? parent.width : 0
+            height: parent ? parent.height : 0
+            font.pixelSize: 30
+            elide: Text.ElideRight
+            horizontalAlignment: Text.AlignRight
+        }
+    }
+
+    function test_materialIsGroupedByRoleInEachPlayersOwnCard() {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 862, playerName: "Player", materialAdvantage: 2,
+            capturedPieces: ["bP", "bN", "bP", "bQ", "bB", "bR"]
+        })
+        var codes = bar.capturedDisplay.map(function(item) { return item.code })
+        compare(codes, ["bQ", "bR", "bB", "bN", "bP", "bP"])
+        // Same-role pieces overlap; roles keep a visible gap.
+        var offsets = bar.capturedDisplay.map(function(item) { return item.offset })
+        verify(offsets[5] - offsets[4] < 1)
+        verify(offsets[1] - offsets[0] > 1)
+        var tray = findChild(bar, "playerCapturedPieces")
+        var score = findChild(bar, "playerMaterialText")
+        var name = findChild(bar, "playerNameText")
+        compare(score.text, "+2")
+        tryVerify(function() { return tray.width > 0 })
+        // "+N" follows the tray on the material row, under the name.
+        tryVerify(function() { return score.mapToItem(bar, 0, 0).x >= tray.mapToItem(bar, tray.width, 0).x })
+        compare(score.mapToItem(bar, 0, 0).y, tray.mapToItem(bar, 0, 0).y)
+        verify(tray.mapToItem(bar, 0, 0).y >= name.mapToItem(bar, 0, name.height).y)
+
+        // An empty tray keeps its row, so the first capture moves nothing.
+        var nameY = name.mapToItem(bar, 0, 0).y
+        bar.capturedPieces = []
+        bar.materialAdvantage = 0
+        compare(name.mapToItem(bar, 0, 0).y, nameY)
+        compare(findChild(bar, "playerMaterialRow").height, theme.liveMaterialRowHeight)
+    }
+
+    // Menus use AppDialog's own page backdrop, not a screen-local cover.
+    function verifyPageCover(dialog) {
+        var cover = findChild(dialog, "dialogScrim")
+        verify(cover && cover.visible)
+        var origin = cover.mapToItem(board, 0, 0)
+        compare(origin.x, 0)
+        compare(origin.y, 0)
+        compare(cover.width, board.width)
+        compare(cover.height, board.height)
+        compare(cover.color, theme.background)
+        compare(cover.color.a, 1)
+    }
+
+    function test_menusOpenOnAnOpaquePageCover() {
+        open()
+        verify(!findChild(board, "boardPageCover"))
+        board.showGameActions = true
+        var actions = findChild(board, "gameActionsLoader")
+        verifyPageCover(actions.item)
+        // Close is pinned in the footer of the Actions card.
+        var close = findChild(actions.item, "closeGameActionsButton")
+        verify(close && close.visible)
+        mouseClick(close, close.width / 2, close.height / 2)
+        verify(!board.showGameActions)
+        compare(actions.item, null)
+
+        board.showMoves = true
+        var moves = findChild(board, "moveHistoryLoader")
+        verifyPageCover(moves.item)
+        board.showMoves = false
+        compare(moves.item, null)
+    }
+
+    function test_dockedPromptsPaintOnlyTheirDockInPageColor() {
+        app.setConfirmMoves("always")
+        open()
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        var loader = findChild(board, "moveConfirmationLoader")
+        var cover = findChild(loader.item, "dialogScrim")
+        compare(cover.color, theme.background)
+        // The board above the dock stays in view.
+        var h1 = findChild(board, "boardSquare-h1")
+        verify(cover.mapToItem(board, 0, 0).y >= h1.mapToItem(board, 0, h1.height).y)
+        board.cancelPendingMove()
+    }
+
+    function test_moveConfirmationDocksBelowTheBoardAndMarksTheTarget() {
+        app.setConfirmMoves("always")
+        open()
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        var loader = findChild(board, "moveConfirmationLoader")
+        verify(loader.item !== null)
+        var h1 = findChild(board, "boardSquare-h1")
+        var boardBottom = h1.mapToItem(board, 0, h1.height).y
+        verify(loader.y >= boardBottom)
+        // Your clock stays visible above the prompt.
+        var bottomBar = findChild(board, "bottomPlayerBar")
+        verify(loader.y >= bottomBar.mapToItem(board, 0, bottomBar.height).y)
+        compare(board.promptDestination, "f3")
+        // Source keeps the selection frame; the target gets the target mark.
+        var target = findChild(board, "boardSquare-f3")
+        verify(target.isHighlighted && target.isLegalDestination)
+        verify(findChild(board, "boardSquare-g1").isSelected)
+        verify(findChild(board, "boardPromptDock").visible)
+        // Taps on the visible board are swallowed while the prompt is open.
+        var c3 = findChild(board, "boardSquare-c3")
+        var center = c3.mapToItem(board, c3.width / 2, c3.height / 2)
+        mouseClick(board, center.x, center.y)
+        verify(board.pendingMoveConfirmation !== null)
+        board.cancelPendingMove()
+        compare(board.promptDestination, "")
+        verify(!target.isHighlighted && !target.isLegalDestination)
+        verify(!findChild(board, "boardPromptDock").visible)
+    }
+
+    function test_promotionAndResultDockBelowTheBoard() {
+        var promotion = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        open({fen: promotion, position_history: [promotion], move_history: [], last_move: null,
+              legal_moves: [{from: "a7", to: "a8", promotion: "q"}, {from: "a7", to: "a8", promotion: "n"}]})
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        var loader = findChild(board, "promotionLoader")
+        verify(loader.item !== null)
+        var a1 = findChild(board, "boardSquare-a1")
+        var boardBottom = a1.mapToItem(board, 0, a1.height).y
+        verify(loader.y >= boardBottom)
+        verify(loader.height >= theme.liveDockedPromptMinHeight)
+        verify(findChild(board, "boardSquare-a8").isLegalDestination)
+        loader.item.dismissed()
+
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null)
+        verify(result.y >= boardBottom)
+        verify(findChild(board, "boardResultDock").visible)
+        var summary = findChild(result.item, "gameOverSummary")
+        compare(summary.text, "You won · Checkmate")
+        verify(findChild(result.item, "gameOverHomeButton").visible)
+    }
+
+    function test_shortScreensGrowDocksUpward() {
+        testCase.height = 900
+        open()
+        board.moveConfirmation = true
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        var loader = findChild(board, "moveConfirmationLoader")
+        verify(loader.item !== null)
+        verify(loader.height >= theme.liveDockedPromptMinHeight * 2 / 3 - 0.5)
+        verify(loader.y + loader.height <= board.height + 0.5)
+        board.cancelPendingMove()
+        testCase.height = 1696
+    }
+
+    function test_offerResponseSitsOnTheStatusLineWithoutMovingTheBoard_data() {
+        return [
+            {tag: "draw", flag: "draw_offered_by_opponent", label: "Draw offered"},
+            {tag: "takeback", flag: "takeback_offered_by_opponent", label: "Takeback offered"}
+        ]
+    }
+
+    function test_offerResponseSitsOnTheStatusLineWithoutMovingTheBoard(data) {
+        open()
+        var top = findChild(board, "topPlayerBar")
+        var a8 = findChild(board, "boardSquare-a8")
+        var h1 = findChild(board, "boardSquare-h1")
+        var before = [rectIn(a8, board), rectIn(h1, board), top.height]
+        var response = findChild(board, "offerResponse")
+        verify(!response.visible)
+        var extra = {}
+        extra[data.flag] = true
+        endpoint.reply(snapshot(extra))
+        verify(response.visible && waitForRendering(response))
+        // Same squares, same card: the band was already reserved.
+        compare([rectIn(a8, board), rectIn(h1, board), top.height], before)
+        var status = findChild(top, "playerStatusText")
+        compare(status.text, data.label)
+        verify(status.font.bold)
+        verify(!status.truncated)
+        verify(findChild(top, "playerStatusMarker").color.a > 0)
+        // The decision takes the line; the time control stays the top bar's title.
+        var title = findChild(app, "topBarTitle")
+        verify(title.visible)
+        compare(title.text, "Rated Rapid 5+3")
+        var line = findChild(top, "playerStatusLine")
+        var lineRect = rectIn(line, board)
+        for (var name of ["offerAcceptButton", "offerDeclineButton"]) {
+            var button = findChild(board, name)
+            var rect = rectIn(button, board)
+            verify(button.visible && button.enabled)
+            verify(rect.h >= theme.touchTarget && rect.w >= theme.touchTarget, name)
+            verify(rect.y >= lineRect.y && rect.y + rect.h <= lineRect.y + lineRect.h, name)
+            verify(rect.x + rect.w <= lineRect.x + lineRect.w + 0.5, name)
+            verify(rect.y + rect.h <= rectIn(a8, board).y, name + " overlaps the board")
+            verify(rect.x >= status.mapToItem(board, status.width, 0).x, name + " covers the status")
+        }
+
+        endpoint.reply(snapshot())
+        verify(!response.visible)
+        compare(status.text, "Your move")
+        compare(title.text, "Rated Rapid 5+3")
+        verify(title.visible)
+        compare([rectIn(a8, board), rectIn(h1, board), top.height], before)
+    }
+
+    // Actions copy is sentence case and verb first; drawing on the board is a
+    // mode named by what you do; Resign sits apart from the benign tools.
+    function test_actionsSpeakInVerbsAndSetResignApart() {
+        open({game_stream_connected: true, can_offer_draw: true})
+        board.showGameActions = true
+        var annotate = findChild(board, "annotateBoardButton")
+        compare(annotate.text, "Draw on board")
+        var drawOffer = findChild(board, "drawOfferAction")
+        compare(drawOffer.actionText, "Offer draw")
+        compare(drawOffer.cancelText, "Don't offer draw")
+        var refresh = findChild(board, "refreshScreenButton")
+        var clear = findChild(board, "clearDrawingsButton")
+        verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+        verify(refresh.visible && !clear.visible)
+        compare(refresh.width, findChild(board, "resignAction").width)
+        var divider = findChild(board, "resignDivider")
+        var resign = findChild(board, "resignAction")
+        verify(divider.visible && divider.height > 0)
+        verify(rectIn(divider, board).y >= rectIn(refresh, board).y + refresh.height)
+        verify(rectIn(divider, board).y + divider.height <= rectIn(resign, board).y)
+
+        annotate.clicked()
+        verify(board.annotationMode)
+        compare(board.topStatusText(), "Drawing · tap or drag")
+        board.toggleAnnotation("f3", "e5")
+        board.showGameActions = true
+        annotate = findChild(board, "annotateBoardButton")
+        compare(annotate.text, "Stop drawing")
+        clear = findChild(board, "clearDrawingsButton")
+        refresh = findChild(board, "refreshScreenButton")
+        verify(clear.visible && refresh.visible)
+        compare(clear.text, "Clear drawings")
+        // The two screen tools share one row.
+        compare(rectIn(clear, board).y, rectIn(refresh, board).y)
+        verify(clear.width >= theme.touchTarget && refresh.width >= theme.touchTarget)
+        clear.clicked()
+        compare(board.boardAnnotations.length, 0)
+        verify(!board.showGameActions)
+
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        board.showGameOverDialog = false
+        board.showGameActions = true
+        compare(findChild(board, "reviewFinishedActionButton").text, "Review game")
+        verify(findChild(board, "newGameActionButton").visible)
+        verify(!findChild(board, "resignDivider").visible)
+    }
+
+    // A trade drops out of both trays: each card lists only the captures its
+    // side is ahead by, so equal material shows empty trays.
+    function test_captureTraysShowOnlyTheMaterialDifference_data() {
+        return [
+            {tag: "white ahead", white: ["bP", "bP", "bN", "bQ"], black: ["wP", "wB", "wQ"],
+                bottom: ["bP", "bN"], top: ["wB"]},
+            {tag: "even trades", white: ["bP", "bB"], black: ["wB", "wP"], bottom: [], top: []},
+            {tag: "black ahead", white: [], black: ["wR"], bottom: [], top: ["wR"]}
+        ]
+    }
+
+    function test_captureTraysShowOnlyTheMaterialDifference(data) {
+        open({captured_by_white: data.white, captured_by_black: data.black})
+        compare(findChild(board, "bottomPlayerBar").capturedPieces, data.bottom)
+        compare(findChild(board, "topPlayerBar").capturedPieces, data.top)
+    }
+
+    function test_lowTimeClockCarriesANonColorCue_data() {
+        return [
+            {tag: "running", active: true, lowTime: true},
+            {tag: "waiting", active: false, lowTime: true},
+            {tag: "plenty of time", active: true, lowTime: false}
+        ]
+    }
+
+    // Red alone dithers to a dull tone on the color panel, so low time also
+    // gets a ring inside the chip, in the ink that contrasts with the chip.
+    function test_lowTimeClockCarriesANonColorCue(data) {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 860, playerName: "Rival", clockMs: 9000, showClock: true,
+            active: data.active, lowTime: data.lowTime
+        })
+        verify(bar && waitForRendering(bar))
+        var chip = findChild(bar, "playerClockChip")
+        var ring = findChild(bar, "playerLowTimeRing")
+        var text = findChild(bar, "playerClockText")
+        compare(ring.visible, data.lowTime)
+        if (!data.lowTime) return
+        verify(ring.border.width >= 3)
+        if (data.active) {
+            // A rim in the digits' ink inside the solid chip.
+            compare(String(ring.border.color), String(text.color))
+            verify(String(ring.border.color) !== String(chip.color))
+        } else {
+            // A second outline inside the chip's own.
+            compare(String(ring.border.color), String(chip.border.color))
+            verify(String(ring.border.color) !== String(theme.background))
+        }
+        var r = rectIn(ring, chip)
+        verify(r.x > 0 && r.y > 0 && r.x + r.w < chip.width && r.y + r.h < chip.height)
+        // The digits stay clear of the ring.
+        var t = rectIn(text, chip)
+        verify(t.x >= r.x + ring.border.width && t.x + text.contentWidth <= r.x + r.w - ring.border.width)
+        compare(text.text, "0:09")
+    }
+
+    // The band is for answering offers; once updates stop for good no offer
+    // can be answered, so it hands its room to the failure notice instead of
+    // the board giving it up.
+    function test_offerBandYieldsToAStoppedStreamNotice() {
+        open({game_stream_connected: true, draw_offered_by_opponent: true})
+        var top = findChild(board, "topPlayerBar")
+        var a8 = findChild(board, "boardSquare-a8")
+        var squareSize = a8.width
+        compare(top.height, theme.playerBarHeight + theme.liveStatusBandHeight)
+        verify(findChild(board, "offerResponse").visible)
+        endpoint.reply({type: "GameStreamFailed", game_id: "layout",
+                        message: "Updates stopped. Return to Home and reopen this game."})
+        var notice = findChild(board, "boardStreamFailureNotice")
+        verify(notice.visible && waitForRendering(notice))
+        compare(top.height, theme.playerBarHeight + theme.liveStatusLineHeight)
+        verify(!findChild(board, "offerResponse").visible)
+        compare(a8.width, squareSize)
+    }
+
+    // The reserved offer band costs the docks below the board some height;
+    // each docked prompt must still fit its dock once laid out, not grow over
+    // the board.
+    function test_dockedPromptsStillFitUnderTheBoard() {
+        var promotion = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        var legal = []
+        for (var piece of ["q", "r", "b", "n"])
+            legal.push({from: "a7", to: "a8", promotion: piece, san: "a8=" + piece.toUpperCase()})
+        open({fen: promotion, position_history: [promotion], move_history: [], last_move: null,
+              legal_moves: legal})
+        var a1 = findChild(board, "boardSquare-a1")
+        var boardBottom = a1.mapToItem(board, 0, a1.height).y
+        board.moveConfirmation = true
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        var picker = findChild(board, "promotionLoader")
+        verify(picker.item !== null && waitForRendering(picker.item))
+        compare(picker.y, board.promptDockTop)
+        verify(picker.y >= boardBottom)
+        compare(findChild(picker.item, "dialogPager").pageCount, 1)
+        picker.item.chosen("n")
+        var confirmation = findChild(board, "moveConfirmationLoader")
+        verify(confirmation.item !== null && waitForRendering(confirmation.item))
+        compare(confirmation.y, board.confirmDockTop)
+        var bottomBar = findChild(board, "bottomPlayerBar")
+        verify(confirmation.y >= bottomBar.mapToItem(board, 0, bottomBar.height).y)
+        compare(findChild(confirmation.item, "dialogPager").pageCount, 1)
+    }
+
+    function test_resultCardOffersNextStepsInTwoRows() {
+        open()
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        var review = findChild(result.item, "reviewFinishedGameButton")
+        var next = findChild(result.item, "gameOverNewGameButton")
+        var show = findChild(result.item, "viewFinalBoardButton")
+        var home = findChild(result.item, "gameOverHomeButton")
+        compare([review.text, next.text, show.text, home.text], ["Review game", "New game", "Show board", "Home"])
+        // The result itself is the headline: no "Game over" title above it.
+        verify(!findChild(result.item, "dialogHeader").visible)
+        compare(findChild(result.item, "gameOverSummary").text, "You won · Checkmate")
+        verify(review.highlighted && !home.highlighted)
+        compare(rectIn(review, board).y, rectIn(next, board).y)
+        compare(rectIn(show, board).y, rectIn(home, board).y)
+        verify(rectIn(show, board).y > rectIn(review, board).y)
+        for (var button of [review, next, show, home]) {
+            verify(button.height >= theme.touchTarget)
+            verify(!button.contentItem.truncated, button.text)
+        }
+        // The whole card fits its dock without paging.
+        var h1 = findChild(board, "boardSquare-h1")
+        verify(result.y >= h1.mapToItem(board, 0, h1.height).y)
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
+    }
+
+    // Rematch and New opponent join the two rows three-up rather than adding
+    // a third row, which would push the card over the board. They share the
+    // middle column; nothing else moves or leaves.
+    function test_resultCardFitsRematchAndNewOpponentThreeUp() {
+        open()
+        var geometry = [rectIn(findChild(board, "boardSquare-a8"), board),
+                        rectIn(findChild(board, "boardSquare-h1"), board)]
+        open({legal_moves: [], outcome: {result: "white", reason: "Resignation"},
+              rematch: {username: "Rival", minutes: 5, increment: 3, rated: true, color: "black", new_opponent: true}})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        var top = ["reviewFinishedGameButton", "rematchButton", "gameOverNewGameButton"].map(function(name) {
+            return findChild(result.item, name)
+        })
+        var bottom = ["viewFinalBoardButton", "newOpponentButton", "gameOverHomeButton"].map(function(name) {
+            return findChild(result.item, name)
+        })
+        compare(top.map(function(button) { return button.text }), ["Review game", "Rematch", "New game"])
+        compare(bottom.map(function(button) { return button.text }), ["Show board", "New opponent", "Home"])
+        for (var column = 0; column < 3; column++) {
+            var upper = rectIn(top[column], board)
+            var lower = rectIn(bottom[column], board)
+            compare(upper.y, rectIn(top[0], board).y)
+            compare(lower.y, rectIn(bottom[0], board).y)
+            compare(upper.x, lower.x)
+            verify(lower.y >= upper.y + upper.h)
+            if (column > 0) verify(upper.x >= rectIn(top[column - 1], board).x + top[column - 1].width)
+        }
+        for (var button of top.concat(bottom)) {
+            verify(button.visible, button.text)
+            verify(button.height >= theme.touchTarget, button.text)
+            verify(button.width >= theme.touchTarget, button.text)
+            verify(button.font.pixelSize >= theme.fontSmall, button.text)
+            verify(!button.contentItem.truncated, button.text)
+        }
+        verify(top[0].highlighted && !top[1].highlighted)
+        // The card stays docked under the board, unpaged, and the board stays put.
+        var h1 = findChild(board, "boardSquare-h1")
+        verify(result.y >= h1.mapToItem(board, 0, h1.height).y)
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
+        compare([rectIn(findChild(board, "boardSquare-a8"), board), rectIn(h1, board)], geometry)
+    }
+
+    // With only one of them, that row alone goes three-up.
+    function test_resultCardWithOnlyARematchKeepsTheLeaveRowInHalves() {
+        open({legal_moves: [], outcome: {result: "black", reason: "Checkmate"},
+              rematch: {level: 3, minutes: 5, increment: 3, rated: false, color: "black"}})
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        verify(findChild(result.item, "rematchButton").visible)
+        verify(!findChild(result.item, "newOpponentButton").visible)
+        var show = findChild(result.item, "viewFinalBoardButton")
+        var home = findChild(result.item, "gameOverHomeButton")
+        compare(show.width, home.width)
+        verify(show.width > findChild(result.item, "rematchButton").width)
+        for (var button of [show, home]) verify(!button.contentItem.truncated, button.text)
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
+    }
+
+    function test_departedOpponentIsExplicit() {
+        open({fen: afterE4, turn: "black", position_history: [start, afterE4], move_history: ["e4"],
+              last_move: ["e2", "e4"], game_stream_connected: true,
+              opponent_departure: {claim_win_in_seconds: 12}})
+        var top = findChild(board, "topPlayerBar")
+        compare(findChild(top, "playerStatusText").text, "Opponent left · claim in ~12s")
+        verify(top.presenceAlert)
+        var profile = findChild(top, "playerProfileText")
+        compare(profile.text, "Disconnected")
+        verify(profile.font.bold)
+        endpoint.reply({type: "OpponentGone", game_id: "layout", gone: true, claim_win_in_seconds: 0})
+        compare(findChild(top, "playerStatusText").text, "Opponent left · claim in Actions")
+        endpoint.reply({type: "OpponentGone", game_id: "layout", gone: false})
+        compare(findChild(top, "playerStatusText").text, "Waiting for opponent")
+        verify(!top.presenceAlert)
+    }
+
+    readonly property string afterNf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    readonly property string afterNc6: "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    readonly property string afterBb5: "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+
+    function boardGeometry() {
+        return [rectIn(findChild(board, "boardSquare-a8"), board), rectIn(findChild(board, "boardSquare-h1"), board),
+                rectIn(findChild(board, "boardToolbar"), board)]
+    }
+
+    // The room under Actions and Moves follows the game, like lichess
+    // mobile's move strip: the score-sheet lines up to the displayed move,
+    // which is outlined, so the last move reads without opening Moves.
+    function test_recentMovesFollowTheGameUnderTheToolbar() {
+        open({fen: start, position_history: [start], move_history: [], last_move: null})
+        var strip = findChild(board, "recentMovesStrip")
+        var toolbar = findChild(board, "boardToolbar")
+        verify(!strip.visible)
+        var geometry = boardGeometry()
+
+        endpoint.reply(snapshot())
+        verify(strip.visible && waitForRendering(strip))
+        // Appearing moves neither the board nor the toolbar.
+        compare(boardGeometry(), geometry)
+        var stripRect = rectIn(strip, board)
+        verify(stripRect.y >= rectIn(toolbar, board).y + toolbar.height)
+        verify(stripRect.y + stripRect.h <= board.height - theme.pageBottomMargin)
+        compare([stripRect.x, stripRect.w], [rectIn(toolbar, board).x, toolbar.width])
+        var lines = shownLines(strip)
+        compare(lines.length, 1)
+        compare([lines[0].moveNumber, lines[0].whiteMove.san, lines[0].blackMove.san], [1, "e4", "e5"])
+        var e4 = findChild(lines[0], "whiteMoveCell")
+        var e5 = findChild(lines[0], "blackMoveCell")
+        verify(e5.isCurrent && !e4.isCurrent)
+        compare(e5.border.width, theme.currentMoveBorder)
+        for (var cell of [e4, e5])
+            verify(cell.width >= theme.touchTarget && cell.height >= theme.touchTarget, cell.objectName)
+        var texts = visibleTexts(strip)
+        verify(texts.length >= 3)
+        for (var text of texts) verify(text.fontInfo.pixelSize >= theme.fontSmall, text.text)
+        // Repaints settle as UI; only a pressed move flashes Fast.
+        var area = findChild(strip, "recentMovesRefreshArea")
+        compare(area.displayMethod, EinkRefreshArea.UI)
+        compare([area.width, area.height], [strip.width, strip.height])
+
+        // Two lines fit this width; the newest move is the outlined one.
+        endpoint.reply(snapshot({fen: afterBb5, turn: "black", last_move: ["f1", "b5"],
+                                 position_history: [start, afterE4, afterE5, afterNf3, afterNc6, afterBb5],
+                                 move_history: ["e4", "e5", "Nf3", "Nc6", "Bb5"]}))
+        verify(waitForRendering(strip))
+        compare(boardGeometry(), geometry)
+        lines = shownLines(strip)
+        compare(lines.map(function(line) { return line.moveNumber }), [2, 3])
+        verify(rectIn(lines[1], board).x >= rectIn(lines[0], board).x + lines[0].width)
+        var bb5 = findChild(lines[1], "whiteMoveCell")
+        compare(bb5.moveData.san, "Bb5")
+        verify(bb5.isCurrent)
+        verify(!findChild(lines[1], "blackMoveCell").hasMove)
+
+        // A tapped move shows its position, as in Moves, and stays outlined.
+        var nf3 = findChild(lines[0], "whiteMoveCell")
+        compare(nf3.moveData.san, "Nf3")
+        verify(waitForRendering(nf3))
+        mouseClick(nf3, nf3.width / 2, nf3.height / 2)
+        verify(board.viewingHistory)
+        compare(board.fen, afterNf3)
+        compare(findChild(findChild(board, "topPlayerBar"), "playerStatusText").text, "Viewing 2. Nf3")
+        compare(boardGeometry().slice(0, 2), geometry.slice(0, 2))
+        lines = shownLines(strip)
+        compare(lines.map(function(line) { return line.moveNumber }), [1, 2])
+        verify(findChild(lines[1], "whiteMoveCell").isCurrent)
+        board.returnToLive()
+        lines = shownLines(strip)
+        compare(lines.map(function(line) { return line.moveNumber }), [2, 3])
+        verify(findChild(lines[1], "whiteMoveCell").isCurrent)
+    }
+
+    // The strip only uses room the board leaves; a canvas without that room
+    // drops it rather than shrinking or moving the board. Lines follow the
+    // width: one on a narrow canvas, two on the Paper Pro Move.
+    function test_recentMovesOnlyUseRoomTheBoardLeaves_data() {
+        return [
+            {tag: "954x1696", width: 954, height: 1696, lines: 2},
+            {tag: "620x1400", width: 620, height: 1400, lines: 1},
+            {tag: "954x1600", width: 954, height: 1600, lines: 0},
+            {tag: "620x1100", width: 620, height: 1100, lines: 0},
+            {tag: "954x900", width: 954, height: 900, lines: 0},
+            // A height-limited board already takes the room.
+            {tag: "1620x2160", width: 1620, height: 2160, lines: 0}
+        ]
+    }
+
+    function test_recentMovesOnlyUseRoomTheBoardLeaves(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        open({fen: start, position_history: [start], move_history: [], last_move: null})
+        var strip = findChild(board, "recentMovesStrip")
+        var toolbar = findChild(board, "boardToolbar")
+        var geometry = boardGeometry()
+        endpoint.reply(snapshot({fen: afterBb5, turn: "black", last_move: ["f1", "b5"],
+                                 position_history: [start, afterE4, afterE5, afterNf3, afterNc6, afterBb5],
+                                 move_history: ["e4", "e5", "Nf3", "Nc6", "Bb5"]}))
+        compare(boardGeometry(), geometry)
+        compare(strip.visible, data.lines > 0)
+        var toolbarBottom = rectIn(toolbar, board).y + toolbar.height
+        verify(toolbarBottom <= board.height)
+        if (data.lines > 0) {
+            verify(waitForRendering(strip))
+            verify(rectIn(strip, board).y + strip.height <= board.height - theme.pageBottomMargin)
+            var lines = shownLines(strip)
+            compare(lines.length, data.lines)
+            for (var line of lines) {
+                for (var text of visibleTexts(line)) verify(!text.truncated, text.text)
+                verify(findChild(line, "whiteMoveCell").width >= theme.touchTarget)
+            }
+        } else {
+            verify(toolbarBottom + theme.spacingXs + strip.height > board.height - theme.pageBottomMargin)
+        }
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // A correspondence game ("layout") after your 2. Nf3, Black to move.
+    function correspondence(extra) {
+        var state = snapshot({fen: afterNf3, turn: "black", last_move: ["g1", "f3"], legal_moves: [],
+                              position_history: [start, afterE4, afterE5, afterNf3], move_history: ["e4", "e5", "Nf3"],
+                              initial_clock_ms: null, correspondence_time_ms: 172800000,
+                              white_time_ms: 259200000, black_time_ms: 259200000,
+                              game_description: "Casual Correspondence", game_stream_connected: true})
+        if (extra) for (var key in extra) state[key] = extra[key]
+        return state
+    }
+
+    // The account's ongoing games as Home's newest read lists them.
+    function listGames(rows) {
+        var reads = endpoint.sentMessages.filter(function(message) { return message.type === "RequestHome" })
+        endpoint.reply({type: "HomeState", request_id: reads[reads.length - 1].request_id, ongoing_games: rows})
+    }
+
+    function sentSince(count) {
+        return endpoint.sentMessages.slice(count).filter(function(message) {
+            return message.type === "ResumeGame" || message.type === "LeaveGame"
+        })
+    }
+
+    // lichess mobile's "Go to the next game", as a third slot in the strip:
+    // Actions, Moves and Next game share the row, the board and the recent
+    // moves stay where they were, and the label keeps the type scale.
+    function test_nextGameJoinsTheStripWithoutMovingTheBoard() {
+        open(correspondence())
+        var toolbar = findChild(board, "boardToolbar")
+        var strip = findChild(board, "recentMovesStrip")
+        var actions = findChild(board, "boardGameActionsButton")
+        var moves = findChild(board, "boardMovesButton")
+        var next = findChild(board, "boardNextGameButton")
+        verify(!next.visible)
+        verify(strip.visible)
+        var geometry = boardGeometry()
+        var stripRect = rectIn(strip, board)
+
+        listGames([{game_id: "layout", is_my_turn: false}, {game_id: "waiting", is_my_turn: true},
+                   {game_id: "theirs", is_my_turn: false}, {game_id: "later", is_my_turn: true}])
+        verify(next.visible && waitForRendering(next))
+        compare(next.text, "Next game (2)")
+        compare(boardGeometry(), geometry)
+        compare(rectIn(strip, board), stripRect)
+        // One row: Actions | Moves | Next game, in equal 96 px slots.
+        var slots = [actions, moves, next].map(function(button) { return rectIn(button, board) })
+        for (var i = 0; i < slots.length; i++) {
+            compare(slots[i].y, slots[0].y)
+            compare(slots[i].h, theme.touchTarget)
+            fuzzyCompare(slots[i].w, slots[0].w, 0.5)
+            if (i > 0) verify(slots[i].x >= slots[i - 1].x + slots[i - 1].w)
+        }
+        fuzzyCompare(slots[2].x + slots[2].w, rectIn(toolbar, board).x + toolbar.width, 0.5)
+        for (var button of [actions, moves, next]) {
+            var label = button.contentItem
+            verify(!label.truncated, label.text)
+            compare(label.fontInfo.pixelSize, theme.fontSmall)
+            compare(label.font.family, theme.fontFamily)
+        }
+        // Like every strip button, it flashes Fast only while pressed.
+        var areas = namedDescendants(next, "").filter(function(item) { return item.displayMethod !== undefined })
+        compare(areas.length, 1)
+        compare(areas[0].displayMethod, EinkRefreshArea.UI)
+
+        // A tap as it appears (aimed at Moves, which sat there) opens nothing.
+        var guard = findChild(board, "nextGameTapGuard")
+        verify(!guard.armed)
+        var sent = endpoint.sentMessages.length
+        mouseClick(next, next.width / 2, next.height / 2)
+        verify(String(findChild(app, "screenLoader").source).endsWith("BoardScreen.qml"))
+        compare(findChild(app, "screenLoader").item, board)
+        compare(sentSince(sent), [])
+        tryVerify(function() { return guard.armed }, 3000)
+        mouseClick(next, next.width / 2, next.height / 2)
+        compare(sentSince(sent), [{type: "LeaveGame", game_id: "layout"}, {type: "ResumeGame", game_id: "waiting"}])
+    }
+
+    function test_nextGamePicksTheNextGameAwaitingYourMove_data() {
+        return [
+            {tag: "after this one", rows: [["first", true], ["layout", false], ["theirs", false], ["mine", true]],
+                next: "mine", count: 2},
+            {tag: "wrapping round", rows: [["first", true], ["theirs", false], ["layout", false], ["other", false]],
+                next: "first", count: 1},
+            {tag: "skipping this one", rows: [["layout", true], ["theirs", false], ["mine", true]],
+                next: "mine", count: 1},
+            {tag: "this one unlisted", rows: [["theirs", false], ["mine", true], ["also", true]],
+                next: "mine", count: 2},
+            // Home cannot resume an unsupported variant, so neither can this.
+            {tag: "resumable only", rows: [["layout", false], ["variant", true, false], ["mine", true]],
+                next: "mine", count: 1},
+            {tag: "none awaiting you", rows: [["layout", true], ["theirs", false]], next: "", count: 0},
+            {tag: "no other games", rows: [["layout", false]], next: "", count: 0},
+            {tag: "no list", rows: [], next: "", count: 0}
+        ]
+    }
+
+    // A games read lands after it was sent. Lichess's playing list lags
+    // behind finishes, and the board's own snapshots are newer than the read,
+    // so a late read could offer a finished game, or one where you had just
+    // moved, as Next game. What happened after the request stands.
+    function test_aLateGamesReadKeepsNewerFinishesAndTurns() {
+        open(correspondence())
+        listGames([{game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true},
+                   {game_id: "B", is_my_turn: true}])
+        compare(board.nextGameIds, ["A", "B"])
+        app.sendToBackend({type: "RequestHome", request_id: 9001, games_only: true})
+        endpoint.reply({type: "GameFinished", game_id: "B"})
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "A", is_my_turn: false}})
+        compare(board.nextGameIds, [])
+        endpoint.reply({type: "HomeState", request_id: 9001, ongoing_games: [
+            {game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true},
+            {game_id: "B", is_my_turn: true}]})
+        compare(board.nextGameIds, [])
+        compare(app.accountOngoingGames.map(function(game) { return game.game_id }), ["layout", "A"])
+        compare(app.accountOngoingGames[1].is_my_turn, false)
+
+        // The next read is newer than that evidence: it decides A's turn, and
+        // once Lichess stops listing B, B's ID is forgotten.
+        app.sendToBackend({type: "RequestHome", request_id: 9002, games_only: true})
+        endpoint.reply({type: "HomeState", request_id: 9002, ongoing_games: [
+            {game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true}]})
+        compare(board.nextGameIds, ["A"])
+        compare(app.accountFinishedGameIds, [])
+    }
+
+    // A cached list is the last read Lichess answered, older than a turn seen
+    // since: neither its replay nor a failed read carrying it may give the
+    // turn back. Only a fresh read requested after the turn decides it.
+    function test_aCachedGamesListKeepsATurnSeenBeforeItsRequest() {
+        open(correspondence())
+        listGames([{game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true}])
+        compare(board.nextGameIds, ["A"])
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "A", is_my_turn: false}})
+        compare(board.nextGameIds, [])
+        var stale = {games: [{game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true}], age_ms: 5000}
+        app.sendToBackend({type: "RequestHome", request_id: 9101, games_only: true})
+        endpoint.reply({type: "HomeGamesCached", request_id: 9101, cached_games: stale})
+        compare(board.nextGameIds, [])
+        endpoint.reply({type: "HomeLoadFailed", request_id: 9101, message: "Lichess is limiting requests.",
+                        cached_games: stale})
+        compare(board.nextGameIds, [])
+        compare(app.accountOngoingGames[1].is_my_turn, false)
+
+        app.sendToBackend({type: "RequestHome", request_id: 9102, games_only: true})
+        endpoint.reply({type: "HomeState", request_id: 9102, ongoing_games: [
+            {game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true}]})
+        compare(board.nextGameIds, ["A"])
+        // The fresh read settled it: an older cache cannot take it back now.
+        compare(Object.keys(app.accountTurnsSinceRead).indexOf("A"), -1)
+    }
+
+    function test_nextGamePicksTheNextGameAwaitingYourMove(data) {
+        open(correspondence())
+        listGames(data.rows.map(function(row) {
+            var game = {game_id: row[0], is_my_turn: row[1]}
+            if (row.length > 2) game.board_supported = row[2]
+            return game
+        }))
+        var next = findChild(board, "boardNextGameButton")
+        compare(board.nextGameIds.length, data.count)
+        compare(next.visible, data.count > 0)
+        if (!data.next) return
+        compare(board.nextGameIds[0], data.next)
+        compare(next.text, "Next game (" + data.count + ")")
+        var sent = endpoint.sentMessages.length
+        next.clicked()
+        compare(sentSince(sent), [{type: "LeaveGame", game_id: "layout"}, {type: "ResumeGame", game_id: data.next}])
+        // A fresh board, as from Home's Resume.
+        var loader = findChild(app, "screenLoader")
+        verify(String(loader.source).endsWith("BoardScreen.qml"))
+        verify(loader.item !== board)
+        compare(loader.item.requestedGameId, data.next)
+        verify(loader.item.awaitingBoard)
+    }
+
+    // Shown only between moves of a game without a real-time clock: never
+    // with a move on its way, an offer to answer, a past position on the
+    // board, a timed game, or a game that has ended.
+    function test_nextGameStepsAsideWhileTheGameNeedsYou() {
+        app.setConfirmMoves("always")
+        open(correspondence({fen: afterE5, turn: "white", last_move: ["e7", "e5"],
+                             legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}],
+                             position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"]}))
+        listGames([{game_id: "layout", is_my_turn: true}, {game_id: "waiting", is_my_turn: true}])
+        var next = findChild(board, "boardNextGameButton")
+        var back = findChild(app, "topBarBackButton")
+        // Your move here too: the next game is still one tap away.
+        verify(next.visible && back.visible)
+
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        verify(board.pendingMoveConfirmation !== null)
+        verify(!next.visible && !back.visible)
+        board.confirmPendingMove()
+        var move = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(move.type, "MakeMove")
+        verify(!next.visible && !back.visible)
+        endpoint.reply(correspondence({resolved_move_request_id: move.request_id}))
+        verify(next.visible && back.visible)
+
+        endpoint.reply(correspondence({draw_offered_by_opponent: true}))
+        verify(findChild(board, "offerResponse").visible)
+        verify(!next.visible && back.visible)
+        endpoint.reply(correspondence({takeback_offered_by_opponent: true}))
+        verify(!next.visible)
+        endpoint.reply(correspondence())
+        verify(next.visible)
+
+        board.showHistoryPosition(1)
+        verify(board.viewingHistory)
+        verify(findChild(board, "boardReturnToLiveButton").visible && !next.visible)
+        board.returnToLive()
+        verify(next.visible)
+
+        endpoint.reply(correspondence({initial_clock_ms: 300000, correspondence_time_ms: undefined,
+                                       white_time_ms: 300000, black_time_ms: 300000}))
+        verify(!next.visible && !back.visible)
+        endpoint.reply(correspondence())
+        verify(next.visible)
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        board.showGameOverDialog = false
+        verify(!next.visible && back.visible)
+    }
+
+    // Docked prompts cover the strip with the rest of their dock, so its moves
+    // neither show through nor take taps while a decision is open.
+    function verifyDockCovers(dock, loader, stripRect) {
+        verify(loader.item !== null && waitForRendering(loader.item))
+        var cover = rectIn(findChild(loader.item, "dialogScrim"), board)
+        verify(cover.y <= stripRect.y && cover.y + cover.h >= stripRect.y + stripRect.h)
+        verify(cover.x <= stripRect.x && cover.x + cover.w >= stripRect.x + stripRect.w)
+        // The dock's tap catcher sits over the whole screen, above the strip.
+        verify(dock.visible && dock.z > findChild(board, "recentMovesStrip").z)
+        compare([rectIn(dock, board).y, dock.height], [0, board.height])
+    }
+
+    function test_dockedPromptsCoverTheRecentMoves() {
+        app.setConfirmMoves("always")
+        open()
+        var strip = findChild(board, "recentMovesStrip")
+        verify(strip.visible)
+        var stripRect = rectIn(strip, board)
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        verifyDockCovers(findChild(board, "boardPromptDock"), findChild(board, "moveConfirmationLoader"), stripRect)
+        board.cancelPendingMove()
+
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        verifyDockCovers(findChild(board, "boardResultDock"), findChild(board, "gameOverLoader"), stripRect)
+        // Show board hands the room back to the final moves.
+        board.showGameOverDialog = false
+        verify(strip.visible)
+        compare(rectIn(strip, board), stripRect)
+    }
+}

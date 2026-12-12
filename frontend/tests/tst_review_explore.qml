@@ -175,11 +175,14 @@ TestCase {
         position(e4)
         compare(review.variationMoves, [])
         compare(review.currentIndex, 1)
-        // The game's own move comes first, as on the score sheet.
+        // The move stepped back over comes first, so Next walks the same line
+        // again instead of rebasing onto the game (Line start keeps the same
+        // promise). With nothing stepped back over, the game's own move comes
+        // first, as on the score sheet: see the start of this test.
         click(next)
-        compare(review.currentIndex, 2)
-        position(c5)
-        verify(!next.enabled)
+        compare(review.currentIndex, 1)
+        compare(review.variationMoves, ["e5"])
+        position(e5)
         click(previous)
         compare(review.currentIndex, 1)
         position(e4)
@@ -349,7 +352,7 @@ TestCase {
         review.goNext()
         compare(status.text, "18. a4")
 
-        findChild(review, "reviewBackButton").clicked()
+        findChild(app, "topBarBackButton").clicked()
         openReview("standard-status", ["e4", "e5", "Nf3"], [startFen, e4, e5, nf3])
         status = findChild(review, "reviewPositionStatus")
         review.goLast()

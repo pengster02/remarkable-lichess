@@ -1,0 +1,132 @@
+import QtQuick 2.5
+
+// An incoming challenge on Home: who, then the terms, then Accept / Decline.
+// The challenger's name leads on its own line so a list of invitations scans
+// like the game list below it; the sentence-with-parentheses form buried the
+// time control mid-line. Lichess's mobile challenge tiles use the same order.
+Rectangle {
+    id: challengeRow
+    // Keyed by challenge ID (see HomeScreen's CardIds) so a press stays with
+    // its invitation while the list changes underneath it.
+    required property string cardId
+    required property int index
+    property var modelData: ({})
+    property bool darkMode: false
+    property string details: ""
+    property bool canRespond: true
+    property bool canAccept: true
+    property bool accepting: false
+    property bool declining: false
+    readonly property bool boardSupported: modelData.board_supported !== false
+    readonly property real horizontalPadding: theme.spacingSmall
+    readonly property real verticalPadding: theme.spacingSmall
+    signal acceptRequested(string challengeId)
+    signal declineRequested(string challengeId)
+
+    Theme { id: theme; darkMode: challengeRow.darkMode }
+
+    width: parent ? parent.width : implicitWidth
+    height: actions.y + actions.height + challengeRow.verticalPadding
+    radius: theme.cardRadius
+    color: theme.cardBackground
+    border.width: 1
+    border.color: theme.cardBorder
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.leftMargin: theme.spacingXs / 2
+        anchors.top: parent.top
+        anchors.topMargin: theme.spacingXs
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: theme.spacingXs
+        width: theme.sectionRailWidth
+        radius: width / 2
+        color: challengeRow.boardSupported ? theme.accentBackground : theme.divider
+    }
+
+    // A Column, not an anchor chain: the positioner lays the wrapped reason
+    // line out once its width is known, so the row's height never feeds back
+    // into itself while the delegate is created (Qt reported a binding loop
+    // for a reason long enough to wrap).
+    Column {
+        id: textLines
+        anchors.left: parent.left
+        anchors.leftMargin: challengeRow.horizontalPadding + theme.sectionRailWidth
+        anchors.right: parent.right
+        anchors.rightMargin: challengeRow.horizontalPadding
+        anchors.top: parent.top
+        anchors.topMargin: challengeRow.verticalPadding
+
+        Text {
+            id: nameText
+            objectName: "homeChallengeName"
+            width: parent.width
+            text: challengeRow.modelData.challenger || "Opponent"
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontLarge
+            font.bold: true
+            color: theme.text
+        }
+
+        Item { width: 1; height: theme.spacingXs / 3 }
+
+        Text {
+            id: detailsText
+            objectName: "homeChallengeDetails"
+            width: parent.width
+            text: challengeRow.details
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontLabel
+            color: theme.text
+        }
+
+        Item { width: 1; height: theme.spacingXs; visible: reasonText.visible }
+
+        Text {
+            id: reasonText
+            objectName: "homeUnsupportedChallenge"
+            visible: !challengeRow.boardSupported
+            width: parent.width
+            text: challengeRow.modelData.board_unavailable_reason || "This variant cannot be played on the tablet."
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
+    }
+
+    // Two half-width targets filling the row; Accept is the primary action.
+    Row {
+        id: actions
+        anchors.left: textLines.left
+        anchors.right: textLines.right
+        anchors.top: textLines.bottom
+        anchors.topMargin: theme.spacingSmall
+        spacing: theme.spacingSmall
+
+        CardAction {
+            objectName: "homeAcceptChallenge"
+            cardIndex: challengeRow.index
+            width: (actions.width - actions.spacing) / 2
+            compact: true
+            text: challengeRow.accepting ? "Accepting…" : "Accept"
+            highlighted: true
+            enabled: !!challengeRow.modelData.id && challengeRow.canRespond && challengeRow.canAccept
+            onActivated: challengeRow.acceptRequested(challengeRow.cardId)
+        }
+        CardAction {
+            objectName: "homeDeclineChallenge"
+            cardIndex: challengeRow.index
+            width: (actions.width - actions.spacing) / 2
+            compact: true
+            text: challengeRow.declining ? "Declining…" : "Decline"
+            enabled: !!challengeRow.modelData.id && challengeRow.canRespond
+            onActivated: challengeRow.declineRequested(challengeRow.cardId)
+        }
+    }
+}

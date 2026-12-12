@@ -1,16 +1,32 @@
 import QtQuick 2.5
 
+// A step heading inside a screen (sign-in). The screen's own name lives in
+// the top bar (TopBar.qml); a header that only repeated it cost ~190 px. The
+// eyebrow above the title went too: it restated the title at 26 px, under the
+// 30 px floor.
 Item {
     id: pageHeader
     property bool darkMode: false
-    property string eyebrow: ""
     property string title: ""
     property string detail: ""
     property string pieceSource: ""
+    // A title that does not fit one line at fontHeading steps down to
+    // fontTitle before it wraps (beside the piece plate only ~23 characters
+    // fit at 64 px). Assign a size to override.
+    property int titlePixelSize: titleMetrics.advanceWidth <= copyColumn.width
+        ? theme.fontHeading : theme.fontTitle
     width: parent ? parent.width : implicitWidth
     height: headerColumn.height
 
     Theme { id: theme; darkMode: pageHeader.darkMode }
+
+    TextMetrics {
+        id: titleMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontHeading
+        font.bold: true
+        text: pageHeader.title
+    }
 
     Column {
         id: headerColumn
@@ -52,20 +68,11 @@ Item {
                 spacing: theme.spacingXs / 2
 
                 Text {
-                    visible: pageHeader.eyebrow.length > 0
-                    width: parent.width
-                    text: pageHeader.eyebrow
-                    font.pixelSize: theme.fontEyebrow
-                    font.bold: true
-                    font.capitalization: Font.AllUppercase
-                    font.letterSpacing: 2
-                    color: theme.textMuted
-                }
-
-                Text {
+                    objectName: "pageHeaderTitle"
                     width: parent.width
                     text: pageHeader.title
-                    font.pixelSize: theme.fontHeading
+                    font.family: theme.fontFamily
+                    font.pixelSize: pageHeader.titlePixelSize
                     font.bold: true
                     wrapMode: Text.WordWrap
                     color: theme.text
@@ -75,6 +82,7 @@ Item {
                     visible: pageHeader.detail.length > 0
                     width: parent.width
                     text: pageHeader.detail
+                    font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
                     elide: Text.ElideRight
                     color: theme.textMuted

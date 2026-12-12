@@ -1,4 +1,4 @@
-import QtQuick 2.5
+import QtQuick 2.9
 import QtQuick.Templates 2.5 as T
 
 // Uses an explicit app-specific type name so Qt cannot resolve call sites to
@@ -10,6 +10,9 @@ T.Button {
     id: control
     property bool darkMode: nearestDarkMode(parent)
     property bool critical: false
+    // Quiet = text-only at rest (pager chevrons, secondary navigation). It
+    // still inverts while pressed, so the tap is acknowledged on e-ink.
+    property bool quiet: false
     // Dialog-level density avoids duplicated call-site flags; separate dialog
     // buttons would split one interaction system, while global compactness is too broad.
     property bool compact: nearestDenseActions(parent)
@@ -17,6 +20,26 @@ T.Button {
     property real cornerRadius: control.compact
         ? theme.compactControlRadius
         : theme.controlRadius
+    // Optional icon before the label, through Qt's own grouped property:
+    // icon.name (an Icon.qml name), icon.width (size, default
+    // theme.iconSize), icon.color (default: the label's ink). Icon-only is
+    // for move navigation: iconOnly, or display: AbstractButton.IconOnly;
+    // `text` still names the button for accessibility and tests.
+    // iconAfterLabel puts it after the label instead ("Next ›").
+    property bool iconOnly: false
+    property bool iconAfterLabel: false
+    // Lines the label may wrap onto before it elides. Keep 1 for ordinary
+    // actions; 2 lets a long state label ("Retry available shortly") stay
+    // whole in a narrow button instead of losing its end.
+    property int maximumLabelLines: 1
+    readonly property bool hasIcon: control.icon.name.length > 0 &&
+        control.display !== T.AbstractButton.TextOnly
+    readonly property bool showsLabel: !control.hasIcon ||
+        (!control.iconOnly && control.display !== T.AbstractButton.IconOnly)
+    readonly property real iconPixelSize: control.icon.width > 0 ? control.icon.width : theme.iconSize
+    // Room the icon takes beside the label (in the label's padding).
+    readonly property real iconSpace: !control.hasIcon ? 0
+        : control.iconPixelSize + (control.showsLabel ? theme.iconLabelGap : 0)
 
     function nearestDarkMode(item) {
         while (item) {
@@ -35,8 +58,9 @@ T.Button {
     }
 
     Theme { id: theme; darkMode: control.darkMode }
+    font.family: theme.fontFamily
     font.pixelSize: control.compact ? theme.fontLabel : theme.fontButton
-    font.bold: control.highlighted || control.critical
+    font.bold: (control.highlighted || control.critical) && !control.quiet
     topPadding: control.compact ? theme.spacingXs : theme.buttonPaddingV
     bottomPadding: control.compact ? theme.spacingXs : theme.buttonPaddingV
     leftPadding: control.compact ? theme.spacingSmall : theme.buttonPaddingH
@@ -53,38 +77,76 @@ T.Button {
         : Math.max(contentItem.implicitHeight + topPadding + bottomPadding, theme.buttonMinHeight)
     width: Math.max(control.naturalWidth, theme.touchTarget * 2)
 
+    // Variants: primary (highlighted) = accent fill, critical = dark red
+    // fill, secondary (default) = paper fill with a 2 px outline, quiet = no
+    // frame. Pressed is a full inversion for every variant -- more visible at
+    // e-ink refresh latency than a subtle mid-tone shift. Disabled drops the
+    // fill and keeps a light outline with legible (not faint) text.
     background: Rectangle {
         radius: control.cornerRadius
-        border.width: control.highlighted || control.critical ? 2 : 1
+        border.width: control.quiet && !control.pressed
+            ? 0
+            : (control.highlighted || control.critical) && control.enabled
+            ? 0
+            : theme.controlBorderWidth
         border.color: !control.enabled
-            ? theme.cardBorder
-            : (control.critical
-            ? theme.criticalBackground
-            : (control.highlighted ? theme.accentBackground : theme.buttonBorder))
-        // Pressed = full color inversion, not a tint -- more visible at
-        // e-ink refresh latency than a subtle mid-tone shift.
-        color: !control.enabled
-            ? theme.cardBackground
-            : (control.pressed
+            ? theme.disabledBorder
+            : (control.pressed ? theme.text : theme.buttonBorder)
+        color: control.pressed
             ? theme.text
+            : !control.enabled || control.quiet
+            ? "transparent"
             : (control.critical
                 ? theme.criticalBackground
-                : (control.highlighted ? theme.accentBackground : theme.buttonBackground)))
+                : (control.highlighted ? theme.accentBackground : theme.buttonBackground))
     }
 
+    // Still a Text, so call sites and tests keep reading its color,
+    // implicitWidth and truncated. The icon sits in its side padding, which
+    // keeps the icon and label centered together and in naturalWidth.
     contentItem: Text {
-        text: control.text
+        text: control.showsLabel ? control.text : ""
+        leftPadding: control.iconAfterLabel ? 0 : control.iconSpace
+        rightPadding: control.iconAfterLabel ? control.iconSpace : 0
         font: control.font
-        color: !control.enabled
-            ? theme.textMuted
-            : (control.pressed
+        color: control.pressed
             ? theme.background
-            : (control.critical
-                ? theme.criticalText
-                : (control.highlighted ? theme.accentText : theme.text)))
+            : !control.enabled
+            ? theme.disabledText
+            : (control.quiet
+                ? theme.text
+                : (control.critical
+                    ? theme.criticalText
+                    : (control.highlighted ? theme.accentText : theme.text)))
         horizontalAlignment: control.textAlignment
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+        wrapMode: control.maximumLabelLines > 1 ? Text.WordWrap : Text.NoWrap
+        maximumLineCount: control.maximumLabelLines
+
+        Loader {
+            objectName: "buttonIcon"
+            active: control.hasIcon
+            // A property, not an id: ids inside contentItem defeat its deferral.
+            readonly property Text label: control.contentItem
+            // Where the label's own text starts, from the padded edge.
+            readonly property real labelOffset: {
+                var spare = label.width - label.leftPadding - label.rightPadding - label.contentWidth
+                return label.horizontalAlignment === Text.AlignLeft ? 0
+                    : label.horizontalAlignment === Text.AlignRight ? spare : spare / 2
+            }
+            // Whole pixels keep the glyph's grid on the panel's grid.
+            x: !control.showsLabel ? Math.round((label.width - width) / 2)
+                : Math.round(labelOffset +
+                    (control.iconAfterLabel ? label.contentWidth + theme.iconLabelGap : 0))
+            y: Math.round((label.height - height) / 2)
+            sourceComponent: Icon {
+                name: control.icon.name
+                size: control.iconPixelSize
+                color: control.icon.color.a > 0 && control.enabled && !control.pressed
+                    ? control.icon.color : control.contentItem.color
+            }
+        }
     }
 
     EinkRefreshArea {

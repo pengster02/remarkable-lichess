@@ -13,6 +13,9 @@ Column {
     // again) -- resign/abort opt into this via BoardScreen.confirmResign / the
     // Settings "Confirm resign / abort" toggle. Off = the normal two-tap.
     property bool extraConfirm: false
+    // Optional Icon.qml name shown before the action's label in every state
+    // (e.g. "resign", "draw", "takeback").
+    property string icon: ""
     property int armLevel: 0
     readonly property bool armed: confirmControl.armLevel > 0
     signal confirmed()
@@ -32,6 +35,7 @@ Column {
     AppButton {
         objectName: "confirmActionPrimary"
         width: parent.width
+        icon.name: confirmControl.icon
         text: confirmControl.busy
             ? confirmControl.busyText
             : (confirmControl.armed

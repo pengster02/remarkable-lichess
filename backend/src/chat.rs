@@ -1,0 +1,252 @@
+//! Player chat in a live game: the one-tap presets the app may send and the
+//! opponent lines the board shows. There is no keyboard and no history.
+//!
+//! Board API, pinned at lichess-org/api `294bdb4`:
+//! - `POST /api/board/game/{gameId}/chat` takes a form with `room`
+//!   (`player` | `spectator`) and `text`
+//!   (`doc/specs/tags/board/api-board-game-gameId-chat.yaml` L8-34);
+//! - the game stream's `chatLine` event carries `room`, `username` and `text`
+//!   (`doc/specs/schemas/ChatLineEvent.yaml`).
+//!
+//! The presets are lila's (`ui/lib/src/chat/preset.ts` L30-33 at `ccfcb37`):
+//! the whole `start` group, and the `end` group without "I've got to go" and
+//! "Bye!".
+
+use crate::lichess::models::{ChatLine, ChatRoom};
+use crate::protocol::BackendMessage;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+/// Offered from the game's start until your second move.
+pub const START_PRESETS: [&str; 4] = ["Hello", "Good luck", "Have fun!", "You too!"];
+/// Offered with the result once the game has ended.
+pub const END_PRESETS: [&str; 3] = ["Good game", "Well played", "Thank you"];
+
+/// lila's `Line.textMaxSize`: Lichess accepts no longer line, so a longer one
+/// on the stream is not a real chat line.
+const LINE_LIMIT: usize = 140;
+
+/// The only text the app writes to a Lichess chat. It can only be made from
+/// the preset lists, so no other text can reach the chat request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ChatPreset(&'static str);
+
+impl ChatPreset {
+    pub fn parse(text: &str) -> Option<Self> {
+        START_PRESETS.iter().chain(END_PRESETS.iter())
+            .find(|preset| **preset == text)
+            .map(|preset| Self(preset))
+    }
+
+    pub fn text(self) -> &'static str {
+        self.0
+    }
+}
+
+/// The opponent's player-room line, ready for the board, or `None` for a
+/// line the board does not show: spectator chat, your own echoed lines,
+/// Lichess's system lines (draw and takeback notices the board already
+/// shows), lines in an AI game, and empty lines.
+pub fn opponent_line(game_id: &str, line: &ChatLine, opponent_id: Option<&str>) -> Option<BackendMessage> {
+    if line.room != ChatRoom::Player {
+        return None;
+    }
+    // A Lichess user ID is the lowercased username. The ID only exists for a
+    // human opponent, and it never names the player or the "lichess" account.
+    if !opponent_id.is_some_and(|id| id.eq_ignore_ascii_case(&line.username)) {
+        return None;
+    }
+    Some(BackendMessage::ChatLine {
+        game_id: game_id.to_owned(),
+        username: line.username.clone(),
+        text: one_line(&line.text)?,
+    })
+}
+
+/// Untrusted text as one plain line: line breaks, tabs and other control
+/// characters become spaces, and invisible direction and width marks, which
+/// could reorder or hide what the name says, are dropped.
+fn one_line(text: &str) -> Option<String> {
+    let visible = text.chars()
+        .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then(|| line.chars().take(LINE_LIMIT).collect())
+}
+
+/// Presets already sent, or on their way, in the games that sent one most
+/// recently. Kept in the backend so a reloaded frontend cannot send one twice,
+/// and per game so going to another game (Next game, Back then Resume) and
+/// returning cannot either.
+#[derive(Clone, Default)]
+pub struct SentPresets(Arc<Mutex<Vec<SentLog>>>);
+
+/// How many games' presets are kept; the oldest goes first. Far more games
+/// than anyone switches between while chatting.
+const SENT_LOG_GAMES: usize = 32;
+
+struct SentLog {
+    game_id: String,
+    // true once Lichess has accepted the line; false while it is on its way.
+    presets: BTreeMap<ChatPreset, bool>,
+}
+
+/// What a request to send a preset should do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PresetClaim {
+    /// Not sent in this game yet: post it.
+    Post,
+    /// The same preset is already on its way: its own reply will answer.
+    InFlight,
+    /// Already sent in this game: report it sent, post nothing.
+    Sent,
+}
+
+impl SentPresets {
+    pub fn claim(&self, game_id: &str, preset: ChatPreset) -> PresetClaim {
+        let mut logs = self.0.lock().expect("chat preset log poisoned");
+        // The game claimed last stays newest, so a game in use is never dropped.
+        let log = match logs.iter().position(|log| log.game_id == game_id) {
+            Some(index) => logs.remove(index),
+            None => SentLog { game_id: game_id.to_owned(), presets: BTreeMap::new() },
+        };
+        if logs.len() >= SENT_LOG_GAMES {
+            logs.remove(0);
+        }
+        logs.push(log);
+        let log = logs.last_mut().expect("just pushed");
+        match log.presets.get(&preset) {
+            Some(true) => PresetClaim::Sent,
+            Some(false) => PresetClaim::InFlight,
+            None => {
+                log.presets.insert(preset, false);
+                PresetClaim::Post
+            }
+        }
+    }
+
+    /// Settles a claimed preset: kept as sent, or released so it can be retried.
+    pub fn settle(&self, game_id: &str, preset: ChatPreset, sent: bool) {
+        let mut logs = self.0.lock().expect("chat preset log poisoned");
+        let Some(log) = logs.iter_mut().find(|log| log.game_id == game_id) else {
+            return;
+        };
+        if sent {
+            log.presets.insert(preset, true);
+        } else {
+            log.presets.remove(&preset);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(room: ChatRoom, username: &str, text: &str) -> ChatLine {
+        ChatLine { room, username: username.into(), text: text.into() }
+    }
+
+    #[test]
+    fn only_the_preset_texts_can_be_sent() {
+        for text in START_PRESETS.iter().chain(END_PRESETS.iter()) {
+            assert_eq!(ChatPreset::parse(text).map(ChatPreset::text), Some(*text));
+        }
+        for text in ["", "hello", "Good luck ", " Hello", "Good luck!", "I've got to go", "Bye!", "gg",
+                     "Hello\n", "Good game; DROP TABLE"] {
+            assert_eq!(ChatPreset::parse(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_opponents_player_room_line_reaches_the_board() {
+        assert_eq!(
+            opponent_line("g1", &line(ChatRoom::Player, "MagnusFan", "Good luck!"), Some("magnusfan")),
+            Some(BackendMessage::ChatLine {
+                game_id: "g1".into(), username: "MagnusFan".into(), text: "Good luck!".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn spectator_own_system_and_ai_game_lines_stay_off_the_board() {
+        let opponent = Some("magnusfan");
+        assert_eq!(opponent_line("g1", &line(ChatRoom::Spectator, "MagnusFan", "hi all"), opponent), None);
+        assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "beezy93", "Good luck"), opponent), None);
+        assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "lichess", "White offers draw"), opponent), None);
+        assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "MagnusFan", "hi"), None), None);
+        assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "MagnusFan", " \n\t "), opponent), None);
+    }
+
+    #[test]
+    fn untrusted_text_becomes_one_short_plain_line() {
+        let shown = |text: &str| match opponent_line("g1", &line(ChatRoom::Player, "rival", text), Some("rival")) {
+            Some(BackendMessage::ChatLine { text, .. }) => text,
+            other => panic!("expected a chat line, got {other:?}"),
+        };
+        assert_eq!(shown("  Good\nluck,\r\n\thave   fun  "), "Good luck, have fun");
+        assert_eq!(shown("ab\u{202E}cd\u{200B}ef\u{2066}gh\u{FEFF}"), "abcdefgh");
+        assert_eq!(shown("bell\u{7}here"), "bell here");
+        assert_eq!(shown("<b>bold</b> &amp;"), "<b>bold</b> &amp;");
+        let long = "é".repeat(500);
+        assert_eq!(shown(&long).chars().count(), LINE_LIMIT);
+    }
+
+    #[test]
+    fn each_preset_is_sent_once_per_game() {
+        let sent = SentPresets::default();
+        let hello = ChatPreset::parse("Hello").unwrap();
+        let gg = ChatPreset::parse("Good game").unwrap();
+        assert_eq!(sent.claim("g1", hello), PresetClaim::Post);
+        assert_eq!(sent.claim("g1", hello), PresetClaim::InFlight);
+        assert_eq!(sent.claim("g1", gg), PresetClaim::Post);
+        sent.settle("g1", hello, true);
+        assert_eq!(sent.claim("g1", hello), PresetClaim::Sent);
+        // A failed post can be tried again.
+        sent.settle("g1", gg, false);
+        assert_eq!(sent.claim("g1", gg), PresetClaim::Post);
+        // A new game starts a new log; a late reply from the old one changes nothing.
+        assert_eq!(sent.claim("g2", hello), PresetClaim::Post);
+        sent.settle("g1", gg, true);
+        assert_eq!(sent.claim("g2", gg), PresetClaim::Post);
+    }
+
+    // Next game, or Back then Resume, opens a fresh board: going to another
+    // game and back must not let the first game's preset go again.
+    #[test]
+    fn a_preset_stays_sent_after_visiting_another_game() {
+        let sent = SentPresets::default();
+        let hello = ChatPreset::parse("Hello").unwrap();
+        assert_eq!(sent.claim("a", hello), PresetClaim::Post);
+        sent.settle("a", hello, true);
+        assert_eq!(sent.claim("b", hello), PresetClaim::Post);
+        sent.settle("b", hello, true);
+        assert_eq!(sent.claim("a", hello), PresetClaim::Sent);
+        assert_eq!(sent.claim("b", hello), PresetClaim::Sent);
+        // A reply for a game claimed earlier still settles that game.
+        let gg = ChatPreset::parse("Good game").unwrap();
+        assert_eq!(sent.claim("a", gg), PresetClaim::Post);
+        assert_eq!(sent.claim("b", gg), PresetClaim::Post);
+        sent.settle("a", gg, true);
+        assert_eq!(sent.claim("a", gg), PresetClaim::Sent);
+        assert_eq!(sent.claim("b", gg), PresetClaim::InFlight);
+    }
+
+    #[test]
+    fn the_log_keeps_the_most_recently_used_games() {
+        let sent = SentPresets::default();
+        let hello = ChatPreset::parse("Hello").unwrap();
+        for game in 0..SENT_LOG_GAMES {
+            let id = format!("g{game}");
+            assert_eq!(sent.claim(&id, hello), PresetClaim::Post);
+            sent.settle(&id, hello, true);
+        }
+        // g0 is used again, so g1 is now the oldest and goes first.
+        assert_eq!(sent.claim("g0", hello), PresetClaim::Sent);
+        assert_eq!(sent.claim("new", hello), PresetClaim::Post);
+        assert_eq!(sent.claim("g0", hello), PresetClaim::Sent);
+        assert_eq!(sent.claim("g2", hello), PresetClaim::Sent);
+        assert_eq!(sent.claim("g1", hello), PresetClaim::Post);
+    }
+}

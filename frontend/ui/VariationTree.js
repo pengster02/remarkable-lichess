@@ -112,6 +112,11 @@ function numberedLine(rootFen, moves, firstPly) {
     }).join(" ")
 }
 
+// Score-sheet numbering from the root FEN: "7… O-O 8. c3".
+function notation(moves, fen) {
+    return numberedLine(fen || "", moves)
+}
+
 function tips(root) {
     var parents = new Set(root.nodes.map(function(node) { return node.parent }))
     var rows = []

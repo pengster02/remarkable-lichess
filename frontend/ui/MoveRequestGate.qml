@@ -6,14 +6,17 @@ QtObject {
     property var pending: null
     signal submitRequested(var message)
 
-    function submit(from, to, promotion, requestId, positionId) {
+    // `label` names the move for the status line ("Nf3"). It stays local:
+    // Lichess takes UCI, and the name is only display text.
+    function submit(from, to, promotion, requestId, positionId, label) {
         if (gate.gameId.length === 0 || gate.pending !== null) return false
         gate.pending = {
             gameId: gate.gameId,
             id: requestId,
             from: from,
             to: to,
-            promotion: promotion
+            promotion: promotion,
+            label: label || ""
         }
         gate.submitRequested({
             type: "MakeMove",

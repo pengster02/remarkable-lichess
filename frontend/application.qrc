@@ -6,12 +6,19 @@
         <file>ui/AppButton.qml</file>
         <file>ui/AppDialog.qml</file>
         <file>ui/AppPageHeader.qml</file>
+        <file>ui/TopBar.qml</file>
         <file>ui/MenuRow.qml</file>
+        <file>ui/ListRow.qml</file>
+        <file>ui/Icon.qml</file>
         <file>ui/SegmentedControl.qml</file>
         <file>ui/BoardToolButton.qml</file>
         <file>ui/ConfirmAction.qml</file>
         <file>ui/EinkRefreshArea.qml</file>
+        <file>ui/ScreenRefresh.qml</file>
+        <file>ui/RefreshSwipe.qml</file>
+        <file>ui/EinkFlash.js</file>
         <file>ui/EinkPagedFlickable.qml</file>
+        <file>ui/SwipeGesture.js</file>
         <file>ui/MoveRequestGate.qml</file>
         <file>ui/ChessDisplay.qml</file>
         <file>ui/MoveListCell.qml</file>
@@ -21,26 +28,56 @@
         <file>ui/PromotionDialog.qml</file>
         <file>ui/SectionCard.qml</file>
         <file>ui/SettingsToggle.qml</file>
+        <file>ui/SettingsChoiceTile.qml</file>
         <file>ui/QrCode.qml</file>
         <file>ui/OpenChallengeShare.qml</file>
+        <file>ui/TimeControlGrid.qml</file>
+        <file>ui/SeekModePicker.qml</file>
+        <file>ui/ClockStepper.qml</file>
+        <file>ui/SeekMemory.js</file>
         <file>ui/StartupScreen.qml</file>
         <file>ui/LoginScreen.qml</file>
+        <file>ui/LoginStep.qml</file>
+        <file>ui/LoginNotice.qml</file>
+        <file>ui/LoginText.js</file>
+        <file>ui/QrEncode.js</file>
         <file>ui/HomeScreen.qml</file>
+        <file>ui/HomeSectionHeader.qml</file>
+        <file>ui/HomeGameRow.qml</file>
+        <file>ui/MiniBoard.qml</file>
+        <file>ui/HomeChallengeRow.qml</file>
+        <file>ui/HomeNotice.qml</file>
+        <file>ui/PostedSeeksNotice.qml</file>
         <file>ui/HomeReadState.qml</file>
+        <file>ui/CardAction.qml</file>
         <file>ui/SeekScreen.qml</file>
         <file>ui/SettingsScreen.qml</file>
         <file>ui/GameHistoryScreen.qml</file>
+        <file>ui/HistoryFormat.qml</file>
+        <file>ui/HistoryGameCard.qml</file>
+        <file>ui/HistoryResultMarker.qml</file>
         <file>ui/GameReviewScreen.qml</file>
+        <file>ui/ReviewMemory.js</file>
         <file>ui/VariationTree.js</file>
         <file>ui/VariationDialog.qml</file>
         <file>ui/OpeningExplorerDialog.qml</file>
+        <file>ui/OpeningMoveRow.qml</file>
+        <file>ui/ReviewNavIcon.qml</file>
         <file>ui/PgnExportDialog.qml</file>
         <file>ui/BoardScreen.qml</file>
         <file>ui/Premove.js</file>
         <file>ui/BoardSquare.qml</file>
+        <file>ui/BoardArrows.qml</file>
         <file>ui/BoardStyle.qml</file>
         <file>ui/BoardPreview.qml</file>
         <file>ui/PlayerBar.qml</file>
+        <file>ui/GameChat.qml</file>
+        <file>ui/ChatPresetGrid.qml</file>
+        <file>assets/fonts/Inter-Regular.otf</file>
+        <file>assets/fonts/Inter-Bold.otf</file>
+        <file>assets/fonts/LICENSE-Inter.txt</file>
+        <file>assets/fonts/AppIconGlyphs.ttf</file>
+        <file>assets/fonts/LICENSE-AppIconGlyphs.txt</file>
         <file>assets/pieces/cburnett/wK.png</file>
         <file>assets/pieces/cburnett/wQ.png</file>
         <file>assets/pieces/cburnett/wR.png</file>

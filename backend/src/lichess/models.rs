@@ -1,5 +1,6 @@
 use crate::pgn_export::PgnGameId;
 use serde::Deserialize;
+use shakmaty::uci::UciMove;
 use shakmaty::Color;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -80,6 +81,16 @@ pub struct PlayingGame {
     pub seconds_left: Option<i64>,
     #[serde(default)]
     pub opponent: Option<PlayingOpponent>,
+    // Home's board thumbnail and clock. Lichess sends the FEN's placement
+    // field, the account's side, the last move's two squares ("e2e4"), and
+    // whether the account has moved yet. Optional like every field here: an
+    // older or sparse row keeps its text-only summary.
+    pub fen: Option<String>,
+    pub color: Option<String>,
+    #[serde(rename = "lastMove")]
+    pub last_move: Option<String>,
+    #[serde(rename = "hasMoved")]
+    pub has_moved: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -232,7 +243,23 @@ pub enum GameStreamMessage {
     #[serde(rename = "opponentGone")]
     Gone(OpponentGone),
     #[serde(rename = "chatLine")]
-    Chat,
+    Chat(ChatLine),
+}
+
+// ChatLineEvent.yaml (lichess-org/api 294bdb4): every field is required, and
+// `room` is "player" or "spectator". An unknown room drops the whole line.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatRoom {
+    Player,
+    Spectator,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ChatLine {
+    pub room: ChatRoom,
+    pub username: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -250,6 +277,12 @@ pub struct EventGame {
     pub is_my_turn: Option<bool>,
     #[serde(rename = "secondsLeft")]
     pub seconds_left: Option<i64>,
+    // The same thumbnail fields as PlayingGame (GameEventInfo shares its schema).
+    pub fen: Option<String>,
+    #[serde(rename = "lastMove")]
+    pub last_move: Option<String>,
+    #[serde(rename = "hasMoved")]
+    pub has_moved: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -370,7 +403,8 @@ pub struct ChallengeEventRef {
 #[serde(tag = "type")]
 pub enum EventStreamMessage {
     #[serde(rename = "gameStart")]
-    GameStart { game: EventGame },
+    // Boxed: the thumbnail fields made this variant far larger than the rest.
+    GameStart { game: Box<EventGame> },
     #[serde(rename = "gameFinish")]
     GameFinish { game: GameFinishInfo },
     #[serde(rename = "challenge")]
@@ -619,6 +653,30 @@ pub struct HistoryGame {
     pub winner: GameWinner,
     #[serde(default, deserialize_with = "deserialize_archive_opening")]
     pub opening: Option<GameOpening>,
+    // Real-time terms for a "Blitz 3+2" label. Speed alone groups many clocks,
+    // and deriving terms from the speed would invent them.
+    #[serde(default, deserialize_with = "deserialize_optional_named_object")]
+    pub clock: Option<ArchiveClock>,
+    // Correspondence terms. Unlimited games carry neither field.
+    #[serde(default, rename = "daysPerTurn", deserialize_with = "deserialize_archive_days_per_turn")]
+    pub days_per_turn: Option<u32>,
+}
+
+// Export clocks are whole seconds, unlike the Board stream's milliseconds
+// (lichess-org/api GameJson.yaml `clock.initial`/`clock.increment`). Both
+// terms are required: a partial clock would show half a time control.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub struct ArchiveClock {
+    pub initial: u32,
+    pub increment: u32,
+}
+
+fn deserialize_archive_days_per_turn<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Zero days is no correspondence term. Keeping it would label "0 days".
+    Ok(deserialize_optional_metadata::<_, u32>(deserializer)?.filter(|days| *days > 0))
 }
 
 fn deserialize_history_game_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -678,6 +736,10 @@ impl HistoryGame {
 pub struct GameMoveAnalysis {
     pub score: Option<ArchivedScore>,
     pub judgment: Option<MoveJudgment>,
+    // Lichess's best move from the position before this ply, as an ordinary
+    // from-to UCI move. Only its shape is checked here; Review checks it is
+    // legal there before drawing it (`game::replay::review_best_move`).
+    pub best: Option<UciMove>,
 }
 
 // Independent fields admit conflicting scores. Picking a preferred field
@@ -1071,7 +1133,11 @@ where
                 .map(str::to_owned);
             Some(MoveJudgment { name: name.into(), comment })
         });
-        GameMoveAnalysis { score, judgment }
+        // A drop or null move has no board arrow, so only a from-to move is kept.
+        let best = entry.get("best").and_then(serde_json::Value::as_str)
+            .and_then(|uci| uci.parse::<UciMove>().ok())
+            .filter(|uci| matches!(uci, UciMove::Normal { .. }));
+        GameMoveAnalysis { score, judgment, best }
     }).collect())
 }
 
@@ -1163,7 +1229,7 @@ mod tests {
         let json = r#"{"type":"gameStart","game":{"id":"abcd1234","gameId":"abcd1234","source":"friend","speed":"correspondence","rated":false,"color":"white","variant":{"key":"standard","name":"Standard"},"compat":{"board":true,"bot":false},"status":{"id":20,"name":"started"},"isMyTurn":true,"secondsLeft":7200}}"#;
         let msg: EventStreamMessage = serde_json::from_str(json).unwrap();
         assert_eq!(msg, EventStreamMessage::GameStart {
-            game: EventGame {
+            game: Box::new(EventGame {
                 id: "abcd1234".into(),
                 source: Some("friend".into()),
                 speed: Some("correspondence".into()),
@@ -1175,7 +1241,10 @@ mod tests {
                 status: Some(EventGameStatus { name: "started".into() }),
                 is_my_turn: Some(true),
                 seconds_left: Some(7200),
-            },
+                fen: None,
+                last_move: None,
+                has_moved: None,
+            }),
         });
     }
 
@@ -1298,6 +1367,30 @@ mod tests {
     }
 
     #[test]
+    fn parses_playing_response_thumbnail_fields() {
+        // Shape of lila's GameJsonView.ownerPreview, which backs nowPlaying and gameStart.
+        let json = r#"{"nowPlaying":[{"fullId":"abcd1234wxyz","gameId":"abcd1234","color":"black",
+            "fen":"rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR","hasMoved":true,"isMyTurn":false,
+            "lastMove":"e7e5","speed":"blitz","perf":"blitz","rated":true,"secondsLeft":151,
+            "source":"friend","variant":{"key":"standard","name":"Standard"}}]}"#;
+        let game = &serde_json::from_str::<PlayingResponse>(json).unwrap().now_playing[0];
+        assert_eq!(game.fen.as_deref(), Some("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR"));
+        assert_eq!(game.color.as_deref(), Some("black"));
+        assert_eq!(game.last_move.as_deref(), Some("e7e5"));
+        assert_eq!(game.has_moved, Some(true));
+        assert_eq!(game.seconds_left, Some(151));
+
+        let start = r#"{"type":"gameStart","game":{"id":"abcd1234","fen":"8/8/8/8/8/8/8/K6k",
+            "lastMove":"a2a1","hasMoved":false}}"#;
+        let EventStreamMessage::GameStart { game } = serde_json::from_str(start).unwrap() else {
+            panic!("expected gameStart");
+        };
+        assert_eq!(game.fen.as_deref(), Some("8/8/8/8/8/8/8/K6k"));
+        assert_eq!(game.last_move.as_deref(), Some("a2a1"));
+        assert_eq!(game.has_moved, Some(false));
+    }
+
+    #[test]
     fn parses_account_with_perfs() {
         let json = r#"{"id":"myid","username":"MyUser","perfs":{
             "ultraBullet":{"games":3,"rating":1688,"rd":364,"prov":true},
@@ -1342,9 +1435,11 @@ mod tests {
 
     #[test]
     fn parses_history_game_ndjson_line() {
-        let json = r#"{"id":"abcd1234","rated":true,"variant":"standard","speed":"rapid","perf":"rapid","createdAt":1700000000000,"lastMoveAt":1700000600000,"status":"mate","players":{"white":{"user":{"id":"myuser","name":"MyUser"},"rating":1600},"black":{"user":{"id":"bob","name":"Bob"},"rating":1580}},"winner":"white","opening":{"eco":"C50","name":"Italian Game","ply":4}}"#;
+        let json = r#"{"id":"abcd1234","rated":true,"variant":"standard","speed":"rapid","perf":"rapid","createdAt":1700000000000,"lastMoveAt":1700000600000,"status":"mate","players":{"white":{"user":{"id":"myuser","name":"MyUser"},"rating":1600},"black":{"user":{"id":"bob","name":"Bob"},"rating":1580}},"winner":"white","opening":{"eco":"C50","name":"Italian Game","ply":4},"clock":{"initial":600,"increment":5,"totalTime":800}}"#;
         let game: HistoryGame = serde_json::from_str(json).unwrap();
         assert_eq!(game.id.as_deref(), Some("abcd1234"));
+        assert_eq!(game.clock, Some(ArchiveClock { initial: 600, increment: 5 }));
+        assert_eq!(game.days_per_turn, None);
         assert_eq!(game.rated, Some(true));
         assert_eq!(game.variant.as_deref(), Some("standard"));
         assert_eq!(game.speed.as_deref(), Some("rapid"));
@@ -1867,6 +1962,47 @@ mod tests {
     }
 
     #[test]
+    fn history_reads_clock_terms_in_seconds_and_correspondence_days() {
+        let row = serde_json::json!({"id": "abcd1234", "createdAt": 7, "speed": "blitz"});
+        let absent: HistoryGame = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!((absent.clock, absent.days_per_turn), (None, None));
+        for (clock, expected) in [
+            (serde_json::json!({"initial": 180, "increment": 2, "totalTime": 260}),
+                Some(ArchiveClock { initial: 180, increment: 2 })),
+            (serde_json::json!({"initial": 30, "increment": 0}), Some(ArchiveClock { initial: 30, increment: 0 })),
+            (serde_json::json!({"initial": 0, "increment": 1}), Some(ArchiveClock { initial: 0, increment: 1 })),
+            (serde_json::json!({"initial": 180}), None),
+            (serde_json::json!({"initial": -1, "increment": 2}), None),
+            (serde_json::json!({"initial": 1.5, "increment": 2}), None),
+            (serde_json::json!({"initial": "180", "increment": 2}), None),
+            (serde_json::json!([180, 2]), None),
+            (serde_json::json!("3+2"), None),
+            (serde_json::Value::Null, None),
+        ] {
+            let mut game = row.clone();
+            game["clock"] = clock;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.id.as_deref(), Some("abcd1234"));
+            assert_eq!(parsed.speed.as_deref(), Some("blitz"));
+            assert_eq!(parsed.clock, expected);
+        }
+        for (days, expected) in [
+            (serde_json::json!(3), Some(3)),
+            (serde_json::json!(14), Some(14)),
+            (serde_json::json!(0), None),
+            (serde_json::json!(-2), None),
+            (serde_json::json!("3"), None),
+            (serde_json::Value::Null, None),
+        ] {
+            let mut game = row.clone();
+            game["daysPerTurn"] = days;
+            let parsed: HistoryGame = serde_json::from_value(game).unwrap();
+            assert_eq!(parsed.id.as_deref(), Some("abcd1234"));
+            assert_eq!(parsed.days_per_turn, expected);
+        }
+    }
+
+    #[test]
     fn history_keeps_a_game_with_malformed_outcome_fields() {
         for winner in [serde_json::json!(null), serde_json::json!(false), serde_json::json!({"color": "black"})] {
             let game: HistoryGame = serde_json::from_value(serde_json::json!({
@@ -1901,6 +2037,38 @@ mod tests {
         assert_eq!(export.analysis[0].score, Some(ArchivedScore::Centipawns(25)));
         assert_eq!(export.analysis[1].judgment.as_ref().unwrap().name, "Inaccuracy");
         assert_eq!(export.analysis[2].score, Some(ArchivedScore::Mate(3)));
+    }
+
+    #[test]
+    fn game_export_keeps_only_well_formed_best_moves() {
+        use shakmaty::{Role, Square};
+        let export: GameExport = serde_json::from_str(r#"{
+            "id":"abcd1234","moves":"e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1",
+            "analysis":[
+                {"eval":25},
+                {"eval":85,"best":"d5e4","judgment":{"name":"Inaccuracy"}},
+                {"eval":90,"best":"e7e8q"},
+                {"eval":10,"best":"e1h1"},
+                {"eval":10,"best":"0000"},
+                {"eval":10,"best":"Q@e4"},
+                {"eval":10,"best":"e9e4"},
+                {"eval":10,"best":"d5e4x"},
+                {"eval":10,"best":""},
+                {"eval":10,"best":42},
+                {"eval":10,"best":null}
+            ]
+        }"#).unwrap();
+        let best: Vec<_> = export.analysis.iter().map(|entry| entry.best).collect();
+        assert_eq!(best, [
+            None,
+            Some(UciMove::Normal { from: Square::D5, to: Square::E4, promotion: None }),
+            Some(UciMove::Normal { from: Square::E7, to: Square::E8, promotion: Some(Role::Queen) }),
+            Some(UciMove::Normal { from: Square::E1, to: Square::H1, promotion: None }),
+            None, None, None, None, None, None, None,
+        ]);
+        // A rejected best move leaves the rest of its ply intact.
+        assert_eq!(export.analysis[4].score, Some(ArchivedScore::Centipawns(10)));
+        assert_eq!(export.analysis[1].judgment.as_ref().unwrap().name, "Inaccuracy");
     }
 
     #[test]
@@ -2107,10 +2275,21 @@ mod tests {
     }
 
     #[test]
-    fn chat_events_parse_as_ignored_stream_messages() {
+    fn chat_events_parse_with_their_room_author_and_text() {
         let json =
             r#"{"type":"chatLine","room":"player","username":"opponent","text":"gg"}"#;
         let msg: GameStreamMessage = serde_json::from_str(json).unwrap();
-        assert_eq!(msg, GameStreamMessage::Chat);
+        assert_eq!(msg, GameStreamMessage::Chat(ChatLine {
+            room: ChatRoom::Player, username: "opponent".into(), text: "gg".into(),
+        }));
+        let json = r#"{"type":"chatLine","room":"spectator","username":"Kenneth","text":"Good luck"}"#;
+        let msg: GameStreamMessage = serde_json::from_str(json).unwrap();
+        assert!(matches!(msg, GameStreamMessage::Chat(ChatLine { room: ChatRoom::Spectator, .. })));
+        // Both the room and the text are required, and no other room exists.
+        for json in [r#"{"type":"chatLine","username":"opponent","text":"gg"}"#,
+                     r#"{"type":"chatLine","room":"player","username":"opponent"}"#,
+                     r#"{"type":"chatLine","room":"team","username":"opponent","text":"gg"}"#] {
+            assert!(serde_json::from_str::<GameStreamMessage>(json).is_err(), "{json}");
+        }
     }
 }

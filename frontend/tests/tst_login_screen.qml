@@ -1,6 +1,7 @@
 import QtQuick 2.5
 import QtTest 1.2
 import "../ui"
+import "../ui/QrEncode.js" as QrEncode
 
 TestCase {
     name: "LoginScreen"
@@ -55,6 +56,7 @@ TestCase {
 
     function init() {
         login.darkMode = false
+        login.signInCoolingDown = false
         login.phase = "idle"
         login.startLogin()
         sent = []
@@ -271,5 +273,220 @@ TestCase {
         compare(login.qrModules, 0)
         compare(login.authorizeUrl, "")
         verify(!login.showingQr)
+    }
+
+    function test_newCodeButtonRequestsAFreshChallenge() {
+        login.handleMessage(challenge(21))
+        var previous = login.signInRequestId
+        var button = findChild(login, "newCodeButton")
+        verify(button !== null)
+        verify(button.enabled)
+        button.clicked()
+        compare(sent.length, 1)
+        compare(sent[0].type, "StartLogin")
+        verify(login.signInRequestId > previous)
+        compare(login.phase, "starting")
+        verify(!login.showingQr)
+    }
+
+    function test_newCodeWaitsOutASignInCooldown() {
+        login.handleMessage(challenge(21))
+        login.signInCoolingDown = true
+        var button = findChild(login, "newCodeButton")
+        verify(!button.enabled)
+        login.signInCoolingDown = false
+        verify(button.enabled)
+    }
+
+    // The ~300-character link no longer competes with the code on the page;
+    // it is one tap away and closes itself once that code is spent.
+    function test_linkOpensOnRequestAndClosesWithTheCode() {
+        login.handleMessage(challenge(21))
+        verify(login.showingUrl)
+        verify(!login.showingLink)
+        var url = findChild(login, "authorizeUrlText")
+        compare(url.text, login.authorizeUrl)
+
+        findChild(login, "showSignInLinkButton").clicked()
+        verify(login.showingLink)
+        var dialog = findChild(login, "signInLinkDialog")
+        dialog.dismissed()
+        verify(!login.showingLink)
+
+        findChild(login, "showSignInLinkButton").clicked()
+        verify(login.showingLink)
+        login.handleMessage({type: "LoginVerifying", request_id: login.signInRequestId})
+        verify(!login.showingLink)
+        compare(login.linkRequested, false)
+        // A later code starts with the link closed again.
+        login.startLogin()
+        login.handleMessage(challenge(21))
+        verify(login.showingUrl && !login.showingLink)
+    }
+
+    function test_codeLifetimeComesFromTheChallenge() {
+        compare(login.codeLifetimeText(), "The code appears below in a moment.")
+        login.handleMessage(challenge(21))
+        compare(login.codeLifetimeSecs, 300)
+        compare(login.codeLifetimeText(), "The code works for 5 minutes.")
+        login.startLogin()
+        compare(login.codeLifetimeSecs, 0)
+    }
+
+    function test_failureReadsAsASentenceThatKeepsWordsWhole() {
+        login.handleMessage({type: "LoginFailed", reason: "this reMarkable isn't on a Wi-Fi network yet",
+                             request_id: login.signInRequestId})
+        // statusText() keeps the backend's reason as sent; only what is drawn
+        // gains a capital and an unbreakable hyphen ("Wi-" / "Fi" otherwise).
+        compare(login.statusText(), "this reMarkable isn't on a Wi-Fi network yet")
+        compare(findChild(login, "qrStatusText").text, "This reMarkable isn't on a Wi-⁠Fi network yet")
+        verify(findChild(login, "qrStatusHeading").text.length > 0)
+        var retry = findChild(login, "retryLoginButton")
+        verify(retry.highlighted)
+        verify(retry.enabled)
+    }
+
+    function test_savedSignInNoticeKeepsTheReasonVerbatim() {
+        var reason = "Lichess rejected the current sign-in. Sign in again."
+        login.handleMessage({type: "TokenInvalid", reason: reason})
+        var notice = findChild(login, "savedSignInErrorText")
+        compare(notice.text, reason)
+        compare(findChild(notice, "loginNoticeLabel").text, "Lichess rejected the current sign-⁠in. Sign in again.")
+    }
+
+    function test_qrCanvasIsSampledWithoutSmoothing() {
+        login.handleMessage(challenge(21))
+        var canvas = findChild(login, "qrCanvas")
+        verify(canvas !== null)
+        // A linearly filtered texture blurs every module edge whenever the
+        // code lands on a half pixel.
+        verify(!canvas.smooth)
+        var plate = findChild(login, "qrPlate")
+        compare(plate.x, Math.floor(plate.x))
+        compare(plate.y, Math.floor(plate.y))
+    }
+
+    // The same four the QR sign-in asks for (backend oauth::SCOPES): in the
+    // link the code opens, and in the typed fallback for a device without a
+    // camera.
+    function test_tokenModeListsTheExactScopes() {
+        login.showManualEntry()
+        var wanted = ["board:play", "challenge:read", "challenge:write", "preference:read"]
+        compare(login.tokenScopes, wanted)
+        var link = findChild(login, "tokenLinkText")
+        verify(link !== null)
+        verify(link.text.indexOf("lichess.org/") !== -1)
+        verify(link.text.replace(/⁠/g, "").indexOf("lichess.org/account/oauth/token/create") !== -1)
+        for (var i = 0; i < wanted.length; ++i) {
+            verify(link.text.indexOf(wanted[i]) !== -1, wanted[i])
+            verify(login.tokenCreateUrl.indexOf("scopes%5B%5D=" + wanted[i]) !== -1, wanted[i])
+        }
+    }
+
+    function test_tokenCodeOpensThePrefilledTokenPage() {
+        verify(login.tokenQr === null)
+        login.showManualEntry()
+        compare(login.tokenCreateUrl,
+                "https://lichess.org/account/oauth/token/create?scopes%5B%5D=board:play" +
+                "&scopes%5B%5D=challenge:read&scopes%5B%5D=challenge:write" +
+                "&scopes%5B%5D=preference:read&description=reMarkable")
+        // Exactly that link, encoded at the backend crate's level M.
+        var expected = QrEncode.encode(login.tokenCreateUrl)
+        verify(login.tokenQr !== null)
+        compare(login.tokenQr.size, expected.size)
+        compare(login.tokenQr.rows, expected.rows)
+        var qr = findChild(login, "tokenQrCode")
+        compare(qr.moduleCount, expected.size)
+        compare(qr.rows, expected.rows)
+        compare(qr.quietZone, 4)
+        compare(qr.totalModules, expected.size + 8)
+        verify(qr.moduleSize >= theme.loginQrModuleMin && qr.moduleSize <= theme.loginQrModuleMax)
+        compare(qr.width, qr.moduleSize * qr.totalModules)
+        // Leaving token entry doesn't repaint the code the next time.
+        login.startLogin()
+        verify(login.tokenQr === null)
+        login.showManualEntry()
+        compare(login.tokenQr.rows, expected.rows)
+    }
+
+    function test_tokenCodeStaysDarkOnLightInDarkMode() {
+        login.darkMode = true
+        login.showManualEntry()
+        var plate = findChild(login, "tokenQrPlate")
+        compare(plate.color, Qt.rgba(1, 1, 1, 1))
+        var qr = findChild(login, "tokenQrCode")
+        compare(qr.darkColor, Qt.rgba(0, 0, 0, 1))
+        compare(qr.lightColor, Qt.rgba(1, 1, 1, 1))
+        var canvas = findChild(qr, "qrCanvas")
+        verify(!canvas.smooth)
+    }
+
+    function test_tokenErrorsSayWhatToDoNext_data() {
+        return [
+            {tag: "missing permission", reason: "Create a Lichess token with Board play (board:play) permission.",
+             tone: "error", hint: "The code above makes a new token with it ticked."},
+            {tag: "rejected", reason: "Lichess rejected this sign-in. Check the token and its permissions.",
+             tone: "error", hint: "Check each character, or scan the code for a new token."},
+            {tag: "network", reason: "Could not verify your sign-in. Check your connection and try again.",
+             tone: "error", hint: ""},
+            {tag: "rate limited", reason: "Lichess limited sign-in requests.", wait: true,
+             tone: "wait", hint: "Sign in unlocks when the wait is over."},
+            {tag: "maintenance", reason: "Lichess sign-in is temporarily unavailable.", wait: true,
+             tone: "wait", hint: "Sign in unlocks when the wait is over."}
+        ]
+    }
+
+    function test_tokenErrorsSayWhatToDoNext(data) {
+        login.showManualEntry()
+        findChild(login, "tokenField").text = "fixture"
+        login.saveToken()
+        // main.qml starts the shared sign-in wait from the reply's retry hint.
+        if (data.wait) login.signInCoolingDown = true
+        login.handleMessage({type: "LoginFailed", reason: data.reason, request_id: login.signInRequestId})
+        var notice = findChild(login, "tokenErrorText")
+        compare(notice.text, data.reason)
+        compare(notice.tone, data.tone)
+        compare(notice.detail, data.hint)
+        // The notice takes the typed-link slot instead of adding a row.
+        // (Effective visibility is always false in this hidden window, so
+        // the slot is checked through the screen's own state and heights.)
+        var slot = findChild(login, "tokenHelp")
+        verify(login.showingTokenNotice)
+        compare(slot.height, notice.height)
+        verify(findChild(login, "saveTokenButton").enabled === !data.wait)
+
+        login.signInCoolingDown = false
+        if (data.wait) {
+            // A wait that is over is no longer a problem to show.
+            compare(login.errorMessage, "")
+            verify(!login.showingTokenNotice)
+            compare(slot.height, findChild(login, "tokenLinkText").height)
+        } else {
+            compare(login.errorMessage, data.reason)
+            verify(login.showingTokenNotice)
+        }
+    }
+
+    function test_signedOutReplyIsNotARejection() {
+        login.handleMessage({type: "TokenInvalid", reason: "no token saved"})
+        compare(login.savedSignInError, "")
+        var reason = "Lichess rejected the current sign-in. Sign in again."
+        login.handleMessage({type: "TokenInvalid", reason: reason})
+        compare(login.savedSignInError, reason)
+        // A stray reply after it doesn't erase the real reason.
+        login.handleMessage({type: "TokenInvalid", reason: "no token saved"})
+        compare(login.savedSignInError, reason)
+        login.savedSignInError = ""
+    }
+
+    function test_tokenModeOffersTheOtherSignIn() {
+        login.showManualEntry()
+        var other = findChild(login, "backToScanButton")
+        compare(other.text, "Sign in without a token")
+        sent = []
+        other.clicked()
+        compare(sent.length, 1)
+        compare(sent[0].type, "StartLogin")
+        verify(!login.showingTokenEntry)
     }
 }

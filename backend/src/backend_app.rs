@@ -1,17 +1,20 @@
+use crate::chat::{self, ChatPreset, PresetClaim, SentPresets};
 use crate::credentials;
 use crate::game::outcome::outcome;
-use crate::game::replay::{replay_export, review_line_hash, ExportReplay, OpeningExplorerPosition};
+use crate::game::replay::{
+    cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
+};
 use crate::game::session::GameSession;
-use crate::game::rules::{analysis_position, apply_analysis_move, replay_uci_game_from_position, starting_position, supports_variant};
+use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
-    http_retry_after, user_facing_reason, LichessClient,
-    LICHESS_BASE_URL,
+    http_retry_after, seek_rating_range_error, user_facing_reason, GameClock, LichessClient,
+    CORRESPONDENCE_DAYS, LICHESS_BASE_URL,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
-    ChallengeResolution, ChallengeResult, ChallengeTerms, EventGame, EventStreamMessage, GameStreamMessage,
-    Account, ArchivedScore, ExportText, GameExport, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
+    ChallengeResolution, ChallengeResult, ChallengeTerms, ChatLine, EventGame, EventStreamMessage, GameStreamMessage,
+    Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
@@ -20,9 +23,9 @@ use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
     MoveAnalysis, OngoingGameSummary,
-    OpeningExplorerRequest, RatingSummary, ReadWaitReason, ReviewGameDetails,
+    OpeningExplorerRequest, RatingRange, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
-    MSG_TYPE_BACKEND_TO_FRONTEND,
+    APP_VERSION, MSG_TYPE_BACKEND_TO_FRONTEND,
 };
 use crate::qr::QrMatrix;
 use crate::variations::{self, ReviewVariations};
@@ -213,6 +216,10 @@ struct HomeGameList {
     // A bounded finish record survives Board teardown. Session-only data misses late
     // account events, while a second cache could expire the same game at a different time.
     finished: VecDeque<FinishedHomeGame>,
+    // Games paired from an open seek (source lobby or pool), for the result
+    // card's New opponent. gameFull has no source; the account's list and
+    // gameStart do, and a resumed game may have only one of them.
+    seek_games: VecDeque<String>,
 }
 
 struct FinishedHomeGame {
@@ -262,6 +269,14 @@ fn fill_home_preview_details(game: &mut OngoingGameSummary, known: &OngoingGameS
     if game.board_supported.is_none() {
         game.board_supported = known.board_supported;
         game.board_unavailable_reason.clone_from(&known.board_unavailable_reason);
+    }
+    // Side and speed never change within a game. The position and last move
+    // belong to the event: copying them would pair an old board with a new turn.
+    if game.color.is_none() {
+        game.color.clone_from(&known.color);
+    }
+    if game.speed.is_none() {
+        game.speed.clone_from(&known.speed);
     }
 }
 
@@ -316,6 +331,21 @@ impl HomeGameList {
         self.finished_game(id).is_some()
     }
 
+    fn note_source(&mut self, id: &str, source: Option<&str>) {
+        if !matches!(source, Some("lobby" | "pool")) || self.paired_by_seek(id) {
+            return;
+        }
+        // The finish record's bound: a game ends long before 128 newer ones start.
+        if self.seek_games.len() == 128 {
+            self.seek_games.pop_front();
+        }
+        self.seek_games.push_back(id.to_owned());
+    }
+
+    fn paired_by_seek(&self, id: &str) -> bool {
+        self.seek_games.iter().any(|known| known == id)
+    }
+
     fn finished_game(&self, id: &str) -> Option<&FinishedHomeGame> {
         self.finished.iter().find(|finished| finished.id == id)
     }
@@ -357,8 +387,8 @@ impl HomeGameList {
     fn include_previews(&self, mut games: Vec<OngoingGameSummary>, now: Instant) -> Vec<OngoingGameSummary> {
         for preview in &self.previews {
             let mut game = preview.game.clone();
-            game.correspondence_age_ms = game.correspondence_seconds_left
-                .map(|_| now.saturating_duration_since(preview.received_at).as_millis() as u64);
+            game.correspondence_age_ms = (game.correspondence_seconds_left.is_some() || game.clock_running)
+                .then(|| now.saturating_duration_since(preview.received_at).as_millis() as u64);
             if let Some(listed) = games.iter_mut().find(|listed| listed.game_id == game.game_id) {
                 fill_home_preview_details(&mut game, listed);
                 *listed = game;
@@ -570,17 +600,31 @@ impl GameRequest {
     }
 }
 
+// `fen` (a From Position start) belongs to the two challenges that take it;
+// the seek and link specs have no such field.
 enum MatchKind {
-    Seek { rated: bool, color: String },
-    Direct { username: String, rated: bool, color: String },
-    Computer { level: u8, color: String },
+    // `rating_range` limits the opponents; None seeks anyone.
+    Seek { rated: bool, color: String, rating_range: Option<RatingRange> },
+    Direct { username: String, rated: bool, color: String, fen: Option<String> },
+    Computer { level: u8, color: String, fen: Option<String> },
     Open { rated: bool },
+}
+
+impl MatchKind {
+    fn start_fen(&self) -> Option<&str> {
+        match self {
+            Self::Direct { fen, .. } | Self::Computer { fen, .. } => fen.as_deref(),
+            Self::Seek { .. } | Self::Open { .. } => None,
+        }
+    }
 }
 
 struct MatchRequest {
     kind: MatchKind,
     minutes: u32,
     increment: u32,
+    // Correspondence days per move, sent instead of the clock.
+    days: Option<u32>,
     request_id: Option<u32>,
 }
 
@@ -591,8 +635,21 @@ fn board_clock_estimate_seconds(limit_seconds: u64, increment_seconds: u32) -> u
 }
 
 impl MatchRequest {
+    // A correspondence seek is one POST that returns its ID, like a computer
+    // game or a link. Replacing it mid-request could post it unseen.
     fn is_creation(&self) -> bool {
-        matches!(self.kind, MatchKind::Computer { .. } | MatchKind::Open { .. })
+        match self.kind {
+            MatchKind::Computer { .. } | MatchKind::Open { .. } => true,
+            MatchKind::Seek { .. } => self.days.is_some(),
+            MatchKind::Direct { .. } => false,
+        }
+    }
+
+    fn clock(&self) -> GameClock {
+        match self.days {
+            Some(days) => GameClock::Correspondence { days },
+            None => GameClock::RealTime { minutes: self.minutes, increment: self.increment },
+        }
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -602,13 +659,33 @@ impl MatchRequest {
             _ => (60, BOARD_BLITZ_MIN_ESTIMATE_SECONDS,
                 "Choose Blitz or slower for tablet play, such as 3+0 or 1+3."),
         };
-        if self.minutes > 180 || self.increment > max_increment {
-            return Err("Time control is outside the allowed range.");
+        if let Some(days) = self.days {
+            if !CORRESPONDENCE_DAYS.contains(&days) {
+                return Err("Choose 1, 2, 3, 5, 7, 10 or 14 days per move.");
+            }
+            // The specs say the clock must be omitted with `days`.
+            if self.minutes != 0 || self.increment != 0 {
+                return Err("Choose a clock or days per move, not both.");
+            }
+            // The seek spec offers `color` only for real-time seeks.
+            if matches!(&self.kind, MatchKind::Seek { color, .. } if color != "random") {
+                return Err("Lichess picks your color in a correspondence seek.");
+            }
+        } else {
+            if self.minutes > 180 || self.increment > max_increment {
+                return Err("Time control is outside the allowed range.");
+            }
+            if self.minutes == 0 && self.increment == 0 {
+                return Err("Choose some starting time or an increment.");
+            }
         }
-        if self.minutes == 0 && self.increment == 0 {
-            return Err("Choose some starting time or an increment.");
+        // Both kinds of seek take a range; answer a bad one before posting.
+        if let MatchKind::Seek { rating_range: Some(range), .. } = &self.kind {
+            if let Some(error) = seek_rating_range_error(*range) {
+                return Err(error);
+            }
         }
-        if let MatchKind::Computer { level, color } = &self.kind {
+        if let MatchKind::Computer { level, color, .. } = &self.kind {
             if !(1..=8).contains(level) {
                 return Err("Computer level must be a whole number from 1 to 8.");
             }
@@ -616,7 +693,18 @@ impl MatchRequest {
                 return Err("Choose White, Black, or Random.");
             }
         }
-        if board_clock_estimate_seconds(60 * u64::from(self.minutes), self.increment) < min_estimate {
+        if let Some(fen) = self.kind.start_fen() {
+            // FromPositionFEN.yaml: "the game cannot be rated" (lila ApiConfig.validRated).
+            if matches!(self.kind, MatchKind::Direct { rated: true, .. }) {
+                return Err("A game from a position cannot be rated.");
+            }
+            // The same check the board makes before playing such a game.
+            if fen == "startpos" || starting_position(fen).is_err() {
+                return Err("That starting position is not valid.");
+            }
+        }
+        if self.days.is_none() &&
+                board_clock_estimate_seconds(60 * u64::from(self.minutes), self.increment) < min_estimate {
             return Err(speed_error);
         }
         Ok(())
@@ -662,21 +750,161 @@ mod match_clock_tests {
 
     #[test]
     fn validates_match_clocks_using_the_selected_action() {
-        let seek = MatchKind::Seek { rated: false, color: "random".into() };
-        let direct = MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into() };
+        let seek = MatchKind::Seek { rated: false, color: "random".into(), rating_range: None };
+        let direct = MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into(), fen: None };
         let open = MatchKind::Open { rated: false };
-        let computer = MatchKind::Computer { level: 3, color: "white".into() };
+        let computer = MatchKind::Computer { level: 3, color: "white".into(), fen: None };
         for (kind, minutes, below, valid, speed) in [
             (seek, 0, 11, 12, "Rapid"),
             (direct, 1, 2, 3, "Blitz"),
             (open, 2, 1, 2, "Blitz"),
             (computer, 0, 4, 5, "Blitz"),
         ] {
-            let mut request = MatchRequest { kind, minutes, increment: below, request_id: Some(1) };
+            let mut request = MatchRequest { kind, minutes, increment: below, days: None, request_id: Some(1) };
             assert!(request.validate().unwrap_err().contains(speed));
             request.increment = valid;
             assert_eq!(request.validate(), Ok(()));
         }
+    }
+
+    fn correspondence(kind: MatchKind, days: u32) -> MatchRequest {
+        MatchRequest { kind, minutes: 0, increment: 0, days: Some(days), request_id: Some(1) }
+    }
+
+    fn every_correspondence_kind() -> [MatchKind; 3] {
+        [
+            MatchKind::Seek { rated: true, color: "random".into(), rating_range: None },
+            MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into(), fen: None },
+            MatchKind::Computer { level: 3, color: "white".into(), fen: None },
+        ]
+    }
+
+    // Days replace the clock, so no speed floor applies, but only Lichess's
+    // own choices leave the device.
+    #[test]
+    fn validates_days_per_move_against_the_lichess_set() {
+        for days in CORRESPONDENCE_DAYS {
+            for kind in every_correspondence_kind() {
+                let request = correspondence(kind, days);
+                assert_eq!(request.validate(), Ok(()), "{days}");
+                assert_eq!(request.clock(), GameClock::Correspondence { days });
+            }
+        }
+        for days in [0, 4, 6, 8, 15, 30] {
+            for kind in every_correspondence_kind() {
+                assert_eq!(correspondence(kind, days).validate(),
+                    Err("Choose 1, 2, 3, 5, 7, 10 or 14 days per move."), "{days}");
+            }
+        }
+    }
+
+    #[test]
+    fn correspondence_requests_carry_no_clock() {
+        for kind in every_correspondence_kind() {
+            let mut request = correspondence(kind, 3);
+            request.minutes = 10;
+            assert_eq!(request.validate(), Err("Choose a clock or days per move, not both."));
+            request.minutes = 0;
+            request.increment = 5;
+            assert_eq!(request.validate(), Err("Choose a clock or days per move, not both."));
+        }
+        let real_time = MatchRequest {
+            kind: MatchKind::Computer { level: 3, color: "white".into(), fen: None },
+            minutes: 5, increment: 3, days: None, request_id: None,
+        };
+        assert_eq!(real_time.clock(), GameClock::RealTime { minutes: 5, increment: 3 });
+    }
+
+    // A seek's color is real-time only; a challenge keeps the chosen side.
+    #[test]
+    fn correspondence_seek_leaves_the_color_to_lichess() {
+        for color in ["white", "black"] {
+            let seek = correspondence(MatchKind::Seek { rated: false, color: color.into(), rating_range: None }, 3);
+            assert_eq!(seek.validate(), Err("Lichess picks your color in a correspondence seek."));
+            let direct = correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: color.into(), fen: None }, 3);
+            assert_eq!(direct.validate(), Ok(()));
+            let computer = correspondence(MatchKind::Computer { level: 1, color: color.into(), fen: None }, 3);
+            assert_eq!(computer.validate(), Ok(()));
+        }
+        let computer = correspondence(MatchKind::Computer { level: 9, color: "white".into(), fen: None }, 3);
+        assert_eq!(computer.validate(), Err("Computer level must be a whole number from 1 to 8."));
+    }
+
+    // One POST returns the seek's ID; a second request must not replace it
+    // mid-flight. A real-time seek is a held-open search that may be replaced.
+    #[test]
+    fn a_correspondence_seek_is_a_one_shot_creation() {
+        assert!(correspondence(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }, 3).is_creation());
+        let real_time = MatchRequest {
+            kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
+            minutes: 10, increment: 0, days: None, request_id: Some(1),
+        };
+        assert!(!real_time.is_creation());
+        assert!(!correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: "white".into(), fen: None }, 3)
+            .is_creation());
+        assert!(correspondence(MatchKind::Computer { level: 3, color: "white".into(), fen: None }, 3).is_creation());
+    }
+
+    // A Rematch of a From Position game restarts from its position. Lichess
+    // refuses a rated one (FromPositionFEN.yaml), and the board must load it.
+    #[test]
+    fn a_position_start_is_casual_and_must_load() {
+        const ODDS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1";
+        let direct = |rated: bool, fen: &str| MatchRequest {
+            kind: MatchKind::Direct { username: "friend".into(), rated, color: "black".into(), fen: Some(fen.into()) },
+            minutes: 10, increment: 0, days: None, request_id: Some(1),
+        };
+        assert_eq!(direct(false, ODDS).validate(), Ok(()));
+        assert_eq!(direct(true, ODDS).validate(), Err("A game from a position cannot be rated."));
+        assert_eq!(direct(false, "startpos").validate(), Err("That starting position is not valid."));
+        assert_eq!(direct(false, "8/8/8/8 w - - 0 1").validate(), Err("That starting position is not valid."));
+        let computer = |fen: &str| correspondence(MatchKind::Computer { level: 2, color: "white".into(), fen: Some(fen.into()) }, 3);
+        assert_eq!(computer(ODDS).validate(), Ok(()));
+        assert_eq!(computer("not a position").validate(), Err("That starting position is not valid."));
+        // The speed floor still applies to a position start.
+        let mut fast = direct(false, ODDS);
+        fast.minutes = 1;
+        assert!(fast.validate().unwrap_err().contains("Blitz"));
+        assert_eq!(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }.start_fen(), None);
+    }
+
+    fn seek_in_range(days: Option<u32>, min: u32, max: u32) -> MatchRequest {
+        MatchRequest {
+            kind: MatchKind::Seek { rated: true, color: "random".into(), rating_range: Some(RatingRange { min, max }) },
+            minutes: if days.is_some() { 0 } else { 10 }, increment: 0, days, request_id: Some(1),
+        }
+    }
+
+    // Real-time and correspondence seeks both take a range. One Lichess
+    // would refuse is answered on the form instead of being posted.
+    #[test]
+    fn seeks_check_their_rating_range_before_posting() {
+        for days in [None, Some(3)] {
+            assert_eq!(seek_in_range(days, 1320, 1720).validate(), Ok(()), "{days:?}");
+            assert_eq!(seek_in_range(days, 400, 800).validate(), Ok(()), "{days:?}");
+            for (min, max) in [(1720, 1320), (1500, 1500)] {
+                assert_eq!(seek_in_range(days, min, max).validate(),
+                    Err("Choose a lower opponent rating before a higher one."), "{days:?} {min}-{max}");
+            }
+            for (min, max) in [(0, 600), (399, 800), (3700, 4100)] {
+                assert_eq!(seek_in_range(days, min, max).validate(),
+                    Err("Opponent ratings must be between 400 and 4000."), "{days:?} {min}-{max}");
+            }
+            // The failure is the seek's own, so it lands beside Find an opponent.
+            assert!(matches!(seek_in_range(days, 1720, 1320).failure("No".into()),
+                BackendMessage::SeekFailed { request_id: 1, .. }));
+        }
+        // A seek for any opponent is unchanged.
+        let mut any = seek_in_range(None, 1320, 1720);
+        any.kind = MatchKind::Seek { rated: true, color: "random".into(), rating_range: None };
+        assert_eq!(any.validate(), Ok(()));
+    }
+
+    #[test]
+    fn correspondence_seek_failures_reply_as_seek_failures() {
+        let request = correspondence(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }, 3);
+        assert!(matches!(request.failure("No".into()),
+            BackendMessage::SeekFailed { request_id: 1, ref message, .. } if message == "No"));
     }
 }
 
@@ -942,6 +1170,78 @@ fn game_for_request<'a>(
     Ok(game)
 }
 
+/// A game stream's chat line as the board shows it: only the opponent's
+/// player-room lines, the opponent named by this game's own snapshot.
+fn chat_line_reply(game_id: &str, line: &ChatLine, session: Option<&GameSession>) -> Option<BackendMessage> {
+    let session = session.filter(|session| session.game_id == game_id)?;
+    chat::opponent_line(game_id, line, session.opponent_player.id.as_deref())
+}
+
+/// Why a SendChat posts nothing.
+#[derive(Debug, PartialEq, Eq)]
+enum ChatRefusal {
+    /// Not a preset, no account, or not the open board's game.
+    Failed(&'static str),
+    /// The same preset is already on its way: its own reply will answer.
+    InFlight,
+    /// Already sent in this game.
+    Sent,
+}
+
+impl ChatRefusal {
+    /// The reply that answers the refused SendChat at once, if any.
+    fn reply(self, game_id: &str, text: &str) -> Option<BackendMessage> {
+        let (game_id, text) = (game_id.to_owned(), text.to_owned());
+        match self {
+            Self::Failed(message) => Some(BackendMessage::ChatFailed { game_id, text, message: message.to_owned() }),
+            Self::InFlight => None,
+            Self::Sent => Some(BackendMessage::ChatSent { game_id, text }),
+        }
+    }
+}
+
+/// Whether a SendChat may post its preset. Claims the preset when it may.
+fn admit_chat(
+    game_id: &str,
+    text: &str,
+    connected: bool,
+    attached_game_id: Option<&str>,
+    presets: &SentPresets,
+) -> Result<ChatPreset, ChatRefusal> {
+    let preset = ChatPreset::parse(text).ok_or(ChatRefusal::Failed("Only the preset messages can be sent."))?;
+    if !connected {
+        return Err(ChatRefusal::Failed("Not connected to Lichess"));
+    }
+    // The open board's game, playing or finished: Lichess takes player chat
+    // after the end, when the session itself is gone.
+    if attached_game_id != Some(game_id) {
+        return Err(ChatRefusal::Failed("This game is no longer open."));
+    }
+    match presets.claim(game_id, preset) {
+        PresetClaim::Post => Ok(preset),
+        PresetClaim::InFlight => Err(ChatRefusal::InFlight),
+        PresetClaim::Sent => Err(ChatRefusal::Sent),
+    }
+}
+
+/// Posts a claimed preset and settles its claim. `None` when Lichess refused
+/// the credential, which signs the account out instead of answering.
+async fn settle_chat(
+    client: &LichessClient,
+    game_id: String,
+    preset: ChatPreset,
+    presets: &SentPresets,
+) -> Option<BackendMessage> {
+    let result = client.write_player_chat(&game_id, preset).await;
+    presets.settle(&game_id, preset, result.is_ok());
+    let text = preset.text().to_owned();
+    match result {
+        Ok(()) => Some(BackendMessage::ChatSent { game_id, text }),
+        Err(error) if is_unauthorized(&error) => None,
+        Err(error) => Some(BackendMessage::ChatFailed { game_id, text, message: error.to_string() }),
+    }
+}
+
 fn wifi_link_state_at(network_root: &Path) -> Option<bool> {
     let mut found = false;
     let mut connected = false;
@@ -1033,6 +1333,9 @@ pub struct LichessBackend {
     // OAuth gates would let a different sign-in method repeat a throttled attempt.
     sign_in_retry_after: Arc<std::sync::Mutex<Option<RetryWait>>>,
     pending_sign_in: Option<SignInAttempt>,
+    // Revokes a signed-out token at Lichess. The local sign-in is already gone,
+    // so this never holds the backend lock during network I/O.
+    sign_out: Option<tokio::task::JoinHandle<()>>,
     move_submission: Option<tokio::task::JoinHandle<()>>,
     // Per-game waits let a Board change repeat the limit. Sharing this wait
     // with streams or other actions would block updates or leaving the game.
@@ -1044,6 +1347,9 @@ pub struct LichessBackend {
     // Sharing the wait with moves would interfere with play during the pause.
     game_action_cooldown: HeaderRetryCooldown,
     game_stream: Option<GameStream>,
+    // Chat presets already sent in the newest game that sent one. Outside the
+    // stream, so leaving and reopening a board cannot send a preset twice.
+    chat_presets: SentPresets,
     // appload-client's own send_message does two unsynchronized raw libc::send()
     // calls (header, then payload) with no locking at all -- confirmed by reading
     // its source. We spawn multiple concurrent tasks that each hold a cloned
@@ -1093,11 +1399,13 @@ impl LichessBackend {
             cloud_cooldown: HeaderRetryCooldown::default(),
             sign_in_retry_after: Arc::new(std::sync::Mutex::new(None)),
             pending_sign_in: None,
+            sign_out: None,
             move_submission: None,
             move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
             game_action_cooldown: HeaderRetryCooldown::default(),
             game_stream: None,
+            chat_presets: SentPresets::default(),
             write_lock: Arc::new(std::sync::Mutex::new(())),
         }
     }
@@ -1768,18 +2076,7 @@ impl LichessBackend {
         while clock_ms.last() == Some(&None) {
             clock_ms.pop();
         }
-        let analysis: Vec<MoveAnalysis> = export.analysis.iter().take(replay.moves.len())
-            .map(|entry| {
-                let (eval_cp, mate_in) = match entry.score {
-                    Some(ArchivedScore::Centipawns(cp)) => (Some(cp), None),
-                    Some(ArchivedScore::Mate(mate)) => (None, Some(mate)),
-                    None => (None, None),
-                };
-                let (judgment, judgment_comment) = entry.judgment.as_ref()
-                    .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
-                MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment }
-            })
-            .collect();
+        let analysis = review_move_analysis(&export.analysis, &replay.fens, replay.moves.len());
         let mut reply = BackendMessage::GameMoves {
             game_id: export.id.clone(), request_id, moves: replay.moves, fens: replay.fens, initial_in_check: replay.initial_in_check,
             line_hash,
@@ -2004,14 +2301,15 @@ impl LichessBackend {
                 match replay_uci_game_from_position(position, &pv.moves) {
                     Ok(replay) => BackendMessage::CloudEvaluation {
                         request_id: request.request_id,
-                        requested_fen: request.requested_fen,
                         evaluation: CloudEvaluationLine {
                             eval_cp: pv.cp,
                             mate_in: pv.mate,
                             depth: cloud.depth,
                             knodes: cloud.knodes,
                             best_line: replay.move_history,
+                            best_move: cloud_first_move(&request.requested_fen, &pv.moves),
                         },
+                        requested_fen: request.requested_fen,
                     },
                     Err(error) => {
                         log::warn!("could not replay cloud best line: {error:#}");
@@ -2116,17 +2414,18 @@ impl LichessBackend {
         promotion: Option<String>,
         request_id: Option<u32>,
     ) {
-        match apply_analysis_move(&fen, &from, &to, promotion.as_deref()) {
-            Ok((next_fen, san, legal_moves, in_check, status)) => self.send(
+        match analysis_advance(&fen, &from, &to, promotion.as_deref()) {
+            Ok(advance) => self.send(
                 replier,
                 &BackendMessage::AnalysisMove {
                     request_id,
                     from_fen: fen,
-                    fen: next_fen,
-                    san,
-                    legal_moves: legal_moves.into_boxed_slice(),
-                    in_check,
-                    status,
+                    fen: advance.fen,
+                    san: advance.san,
+                    legal_moves: advance.legal_moves.into_boxed_slice(),
+                    in_check: advance.in_check,
+                    status: advance.status,
+                    captured_piece: advance.captured_piece,
                 },
             ),
             Err(error) => self.send_analysis_failure(
@@ -2164,17 +2463,49 @@ impl LichessBackend {
     }
 
     async fn handle_log_out(&mut self, replier: &BackendReplier<Self>) {
+        // The first request already holds the token to revoke; a repeat would
+        // find none and report a clean sign-out before that revocation ends.
+        if self.sign_out.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let revocation = match self.remove_sign_in().await {
+            Ok(revocation) => revocation,
+            Err(message) => {
+                self.send(replier, &BackendMessage::LogoutFailed { message });
+                return;
+            }
+        };
+        let replier = replier.clone();
+        self.sign_out = Some(tokio::spawn(async move {
+            let reply = sign_out_reply(revocation).await;
+            let mut backend = replier.backend.lock().await;
+            backend.sign_out = None;
+            // A sign-in that completed meanwhile (after a frontend reload) owns
+            // the screen; returning to sign-in would discard it.
+            if backend.client.is_none() {
+                backend.send(&replier, &reply);
+            }
+        }));
+    }
+
+    /// Removes this tablet's sign-in: the saved token first, so a failure leaves
+    /// the account signed in and usable, then every account activity. Returns a
+    /// client for the token still to revoke at Lichess: the signed-in one, or the
+    /// saved token when no account was installed.
+    async fn remove_sign_in(&mut self) -> Result<Option<LichessClient>, String> {
         self.stop_sign_in(None).await;
+        let revocation = self.client.clone().or_else(|| {
+            let saved = std::fs::read_to_string(&self.token_path).ok()?;
+            let token = saved.trim();
+            (!token.is_empty()).then(|| LichessClient::for_router(token.to_owned()))
+        });
         if let Err(error) = std::fs::remove_file(&self.token_path) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                self.send(replier, &BackendMessage::LogoutFailed {
-                    message: format!("Could not remove the saved sign-in: {error}"),
-                });
-                return;
+                return Err(format!("Could not remove the saved sign-in: {error}"));
             }
         }
         self.clear_authenticated_account().await;
-        self.send(replier, &BackendMessage::AuthenticationRequired);
+        Ok(revocation)
     }
 
     async fn reject_authenticated_account(&mut self, replier: &BackendReplier<Self>) {
@@ -2219,6 +2550,35 @@ impl LichessBackend {
             self.game_stream = None;
         }
         *self.session.lock().await = None;
+    }
+
+    // Chat runs beside board actions, not through their one-at-a-time gate:
+    // a preset never waits for, or holds up, a draw offer or a resignation.
+    fn start_chat(&mut self, replier: &BackendReplier<Self>, game_id: String, text: String) {
+        let account = self.client.clone()
+            .zip(self.account_stream.as_ref().map(|account| account.credential_rejected.clone()));
+        let attached = self.game_stream.as_ref().map(|stream| stream.game_id.as_str());
+        let preset = match admit_chat(&game_id, &text, account.is_some(), attached, &self.chat_presets) {
+            Ok(preset) => preset,
+            Err(refusal) => {
+                if let Some(reply) = refusal.reply(&game_id, &text) {
+                    self.send(replier, &reply);
+                }
+                return;
+            }
+        };
+        let Some((client, credential_rejected)) = account else { return };
+        let presets = self.chat_presets.clone();
+        let replier = replier.clone();
+        let write_lock = self.write_lock.clone();
+        // Not tied to the board: a preset tapped just before leaving still
+        // goes, within the one-shot request deadline.
+        tokio::spawn(async move {
+            match settle_chat(&client, game_id, preset, &presets).await {
+                Some(reply) => send_locked(&replier, &write_lock, &reply),
+                None => report_account_rejection(&replier, &credential_rejected),
+            }
+        });
     }
 
     async fn start_game_action<F, Fut>(
@@ -2716,6 +3076,23 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
     })
 }
 
+/// Revokes the signed-out token at Lichess. Without a token there is nothing
+/// left to revoke. A failure is only a note for the sign-in screen: the saved
+/// sign-in is already gone, and retrying would need the credential kept.
+async fn sign_out_reply(revocation: Option<LichessClient>) -> BackendMessage {
+    let token_revoked = match revocation {
+        None => true,
+        Some(client) => match client.revoke_token().await {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("could not revoke the signed-out token: {error}");
+                false
+            }
+        },
+    };
+    BackendMessage::SignedOut { token_revoked }
+}
+
 struct AccountEventScope<'a> {
     games: &'a AccountGames,
     challenges: &'a std::sync::Mutex<ChallengeList>,
@@ -2774,6 +3151,7 @@ async fn read_account_events(
                         }
                         let board_supported = game_start_board_support(&game);
                         let mut list = games.list.lock().expect("home game list lock poisoned");
+                        list.note_source(&game.id, game.source.as_deref());
                         let home_game = ongoing_game_from_start(&game, board_supported)
                             .filter(|_| previewed_games.insert(game.id.clone()))
                             .and_then(|preview| list.record_preview(attachment_requested_at, Instant::now(), preview, !first_announcement))
@@ -2945,6 +3323,26 @@ fn encode_board_reply(mut reply: BackendMessage) -> Option<String> {
     encode_bounded_reply(&reply)
 }
 
+// Per-ply analysis for Review, aligned with the replay's moves. `fens[ply]` is
+// the position ply `ply` was played from, where Lichess's best move must be
+// legal to be drawn.
+fn review_move_analysis(analysis: &[GameMoveAnalysis], fens: &[String], plies: usize) -> Vec<MoveAnalysis> {
+    analysis.iter().take(plies).enumerate()
+        .map(|(ply, entry)| {
+            let (eval_cp, mate_in) = match entry.score {
+                Some(ArchivedScore::Centipawns(cp)) => (Some(cp), None),
+                Some(ArchivedScore::Mate(mate)) => (None, Some(mate)),
+                None => (None, None),
+            };
+            let (judgment, judgment_comment) = entry.judgment.as_ref()
+                .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
+            let best = entry.best.as_ref()
+                .and_then(|best| review_best_move(fens.get(ply)?, best));
+            MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment, best }
+        })
+        .collect()
+}
+
 fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     if let Some(json) = encode_bounded_reply(reply) {
         return Some(json);
@@ -2975,6 +3373,18 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     }
     // Dropping optional data keeps every ply. Truncating the replay hides the
     // ending, while splitting it requires a different frontend protocol.
+    // Best-move arrows go first: the caption still names the move, and a
+    // packet that fitted before they were sent keeps everything it had.
+    let BackendMessage::GameMoves { analysis, .. } = reply else { return None; };
+    let mut removed_best_moves = false;
+    for entry in analysis.iter_mut() {
+        removed_best_moves |= entry.best.take().is_some();
+    }
+    if removed_best_moves {
+        if let Some(json) = encode_bounded_reply(reply) {
+            return Some(json);
+        }
+    }
     let BackendMessage::GameMoves { analysis, .. } = reply else { return None; };
     let mut removed_captions = false;
     for entry in analysis {
@@ -3481,8 +3891,11 @@ async fn refresh_home_games(
         Ok(games) => {
             let received_at = Instant::now();
             let wifi_connected = wifi_link_state();
-            let games = games.into_iter().map(ongoing_game_summary).collect();
             let mut list = game_list.list.lock().expect("home game list lock poisoned");
+            for game in &games {
+                list.note_source(&game.game_id, game.source.as_deref());
+            }
+            let games = games.into_iter().map(ongoing_game_summary).collect();
             let ongoing_games = list.record(request_started_at, received_at, games);
             send_locked(&replier, &write_lock, &BackendMessage::HomeState { request_id, wifi_connected, ongoing_games });
         }
@@ -3579,10 +3992,50 @@ fn ongoing_clock_support(speed: Option<&str>, source: Option<&str>, opponent: Op
     }
 }
 
+// The thumbnail draws only piece placement. Lichess sends that field alone,
+// but a full FEN, crazyhouse pockets or promoted markers must not reach a
+// board that expects eight ranks of eight squares, so anything else is dropped.
+fn thumbnail_placement(fen: &str) -> Option<String> {
+    let field = fen.split_whitespace().next()?.split('[').next()?.replace('~', "");
+    // Crazyhouse can append its pockets as a ninth slash-separated field.
+    let ranks: Vec<&str> = field.split('/').take(8).collect();
+    let complete = ranks.len() == 8 && ranks.iter().all(|rank| {
+        let mut files = 0;
+        for square in rank.chars() {
+            files += match square {
+                '1'..='8' => square.to_digit(10).unwrap_or(0),
+                'p' | 'n' | 'b' | 'r' | 'q' | 'k' | 'P' | 'N' | 'B' | 'R' | 'Q' | 'K' => 1,
+                _ => return false,
+            };
+        }
+        files == 8
+    });
+    complete.then(|| ranks.join("/"))
+}
+
+// Lichess's lastMove keys: origin and destination squares, possibly followed by
+// a promotion piece. Only the two squares are outlined.
+fn thumbnail_last_move(keys: &str) -> Option<String> {
+    let squares = keys.get(..4)?;
+    let valid = squares.as_bytes().chunks(2).all(|square| {
+        (b'a'..=b'h').contains(&square[0]) && (b'1'..=b'8').contains(&square[1])
+    });
+    valid.then(|| squares.to_owned())
+}
+
 fn ongoing_game_summary(game: PlayingGame) -> OngoingGameSummary {
     let opponent = game.opponent.as_ref();
     let clock = ongoing_clock_support(game.speed.as_deref(), game.source.as_deref(), opponent);
     let (board_supported, board_unavailable_reason) = board_support(game.variant.as_ref(), clock).summary_fields();
+    let speed = game.speed.filter(|speed| matches!(speed.as_str(),
+        "ultraBullet" | "bullet" | "blitz" | "rapid" | "classical" | "correspondence"));
+    let correspondence = speed.as_deref() == Some("correspondence");
+    // Like the deadline, show only the account's own running time: on the
+    // opponent's turn the clock would read as theirs.
+    let seconds_left = game.seconds_left
+        .filter(|_| game.is_my_turn && speed.is_some())
+        .and_then(|seconds| u32::try_from(seconds).ok());
+    let clock_seconds_left = seconds_left.filter(|_| !correspondence);
     OngoingGameSummary {
         game_id: game.game_id,
         // The built-in AI omits the username.
@@ -3591,13 +4044,19 @@ fn ongoing_game_summary(game: PlayingGame) -> OngoingGameSummary {
         }),
         opponent_rating: opponent.and_then(|player| player.rating),
         is_my_turn: game.is_my_turn,
-        correspondence_seconds_left: game.seconds_left
-            .filter(|_| game.is_my_turn && game.speed.as_deref() == Some("correspondence"))
-            .and_then(|seconds| u32::try_from(seconds).ok()),
+        correspondence_seconds_left: seconds_left.filter(|_| correspondence),
         correspondence_age_ms: None,
         variant: game.variant.map(|variant| variant.key),
         board_supported,
         board_unavailable_reason,
+        fen: game.fen.as_deref().and_then(thumbnail_placement),
+        color: game.color.filter(|color| matches!(color.as_str(), "white" | "black")),
+        last_move: game.last_move.as_deref().and_then(thumbnail_last_move),
+        speed,
+        // Lichess starts a clock once both sides have moved, so on the
+        // account's turn its own first move is the signal.
+        clock_running: clock_seconds_left.is_some() && game.has_moved == Some(true),
+        clock_seconds_left,
     }
 }
 
@@ -3613,6 +4072,10 @@ fn ongoing_game_from_start(event: &EventGame, board_supported: Option<bool>) -> 
         variant: Some(event.variant.clone()?),
         seconds_left: event.seconds_left,
         opponent: event.opponent.clone(),
+        fen: event.fen.clone(),
+        color: event.color.clone(),
+        last_move: event.last_move.clone(),
+        has_moved: event.has_moved,
     });
     game.board_supported = board_supported;
     game.board_unavailable_reason = if board_supported == Some(false) {
@@ -3654,6 +4117,29 @@ mod game_board_support_tests {
         assert!(list.record(later, later, vec![]).is_empty());
         assert!(list.has_finished("active") && list.has_finished("finished"));
         assert_eq!(list.replay(later).unwrap().age_ms, 0);
+    }
+
+    // GameSource.yaml: "lobby" is an open seek and "pool" a quick pairing.
+    // Only those can find another opponent; the rest name their own.
+    #[test]
+    fn only_seek_and_pool_games_are_remembered_for_a_new_opponent() {
+        let mut list = HomeGameList::default();
+        for (id, source) in [("lobby", Some("lobby")), ("pool", Some("pool")), ("friend", Some("friend")),
+                             ("ai", Some("ai")), ("arena", Some("arena")), ("unknown", None)] {
+            list.note_source(id, source);
+        }
+        assert!(list.paired_by_seek("lobby") && list.paired_by_seek("pool"));
+        assert!(!list.paired_by_seek("friend") && !list.paired_by_seek("ai") && !list.paired_by_seek("arena"));
+        assert!(!list.paired_by_seek("unknown"));
+        // The playing list and the start event both name the game once.
+        list.note_source("lobby", Some("lobby"));
+        assert_eq!(list.seek_games.iter().filter(|id| *id == "lobby").count(), 1);
+        // Bounded like the finish record: the oldest game leaves first.
+        for number in 0..127 {
+            list.note_source(&format!("seek{number}"), Some("lobby"));
+        }
+        assert_eq!(list.seek_games.len(), 128);
+        assert!(!list.paired_by_seek("lobby") && list.paired_by_seek("pool") && list.paired_by_seek("seek126"));
     }
 
     #[test]
@@ -3845,6 +4331,121 @@ mod game_board_support_tests {
             assert_eq!(summary.correspondence_seconds_left, (speed == "correspondence").then_some(1200));
         }
     }
+
+    #[test]
+    fn home_rows_carry_the_thumbnail_position_side_and_last_move() {
+        // Shape of a real nowPlaying row (lila's GameJsonView.ownerPreview).
+        let summary = ongoing_game_summary(serde_json::from_value(json!({
+            "fullId": "abcd1234wxyz", "gameId": "abcd1234", "color": "black",
+            "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R", "hasMoved": true,
+            "isMyTurn": false, "lastMove": "g1f3", "opponent": {"id": "bob", "rating": 1500, "username": "Bob"},
+            "perf": "correspondence", "rated": true, "secondsLeft": 172800, "source": "friend",
+            "speed": "correspondence", "variant": {"key": "standard", "name": "Standard"},
+        })).unwrap());
+        assert_eq!(summary.fen.as_deref(), Some("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R"));
+        assert_eq!(summary.color.as_deref(), Some("black"));
+        assert_eq!(summary.last_move.as_deref(), Some("g1f3"));
+        assert_eq!(summary.speed.as_deref(), Some("correspondence"));
+        assert_eq!(summary.correspondence_seconds_left, None);
+        assert_eq!(summary.clock_seconds_left, None);
+        assert!(!summary.clock_running);
+
+        // Sparse and malformed values leave a text-only row rather than a wrong board.
+        for (fen, expected) in [
+            ("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                Some("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")),
+            ("rnbqkb1r/pppppppp/8/8/8/8/PPPPPPPP/RNBQKB~NR/Nn", Some("rnbqkb1r/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR[Pp] w", Some("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP", None),
+            ("rnbqkbnr/ppppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", None),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN", None),
+            ("rnbqkbnr/pppppppp/9/8/8/8/PPPPPPPP/RNBQKBNR", None),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBXR", None),
+            ("", None),
+        ] {
+            assert_eq!(thumbnail_placement(fen).as_deref(), expected, "{fen}");
+        }
+        for (keys, expected) in [
+            ("e2e4", Some("e2e4")), ("e7e8q", Some("e7e8")), ("e4e4", Some("e4e4")),
+            ("", None), ("e2", None), ("i2e4", None), ("e9e4", None), ("é2e4", None),
+        ] {
+            assert_eq!(thumbnail_last_move(keys).as_deref(), expected, "{keys}");
+        }
+        let odd = ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": "abcd1234", "isMyTurn": true, "color": "random", "speed": "futureSpeed",
+            "fen": "not a board", "lastMove": "nope", "secondsLeft": 60,
+        })).unwrap());
+        assert_eq!((odd.fen, odd.color, odd.last_move, odd.speed), (None, None, None, None));
+        assert_eq!((odd.clock_seconds_left, odd.correspondence_seconds_left), (None, None));
+    }
+
+    #[test]
+    fn home_shows_the_accounts_real_time_clock_only_on_its_turn() {
+        let row = |speed: &str, my_turn: bool, has_moved: Option<bool>| ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": "clock123", "isMyTurn": my_turn, "speed": speed, "secondsLeft": 151,
+            "hasMoved": has_moved, "color": "white",
+        })).unwrap());
+
+        let running = row("blitz", true, Some(true));
+        assert_eq!(running.clock_seconds_left, Some(151));
+        assert!(running.clock_running);
+        assert_eq!(running.correspondence_seconds_left, None);
+        assert_eq!(running.speed.as_deref(), Some("blitz"));
+        // Before the account's first move Lichess counts the first-move timer.
+        for has_moved in [Some(false), None] {
+            let waiting = row("rapid", true, has_moved);
+            assert_eq!(waiting.clock_seconds_left, Some(151));
+            assert!(!waiting.clock_running);
+        }
+        let theirs = row("classical", false, Some(true));
+        assert_eq!(theirs.clock_seconds_left, None);
+        assert!(!theirs.clock_running);
+        let correspondence = row("correspondence", true, Some(true));
+        assert_eq!(correspondence.correspondence_seconds_left, Some(151));
+        assert_eq!(correspondence.clock_seconds_left, None);
+        assert!(!correspondence.clock_running);
+    }
+
+    #[test]
+    fn home_previews_keep_the_events_position_and_age_running_clocks() {
+        let event: EventGame = serde_json::from_value(json!({
+            "id": "start123", "isMyTurn": true, "speed": "rapid", "secondsLeft": 600, "hasMoved": true,
+            "variant": {"key": "standard", "name": "Standard"}, "status": {"name": "started"},
+            "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR", "lastMove": "e7e5", "color": "white",
+            "opponent": {"username": "Opponent", "rating": 1575}, "compat": {"board": true},
+        })).unwrap();
+        let start = ongoing_game_from_start(&event, game_start_board_support(&event)).unwrap();
+        assert_eq!(start.fen.as_deref(), Some("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR"));
+        assert_eq!(start.last_move.as_deref(), Some("e7e5"));
+        assert_eq!(start.color.as_deref(), Some("white"));
+        assert_eq!(start.clock_seconds_left, Some(600));
+        assert!(start.clock_running);
+
+        let mut list = HomeGameList::default();
+        let now = Instant::now();
+        let mut listed = start.clone();
+        listed.is_my_turn = false;
+        listed.clock_seconds_left = None;
+        listed.clock_running = false;
+        listed.fen = Some("8/8/8/8/8/8/8/K6k".into());
+        listed.last_move = Some("a2a1".into());
+        list.record(now, now, vec![listed]);
+        // A sparse replay keeps its own position: copying the listed one would
+        // pair an old board with the new turn. Side and speed carry over.
+        let mut sparse = start.clone();
+        sparse.color = None;
+        sparse.speed = None;
+        sparse.last_move = None;
+        let update = list.record_preview(now + Duration::from_millis(10), now + Duration::from_millis(20), sparse, true)
+            .unwrap();
+        assert_eq!(update.fen, start.fen);
+        assert_eq!(update.last_move, None);
+        assert_eq!(update.color.as_deref(), Some("white"));
+        assert_eq!(update.speed.as_deref(), Some("rapid"));
+        let replay = list.replay(now + Duration::from_millis(1020)).unwrap();
+        assert_eq!(replay.games[0].clock_seconds_left, Some(600));
+        assert_eq!(replay.games[0].correspondence_age_ms, Some(1000));
+    }
 }
 
 fn move_cooling_down(
@@ -3980,8 +4581,13 @@ async fn run_match_request(
     credential_rejected: Arc<AtomicBool>,
 ) {
     let MatchRequest { minutes, increment, request_id, .. } = request;
-    let result = match &request.kind {
-        MatchKind::Seek { rated, color } => match client.create_seek(minutes, increment, *rated, color).await {
+    let clock = request.clock();
+    let result = match (&request.kind, request.days) {
+        (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
+            .create_correspondence_seek(days, *rated, *rating_range).await
+            .map(|seek_id| BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
+        (MatchKind::Seek { rated, color, rating_range }, None) => match client
+            .create_seek(minutes, increment, *rated, color, *rating_range).await {
             Ok(mut lines) => {
                 send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
                 while let Ok(Some(_)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {}
@@ -3989,8 +4595,8 @@ async fn run_match_request(
             }
             Err(error) => Err(error),
         },
-        MatchKind::Direct { username, rated, color } => match client.create_challenge(
-            username, minutes, increment, *rated, color,
+        (MatchKind::Direct { username, rated, color, fen }, _) => match client.create_challenge(
+            username, clock, *rated, color, fen.as_deref(),
         ).await {
             Ok((game_id, lines)) => {
                 send_locked(&replier, &write_lock, &BackendMessage::ChallengeCreated {
@@ -4009,9 +4615,9 @@ async fn run_match_request(
             }
             Err(error) => Err(error),
         },
-        MatchKind::Computer { level, color } => client.challenge_ai(*level, minutes, increment, color).await
+        (MatchKind::Computer { level, color, fen }, _) => client.challenge_ai(*level, clock, color, fen.as_deref()).await
             .map(|game_id| BackendMessage::ComputerGameCreated { game_id, request_id }),
-        MatchKind::Open { rated } => client.create_open_challenge(minutes, increment, *rated).await
+        (MatchKind::Open { rated }, _) => client.create_open_challenge(minutes, increment, *rated).await
             .map(|challenge| BackendMessage::OpenChallengeCreated {
                 game_id: challenge.id,
                 qr_codes: Box::new(OpenChallengeQrCodes::from_links(
@@ -4211,13 +4817,21 @@ fn spawn_game_stream(
                                             full.rated &= finished.rated.unwrap_or(true);
                                         }
                                     }
+                                    // New opponent posts the seek again, and a seek
+                                    // from this device starts at Rapid (MatchRequest).
+                                    let from_seek = matches!(full.speed.as_deref(),
+                                            Some("rapid" | "classical" | "correspondence")) &&
+                                        account.home_games.list.lock()
+                                            .expect("home game list lock poisoned").paired_by_seek(&game_id);
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, mut board_msg)) => {
                                             readiness.accept_state(full.state.awaiting_start(), Instant::now());
+                                            s.from_seek = from_seek;
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
                                             }) {
                                                 s.player_statuses = previous.player_statuses.take();
+                                                s.from_seek |= previous.from_seek;
                                                 awaiting_final_position |= previous.awaiting_final_position();
                                                 if previous.berserked {
                                                     s.mark_berserked();
@@ -4228,7 +4842,9 @@ fn spawn_game_stream(
                                                 final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
                                                 s.wait_for_final_position();
                                             }
-                                            if s.berserked || opponent_departure.is_some() || s.awaiting_final_position() {
+                                            // A finished snapshot's terms name the seek it came from.
+                                            if s.berserked || opponent_departure.is_some() || s.awaiting_final_position() ||
+                                                    (is_over && s.from_seek) {
                                                 board_msg = s.board_state();
                                             }
                                             if let Some(previous) = guard.as_mut().filter(|session| {
@@ -4319,7 +4935,7 @@ fn spawn_game_stream(
                                             }
                                         })
                                 }
-                                GameStreamMessage::Chat => None,
+                                GameStreamMessage::Chat(line) => chat_line_reply(&game_id, &line, guard.as_ref()),
                             };
                             if let Some(mut m) = board_msg {
                                 let terminal = matches!(&m, BackendMessage::BoardState { outcome: Some(_), .. });
@@ -4670,20 +5286,20 @@ impl AppLoadBackend for LichessBackend {
                     self.stop_game_stream().await;
                 }
             }
-            FrontendMessage::CreateSeek { minutes, increment, rated, color, request_id } => {
+            FrontendMessage::CreateSeek { minutes, increment, days, rated, color, rating_range, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Seek { rated, color }, minutes, increment, request_id,
+                    kind: MatchKind::Seek { rated, color, rating_range }, minutes, increment, days, request_id,
                 }).await;
             }
-            FrontendMessage::CreateChallenge { username, minutes, increment, rated, color, request_id } => {
+            FrontendMessage::CreateChallenge { username, minutes, increment, days, rated, color, fen, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Direct { username, rated, color }, minutes, increment, request_id,
+                    kind: MatchKind::Direct { username, rated, color, fen }, minutes, increment, days, request_id,
                 }).await;
             }
-            FrontendMessage::ChallengeAi { level, minutes, increment, color, request_id } => {
+            FrontendMessage::ChallengeAi { level, minutes, increment, days, color, fen, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Computer { level, color: color.unwrap_or_else(|| "random".into()) },
-                    minutes, increment, request_id,
+                    kind: MatchKind::Computer { level, color: color.unwrap_or_else(|| "random".into()), fen },
+                    minutes, increment, days, request_id,
                 }).await;
             }
             FrontendMessage::CancelMatch { request_id: Some(request_id) } => {
@@ -4751,6 +5367,7 @@ impl AppLoadBackend for LichessBackend {
                 })
                 .await;
             }
+            FrontendMessage::SendChat { game_id, text } => self.start_chat(replier, game_id, text),
             FrontendMessage::RequestChallenges { replay_cached } => self.queue_challenge_refresh(replier, replay_cached),
             FrontendMessage::AcceptChallenge { id, request_id } => {
                 self.start_challenge_action(replier, ChallengeRequest {
@@ -4767,6 +5384,7 @@ impl AppLoadBackend for LichessBackend {
                 request_id,
                 dark_mode,
                 auto_queen_promotion,
+                confirm_moves,
                 move_confirmation,
                 minimal_highlights,
                 premoves_enabled,
@@ -4784,7 +5402,10 @@ impl AppLoadBackend for LichessBackend {
                     crate::settings::AppSettings {
                         dark_mode: dark_mode.unwrap_or_else(|| crate::settings::load(&self.settings_path).dark_mode),
                         auto_queen_promotion,
-                        move_confirmation,
+                        // A bad or missing choice keeps the saved one rather
+                        // than switching confirmation on or off unasked.
+                        confirm_moves: crate::settings::ConfirmMoves::resolve(confirm_moves.as_deref(), move_confirmation)
+                            .unwrap_or_else(|| crate::settings::load(&self.settings_path).confirm_moves),
                         minimal_highlights,
                         premoves_enabled,
                         live_clock_enabled,
@@ -4798,6 +5419,9 @@ impl AppLoadBackend for LichessBackend {
                 )
             }
             FrontendMessage::LogOut => self.handle_log_out(replier).await,
+            FrontendMessage::RequestAppInfo => {
+                self.send(replier, &BackendMessage::AppInfo { version: APP_VERSION.into() });
+            }
             FrontendMessage::RequestGameHistory { request_id, rated, speed, color, cursor } => {
                 self.start_game_history(replier, request_id, GameHistoryFilters { rated, speed, color }, cursor).await
             }
@@ -4812,7 +5436,7 @@ impl AppLoadBackend for LichessBackend {
             }
             FrontendMessage::CreateOpenChallenge { minutes, increment, rated, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Open { rated }, minutes, increment, request_id,
+                    kind: MatchKind::Open { rated }, minutes, increment, days: None, request_id,
                 }).await;
             }
             FrontendMessage::RequestGameMoves {
@@ -4897,6 +5521,9 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
         .filter(|_| game.rated != Some(false) && !game.status.is_aborted());
     let your_analysis = you.and_then(|player| player.analysis.as_ref()).map(Into::into);
     let review_supported = game.variant.as_deref().map(crate::game::rules::supports_variant);
+    // A game has one kind of time control. Should an export carry both, the
+    // real-time clock is the one Lichess plays and names.
+    let days_per_turn = game.days_per_turn.filter(|_| game.clock.is_none());
     Some(HistoryGameSummary {
         game_id: game.id?,
         opponent_name,
@@ -4912,6 +5539,9 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
         speed: game.speed,
         opening_name: game.opening.map(|o| o.name),
         created_at_ms: game.created_at,
+        clock_initial_seconds: game.clock.map(|clock| clock.initial),
+        clock_increment_seconds: game.clock.map(|clock| clock.increment),
+        days_per_turn,
     })
 }
 
@@ -5081,6 +5711,8 @@ mod cloud_evaluation_tests {
                 assert_eq!(reply["evaluation"]["eval_cp"], pv["cp"]);
                 assert_eq!(reply["evaluation"]["mate_in"], pv["mate"]);
                 assert_eq!(reply["evaluation"]["best_line"], json!(["e4"]));
+                // The board arrow's squares for the line's first move.
+                assert_eq!(reply["evaluation"]["best_move"], "e2e4");
             } else {
                 assert!(reply.get("evaluation").is_none());
                 if pv["moves"] == "e2e5" {
@@ -5266,7 +5898,8 @@ mod pending_seek_tests {
 
 #[cfg(test)]
 mod review_packet_tests {
-    use super::{encode_review_reply, BackendMessage, MAX_APPLOAD_REPLY_BYTES};
+    use super::{encode_review_reply, replay_export, review_move_analysis, BackendMessage, GameExport, MAX_APPLOAD_REPLY_BYTES};
+    use serde_json::json;
     use crate::protocol::{GameAnalysisSummary, MoveAnalysis, ReviewGameDetails, ReviewOpponent, ReviewOutcome};
 
     #[test]
@@ -5324,6 +5957,74 @@ mod review_packet_tests {
     }
 
     #[test]
+    fn review_analysis_keeps_a_best_move_only_where_it_is_legal() {
+        let export: GameExport = serde_json::from_value(json!({
+            "id": "abcd1234", "moves": "e4 e5 Qh5 Nc6",
+            "analysis": [
+                {"eval": 20, "best": "d2d4"},
+                {"eval": 30, "best": "e2e4"},
+                {"eval": -80, "best": "e1g1", "judgment": {"name": "Inaccuracy", "comment": "Inaccuracy. Nf3 was best."}},
+                {"eval": 0, "best": "g8f6", "judgment": {"name": "Blunder", "comment": "Blunder. g6 was best."}},
+                {"eval": 0, "best": "a2a4"}
+            ]
+        })).unwrap();
+        let replay = replay_export(None, None, &["e4", "e5", "Qh5", "Nc6"]).unwrap();
+        let analysis = review_move_analysis(&export.analysis, &replay.fens, replay.moves.len());
+        // Ply 1 moves from the square 1. e4 emptied and ply 2 castles through
+        // its own pieces: neither is drawn. The fifth entry has no ply.
+        let best: Vec<_> = analysis.iter().map(|entry| entry.best.as_deref()).collect();
+        assert_eq!(best, [Some("d2d4"), None, None, Some("g8f6")]);
+        assert_eq!(analysis[2].judgment.as_deref(), Some("Inaccuracy"));
+        assert_eq!(analysis[3].judgment_comment.as_deref(), Some("Blunder. g6 was best."));
+        let json = serde_json::to_string(&analysis).unwrap();
+        assert_eq!(json.matches(r#""best":"#).count(), 2);
+    }
+
+    #[test]
+    fn review_packet_drops_best_moves_before_captions() {
+        let judged = MoveAnalysis {
+            eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),
+            judgment_comment: Some("Inaccuracy. d4 was best.".into()), best: Some("d2d4".into()),
+        };
+        let mut reply = BackendMessage::GameMoves {
+            game_id: "scope002".into(),
+            request_id: Some(2),
+            moves: vec!["e4".into()],
+            fens: vec![String::new(), "next position".into()],
+            initial_in_check: false,
+            line_hash: "c".repeat(64),
+            initial_fen_inferred: None,
+            archive_retained: false,
+            clock_ms: vec![Some(12_345)],
+            analysis: vec![judged.clone(), MoveAnalysis { best: None, ..judged }],
+            rating_diff: None,
+            your_color: Some("white"),
+            archive_opponent: None,
+            archive_analysis: None,
+            archive_details: None,
+            archive_rated: Some(true),
+            archive_in_progress: false,
+            archive_outcome: None,
+            variation_storage: Some(true),
+        };
+        let mut expected = reply.clone();
+        let BackendMessage::GameMoves { analysis, .. } = &mut expected else { unreachable!() };
+        analysis[0].best = None;
+        // Exactly full without the arrow: it goes, and the caption, the
+        // judgments and the clocks stay.
+        let padding = MAX_APPLOAD_REPLY_BYTES - serde_json::to_string(&expected).unwrap().len();
+        for packet in [&mut reply, &mut expected] {
+            let BackendMessage::GameMoves { fens, .. } = packet else { unreachable!() };
+            fens[0] = "a".repeat(padding);
+        }
+        let json = encode_review_reply(&mut reply).unwrap();
+        assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
+        assert_eq!(reply, expected);
+        assert!(json.contains("Inaccuracy. d4 was best."));
+        assert!(!json.contains(r#""best":"#));
+    }
+
+    #[test]
     fn review_packet_keeps_the_outcome_at_each_optional_data_reduction() {
         let full = BackendMessage::GameMoves {
             game_id: "scope001".into(),
@@ -5337,7 +6038,7 @@ mod review_packet_tests {
             clock_ms: vec![Some(12_345)],
             analysis: vec![MoveAnalysis {
                 eval_cp: Some(30), mate_in: None, judgment: Some("Inaccuracy".into()),
-                judgment_comment: Some("Développer le cavalier.".into()),
+                judgment_comment: Some("Développer le cavalier.".into()), best: None,
             }],
             rating_diff: Some(-6),
             your_color: Some("black"),
@@ -5428,7 +6129,7 @@ mod review_packet_tests {
 mod history_summary_tests {
     use super::history_game_to_summary;
     use crate::lichess::models::{
-        ArchiveStatus, GameWinner, GameOpening, GamePlayerUser, GamePlayers, HistoryGame, LightUser,
+        ArchiveClock, ArchiveStatus, GameWinner, GameOpening, GamePlayerUser, GamePlayers, HistoryGame, LightUser,
         PlayerAnalysisSummary,
     };
     use shakmaty::Color;
@@ -5480,7 +6181,42 @@ mod history_summary_tests {
             players: GamePlayers { white, black },
             winner: GameWinner::Color(Color::White),
             opening: Some(GameOpening { name: "Italian Game".to_string() }),
+            clock: None,
+            days_per_turn: None,
         }
+    }
+
+    #[test]
+    fn history_rows_carry_the_games_own_time_control() {
+        let players = || (human("myuser", "MyUser", 1500), human("bob", "Bob", 1480));
+        let (white, black) = players();
+        let mut blitz = game(white, black);
+        blitz.clock = Some(ArchiveClock { initial: 180, increment: 2 });
+        let summary = history_game_to_summary(blitz, "myuser").unwrap();
+        assert_eq!((summary.clock_initial_seconds, summary.clock_increment_seconds, summary.days_per_turn),
+                   (Some(180), Some(2), None));
+
+        let (white, black) = players();
+        let mut correspondence = game(white, black);
+        correspondence.speed = Some("correspondence".into());
+        correspondence.days_per_turn = Some(3);
+        let summary = history_game_to_summary(correspondence, "myuser").unwrap();
+        assert_eq!((summary.clock_initial_seconds, summary.clock_increment_seconds, summary.days_per_turn),
+                   (None, None, Some(3)));
+
+        // An inconsistent export names the clock it was played on.
+        let (white, black) = players();
+        let mut both = game(white, black);
+        both.clock = Some(ArchiveClock { initial: 30, increment: 0 });
+        both.days_per_turn = Some(3);
+        let summary = history_game_to_summary(both, "myuser").unwrap();
+        assert_eq!((summary.clock_initial_seconds, summary.clock_increment_seconds, summary.days_per_turn),
+                   (Some(30), Some(0), None));
+
+        let (white, black) = players();
+        let summary = history_game_to_summary(game(white, black), "myuser").unwrap();
+        assert_eq!((summary.clock_initial_seconds, summary.clock_increment_seconds, summary.days_per_turn),
+                   (None, None, None));
     }
 
     #[test]
@@ -5728,5 +6464,249 @@ mod review_variation_reply_tests {
         assert!(serde_json::to_string(&full).unwrap().contains("\"full\":true"));
         assert!(backend.save_variations_reply(8, 4, knight_shuffle(4)).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod sign_out_tests {
+    use super::{sign_out_reply, BackendMessage, LichessBackend, LichessClient};
+    use std::path::{Path, PathBuf};
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn config_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-sign-out-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn signed_in(dir: &Path, base_url: String) -> LichessBackend {
+        std::fs::write(dir.join("token"), "synthetic-saved-token").unwrap();
+        let mut backend = LichessBackend::new(dir.join("token"));
+        backend.client = Some(LichessClient::with_base_url("test-token".into(), base_url));
+        backend.my_id = Some("alice".into());
+        backend.username = Some("Alice".into());
+        backend
+    }
+
+    async fn revocation_endpoint(status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/token"))
+            .and(header("Authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn signing_out_clears_the_tablet_then_revokes_the_signed_in_token() {
+        let dir = config_dir("revoked");
+        let server = revocation_endpoint(204).await;
+        let mut backend = signed_in(&dir, server.uri());
+
+        let revocation = backend.remove_sign_in().await.unwrap();
+        assert!(!dir.join("token").exists());
+        assert!(backend.client.is_none() && backend.my_id.is_none() && backend.username.is_none());
+        // Nothing reaches Lichess until the sign-in is gone from the tablet.
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: true });
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_revocation_still_signs_out() {
+        for status in [429, 500, 503] {
+            let dir = config_dir(&format!("failed-{status}"));
+            let server = revocation_endpoint(status).await;
+            let mut backend = signed_in(&dir, server.uri());
+
+            let revocation = backend.remove_sign_in().await.unwrap();
+            assert!(!dir.join("token").exists());
+            assert!(backend.client.is_none());
+            assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: false },
+                "HTTP {status}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_lichess_still_signs_out() {
+        let dir = config_dir("offline");
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = format!("http://{}", taken.local_addr().unwrap());
+        drop(taken);
+        let mut backend = signed_in(&dir, dead);
+
+        let revocation = backend.remove_sign_in().await.unwrap();
+        assert!(!dir.join("token").exists());
+        assert!(backend.client.is_none());
+        assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: false });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_removal_keeps_the_account_and_revokes_nothing() {
+        let dir = config_dir("blocked");
+        let server = revocation_endpoint(204).await;
+        // A directory in the token's place cannot be removed as a file.
+        std::fs::create_dir_all(dir.join("token")).unwrap();
+        let mut backend = LichessBackend::new(dir.join("token"));
+        backend.client = Some(LichessClient::with_base_url("test-token".into(), server.uri()));
+        backend.username = Some("Alice".into());
+
+        // The client has no Debug output, which would print its token.
+        let error = backend.remove_sign_in().await.err().expect("the token could not be removed");
+        assert!(error.starts_with("Could not remove the saved sign-in: "), "{error}");
+        assert!(backend.client.is_some());
+        assert_eq!(backend.username.as_deref(), Some("Alice"));
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_saved_token_is_revoked_even_before_its_account_loads() {
+        let dir = config_dir("saved");
+        std::fs::write(dir.join("token"), "  synthetic-saved-token\n").unwrap();
+        let mut backend = LichessBackend::new(dir.join("token"));
+        assert!(backend.remove_sign_in().await.unwrap().is_some());
+        assert!(!dir.join("token").exists());
+
+        // Nothing saved and nobody signed in: there is nothing to revoke.
+        assert!(backend.remove_sign_in().await.unwrap().is_none());
+        std::fs::write(dir.join("token"), " \n").unwrap();
+        assert!(backend.remove_sign_in().await.unwrap().is_none());
+        assert_eq!(sign_out_reply(None).await, BackendMessage::SignedOut { token_revoked: true });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod chat_tests {
+    use super::{admit_chat, chat_line_reply, settle_chat, BackendMessage, GameSession, LichessClient};
+    use crate::chat::{ChatPreset, PresetClaim, SentPresets};
+    use crate::lichess::models::{ChatLine, GameStreamMessage};
+    use crate::lichess::stream::parse_ndjson_line;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn session(game_id: &str, black: serde_json::Value) -> GameSession {
+        let full = serde_json::from_value(serde_json::json!({
+            "id": game_id, "rated": true, "initialFen": "startpos",
+            "variant": {"key": "standard", "name": "Standard"},
+            "white": {"id": "beezy93", "name": "beezy93"}, "black": black,
+            "state": {"moves": "", "wtime": 600000, "btime": 600000, "winc": 0, "binc": 0, "status": "started"}
+        })).unwrap();
+        GameSession::from_game_full(&full, "beezy93").unwrap().0
+    }
+
+    fn stream_line(json: &str) -> ChatLine {
+        match parse_ndjson_line::<GameStreamMessage>(json) {
+            Some(GameStreamMessage::Chat(line)) => line,
+            other => panic!("expected a chat line, got {other:?}"),
+        }
+    }
+
+    fn failed(game_id: &str, text: &str, message: &str) -> Option<BackendMessage> {
+        Some(BackendMessage::ChatFailed { game_id: game_id.into(), text: text.into(), message: message.into() })
+    }
+
+    /// The reply a refused SendChat gets at once.
+    fn refused(
+        game_id: &str, text: &str, connected: bool, attached: Option<&str>, presets: &SentPresets,
+    ) -> Option<BackendMessage> {
+        admit_chat(game_id, text, connected, attached, presets).expect_err("refused").reply(game_id, text)
+    }
+
+    #[test]
+    fn the_stream_forwards_only_the_opponents_player_room_lines() {
+        let game = session("g1", serde_json::json!({"id": "magnusfan", "name": "MagnusFan"}));
+        let line = stream_line(r#"{"type":"chatLine","room":"player","username":"MagnusFan","text":"Good luck!"}"#);
+        assert_eq!(chat_line_reply("g1", &line, Some(&game)), Some(BackendMessage::ChatLine {
+            game_id: "g1".into(), username: "MagnusFan".into(), text: "Good luck!".into(),
+        }));
+        // The same line for another game's board, or before any snapshot, is dropped.
+        assert_eq!(chat_line_reply("g2", &line, Some(&game)), None);
+        assert_eq!(chat_line_reply("g1", &line, None), None);
+        for json in [
+            r#"{"type":"chatLine","room":"spectator","username":"MagnusFan","text":"hi all"}"#,
+            r#"{"type":"chatLine","room":"player","username":"beezy93","text":"Hello"}"#,
+            r#"{"type":"chatLine","room":"player","username":"lichess","text":"Black offers draw"}"#,
+        ] {
+            assert_eq!(chat_line_reply("g1", &stream_line(json), Some(&game)), None, "{json}");
+        }
+        // Stockfish has no account, so nothing in an AI game is shown.
+        let ai = session("g1", serde_json::json!({"aiLevel": 3}));
+        assert_eq!(chat_line_reply("g1", &line, Some(&ai)), None);
+    }
+
+    #[test]
+    fn only_a_preset_for_the_open_board_is_posted_once() {
+        let presets = SentPresets::default();
+        // Any other text is refused before anything is recorded or sent.
+        for text in ["gg", "Good luck!!", "Hello\nworld", ""] {
+            assert_eq!(refused("g1", text, true, Some("g1"), &presets),
+                failed("g1", text, "Only the preset messages can be sent."));
+        }
+        assert_eq!(refused("g1", "Hello", false, Some("g1"), &presets),
+            failed("g1", "Hello", "Not connected to Lichess"));
+        for attached in [None, Some("g2")] {
+            assert_eq!(refused("g1", "Hello", true, attached, &presets),
+                failed("g1", "Hello", "This game is no longer open."));
+        }
+        let hello = ChatPreset::parse("Hello").unwrap();
+        assert_eq!(presets.claim("g1", hello), PresetClaim::Post, "refusals record nothing");
+        presets.settle("g1", hello, false);
+
+        let gg = ChatPreset::parse("Good game").unwrap();
+        assert_eq!(admit_chat("g1", "Good game", true, Some("g1"), &presets), Ok(gg));
+        // A second tap while the first is on its way posts nothing and answers nothing.
+        assert_eq!(refused("g1", "Good game", true, Some("g1"), &presets), None);
+        presets.settle("g1", gg, true);
+        assert_eq!(refused("g1", "Good game", true, Some("g1"), &presets),
+            Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Good game".into() }));
+    }
+
+    #[tokio::test]
+    async fn a_settled_post_reports_sent_or_frees_the_preset_for_a_retry() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/game/g1/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .expect(1).mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/board/game/g2/chat"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "Not your game"})))
+            .expect(1).mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/board/game/g3/chat"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let presets = SentPresets::default();
+        let wp = ChatPreset::parse("Well played").unwrap();
+
+        assert_eq!(admit_chat("g1", "Well played", true, Some("g1"), &presets), Ok(wp));
+        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets).await,
+            Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Well played".into() }));
+        assert_eq!(presets.claim("g1", wp), PresetClaim::Sent);
+        let body = String::from_utf8(server.received_requests().await.unwrap()[0].body.clone()).unwrap();
+        assert_eq!(body, "room=player&text=Well+played");
+
+        assert_eq!(admit_chat("g2", "Well played", true, Some("g2"), &presets), Ok(wp));
+        match settle_chat(&client, "g2".into(), wp, &presets).await {
+            Some(BackendMessage::ChatFailed { game_id, text, message }) => {
+                assert_eq!((game_id.as_str(), text.as_str()), ("g2", "Well played"));
+                assert!(message.contains("Not your game"), "{message}");
+            }
+            other => panic!("expected ChatFailed, got {other:?}"),
+        }
+        assert_eq!(presets.claim("g2", wp), PresetClaim::Post, "a failed preset can be tried again");
+
+        // A refused credential signs the account out instead of answering.
+        assert_eq!(admit_chat("g3", "Well played", true, Some("g3"), &presets), Ok(wp));
+        assert_eq!(settle_chat(&client, "g3".into(), wp, &presets).await, None);
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
     }
 }

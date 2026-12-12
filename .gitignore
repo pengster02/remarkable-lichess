@@ -41,3 +41,14 @@ frontend/resources.rcc
 .vscode/
 *.swp
 *~
+
+# Offscreen UI captures (scripts/ui-screenshots.sh)
+ui-screenshots/
+ui-screenshots-before/
+ui-screenshots-after/
+
+# Local agent worktrees
+.claude/worktrees/
+
+# Python bytecode from the script and hook tests
+__pycache__/
