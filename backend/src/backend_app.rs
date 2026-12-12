@@ -3411,12 +3411,13 @@ async fn read_account_events(
                         // Real-time seeks return no game ID. Match lobby/pool
                         // events, since using any start can open a challenge
                         // and requiring all seekers to Resume adds a tap.
-                        let from_realtime_lobby =
-                            matches!(game.source.as_deref(), Some("lobby" | "pool")) &&
+                        let from_lobby = matches!(game.source.as_deref(), Some("lobby" | "pool"));
+                        let from_realtime_lobby = from_lobby &&
                             game.speed.as_deref().is_some_and(|speed| speed != "correspondence");
                         send_locked(replier, write_lock, &BackendMessage::GameStarted {
                             game_id: game.id,
                             from_realtime_lobby,
+                            from_lobby,
                             board_supported,
                             speed: game.speed.filter(|speed| matches!(speed.as_str(),
                                 "ultraBullet" | "bullet" | "blitz" | "rapid" | "classical" | "correspondence"

@@ -910,6 +910,7 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
     assert_eq!(started["game_id"], "s1", "{started}");
     assert_eq!(started["from_realtime_lobby"], true, "a lobby game opens without a Resume tap: {started}");
+    assert_eq!(started["from_lobby"], true, "{started}");
     assert_eq!(started["color"], "black", "{started}");
     lichess.close(SEEK);
     frontend.read_until("the ended seek", |replies| {
@@ -993,6 +994,20 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     assert!(verified < announcement && announcement < outcome, "{replies:#?}");
     assert_eq!(replies[outcome.unwrap()]["seek_id"], "cs2", "{replies:#?}");
     assert_eq!(posted_seeks(), before + 1, "nothing is posted again: {:#?}", lichess.requests());
+
+    // Someone joins the posted seek: a lobby start, though it waits for Resume.
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "cs2game1", "gameId": "cs2game1", "fullId": "cs2game1abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "lobby", "speed": "correspondence", "rated": false, "secondsLeft": 432_000,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let replies = frontend.read_until("the joined seek", |replies| has_type(replies, "GameStarted"));
+    let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
+    assert_eq!((&started["game_id"], &started["speed"]), (&json!("cs2game1"), &json!("correspondence")), "{started}");
+    assert_eq!((&started["from_lobby"], &started["from_realtime_lobby"]), (&json!(true), &json!(false)), "{started}");
+    assert_eq!(started["home_game"]["correspondence_seconds_left"], 432_000, "{started}");
 }
 
 /// Game history pages through the router, with the cursor carried by the
@@ -1516,6 +1531,7 @@ fn the_account_stream_reconnects_and_catches_up() {
     assert_eq!(started["game_id"], "g2", "{started}");
     assert_eq!(started["speed"], "correspondence", "{started}");
     assert_eq!(started["from_realtime_lobby"], false, "a friend's game waits for Resume: {started}");
+    assert!(started.get("from_lobby").is_none(), "a friend's game is not from the lobby: {started}");
     let resumed = replies.iter().position(|reply| reply["type"] == "AccountEventsResumed").unwrap();
     assert!(resumed < replies.iter().position(listed).unwrap(), "events are back before the reloaded list: {replies:#?}");
     assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
