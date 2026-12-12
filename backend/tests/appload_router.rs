@@ -2319,6 +2319,12 @@ fn history_and_exports_recheck_filters_and_wait_out_limits() {
     assert_eq!(reply["has_unavailable_games"], true, "a game without an id is flagged: {reply}");
     let read = lichess.requests().into_iter().rfind(|request| request.starts_with(HISTORY)).unwrap();
     assert!(read.contains("rated=true") && read.contains("color=white"), "the filters go to Lichess: {read}");
+    // The same page filtered to black games keeps only the black one.
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 299, "color": "black"}));
+    let replies = frontend.read_until("the black page", |replies| answered(replies, 299));
+    let reply = replies.iter().find(|reply| reply["request_id"] == 299).unwrap();
+    let ids: Vec<&str> = reply["games"].as_array().unwrap().iter().map(|game| game["game_id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["hist0002"], "only black games: {reply}");
 
     let history_reply = |frontend: &mut Frontend, request_id: u64| {
         frontend.send(json!({"type": "RequestGameHistory", "request_id": request_id}));
