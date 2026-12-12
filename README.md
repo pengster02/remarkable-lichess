@@ -424,7 +424,8 @@ lichess.org and its opening explorer:
   refreshes, incoming and outgoing challenges, open challenge links, a
   challenge withdrawn while accepting or while listed, invitations checked
   before accepting, a token without challenge permission, real-time and
-  correspondence seeks.
+  correspondence seeks, and game creation that waits out maintenance and rate
+  limits, even across a reload.
 - History and review: history paging and filters, PGN export, failed and
   rate-limited loads, cancelled loads, review with cloud evaluations, a
   set-position review proven by the board, the opening explorer and saved
