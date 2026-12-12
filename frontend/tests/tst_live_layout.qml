@@ -946,6 +946,35 @@ TestCase {
         compare(Object.keys(app.accountTurnsSinceRead).indexOf("A"), -1)
     }
 
+    // A read Home replaced can still finish in the backend, which then
+    // caches its list: a newer read's cache may be that list. A turn seen
+    // before the replaced read was sent is older than it; one seen after
+    // the newer read was sent is not.
+    function test_aCacheFromAReplacedReadOutranksOlderTurns() {
+        open(correspondence())
+        listGames([{game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true},
+                   {game_id: "B", is_my_turn: false}])
+        compare(board.nextGameIds, ["A"])
+        // You moved in A; the opponent then answered.
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "A", is_my_turn: false}})
+        compare(board.nextGameIds, [])
+        app.sendToBackend({type: "RequestHome", request_id: 9201, games_only: true})
+        app.sendToBackend({type: "RequestHome", request_id: 9202, games_only: true})
+        // B's opponent moved after the newer read was sent.
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "B", is_my_turn: true}})
+        compare(board.nextGameIds, ["B"])
+        var listed = [{game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true},
+                      {game_id: "B", is_my_turn: false}]
+        // The replaced read answers: its rows are not shown, but the backend has cached them.
+        endpoint.reply({type: "HomeState", request_id: 9201, ongoing_games: listed})
+        compare(board.nextGameIds, ["B"])
+        endpoint.reply({type: "HomeLoadFailed", request_id: 9202, message: "Lichess is limiting requests.",
+                        retry_after_ms: 60000, cached_games: {games: listed, age_ms: 50}})
+        compare(board.nextGameIds, ["A", "B"])
+        compare(app.accountOngoingGames[1].is_my_turn, true)
+        compare(app.accountOngoingGames[2].is_my_turn, true)
+    }
+
     function test_nextGamePicksTheNextGameAwaitingYourMove(data) {
         open(correspondence())
         listGames(data.rows.map(function(row) {

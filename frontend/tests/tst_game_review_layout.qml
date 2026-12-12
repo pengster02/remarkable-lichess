@@ -401,6 +401,37 @@ TestCase {
         compare(findChild(dialog, "variationLine-3").title, "1. e4 c5")
     }
 
+    // Stepped back out of a line at a game position, Explore's chevrons walk
+    // the line again (Lichess resets to the game's move there). The game's
+    // own move is one tap away in Game moves, and taking it keeps the line in Lines.
+    function test_aGameMoveTapLeavesALineSteppedBackOutOf() {
+        var review = openReview({game_id: "explore-fork", opponent_name: "Owl", your_color: "white"},
+                                {moves: ["e4", "e5", "Nf3"], fens: [startFen, e4, e5, nf3]})
+        review.currentIndex = 1
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: review.exploreFen, fen: e4,
+                        legal_moves: [{from: "c7", to: "c5"}, {from: "e7", to: "e5"}]})
+        verify(review.requestExplorationMove("c7", "c5"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                        from_fen: review.exploreFen, san: "c5", fen: c5, legal_moves: []})
+        click(findChild(review, "previousVariationPositionButton"))
+        compare(review.variationMoves, [])
+        compare(review.currentIndex, 1)
+        compare(review.exploreForwardNodes.length, 1)
+        verify(review.hasSavedLines)
+
+        var gameMove = findChild(rows(review, "archiveMoveRow")[0], "blackMoveCell")
+        verify(gameMove.visible && gameMove.width > 0 && gameMove.height > 0)
+        mouseClick(gameMove, gameMove.width / 2, gameMove.height / 2)
+        compare(review.currentIndex, 2)
+        verify(review.exploreMode)
+        compare(review.variationMoves, [])
+        compare(review.exploreForwardNodes.length, 0)
+        verify(review.hasSavedLines)
+        verify(findChild(review, "showVariationsButton").enabled)
+    }
+
     // From a position before the game's end, Line start or Previous back to
     // the archived position used to make Next take the game's move and Line
     // end jump to the game's end, rebasing Explore and dropping the line.

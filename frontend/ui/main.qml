@@ -66,6 +66,10 @@ Rectangle {
     // before it was requested; a cached list, an older read, never does.
     property var accountFinishedGameIds: []
     property var accountTurnsSinceRead: ({})
+    // The newest games read the backend answered, even one a newer read had
+    // replaced here: it records the list it answers before sending it, so
+    // any cache it sends after that is at least as new as that read.
+    property int accountGamesCachedThrough: 0
     property bool settingsReceived: false
     property int pendingSettingsSaveId: 0
     property bool settingsSavesScoped: false
@@ -715,13 +719,16 @@ Rectangle {
     }
 
     // `fresh`: rows from the read just answered, which only turns seen since
-    // it was requested outrank. A cached list keeps every turn seen.
+    // it was requested outrank. A cached list is outranked by turns seen
+    // since the newest read the backend answered was requested: it may hold
+    // that read's list, and a turn seen before it is older than that.
     function accountGameRows(games, fresh) {
         return (games || []).filter(function(game) {
             return root.accountFinishedGameIds.indexOf(game.game_id) === -1
         }).map(function(game) {
             var seen = root.accountTurnsSinceRead[game.game_id]
-            var applies = seen !== undefined && (!fresh || seen.request === root.accountGamesRequestId)
+            var applies = seen !== undefined && (fresh ? seen.request === root.accountGamesRequestId
+                                                       : seen.request >= root.accountGamesCachedThrough)
             return {game_id: game.game_id, is_my_turn: applies ? seen.myTurn : game.is_my_turn === true,
                     board_supported: game.board_supported}
         })
@@ -730,6 +737,10 @@ Rectangle {
     // As on Home: a cache replay only stands in while its read is open, and
     // a failed read keeps the last rows unless it carries a cache.
     function applyAccountGames(msg) {
+        if (root.hasToken && msg.type === "HomeState" && typeof msg.request_id === "number" &&
+                msg.request_id > root.accountGamesCachedThrough) {
+            root.accountGamesCachedThrough = msg.request_id
+        }
         if (!root.hasToken || root.accountGamesRequestId <= 0 || msg.request_id !== root.accountGamesRequestId) return
         if (msg.type === "HomeGamesCached") {
             if (root.accountGamesReadOpen) root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
@@ -794,6 +805,7 @@ Rectangle {
         root.accountGamesReadOpen = false
         root.accountFinishedGameIds = []
         root.accountTurnsSinceRead = ({})
+        root.accountGamesCachedThrough = 0
     }
 
     function requireAuthentication() {

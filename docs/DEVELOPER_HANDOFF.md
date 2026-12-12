@@ -243,7 +243,11 @@ Minimum emulator smoke test:
 
 - The board is the primary surface. Frequent review actions stay in one compact
   line directly below it: Menu, Explore, previous, next, Lines. Explore keeps
-  the same slots with Exit in place of Explore.
+  the same slots with Exit in place of Explore. Its chevrons walk the
+  candidate line: after Previous or Line start, Next walks back into the line
+  stepped back over, even at a game position where Lichess's analysis board
+  would take the game's move. The game's move is one tap away in Game moves,
+  and taking it keeps the line in Lines.
 - Board palette and piece-set IDs are centralized in `BoardStyle.qml` and
   validated again in `backend/src/settings.rs`. The preview and gameplay boards
   use the same `BoardSquare` renderer; do not create a settings-only imitation.
@@ -327,7 +331,10 @@ Minimum emulator smoke test:
   New game's "Your Rapid rating" line, and `accountOngoingGames` (game_id,
   is_my_turn and board_supported in Home's order, from the newest RequestHome;
   finishes remove a row and BoardState keeps its game's turn) for the live
-  board's Next game.
+  board's Next game. A turn seen between reads outranks a fresh read only if
+  seen after that read was sent, and a cached list only if seen after the
+  newest read the backend answered was sent (`accountGamesCachedThrough`),
+  since the backend caches a read's list even when Home had replaced it.
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
