@@ -36,6 +36,12 @@ Rectangle {
     property var accountOngoingGames: []
     property int accountGamesRequestId: 0
     property bool accountGamesReadOpen: false
+    // A read lands after it was sent, so what happened in between is newer:
+    // Lichess's playing list lags behind finishes (Home keeps its own
+    // finished IDs for the same reason), and a turn seen on a board or an
+    // account event after the request outranks the read's is_my_turn.
+    property var accountFinishedGameIds: []
+    property var accountTurnsSinceRead: ({})
     property bool settingsReceived: false
     property int pendingSettingsSaveId: 0
     property bool settingsSavesScoped: false
@@ -682,11 +688,15 @@ Rectangle {
         if (message.type !== "RequestHome") return
         root.accountGamesRequestId = message.request_id || 0
         root.accountGamesReadOpen = true
+        root.accountTurnsSinceRead = ({})
     }
 
     function accountGameRows(games) {
-        return (games || []).map(function(game) {
-            return {game_id: game.game_id, is_my_turn: game.is_my_turn === true,
+        return (games || []).filter(function(game) {
+            return root.accountFinishedGameIds.indexOf(game.game_id) === -1
+        }).map(function(game) {
+            var seen = root.accountTurnsSinceRead[game.game_id]
+            return {game_id: game.game_id, is_my_turn: seen !== undefined ? seen : game.is_my_turn === true,
                     board_supported: game.board_supported}
         })
     }
@@ -700,8 +710,17 @@ Rectangle {
             return
         }
         root.accountGamesReadOpen = false
-        if (msg.type === "HomeState") root.accountOngoingGames = root.accountGameRows(msg.ongoing_games)
-        else if (msg.cached_games) root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
+        if (msg.type === "HomeState") {
+            root.accountOngoingGames = root.accountGameRows(msg.ongoing_games)
+            // As on Home: once Lichess stops listing a finished game, its ID
+            // has done its job.
+            var listed = (msg.ongoing_games || []).map(function(game) { return game.game_id })
+            root.accountFinishedGameIds = root.accountFinishedGameIds.filter(function(id) {
+                return listed.indexOf(id) !== -1
+            })
+        } else if (msg.cached_games) {
+            root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
+        }
     }
 
     // Account events and board snapshots between reads: a finish removes the
@@ -709,18 +728,27 @@ Rectangle {
     // backend could not verify says nothing about the turn.
     function applyAccountGameEvent(msg) {
         var summary = msg.type === "HomeGameUpdated" ? msg.game : msg.type === "GameStarted" ? msg.home_game : msg
-        var index = !summary ? -1 : root.accountOngoingGames.findIndex(function(game) {
-            return game.game_id === summary.game_id
-        })
-        if (index === -1 || msg.metadata_only === true ||
+        if (!summary || !summary.game_id || msg.metadata_only === true ||
                 (msg.type === "BoardState" && msg.your_color_unverified === true)) return
+        var gameId = summary.game_id
+        var myTurn = false
+        if (msg.type === "GameFinished") {
+            if (root.accountFinishedGameIds.indexOf(gameId) === -1)
+                root.accountFinishedGameIds = root.accountFinishedGameIds.concat([gameId])
+        } else {
+            myTurn = msg.type === "BoardState"
+                ? !msg.outcome && msg.awaiting_final_position !== true && msg.turn === msg.your_color
+                : summary.is_my_turn === true
+            var seen = Object.assign({}, root.accountTurnsSinceRead)
+            seen[gameId] = myTurn
+            root.accountTurnsSinceRead = seen
+        }
+        var index = root.accountOngoingGames.findIndex(function(game) { return game.game_id === gameId })
+        if (index === -1) return
         var rows = root.accountOngoingGames.slice()
         if (msg.type === "GameFinished") {
             rows.splice(index, 1)
         } else {
-            var myTurn = msg.type === "BoardState"
-                ? !msg.outcome && msg.awaiting_final_position !== true && msg.turn === msg.your_color
-                : summary.is_my_turn === true
             if (rows[index].is_my_turn === myTurn) return
             rows[index] = Object.assign({}, rows[index], {is_my_turn: myTurn})
         }
@@ -731,6 +759,8 @@ Rectangle {
         root.accountOngoingGames = []
         root.accountGamesRequestId = 0
         root.accountGamesReadOpen = false
+        root.accountFinishedGameIds = []
+        root.accountTurnsSinceRead = ({})
     }
 
     function requireAuthentication() {

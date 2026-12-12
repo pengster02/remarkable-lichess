@@ -891,6 +891,35 @@ TestCase {
         ]
     }
 
+    // A games read lands after it was sent. Lichess's playing list lags
+    // behind finishes, and the board's own snapshots are newer than the read,
+    // so a late read could offer a finished game, or one where you had just
+    // moved, as Next game. What happened after the request stands.
+    function test_aLateGamesReadKeepsNewerFinishesAndTurns() {
+        open(correspondence())
+        listGames([{game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true},
+                   {game_id: "B", is_my_turn: true}])
+        compare(board.nextGameIds, ["A", "B"])
+        app.sendToBackend({type: "RequestHome", request_id: 9001, games_only: true})
+        endpoint.reply({type: "GameFinished", game_id: "B"})
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "A", is_my_turn: false}})
+        compare(board.nextGameIds, [])
+        endpoint.reply({type: "HomeState", request_id: 9001, ongoing_games: [
+            {game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true},
+            {game_id: "B", is_my_turn: true}]})
+        compare(board.nextGameIds, [])
+        compare(app.accountOngoingGames.map(function(game) { return game.game_id }), ["layout", "A"])
+        compare(app.accountOngoingGames[1].is_my_turn, false)
+
+        // The next read is newer than that evidence: it decides A's turn, and
+        // once Lichess stops listing B, B's ID is forgotten.
+        app.sendToBackend({type: "RequestHome", request_id: 9002, games_only: true})
+        endpoint.reply({type: "HomeState", request_id: 9002, ongoing_games: [
+            {game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true}]})
+        compare(board.nextGameIds, ["A"])
+        compare(app.accountFinishedGameIds, [])
+    }
+
     function test_nextGamePicksTheNextGameAwaitingYourMove(data) {
         open(correspondence())
         listGames(data.rows.map(function(row) {
