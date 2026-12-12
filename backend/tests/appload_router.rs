@@ -1233,7 +1233,8 @@ fn draw_offers_are_declined_and_accepted_with_a_human() {
 }
 
 /// The other board actions with a human: abort before the second move; then,
-/// in another game, give time, offer a takeback in a casual game, and resign.
+/// in another game, give time (refusing a gift out of range and a second
+/// action while it posts), offer a takeback in a casual game, and resign.
 #[cfg(feature = "test-endpoint")]
 fn abort_add_time_takeback_and_resign_with_a_human() {
     let finished_board = |frontend: &mut Frontend, what: &str| {
@@ -1263,8 +1264,22 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
     assert_eq!(board.last["can_abort"], false);
     assert_eq!(board.last["can_give_time"], true);
     assert_eq!(board.last["can_offer_takeback"], true, "a casual game with a human: {}", board.last);
+    let refused = |frontend: &mut Frontend, what: &str, id: u64| {
+        let replies = frontend.read_until(what, |replies| answered(replies, id));
+        let reply = replies.into_iter().find(|reply| answered(std::slice::from_ref(reply), id)).unwrap();
+        assert_eq!(reply["type"], "GameActionFailed", "{reply}");
+        reply["message"].as_str().unwrap().to_owned()
+    };
+    frontend.send(json!({"type": "AddTime", "seconds": 90, "request_id": 158, "expected_game_id": "g1"}));
+    assert_eq!(refused(&mut frontend, "a gift too large", 158), "Time gift must be between 5 and 60 seconds");
+    // A second action while one is posting is refused rather than queued.
     lichess.route("POST /api/round/g1/add-time/15", 200, json!({"ok": true}));
+    lichess.hold("POST /api/round/g1/add-time/15");
     frontend.send(json!({"type": "AddTime", "seconds": 15, "request_id": 161, "expected_game_id": "g1"}));
+    lichess.wait_for_request("POST /api/round/g1/add-time/15");
+    frontend.send(json!({"type": "Resign", "request_id": 159, "expected_game_id": "g1"}));
+    assert_eq!(refused(&mut frontend, "a second action", 159), "A board action is already in progress.");
+    lichess.release("POST /api/round/g1/add-time/15");
     completed(&mut frontend, "the time gift", 161);
     lichess.route("POST /api/board/game/g1/takeback/true", 200, json!({"ok": true}));
     frontend.send(json!({
