@@ -62,7 +62,8 @@ fn main() {
         slow_history_and_exports_can_be_cancelled();
         a_saved_sign_in_waits_out_lichess_being_down();
         the_opening_explorer_answers_refuses_and_waits();
-        println!("appload_router: 25 scenarios passed in {:?}", started.elapsed());
+        the_account_stream_reconnects_and_catches_up();
+        println!("appload_router: 26 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1117,6 +1118,51 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// Lichess drops the account event stream. The router reconnects on its own
+/// and, with the first line, says events are back and reloads the challenge
+/// list, so a challenge sent meanwhile shows; a game that started meanwhile
+/// is announced from the reconnected stream.
+#[cfg(feature = "test-endpoint")]
+fn the_account_stream_reconnects_and_catches_up() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, mut frontend) = signed_in("events");
+    let opened = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while lichess.requests().iter().filter(|request| **request == format!("GET {EVENTS}")).count() < count {
+            assert!(Instant::now() < deadline, "the event stream was not reopened: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    opened(1);
+    let challenge = json!({
+        "id": "c9", "url": "https://lichess.org/c9", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "correspondence",
+        "timeControl": {"type": "correspondence", "daysPerTurn": 3}, "color": "random", "finalColor": "black",
+        "perf": {"name": "Correspondence"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [challenge], "out": []}));
+    lichess.close(EVENTS);
+    opened(2);
+    lichess.push(EVENTS, json!({"type": "gameStart", "game": {
+        "id": "g2", "gameId": "g2", "fullId": "g2abcd", "color": "black", "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "e2e4", "source": "friend", "speed": "correspondence", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 259_200,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let listed = |reply: &Value| reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "c9";
+    let replies = frontend.read_until("the caught-up account", |replies| {
+        has_type(replies, "AccountEventsResumed") && has_type(replies, "GameStarted") && replies.iter().any(listed)
+    });
+    let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
+    assert_eq!(started["game_id"], "g2", "{started}");
+    assert_eq!(started["speed"], "correspondence", "{started}");
+    assert_eq!(started["from_realtime_lobby"], false, "a friend's game waits for Resume: {started}");
+    let resumed = replies.iter().position(|reply| reply["type"] == "AccountEventsResumed").unwrap();
+    assert!(resumed < replies.iter().position(listed).unwrap(), "events are back before the reloaded list: {replies:#?}");
+    assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
 }
 
 /// The opening explorer beside a review: statistics come back with readable
