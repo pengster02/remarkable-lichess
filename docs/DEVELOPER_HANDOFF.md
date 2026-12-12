@@ -127,6 +127,21 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
+On Linux, add the transport feature to also build and run the AppLoad router
+tests in `backend_app.rs`, which plain `cargo test` skips:
+
+```bash
+cargo test --features transport
+cargo clippy --features transport --all-targets -- -D warnings
+```
+
+The live-session scenario backtest (`game/session_scenarios.rs`) runs 120
+random games by default. Raise `SCENARIO_CASES` for a longer run:
+
+```bash
+SCENARIO_CASES=5000 cargo test --release --lib scenarios
+```
+
 If the host toolchain has no Clippy component, run the same Clippy command
 inside `remarkable-lichess-local`.
 
@@ -177,7 +192,9 @@ Minimum emulator smoke test:
 7. In a casual human clock game, verify Give opponent 15s; confirm it is absent
    for rated, AI, tournament, and untimed games.
 8. Verify incoming draw/takeback accept and decline, outgoing takeback cancel,
-   and opponent-left claim actions.
+   and opponent-left claim actions. Against Stockfish, verify a takeback is
+   offered after two plies, rewinds the board without a pending offer, and that
+   no draw offer appears.
 9. Open Actions, Moves, move confirmation, and review Menu;
    verify each shared in-canvas dialog fits and scrolls.
 10. In an eligible arena game, verify Berserk requires confirmation and

@@ -1,0 +1,532 @@
+//! Scenario backtests for `GameSession`.
+//!
+//! Each case plays a random legal game and feeds it to a session the way the
+//! Lichess Board API would: a `gameFull` (possibly joined mid-game), then one
+//! `gameState` per frame, mixed with clock-only duplicates, stale frames,
+//! takebacks, reconnects that rebuild the session from a fresh `gameFull`,
+//! locally predicted moves and their echoes, and a final frame.
+//!
+//! After every message a model of the frontend applies the history delivery
+//! exactly as `BoardScreen.qml` does (full arrays replace; an append is
+//! accepted only when `previous_position_id` names the position the client
+//! holds). The model must never fall out of step, and the session must always
+//! agree with an independent replay of the moves Lichess sent.
+
+use super::*;
+use crate::game::rules::{lichess_uci, replay_uci_game};
+use crate::lichess::models::GameWinner;
+use shakmaty::fen::Fen;
+use shakmaty::{CastlingMode, EnPassantMode};
+
+/// Small deterministic generator: the cases must replay identically on failure.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.next() % 100 < percent
+    }
+}
+
+/// Start positions: the standard one plus custom setups that exercise
+/// castling encodings, en passant, promotion races and checks.
+const START_POSITIONS: &[(&str, &str)] = &[
+    ("standard", "startpos"),
+    ("fromPosition", "startpos"),
+    // Both sides can still castle on both wings.
+    ("fromPosition", "r3k2r/pppq1ppp/2npbn2/4p3/4P3/2NPBN2/PPPQ1PPP/R3K2R w KQkq - 4 9"),
+    // Chess960 setup: king on f1/f8, rooks on b and g files.
+    ("fromPosition", "1r3kr1/pppppppp/8/8/8/8/PPPPPPPP/1R3KR1 w GBgb - 0 1"),
+    // Chess960 setup with the king next to its rook.
+    ("fromPosition", "rk4r1/pppppppp/8/8/8/8/PPPPPPPP/RK4R1 w GAga - 0 1"),
+    // An en passant capture is available at once.
+    ("fromPosition", "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"),
+    // Pawns one step from promotion on both sides.
+    ("fromPosition", "8/1P4k1/8/8/8/8/1p4K1/8 w - - 0 1"),
+    // Black to move, in check.
+    ("fromPosition", "rnbqkbnr/ppp2ppp/8/1B1pp3/4P3/8/PPPP1PPP/RNBQK1NR b KQkq - 1 3"),
+    ("fromPosition", "4k3/8/8/8/8/8/4q3/4K3 w - - 0 1"),
+];
+
+/// UCI as Lichess writes it in the game stream: standard games use
+/// king-two-squares for e-file castles, other variants king-takes-rook.
+fn wire_uci(variant: &str, m: Move) -> String {
+    if variant == "standard" { lichess_uci(m).to_string() } else { UciMove::from_chess960(m).to_string() }
+}
+
+fn random_line(rng: &mut Rng, variant: &str, fen: &str, max_plies: usize) -> Vec<String> {
+    let mut position = starting_position(fen).unwrap();
+    let mut line = Vec::new();
+    while line.len() < max_plies && !position.is_game_over() {
+        let moves = position.legal_moves();
+        // Prefer captures, castles and promotions so short games reach them.
+        let interesting: Vec<Move> = moves.iter().copied()
+            .filter(|m| m.is_capture() || m.is_castle() || m.is_promotion())
+            .collect();
+        let chosen = if !interesting.is_empty() && rng.chance(45) {
+            interesting[rng.below(interesting.len())]
+        } else {
+            moves[rng.below(moves.len())]
+        };
+        line.push(wire_uci(variant, chosen));
+        position.play_unchecked(chosen);
+    }
+    line
+}
+
+fn full_json(variant: &str, fen: &str, moves: &[String], my_color: Color, status: &str, rated: bool) -> GameFull {
+    full_json_against(variant, fen, moves, my_color, status, rated, false)
+}
+
+fn full_json_against(variant: &str, fen: &str, moves: &[String], my_color: Color, status: &str, rated: bool,
+                     computer: bool) -> GameFull {
+    let me = serde_json::json!({"id": "me", "name": "me", "rating": 1500});
+    let them = if computer {
+        serde_json::json!({"aiLevel": 4})
+    } else {
+        serde_json::json!({"id": "them", "name": "them", "rating": 1500})
+    };
+    let (white, black) = match my_color {
+        Color::White => (me, them),
+        Color::Black => (them, me),
+    };
+    let name = if variant == "standard" { "Standard" } else { "From Position" };
+    serde_json::from_value(serde_json::json!({
+        "type": "gameFull",
+        "id": "scenario",
+        "variant": {"key": variant, "name": name},
+        "speed": "blitz",
+        "rated": rated,
+        "initialFen": fen,
+        "clock": {"initial": 300000, "increment": 2000},
+        "white": white,
+        "black": black,
+        "state": {
+            "type": "gameState",
+            "moves": moves.join(" "),
+            "wtime": 300000, "btime": 300000, "winc": 2000, "binc": 2000,
+            "status": status,
+        }
+    })).unwrap()
+}
+
+fn state_for(moves: &[String], status: &str, winner: GameWinner, tick: u64) -> GameState {
+    GameState {
+        moves: moves.join(" "),
+        wtime: 300_000u64.saturating_sub(tick * 700),
+        btime: 300_000u64.saturating_sub(tick * 900),
+        winc: 2000,
+        binc: 2000,
+        status: status.into(),
+        winner,
+        wdraw: false,
+        bdraw: false,
+        wtakeback: false,
+        btakeback: false,
+        expiration: None,
+    }
+}
+
+/// The frontend's copy of the live line (BoardScreen.qml's BoardState handler).
+#[derive(Default)]
+struct ClientModel {
+    position_id: Option<PositionId>,
+    fen: String,
+    moves: Vec<String>,
+    positions: Vec<String>,
+    captures: Option<Vec<HistoryCapture>>,
+}
+
+impl ClientModel {
+    fn apply(&mut self, message: &BackendMessage, context: &str) {
+        let BackendMessage::BoardState {
+            position_id, fen, move_history, position_history, appended_move,
+            previous_position_id, capture_update, ..
+        } = message else { panic!("{context}: expected a BoardState, got {message:?}") };
+        if let (Some(moves), Some(positions)) = (move_history, position_history) {
+            self.moves = moves.to_vec();
+            self.positions = positions.to_vec();
+            self.captures = match capture_update.as_deref() {
+                Some(CaptureHistoryUpdate::Full { capture_history }) => Some(capture_history.to_vec()),
+                _ => None,
+            };
+        } else if let Some(san) = appended_move {
+            assert_eq!(*previous_position_id, self.position_id,
+                "{context}: an append must link to the position the client holds");
+            self.moves.push(san.to_string());
+            self.positions.push(fen.clone());
+            if let (Some(captures), Some(CaptureHistoryUpdate::Append { appended_capture })) =
+                (self.captures.as_mut(), capture_update.as_deref())
+            {
+                captures.push(HistoryCapture { ply: self.moves.len(), piece: appended_capture.clone() });
+            }
+        } else {
+            assert!(self.fen.is_empty() || self.fen == *fen,
+                "{context}: the board moved without any history ({} -> {fen})", self.fen);
+            assert!(self.position_id.is_none() || self.position_id == Some(*position_id),
+                "{context}: a history-free update changed the position ID");
+        }
+        self.position_id = Some(*position_id);
+        self.fen = fen.clone();
+        assert_eq!(self.positions.last(), Some(fen), "{context}: the last history entry must be the board");
+    }
+}
+
+/// Every view of the game agrees with an independent replay of `moves`.
+fn check(session: &GameSession, client: &ClientModel, message: &BackendMessage,
+         fen: &str, moves: &[String], context: &str) {
+    let replay = replay_uci_game(fen, &moves.join(" ")).unwrap();
+    let replay_fen = Fen::from_position(&replay.position, EnPassantMode::Legal).to_string();
+    assert_eq!(Fen::from_position(&session.position, EnPassantMode::Legal).to_string(), replay_fen,
+        "{context}: session board");
+    assert_eq!(session.move_history, replay.move_history, "{context}: session SAN");
+    assert_eq!(session.position_history, replay.position_history, "{context}: session positions");
+    assert_eq!(session.capture_history, replay.capture_history, "{context}: session captures");
+    assert_eq!(session.captured_by_white, replay.captured_by_white, "{context}: white captures");
+    assert_eq!(session.captured_by_black, replay.captured_by_black, "{context}: black captures");
+    assert_eq!(client.moves, replay.move_history, "{context}: client SAN");
+    assert_eq!(client.positions, replay.position_history, "{context}: client positions");
+    if let Some(captures) = &client.captures {
+        assert_eq!(*captures, replay.capture_history, "{context}: client captures");
+    }
+
+    let BackendMessage::BoardState { fen: board_fen, turn, legal_moves: legal, last_move, outcome,
+        captured_by_white, captured_by_black, in_check, .. } = message else { unreachable!() };
+    assert_eq!(*board_fen, replay_fen, "{context}: message board");
+    assert_eq!(turn, replay.position.turn().fold_wb("white", "black"), "{context}: turn");
+    assert_eq!(*in_check, replay.position.is_check(), "{context}: check flag");
+    assert_eq!(captured_by_white.as_ref(), replay.captured_by_white.as_slice(), "{context}: white totals");
+    assert_eq!(captured_by_black.as_ref(), replay.captured_by_black.as_slice(), "{context}: black totals");
+    if session.state.status == "started" && !session.awaiting_final_position {
+        let expected = crate::game::rules::legal_moves(&replay.position);
+        assert_eq!(legal.as_ref(), expected.as_slice(), "{context}: legal moves");
+        assert!(outcome.is_none(), "{context}: an active game has no outcome");
+    } else {
+        assert!(legal.is_empty(), "{context}: a finished game offers no moves");
+    }
+    if session.state.is_terminal() {
+        assert!(outcome.is_some(), "{context}: a finished game has an outcome");
+    }
+    check_offers(session, message, context);
+    // The highlight names the squares the last move left and reached.
+    let start = starting_position(fen).unwrap();
+    let mut position = start;
+    let mut expected_last = None;
+    for uci in moves {
+        let m = resolve_uci_move(&position, uci).unwrap();
+        let highlighted = session_uci(m).to_string();
+        expected_last = Some((highlighted[0..2].to_owned(), highlighted[2..4].to_owned()));
+        position.play_unchecked(m);
+    }
+    assert_eq!(last_move.as_deref(), expected_last.as_ref(), "{context}: last-move highlight");
+}
+
+/// The offer buttons match what validate_offer accepts and what Lichess allows.
+fn check_offers(session: &GameSession, message: &BackendMessage, context: &str) {
+    let BackendMessage::BoardState { position_id, can_offer_draw, can_offer_takeback, draw_offered_by_you,
+        draw_offered_by_opponent, takeback_offered_by_you, takeback_offered_by_opponent, can_abort, .. } = message
+        else { unreachable!() };
+    let active = session.state.status == "started" && !session.awaiting_final_position;
+    if !active || session.move_history.len() < 2 {
+        assert!(!can_offer_draw && !can_offer_takeback, "{context}: no offers before two plies or after the end");
+    }
+    if session.opponent_is_ai {
+        assert!(!can_offer_draw, "{context}: Lichess ignores draw offers to Stockfish");
+        // Lichess takes a move back against Stockfish without asking anyone.
+        let expected = active && session.move_history.len() >= 2 && !session.is_tournament;
+        assert_eq!(*can_offer_takeback, expected, "{context}: takeback against Stockfish");
+    }
+    if session.rated && !session.opponent_is_ai {
+        assert!(!can_offer_takeback, "{context}: rated games against people offer no takeback");
+    }
+    assert!(!(*can_abort && session.state.moves.split_whitespace().count() >= 2), "{context}: abort ends at ply two");
+    for (action, can_offer, by_you, by_opponent) in [
+        (GameAction::Draw, *can_offer_draw, *draw_offered_by_you, *draw_offered_by_opponent),
+        (GameAction::Takeback, *can_offer_takeback, *takeback_offered_by_you, *takeback_offered_by_opponent),
+    ] {
+        assert!(!(can_offer && (by_you || by_opponent)), "{context}: {action:?} cannot be offered while one stands");
+        if !session.game_stream_connected {
+            continue;
+        }
+        let request = |intent, accept| OfferRequest {
+            request_id: Some(1), accept, offer_intent: Some(intent), expected_position_id: Some(*position_id),
+        };
+        assert_eq!(session.validate_offer(action, request(OfferIntent::Offer, true)).is_ok(), can_offer,
+            "{context}: {action:?} offer button and validation agree");
+        assert_eq!(session.validate_offer(action, request(OfferIntent::Accept, true)).is_ok(), by_opponent,
+            "{context}: {action:?} accept button and validation agree");
+    }
+}
+
+fn final_status(position: &Chess, rng: &mut Rng) -> (&'static str, GameWinner) {
+    if position.is_checkmate() {
+        ("mate", GameWinner::Color(position.turn().other()))
+    } else if position.is_stalemate() {
+        ("stalemate", GameWinner::Missing)
+    } else if position.is_insufficient_material() {
+        ("draw", GameWinner::Missing)
+    } else {
+        match rng.below(4) {
+            0 => ("resign", GameWinner::Color(position.turn().other())),
+            1 => ("outoftime", GameWinner::Color(position.turn())),
+            2 => ("draw", GameWinner::Missing),
+            _ => ("timeout", GameWinner::Color(position.turn().other())),
+        }
+    }
+}
+
+fn run_case(seed: u64) {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let (variant, fen) = START_POSITIONS[rng.below(START_POSITIONS.len())];
+    let my_color = if rng.chance(50) { Color::White } else { Color::Black };
+    let max_plies = 20 + rng.below(140);
+    let line = random_line(&mut rng, variant, fen, max_plies);
+    let join_ply = if rng.chance(40) { rng.below(line.len() + 1) } else { 0 };
+    let computer = rng.chance(25);
+    let rated = !computer && rng.chance(30);
+    let full_json = |variant: &str, fen: &str, moves: &[String], my_color, status: &str, rated| {
+        full_json_against(variant, fen, moves, my_color, status, rated, computer)
+    };
+
+    let full = full_json(variant, fen, &line[..join_ply], my_color, "started", rated);
+    let (mut session, message) = GameSession::from_game_full(&full, "me")
+        .unwrap_or_else(|error| panic!("seed {seed}: gameFull failed: {error}"));
+    let mut client = ClientModel::default();
+    let context = format!("seed {seed} ({variant} {fen}) join {join_ply}");
+    client.apply(&message, &context);
+    check(&session, &client, &message, fen, &line[..join_ply], &context);
+
+    let mut ply = join_ply;
+    let mut tick = 0;
+    let mut takebacks = 0;
+    while ply < line.len() {
+        tick += 1;
+        let context = format!("seed {seed} ({variant} {fen}) ply {ply} tick {tick}");
+        let my_turn = session.position.turn() == my_color;
+        let roll = rng.below(100);
+        let mut delivered: Vec<BackendMessage> = Vec::new();
+        if roll < 8 {
+            // A clock-only frame repeats the move list, sometimes with offers.
+            let mut state = state_for(&line[..ply], "started", GameWinner::Missing, tick);
+            if !computer && ply >= 2 {
+                state.wdraw = rng.chance(30);
+                state.bdraw = !state.wdraw && rng.chance(30);
+                state.wtakeback = !rated && rng.chance(20);
+                state.btakeback = !rated && !state.wtakeback && rng.chance(20);
+            }
+            if let Some(message) = session.apply_stream_update(state).unwrap() {
+                delivered.push(message);
+            }
+        } else if roll < 14 && ply >= 2 && takebacks < 4 {
+            // Takeback of one or two plies, then the line is replayed.
+            takebacks += 1;
+            ply -= 1 + rng.below(2);
+            let state = state_for(&line[..ply], "started", GameWinner::Missing, tick);
+            delivered.push(session.apply_stream_update(state).unwrap().expect("a takeback changes the board"));
+        } else if roll < 20 {
+            // The stream drops and the app reattaches from a new gameFull.
+            session.mark_stream_disconnected();
+            delivered.push(session.board_update());
+            let full = full_json(variant, fen, &line[..ply], my_color, "started", rated);
+            let (mut next, mut message) = GameSession::from_game_full(&full, "me").unwrap();
+            next.inherit_pending_requests(&mut session, &mut message);
+            session = next;
+            delivered.push(message);
+        } else if my_turn && roll < 60 {
+            // The player moves: the frontend sends a legal move, the POST
+            // succeeds, then the stream echoes it (sometimes after a stale frame).
+            let position = session.position.clone();
+            let chosen = resolve_uci_move(&position, &line[ply]).unwrap();
+            let sent = lichess_uci(chosen).to_string();
+            let (from, to, promotion) = (&sent[0..2], &sent[2..4], sent.get(4..5));
+            let uci = session.try_move(from, to, promotion)
+                .unwrap_or_else(|error| panic!("{context}: legal move {sent} refused: {error}"));
+            let (preview, _cancel) = session.begin_move(&uci, Some(tick as u32)).unwrap();
+            assert!(matches!(preview, BackendMessage::MovePreview { .. }));
+            let expected = session.state.moves.clone();
+            let predicted = session.apply_accepted_move(&expected, &uci).unwrap()
+                .unwrap_or_else(|| panic!("{context}: accepted move {uci} produced no board"));
+            let BackendMessage::BoardState { resolved_move_request_id, position_id: predicted_id, .. } = &predicted
+                else { unreachable!() };
+            assert_eq!(*resolved_move_request_id, Some(tick as u32), "{context}: prediction resolves the move");
+            let predicted_id = *predicted_id;
+            delivered.push(predicted);
+            ply += 1;
+            if rng.chance(30) {
+                let stale = state_for(&line[..ply - 1], "started", GameWinner::Missing, tick);
+                assert!(session.apply_stream_update(stale).unwrap().is_none(),
+                    "{context}: a frame from before the prediction is ignored");
+            }
+            let echo = state_for(&line[..ply], "started", GameWinner::Missing, tick);
+            if let Some(message) = session.apply_stream_update(echo).unwrap() {
+                let BackendMessage::BoardState { position_id, .. } = &message else { unreachable!() };
+                assert_eq!(*position_id, predicted_id,
+                    "{context}: the echo of a predicted move keeps its position ID");
+                delivered.push(message);
+            }
+        } else {
+            ply += 1;
+            let state = state_for(&line[..ply], "started", GameWinner::Missing, tick);
+            delivered.push(session.apply_stream_update(state).unwrap().expect("a move changes the board"));
+        }
+        for message in &delivered {
+            client.apply(message, &context);
+        }
+        if let Some(message) = delivered.last() {
+            check(&session, &client, message, fen, &line[..ply], &context);
+        }
+    }
+
+    // The game ends on the last position.
+    let context = format!("seed {seed} ({variant} {fen}) final");
+    let position = replay_uci_game(fen, &line.join(" ")).unwrap().position;
+    let (status, winner) = final_status(&position, &mut rng);
+    let state = state_for(&line, status, winner, tick + 1);
+    let message = session.apply_stream_update(state).unwrap().expect("the final frame is delivered");
+    client.apply(&message, &context);
+    check(&session, &client, &message, fen, &line, &context);
+    let BackendMessage::BoardState { outcome: Some(result), .. } = &message else {
+        panic!("{context}: the final board carries an outcome")
+    };
+    if status == "mate" {
+        assert_eq!(result.reason, "Checkmate", "{context}");
+    }
+    if status == "stalemate" {
+        assert_eq!(result.reason, "Stalemate", "{context}");
+    }
+    // Review replays the archive's SAN from its own spelling of the start and
+    // must reach the same line hash the finished board announced.
+    let BackendMessage::BoardState { terminal_line_hash: Some(board_hash), .. } = &message else {
+        panic!("{context}: the final board carries a line hash")
+    };
+    let archive_fen = (fen != "startpos" || variant == "fromPosition").then_some(fen);
+    for spelling in archive_fen.into_iter().flat_map(alternate_spellings).map(Some).chain(
+        archive_fen.is_none().then_some(None))
+    {
+        let replay = crate::game::replay::replay_export(Some(variant), spelling.as_deref(), &client.moves)
+            .unwrap_or_else(|error| panic!("{context}: review rejects the finished line from {spelling:?}: {error:#}"));
+        assert_eq!(replay.fens, session.position_history, "{context}: review positions from {spelling:?}");
+        assert_eq!(&*crate::game::replay::review_line_hash(&replay.fens[0], &replay.moves), &**board_hash,
+            "{context}: review line hash from {spelling:?}");
+    }
+    // A reconnect after the finish still shows the same finished line.
+    let full = full_json(variant, fen, &line, my_color, status, rated);
+    let (_, message) = GameSession::from_game_full(&full, "me").unwrap();
+    let mut fresh = ClientModel::default();
+    fresh.apply(&message, &context);
+    assert_eq!(fresh.moves, client.moves, "{context}: a finished reload shows the same moves");
+}
+
+/// The FEN as written, plus the other common spelling of its castling rights
+/// (X-FEN `KQkq` and Shredder file letters), as an export may use either.
+fn alternate_spellings(fen: &str) -> Vec<String> {
+    let mut spellings = vec![fen.to_owned()];
+    if fen == "startpos" {
+        return spellings;
+    }
+    let position = starting_position(fen).unwrap();
+    let normalized = Fen::from_position(&position, EnPassantMode::Legal).to_string();
+    if !spellings.contains(&normalized) {
+        spellings.push(normalized);
+    }
+    let parts: Vec<&str> = fen.split(' ').collect();
+    if parts.len() >= 3 && parts[2] != "-" {
+        let castling = parts[2];
+        let swapped: String = if castling.chars().all(|c| "KQkq".contains(c)) {
+            let board = position.board();
+            castling.chars().map(|c| {
+                let color = if c.is_ascii_uppercase() { Color::White } else { Color::Black };
+                let king = board.king_of(color).unwrap();
+                let rooks = board.by_color(color) & board.rooks() & shakmaty::Bitboard::from_rank(king.rank());
+                let rook = if c.eq_ignore_ascii_case(&'k') {
+                    rooks.into_iter().filter(|r| r.file() > king.file()).max_by_key(|r| r.file())
+                } else {
+                    rooks.into_iter().filter(|r| r.file() < king.file()).min_by_key(|r| r.file())
+                };
+                let letter = rook.map_or(c, |r| r.file().char());
+                if color == Color::White { letter.to_ascii_uppercase() } else { letter }
+            }).collect()
+        } else {
+            castling.chars().map(|c| {
+                let color = if c.is_ascii_uppercase() { Color::White } else { Color::Black };
+                let king = position.board().king_of(color).unwrap();
+                let file = shakmaty::File::from_char(c.to_ascii_lowercase()).unwrap();
+                let letter = if file > king.file() { 'k' } else { 'q' };
+                if color == Color::White { letter.to_ascii_uppercase() } else { letter }
+            }).collect()
+        };
+        let mut rewritten = parts.clone();
+        rewritten[2] = &swapped;
+        let rewritten = rewritten.join(" ");
+        if !spellings.contains(&rewritten) {
+            spellings.push(rewritten);
+        }
+    }
+    spellings
+}
+
+#[test]
+fn random_streams_keep_the_session_and_client_in_step() {
+    let cases: u64 = std::env::var("SCENARIO_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(120);
+    for seed in 1..=cases {
+        run_case(seed);
+    }
+}
+
+#[test]
+fn every_start_position_is_accepted() {
+    for (variant, fen) in START_POSITIONS {
+        let position = starting_position(fen).unwrap();
+        assert!(!position.legal_moves().is_empty(), "{fen}");
+        // Chess960 castling rights survive the round trip through FEN.
+        if fen.contains("GB") || fen.contains("GA") {
+            assert!(position.legal_moves().iter().any(|m| m.is_castle()) || position.castles().any(),
+                "{fen}: castling rights survive");
+            let parsed: Fen = fen.parse().unwrap();
+            assert_eq!(CastlingMode::detect(parsed.as_setup()), CastlingMode::Chess960);
+        }
+        let full = full_json(variant, fen, &[], Color::White, "started", false);
+        GameSession::from_game_full(&full, "me").unwrap();
+    }
+}
+
+/// Timing probe for the per-frame cost on long games; run with
+/// `cargo test --release --lib scenarios::frame_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn frame_cost() {
+    let mut rng = Rng(7);
+    let mut line = Vec::new();
+    while line.len() < 300 {
+        line = random_line(&mut rng, "standard", "startpos", 300);
+    }
+    let full = full_json("standard", "startpos", &[], Color::White, "started", false);
+    let (mut session, _) = GameSession::from_game_full(&full, "me").unwrap();
+    let started = std::time::Instant::now();
+    let mut bytes = 0;
+    for ply in 1..=line.len() {
+        let message = session.apply_stream_update(state_for(&line[..ply], "started", GameWinner::Missing, 1))
+            .unwrap().unwrap();
+        bytes += serde_json::to_vec(&message).unwrap().len();
+    }
+    let per_append = started.elapsed() / line.len() as u32;
+    let started = std::time::Instant::now();
+    for _ in 0..50 {
+        session.apply_stream_update(state_for(&line[..line.len() - 2], "started", GameWinner::Missing, 1)).unwrap();
+        let message = session.board_state();
+        bytes += serde_json::to_vec(&message).unwrap().len();
+        session.apply_stream_update(state_for(&line, "started", GameWinner::Missing, 1)).unwrap();
+    }
+    let per_rebuild = started.elapsed() / 100;
+    let full_size = serde_json::to_vec(&session.board_state()).unwrap().len();
+    println!("append+serialize {per_append:?}/frame, rebuild {per_rebuild:?}, full snapshot {full_size} bytes, total {bytes}");
+}

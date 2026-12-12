@@ -8,7 +8,7 @@ use crate::game::session::GameSession;
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, is_auth_rejection, is_challenge_read_denial, is_rate_limited, is_unauthorized,
-    http_retry_after, seek_rating_range_error, GameClock, LichessClient,
+    http_retry_after, seek_rating_range_error, user_facing_reason, GameClock, LichessClient,
     CORRESPONDENCE_DAYS, LICHESS_BASE_URL,
 };
 use crate::lichess::oauth;
@@ -1132,7 +1132,7 @@ enum GameActionFailure {
 impl GameActionFailure {
     fn reply(self, game_id: Option<&str>, request: GameActionRequest) -> BackendMessage {
         let (message, retry_after_ms, wait_reason) = match self {
-            Self::Rejected(error) => (error.to_string(), None, None),
+            Self::Rejected(error) => (user_facing_reason(&error), None, None),
             Self::CoolingDown(wait, reason) => {
                 let notice = match reason {
                     ReadWaitReason::RateLimited => GAME_ACTION_RATE_LIMIT_MESSAGE,
@@ -2930,7 +2930,7 @@ impl LichessBackend {
                 }
                 Err(ChallengeResponseError::Request(error)) => Some(match cooldown.start_wait(&error) {
                     Some((remaining, reason)) => request.cooling_down(remaining, reason),
-                    None => request.failure(format!("{error:#}")),
+                    None => request.failure(user_facing_reason(&error)),
                 }),
                 Err(ChallengeResponseError::DetailsCoolingDown(remaining)) => {
                     Some(request.details_cooling_down(remaining))
@@ -4500,7 +4500,7 @@ async fn submit_move(
                 move_cooling_down(&game_id, request_id, remaining, reason)
             } else {
                 BackendMessage::MoveRejected {
-                    game_id: Some(game_id.clone()), request_id, reason: error.to_string(),
+                    game_id: Some(game_id.clone()), request_id, reason: user_facing_reason(&error),
                     retry_after_ms: None, wait_reason: None,
                 }
             }
@@ -4637,7 +4637,7 @@ async fn run_match_request(
         }
         Err(error) => match cooldown.start_wait(&error) {
             Some((remaining, reason)) => request.cooling_down(remaining, reason),
-            None => request.failure(error.to_string()),
+            None => request.failure(user_facing_reason(&error)),
         },
     };
     drop(creation_done);

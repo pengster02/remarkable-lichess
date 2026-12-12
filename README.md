@@ -210,7 +210,8 @@ keeps its old switch: on becomes Always, off becomes Never.
 - Engine-free Explore of the position in a correspondence or untimed game
 - Clocks with first-move deadlines
 - Player titles, provisional ratings, and one-shot presence/profile metadata
-- Draw and takeback offers, abort, resign, opponent-left claims, time gifts
+- Draw and takeback offers (takebacks also against Stockfish, which Lichess
+  applies at once), abort, resign, opponent-left claims, time gifts
 - The opponent's chat line and one-tap preset messages, once per game
 - Berserk in eligible arena games
 - Reconnect and game-over handling
@@ -397,6 +398,21 @@ Backend tests, including `wiremock`-backed Lichess client coverage:
 cd backend
 cargo test
 cargo clippy --all-targets -- -D warnings
+```
+
+On Linux, add the transport feature to also build and run the AppLoad router
+tests in `backend_app.rs`, which plain `cargo test` skips:
+
+```bash
+cargo test --features transport
+cargo clippy --features transport --all-targets -- -D warnings
+```
+
+The live-session scenario backtest (`game/session_scenarios.rs`) runs 120
+random games by default. Raise `SCENARIO_CASES` for a longer run:
+
+```bash
+SCENARIO_CASES=5000 cargo test --release --lib scenarios
 ```
 
 `cargo test` on macOS skips the transport-gated streaming code, so borrow and

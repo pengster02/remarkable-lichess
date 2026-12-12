@@ -127,6 +127,53 @@ impl std::fmt::Display for HttpResponseError {
 
 impl std::error::Error for HttpResponseError {}
 
+// Typed so the screen can name the cause; the log keeps the request context.
+#[derive(Debug)]
+struct HeadersTimeout {
+    context: String,
+}
+
+impl std::fmt::Display for HeadersTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} timed out waiting for Lichess", self.context)
+    }
+}
+
+impl std::error::Error for HeadersTimeout {}
+
+/// What a player reads when a request fails. The logged error names the
+/// endpoint, status and URL; on the device those read as noise, and a
+/// transport error's URL fills the notice.
+#[cfg(any(feature = "transport", test))]
+pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
+    if let Some(http) = error.downcast_ref::<HttpResponseError>() {
+        // Lichess's own reason ("Not your turn, or game already over") is the most specific.
+        if let Some(reason) = &http.reason {
+            return reason.clone();
+        }
+        return match http.status.as_u16() {
+            403 => "Lichess denied this request.".into(),
+            404 => "Lichess couldn't find it.".into(),
+            429 => "Lichess is limiting requests. Wait before trying again.".into(),
+            500..=599 => "Lichess is having trouble. Try again shortly.".into(),
+            code => format!("Lichess refused this request (HTTP {code})."),
+        };
+    }
+    if error.downcast_ref::<HeadersTimeout>().is_some() {
+        return "Lichess didn't answer in time. Try again.".into();
+    }
+    if let Some(transport) = error.chain().find_map(|cause| cause.downcast_ref::<reqwest::Error>()) {
+        return if transport.is_timeout() {
+            "Lichess didn't answer in time. Try again.".into()
+        } else if transport.is_connect() {
+            "Couldn't reach Lichess. Check the connection.".into()
+        } else {
+            "The connection to Lichess failed. Try again.".into()
+        };
+    }
+    error.to_string()
+}
+
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn is_auth_rejection(error: &anyhow::Error) -> bool {
     error.downcast_ref::<HttpResponseError>().is_some_and(|error| {
@@ -396,7 +443,7 @@ impl LichessClient {
             Ok(result) => result?,
             Err(_) => {
                 log::warn!("{context}: timed out waiting for Lichess response headers");
-                return Err(anyhow!("{context} timed out waiting for Lichess"));
+                return Err(HeadersTimeout { context: context.to_owned() }.into());
             }
         };
         let status = response.status();
@@ -1299,6 +1346,47 @@ mod tests {
     async fn stalled_stream_headers_return_a_timeout() {
         let error = stalled_stream_error(b"", Duration::from_millis(200)).await;
         assert!(error.to_string().contains("timed out waiting for Lichess"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn stalled_stream_headers_explain_the_timeout_to_the_player() {
+        let error = stalled_stream_error(b"", Duration::from_millis(200)).await;
+        assert_eq!(user_facing_reason(&error), "Lichess didn't answer in time. Try again.");
+    }
+
+    #[tokio::test]
+    async fn failed_moves_read_as_short_reasons_without_endpoints_or_urls() {
+        let server = MockServer::start().await;
+        let cases = [
+            (ResponseTemplate::new(400).set_body_string(r#"{"error":"Not your turn, or game already over"}"#),
+             "Not your turn, or game already over"),
+            (ResponseTemplate::new(400).set_body_string(""), "Lichess refused this request (HTTP 400)."),
+            (ResponseTemplate::new(403).set_body_string(""), "Lichess denied this request."),
+            (ResponseTemplate::new(404).set_body_string(""), "Lichess couldn't find it."),
+            (ResponseTemplate::new(502).insert_header("content-type", "text/html").set_body_string("<html>"),
+             "Lichess is having trouble. Try again shortly."),
+            (ResponseTemplate::new(429), "Lichess is limiting requests. Wait before trying again."),
+        ];
+        for (index, (response, expected)) in cases.into_iter().enumerate() {
+            let game = format!("game{index:04}");
+            Mock::given(method("POST")).and(path(format!("/api/board/game/{game}/move/e2e4")))
+                .respond_with(response).mount(&server).await;
+            let client = LichessClient::with_base_url("tok".into(), server.uri());
+            let error = client.make_move(&game, "e2e4").await.unwrap_err();
+            assert_eq!(user_facing_reason(&error), expected, "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_server_reads_as_a_connection_problem() {
+        // Bind then drop a listener so the port refuses connections.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let client = LichessClient::with_base_url("tok".into(), endpoint);
+        let error = client.make_move("abcd1234", "e2e4").await.unwrap_err();
+        assert!(format!("{error:#}").contains("127.0.0.1"), "the logged error keeps the URL: {error:#}");
+        assert_eq!(user_facing_reason(&error), "Couldn't reach Lichess. Check the connection.");
     }
 
     #[tokio::test]
