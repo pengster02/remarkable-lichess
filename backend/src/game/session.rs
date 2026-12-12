@@ -233,6 +233,7 @@ fn player_identity(player: &crate::lichess::models::Player) -> PlayerIdentity {
         title: player.title.clone(),
         rating: player.rating,
         provisional: player.provisional.unwrap_or(false),
+        ai_level: player.ai_level,
     }
 }
 
@@ -2059,8 +2060,13 @@ mod tests {
         full.black.id = None;
         let (_session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
         match msg {
-            BackendMessage::BoardState { opponent_player, .. } => {
+            BackendMessage::BoardState { opponent_player, your_player, .. } => {
                 assert_eq!(opponent_player.name.as_deref(), Some("Stockfish level 3"));
+                assert_eq!(opponent_player.ai_level, Some(3));
+                assert_eq!(your_player.ai_level, None);
+                let json = serde_json::to_value(&*opponent_player).unwrap();
+                assert_eq!(json["ai_level"], 3);
+                assert!(serde_json::to_value(&*your_player).unwrap().get("ai_level").is_none());
             }
             _ => panic!("expected BoardState"),
         }

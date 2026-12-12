@@ -263,6 +263,9 @@ Rectangle {
     property string opponentName: ""
     property var opponentRating: null
     property string opponentId: ""
+    // Stockfish's level, 0 for a person: Lichess takes a move back at once
+    // against the computer, so there is no offer to make or wait on.
+    property int opponentAiLevel: 0
     property string opponentTitle: ""
     property string opponentStatusTitle: ""
     property bool opponentProvisional: false
@@ -2441,7 +2444,7 @@ Rectangle {
         AppButton {
             objectName: "offerTakebackButton"
             width: parent.width
-            text: "Offer takeback"
+            text: boardScreen.opponentAiLevel > 0 ? "Take back move" : "Offer takeback"
             enabled: !boardScreen.gameActionCoolingDown
             visible: boardScreen.offerActionsAvailable && boardScreen.canOfferTakeback &&
                 !boardScreen.takebackOfferedByOpponent
@@ -3572,6 +3575,7 @@ Rectangle {
             boardScreen.opponentId = opponentPlayer.id || ""
             boardScreen.opponentTitle = opponentPlayer.title || ""
             boardScreen.opponentProvisional = opponentPlayer.provisional || false
+            boardScreen.opponentAiLevel = typeof opponentPlayer.ai_level === "number" ? opponentPlayer.ai_level : 0
             boardScreen.gameDescriptionSource = {
                 gameId: nextGameId,
                 details: typeof msg.game_details === "string" ? msg.game_details : "",

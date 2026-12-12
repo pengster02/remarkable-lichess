@@ -492,6 +492,10 @@ pub struct PlayerIdentity {
     pub title: Option<String>,
     pub rating: Option<u32>,
     pub provisional: bool,
+    // Stockfish's level (1-8) for a computer opponent. Lichess answers some
+    // actions differently there, e.g. it takes a move back at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_level: Option<u8>,
 }
 
 // Delivered separately so optional profile enrichment can never delay or enlarge
@@ -2538,6 +2542,7 @@ mod tests {
                 title: Some("IM".into()),
                 rating: Some(1700),
                 provisional: true,
+                ai_level: None,
             }),
             opponent_player: Box::new(PlayerIdentity {
                 id: None,
@@ -2545,6 +2550,7 @@ mod tests {
                 title: None,
                 rating: None,
                 provisional: false,
+                ai_level: None,
             }),
             game_description: "Casual Rapid • 10 min + 0 sec/move".into(),
             game_details: "Rapid • 10 min + 0 sec/move".into(),

@@ -413,6 +413,32 @@ TestCase {
         compare(board.topStatusText(), "Offer changed.")
     }
 
+    // Lichess takes a move back against Stockfish at once, so the button
+    // says what happens rather than offering; the request is the same.
+    function test_aComputerOpponentsTakebackSaysItTakesTheMoveBack() {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.position_id = 42
+        snapshot.can_offer_takeback = true
+        snapshot.opponent_player = {name: "Stockfish level 3", ai_level: 3}
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var control = findChild(board, "offerTakebackButton")
+        verify(control && control.visible)
+        compare(control.text, "Take back move")
+        var count = endpoint.sentMessages.length
+        control.clicked()
+        compare(endpoint.sentMessages[count].type, "TakebackAction")
+        compare(endpoint.sentMessages[count].offer_intent, "offer")
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Takeback",
+                        request_id: endpoint.sentMessages[count].request_id, message: "Offer changed."})
+        board.showGameActions = false
+
+        snapshot.opponent_player = {id: "rival", name: "Rival"}
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        compare(findChild(board, "offerTakebackButton").text, "Offer takeback")
+    }
+
     function test_reconnectDisarmsAnOldDrawConfirmation() {
         var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         snapshot.position_id = 42
