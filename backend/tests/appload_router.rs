@@ -76,6 +76,10 @@ fn run_backend() {
         std::process::abort();
     }));
     let config = PathBuf::from(std::env::var_os("REMARKABLE_LICHESS_CONFIG_DIR").expect("config dir"));
+    // Kept for a timed-out scenario to print, not shown on every run.
+    let log = std::fs::File::create(config.join(BACKEND_LOG)).expect("backend log");
+    log::set_logger(Box::leak(Box::new(FileLog(std::sync::Mutex::new(log))))).expect("one logger");
+    log::set_max_level(log::LevelFilter::Info);
     let backend = LichessBackend::new(config.join("token"));
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     runtime.block_on(async move {
@@ -84,11 +88,29 @@ fn run_backend() {
     });
 }
 
+const BACKEND_LOG: &str = "backend.log";
+
+struct FileLog(std::sync::Mutex<std::fs::File>);
+
+impl log::Log for FileLog {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        use std::io::Write;
+        let _ = writeln!(self.0.lock().unwrap(), "{} {}: {}", record.level(), record.target(), record.args());
+    }
+
+    fn flush(&self) {}
+}
+
 /// The tablet's end of one backend process.
 struct Frontend {
+    name: String,
     socket: OwnedFd,
     child: Child,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 struct TempDir(PathBuf);
@@ -120,12 +142,12 @@ impl Frontend {
             .spawn()
             .expect("start the backend");
         let socket = accept_with_timeout(&listener, Duration::from_secs(20));
-        Self { socket, child, _dir: TempDir(dir) }
+        Self { name: name.to_owned(), socket, child, dir: TempDir(dir) }
     }
 
     #[cfg(feature = "test-endpoint")]
     fn config_dir(&self) -> &Path {
-        &self._dir.0
+        &self.dir.0
     }
 
     fn send_raw(&self, msg_type: u32, body: &str) {
@@ -148,7 +170,7 @@ impl Frontend {
         while !done(&replies) {
             self.assert_alive(what);
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                panic!("timed out waiting for {what}; replies so far: {replies:#?}");
+                panic!("{}: timed out waiting for {what}; replies so far: {replies:#?}\nbackend log:\n{}", self.name, self.backend_log());
             };
             let Some(header) = recv_record(&self.socket, remaining.min(Duration::from_millis(200))) else { continue };
             assert_eq!(header.len(), 8, "a reply starts with an 8-byte header");
@@ -170,8 +192,16 @@ impl Frontend {
 
     fn assert_alive(&mut self, what: &str) {
         if let Some(status) = self.child.try_wait().unwrap() {
-            panic!("the backend exited ({status}) while waiting for {what}");
+            panic!("{}: the backend exited ({status}) while waiting for {what}\nbackend log:\n{}", self.name, self.backend_log());
         }
+    }
+
+    /// The backend's log and, when a mock Lichess is running, what it was asked.
+    fn backend_log(&self) -> String {
+        let log = std::fs::read_to_string(self.dir.0.join(BACKEND_LOG)).unwrap_or_default();
+        #[cfg(feature = "test-endpoint")]
+        let log = format!("{log}mock requests: {:#?}", mock_lichess::latest_requests());
+        log
     }
 }
 
@@ -748,7 +778,8 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
 
 /// A finished game opens in review: its moves are replayed into positions
 /// with clocks and Lichess's analysis, and positions get cloud evaluations,
-/// or a plain "unavailable" when Lichess has none.
+/// or a plain "unavailable" when Lichess has none. A side line saved in the
+/// review is there again when the game is reviewed anew.
 #[cfg(feature = "test-endpoint")]
 fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let (lichess, mut frontend) = signed_in("review");
@@ -797,6 +828,49 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let replies = frontend.read_until("the missing evaluation", |replies| answered(replies, 132));
     let missing = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 132)).unwrap();
     assert_eq!(missing["type"], "CloudEvaluationUnavailable", "no evaluation is not a failure: {missing}");
+
+    // A side line after 1.e4 e5, saved for this game and found again when the
+    // review is opened anew. Saving before loading would overwrite lines on
+    // disk the screen has not seen, so it is refused.
+    let after_e5 = review["fens"][2].clone();
+    let line = json!({"positions": [{"ply": 2, "fen": after_e5, "nodes": [
+        {"parent": null, "san": "Nf3", "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"},
+        {"parent": 0, "san": "Nc6", "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"},
+    ]}]});
+    let saved = |frontend: &mut Frontend, request_id: u32, variations: &Value| {
+        frontend.send(json!({"type": "SaveReviewVariations", "review_id": 130, "request_id": request_id, "variations": variations}));
+        let replies = frontend.read_until("a variation save", |replies| {
+            replies.iter().any(|reply| reply["request_id"] == request_id && reply["type"].as_str().is_some_and(|kind| kind.starts_with("ReviewVariationsSave")))
+        });
+        replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+    };
+    let early = saved(&mut frontend, 133, &line);
+    assert_eq!(early["type"], "ReviewVariationsSaveFailed", "{early}");
+    assert_eq!(early["message"], "Reload the review before saving variations.", "{early}");
+    let loaded = |frontend: &mut Frontend, review_id: u32| {
+        frontend.send(json!({"type": "RequestReviewVariations", "review_id": review_id}));
+        let replies = frontend.read_until("the saved variations", |replies| {
+            replies.iter().any(|reply| reply["type"] == "ReviewVariations" && reply["review_id"] == review_id)
+        });
+        replies.into_iter().find(|reply| reply["type"] == "ReviewVariations").unwrap()["variations"].clone()
+    };
+    assert_eq!(loaded(&mut frontend, 130), json!({"positions": []}), "none saved yet");
+    assert_eq!(saved(&mut frontend, 134, &line)["type"], "ReviewVariationsSaved");
+    let mut illegal = line.clone();
+    illegal["positions"][0]["nodes"][1]["san"] = json!("Ke3");
+    let refused = saved(&mut frontend, 135, &illegal);
+    assert_eq!(refused["type"], "ReviewVariationsSaveFailed", "an illegal move is not saved: {refused}");
+    assert_eq!(refused["message"], "Could not save variations.", "not reported as full: {refused}");
+    let files = std::fs::read_dir(frontend.config_dir().join("review-variations-v1")).unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let hashed = files[0].strip_suffix(".json").is_some_and(|name| name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(hashed, "a hashed name, with no game or account names on disk: {files:?}");
+
+    frontend.send(json!({"type": "CancelGameReview", "request_id": 130, "retain_archive": false}));
+    frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": 136}));
+    frontend.read_until("the review again", |replies| answered(replies, 136));
+    assert_eq!(loaded(&mut frontend, 136), line, "the saved line, not the refused one");
 }
 
 /// The social side of a live game: a chat preset goes to Lichess once, any

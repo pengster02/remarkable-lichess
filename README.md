@@ -406,8 +406,8 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
 lichess.org (a pasted token, settings kept across a restart, a game to mate,
 a dropped stream, a revoked token, Stockfish, incoming and outgoing
-challenges, open challenge links, a rate-limited move,
-seeks, history paging, PGN export, review with cloud evaluations, chat and a
+challenges, open challenge links, a rate-limited move, seeks, history paging,
+PGN export, review with cloud evaluations and saved variations, chat and a
 claimed win, draw offers, abort, time gifts, takebacks, resigning, castling,
 the Chess960 refusal, a correspondence promotion, garbled stream lines and an
 unknown ending). It lets an environment variable redirect the router, so it
