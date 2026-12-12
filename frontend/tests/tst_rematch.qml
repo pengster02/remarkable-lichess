@@ -607,6 +607,27 @@ TestCase {
                                                       minutes: 5, increment: 3, color: "white", fen: odds}))
     }
 
+    // A finished game whose moves Lichess left out keeps its position, but
+    // a later finished snapshot still corrects its terms and rating.
+    function test_termsFollowALaterFinishWithoutItsMoves() {
+        openApp()
+        var first = finished(friendTerms)
+        delete first.position_history
+        delete first.move_history
+        first.omitted_history_initial_fen = start
+        endpoint.reply(first)
+        verify(board.gameOver && board.moveHistoryIncomplete)
+        compare(board.rematchTerms.rated, true)
+        compare(board.gameRatingChange, null)
+        endpoint.reply(Object.assign({}, first, {outcome: {result: "white", reason: "Resignation", rating_diff: 7}}))
+        compare(board.gameRatingChange, {gameId: "selected", diff: 7})
+        endpoint.reply(Object.assign({}, first, {rated: false,
+            rematch: Object.assign({}, friendTerms, {rated: false})}))
+        verify(board.moveHistoryIncomplete)
+        compare(board.rematchTerms.rated, false)
+        compare(board.gameRatingChange, null)
+    }
+
     // A later finished snapshot can correct the terms (a Casual finish)
     // while the card is up; a game in progress has none.
     function test_termsFollowTheLatestFinishedSnapshot() {

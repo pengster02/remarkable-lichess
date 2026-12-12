@@ -3405,6 +3405,16 @@ Rectangle {
         boardScreen.observedFinishGameId = gameId
     }
 
+    // An abort, the rating and the replay terms from a snapshot. Only a
+    // finished snapshot carries terms, and a later one can correct them (a
+    // Casual finish) after the card is up.
+    function applyFinishFacts(msg, gameId, gameChanged) {
+        if (msg.outcome && msg.outcome.result === "aborted") boardScreen.rememberAbort(gameId)
+        boardScreen.applyGameRating(gameId, msg.rated, msg.outcome ? msg.outcome.rating_diff : null)
+        if (msg.outcome || gameChanged)
+            boardScreen.rematchTerms = msg.outcome && msg.rematch && typeof msg.rematch === "object" ? msg.rematch : null
+    }
+
     function handleMessage(msg) {
         if (msg.type === "BoardState") {
             var nextLastMove = msg.last_move || null
@@ -3417,8 +3427,13 @@ Rectangle {
                 msg.fen === boardScreen.liveFen && !!terminalLineHash && terminalLineHash === boardScreen.reviewTerminalLineHash &&
                 chessDisplay.resultForSide(msg.outcome.result, boardScreen.resultPerspective) === boardScreen.gameResult &&
                 msg.outcome.reason === boardScreen.gameReason
+            // A finish whose moves Lichess left out keeps its position, but a
+            // later finished snapshot still corrects its rating and terms.
             if (!gameChanged && boardScreen.gameOver && boardScreen.moveHistoryIncomplete &&
-                    !boardScreen.finalPositionUnavailable && msg.outcome && !repairsFinishedHistory) return
+                    !boardScreen.finalPositionUnavailable && msg.outcome && !repairsFinishedHistory) {
+                boardScreen.applyFinishFacts(msg, nextGameId, false)
+                return
+            }
             // positionHistory also grows from deltas, whose first retained
             // position need not be the start.
             var initialFen = chessDisplay.boardInitialFen(msg)
@@ -3430,12 +3445,7 @@ Rectangle {
                 (boardScreen.finalPositionGameId.length > 0 && boardScreen.finalPositionGameId === nextGameId))
             var awaitingStart = !awaitingFinal && msg.awaiting_game_start === true
             var startChanged = boardScreen.awaitingGameStart !== awaitingStart
-            if (msg.outcome && msg.outcome.result === "aborted") boardScreen.rememberAbort(nextGameId)
-            boardScreen.applyGameRating(nextGameId, msg.rated, msg.outcome ? msg.outcome.rating_diff : null)
-            // Only a finished snapshot carries terms, and a later one can
-            // correct them (a Casual finish) after the card is up.
-            if (msg.outcome || gameChanged)
-                boardScreen.rematchTerms = msg.outcome && msg.rematch && typeof msg.rematch === "object" ? msg.rematch : null
+            boardScreen.applyFinishFacts(msg, nextGameId, gameChanged)
             if (!gameChanged && boardScreen.gameOver && !repairsFinishedHistory &&
                     (!boardScreen.finalPositionUnavailable || !msg.outcome)) return
             boardScreen.finalPositionUnavailable = false
