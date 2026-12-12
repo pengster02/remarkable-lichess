@@ -6,9 +6,10 @@
 //! can make a move, see the POST, and only then send the opponent's reply.
 //! Requests are logged in arrival order, as is a client hanging up a stream
 //! ("CLOSED METHOD /path"); unknown routes get a 404. Stream paths are GETs
-//! unless they start with a method ("POST /api/board/seek").
+//! unless they start with a method ("POST /api/board/seek"). A held route
+//! answers only once released, as a slow Lichess would.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +27,8 @@ struct State {
     streams: HashMap<String, Option<mpsc::UnboundedSender<String>>>,
     /// Stream paths whose head names a type other than NDJSON.
     stream_types: HashMap<String, String>,
+    /// Routes ("METHOD /path") that answer only once released: a slow reply.
+    held: HashSet<String>,
 }
 
 /// The newest mock's state, for a timed-out scenario to print its requests.
@@ -122,6 +125,16 @@ impl MockLichess {
         state.routes.insert(format!("GET {path}"), (status, body.to_string(), "content-type: application/json\r\n".to_owned()));
     }
 
+    /// Holds back the answer to a route until `release`, as a slow Lichess would.
+    pub fn hold(&self, method_and_path: &str) {
+        self.state.lock().unwrap().held.insert(method_and_path.to_owned());
+    }
+
+    /// Sends the held answer, as the route then stands.
+    pub fn release(&self, method_and_path: &str) {
+        self.state.lock().unwrap().held.remove(method_and_path);
+    }
+
     pub fn requests(&self) -> Vec<String> {
         self.state.lock().unwrap().requests.clone()
     }
@@ -187,6 +200,11 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
         if is_stream {
             stream(reader.into_inner(), &key, state).await;
             return;
+        }
+        let mut route = route;
+        while state.lock().unwrap().held.contains(&key) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            route = state.lock().unwrap().routes.get(&key).cloned();
         }
         let (status, body, headers) = route.unwrap_or_else(|| {
             (404, r#"{"error":"Not found"}"#.to_owned(), "content-type: application/json\r\n".to_owned())

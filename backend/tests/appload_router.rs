@@ -64,7 +64,10 @@ fn main() {
         the_opening_explorer_answers_refuses_and_waits();
         the_account_stream_reconnects_and_catches_up();
         home_ratings_and_the_challenge_list_refresh_on_request();
-        println!("appload_router: 27 scenarios passed in {:?}", started.elapsed());
+        a_reply_that_overtakes_our_slow_move();
+        overlapping_home_refreshes_answer_the_newest();
+        a_challenge_withdrawn_while_we_accept();
+        println!("appload_router: 30 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -283,6 +286,10 @@ fn signed_out_requests_are_answered_without_the_network() {
     frontend.send(json!({"type": "CancelLogin", "request_id": 30}));
     frontend.send(json!({"type": "RequestSettings"}));
     frontend.read_until("settings after unanswered requests", |replies| has_type(replies, "SettingsState"));
+    frontend.send(json!({"type": "RequestAppInfo"}));
+    let replies = frontend.read_until("the app version", |replies| has_type(replies, "AppInfo"));
+    let info = replies.iter().find(|reply| reply["type"] == "AppInfo").unwrap();
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"), "the About screen shows the built version: {info}");
 }
 
 fn malformed_and_unknown_messages_get_an_error_and_the_backend_keeps_running() {
@@ -1222,6 +1229,163 @@ fn the_account_stream_reconnects_and_catches_up() {
     let resumed = replies.iter().position(|reply| reply["type"] == "AccountEventsResumed").unwrap();
     assert!(resumed < replies.iter().position(listed).unwrap(), "events are back before the reloaded list: {replies:#?}");
     assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+}
+
+/// Lichess is slow to answer our move's POST, but the game stream echoes the
+/// move and brings the opponent's reply first. The board moves on; the slow
+/// answer, when it comes, is a failure for a move Lichess already played, and
+/// the board pays it no heed. The next move is posted as usual. A slow
+/// resignation overtaken by the opponent's gets no late refusal either.
+#[cfg(feature = "test-endpoint")]
+fn a_reply_that_overtakes_our_slow_move() {
+    const OURS: &str = "POST /api/board/game/g1/move/e2e4";
+    let (lichess, mut frontend, mut board) = signed_in_board("overtaken", &[], human());
+    let settle = |frontend: &mut Frontend, what: &str| {
+        let until = Instant::now() + Duration::from_millis(400);
+        frontend.read_until(what, |_| Instant::now() >= until)
+    };
+    lichess.route(OURS, 200, json!({"ok": true}));
+    lichess.hold(OURS);
+    lichess.route("POST /api/board/game/g1/move/d2d4", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e2", "to": "e4", "request_id": 280,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(OURS);
+    let replies = settle(&mut frontend, "the move while Lichess is slow");
+    let preview = replies.iter().find(|reply| reply["type"] == "MovePreview").unwrap_or_else(|| panic!("{replies:#?}"));
+    assert_eq!((&preview["request_id"], &preview["turn"]), (&json!(280), &json!("black")), "{preview}");
+    assert!(!has_type(&replies, "MoveSubmitted") && !has_type(&replies, "MoveRejected"), "{replies:#?}");
+
+    lichess.push(GAME, game_state(&["e2e4"], "started", None));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5"], "started", None));
+    board.read(&mut frontend, "the reply before our POST returns", 2);
+    assert_eq!(board.sans, ["e4", "e5"]);
+    assert_eq!(board.last["turn"], "white", "{}", board.last);
+    lichess.route(OURS, 400, json!({"error": "Not your turn, or game already over"}));
+    lichess.release(OURS);
+    let replies = settle(&mut frontend, "the slow answer");
+    assert!(!has_type(&replies, "MoveRejected") && !has_type(&replies, "MoveSubmitted"), "nothing late for a settled move: {replies:#?}");
+    assert!(!has_type(&replies, "BoardState"), "the board stays put: {replies:#?}");
+    frontend.send(json!({
+        "type": "MakeMove", "from": "d2", "to": "d4", "request_id": 281,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    board.read(&mut frontend, "the next move, posted at once", 3);
+    assert_eq!(board.sans, ["e4", "e5", "d4"]);
+    assert!(board.others.iter().any(|reply| reply["type"] == "MoveSubmitted" && reply["from"] == "d2"), "{:#?}", board.others);
+
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "d2d4"], "started", None));
+    let replies = settle(&mut frontend, "the echo of the next move");
+    for reply in replies.iter().filter(|reply| reply["type"] == "BoardState") {
+        assert!(reply.get("appended_move").is_none(), "the echo adds nothing: {reply}");
+    }
+    let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
+    assert_eq!(posted, [OURS, "POST /api/board/game/g1/move/d2d4"], "each move posted once");
+
+    // The opponent resigns while our own slow resignation is on its way;
+    // Lichess's late refusal of ours is not shown on the finished board.
+    const RESIGN: &str = "POST /api/board/game/g1/resign";
+    lichess.route(RESIGN, 400, json!({"error": "This game cannot be resigned"}));
+    lichess.hold(RESIGN);
+    frontend.send(json!({"type": "Resign", "request_id": 282, "expected_game_id": "g1"}));
+    lichess.wait_for_request(RESIGN);
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "d2d4"], "resign", Some("white")));
+    let replies = frontend.read_until("the opponent's resignation", |replies| has_type(replies, "GameFinished"));
+    assert_eq!(replies.iter().find(|reply| reply["type"] == "GameFinished").unwrap()["game_id"], "g1");
+    lichess.release(RESIGN);
+    let replies = settle(&mut frontend, "the late refusal");
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 282), "nothing late for a finished game: {replies:#?}");
+    frontend.assert_alive("after the slow answers");
+}
+
+/// Lichess is slow with the game list, and Home asks again before it
+/// answers: a games-only refresh after a full one, as a game event sends.
+/// Only the newest games read is answered, as Home only takes the newest;
+/// the full refresh's ratings are not abandoned.
+#[cfg(feature = "test-endpoint")]
+fn overlapping_home_refreshes_answer_the_newest() {
+    const PLAYING: &str = "GET /api/account/playing";
+    let (lichess, mut frontend) = signed_in("overlap");
+    let reads = || lichess.requests().iter().filter(|request| request.starts_with(PLAYING)).count();
+    let before = reads();
+    lichess.hold(PLAYING);
+    frontend.send(json!({"type": "RequestHome", "request_id": 290}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reads() < before + 1 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    frontend.send(json!({"type": "RequestHome", "request_id": 291, "games_only": true}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reads() < before + 2 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let replies = frontend.read_until("the ratings of the full refresh", |replies| {
+        replies.iter().any(|reply| reply["type"] == "HomeRatings" && reply["request_id"] == 290)
+    });
+    assert!(!has_type(&replies, "HomeState"), "the games are still loading: {replies:#?}");
+    lichess.release(PLAYING);
+    let mut replies = frontend.read_until("the newest games", |replies| {
+        replies.iter().any(|reply| reply["type"] == "HomeState" && reply["request_id"] == 291)
+    });
+    let until = Instant::now() + Duration::from_millis(400);
+    replies.extend(frontend.read_until("anything late", |_| Instant::now() >= until));
+    let states: Vec<&Value> = replies.iter().filter(|reply| reply["type"] == "HomeState").collect();
+    assert_eq!(states.len(), 1, "the replaced read is not answered: {states:#?}");
+    assert!(states[0].to_string().contains(r#""game_id":"g1""#), "{}", states[0]);
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 290), "nothing for the replaced read: {replies:#?}");
+    assert_eq!(reads(), before + 2, "{:#?}", lichess.requests());
+}
+
+/// The challenger withdraws an invitation while Lichess is slow to answer
+/// our accept. A second tap is not sent again, a decline meanwhile is refused
+/// on the tablet, the row goes, and Lichess's late "Not found" is told as a
+/// challenge that is no longer there.
+#[cfg(feature = "test-endpoint")]
+fn a_challenge_withdrawn_while_we_accept() {
+    const ACCEPT: &str = "POST /api/challenge/c2/accept";
+    let (lichess, mut frontend) = signed_in("withdrawn");
+    let challenge = json!({
+        "id": "c2", "url": "https://lichess.org/c2", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "finalColor": "white", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [challenge.clone()], "out": []}));
+    lichess.push("/api/stream/event", json!({"type": "challenge", "challenge": challenge.clone()}));
+    frontend.read_until("the challenge on Home", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "c2")
+    });
+    lichess.route(ACCEPT, 404, json!({"error": "Not found"}));
+    lichess.hold(ACCEPT);
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c2", "request_id": 81}));
+    lichess.wait_for_request(ACCEPT);
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c2", "request_id": 81}));
+    frontend.send(json!({"type": "DeclineChallenge", "id": "c2", "request_id": 82}));
+    let refused = |reply: &Value| reply["type"] == "ChallengeActionFailed" && reply["request_id"] == 82;
+    let replies = frontend.read_until("the decline meanwhile", |replies| replies.iter().any(refused));
+    let reply = replies.iter().find(|reply| refused(reply)).unwrap();
+    assert_eq!(reply["message"], "A challenge response is already in progress.", "{reply}");
+
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    let mut withdrawn = challenge;
+    withdrawn["status"] = json!("canceled");
+    lichess.push("/api/stream/event", json!({"type": "challengeCanceled", "challenge": withdrawn}));
+    frontend.read_until("the row to go", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply["challenges"] == json!([]))
+    });
+    lichess.release(ACCEPT);
+    let failed = |reply: &Value| reply["type"] == "ChallengeActionFailed" && reply["request_id"] == 81;
+    let replies = frontend.read_until("the late answer", |replies| replies.iter().any(failed));
+    let reply = replies.iter().find(|reply| failed(reply)).unwrap();
+    assert_eq!(reply["message"], "This challenge is no longer available.", "{reply}");
+    assert_eq!(reply["challenge_id"], "c2", "{reply}");
+    let calls: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("POST /api/challenge/")).collect();
+    assert_eq!(calls, [ACCEPT], "accepted once and nothing declined: {calls:#?}");
+    assert!(!has_type(&replies, "GameStarted") && !has_type(&replies, "ChallengeAccepted"), "{replies:#?}");
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the
