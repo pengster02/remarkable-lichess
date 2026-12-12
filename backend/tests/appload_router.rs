@@ -50,7 +50,8 @@ fn main() {
         a_seek_is_matched_and_a_cancelled_seek_is_withdrawn();
         history_pages_without_repeats_and_exports_pgn_unchanged();
         a_finished_game_opens_in_review_with_cloud_evaluations();
-        println!("appload_router: 13 scenarios passed in {:?}", started.elapsed());
+        chat_presets_opponent_lines_and_a_claimed_win();
+        println!("appload_router: 14 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -782,6 +783,59 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let replies = frontend.read_until("the missing evaluation", |replies| answered(replies, 132));
     let missing = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 132)).unwrap();
     assert_eq!(missing["type"], "CloudEvaluationUnavailable", "no evaluation is not a failure: {missing}");
+}
+
+/// The social side of a live game: a chat preset goes to Lichess once, any
+/// other text never does, the opponent's lines arrive as one plain line, and
+/// when the opponent leaves, the player can claim the win.
+#[cfg(feature = "test-endpoint")]
+fn chat_presets_opponent_lines_and_a_claimed_win() {
+    let (lichess, mut frontend, board) = signed_in_board("chat", &["e2e4"], human());
+    lichess.route("POST /api/board/game/g1/chat", 200, json!({"ok": true}));
+    let sent = |replies: &[Value], text: &str| replies.iter().any(|reply| reply["type"] == "ChatSent" && reply["text"] == text);
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    frontend.read_until("the sent preset", |replies| sent(replies, "Good luck"));
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    frontend.read_until("the preset again", |replies| sent(replies, "Good luck"));
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "free text"}));
+    let replies = frontend.read_until("the refused text", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChatFailed" || reply["type"] == "ErrorMsg")
+    });
+    assert!(!sent(&replies, "free text"), "{replies:#?}");
+    let chats = lichess.requests().iter().filter(|request| request.ends_with("/chat")).count();
+    assert_eq!(chats, 1, "one preset, posted once; free text never: {:#?}", lichess.requests());
+
+    // Only the opponent's player-room lines reach the board, as one plain line.
+    for (room, username, text) in [
+        ("spectator", "someone", "spectator line"),
+        ("player", "Me", "my own echo"),
+        ("player", "lichess", "Takeback sent"),
+        ("player", "Opp", "you too!\n\u{202e}gg\twp"),
+    ] {
+        lichess.push(GAME, json!({"type": "chatLine", "room": room, "username": username, "text": text}));
+    }
+    let replies = frontend.read_until("the opponent's line", |replies| has_type(replies, "ChatLine"));
+    let lines: Vec<&Value> = replies.iter().filter(|reply| reply["type"] == "ChatLine").collect();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(lines[0]["username"], "Opp");
+    assert_eq!(lines[0]["text"], "you too! gg wp", "control and direction marks are gone");
+
+    // The opponent leaves on their move; Lichess opens the claim at once.
+    lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
+    let is_gone = |reply: &Value| reply["type"] == "OpponentGone" && reply["gone"] == true;
+    let replies = frontend.read_until("the opponent gone", |replies| replies.iter().any(is_gone));
+    let gone = replies.iter().find(|reply| is_gone(reply)).unwrap();
+    assert_eq!(gone["claim_win_in_seconds"], 0, "{gone}");
+    lichess.route("POST /api/board/game/g1/claim-victory", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "ClaimVictory", "request_id": 140, "expected_game_id": "g1"}));
+    lichess.wait_for_request("POST /api/board/game/g1/claim-victory");
+    lichess.push(GAME, game_state(&["e2e4"], "timeout", Some("white")));
+    let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
+    let replies = frontend.read_until("the claimed win", |replies| replies.iter().any(finished));
+    let last = replies.iter().find(|reply| finished(reply)).unwrap();
+    assert_eq!(last["outcome"]["result"], "white", "{last}");
+    assert_eq!(last["outcome"]["reason"], "Black left the game", "{last}");
+    assert!(!board.others.iter().chain(&replies).any(|reply| reply["type"] == "GameActionFailed"), "the claim went through");
 }
 
 #[cfg(feature = "test-endpoint")]
