@@ -916,6 +916,12 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     assert!(position(&replies, &|reply| reply["type"] == "TokenVerified") < position(&replies, &announced), "{replies:#?}");
     assert_eq!(replies[position(&replies, &announced).unwrap()]["days"], 5, "{replies:#?}");
     assert!(!has_type(&replies, "CorrespondenceSeekPosted"), "{replies:#?}");
+    // The reloaded screen, starting its ids again, cannot post a second game meanwhile.
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "request_id": 105}));
+    let replies = frontend.read_until("the refused second game", |replies| answered(replies, 105));
+    let refused = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 105)).unwrap();
+    assert_eq!((&refused["type"], &refused["message"]),
+        (&json!("SeekFailed"), &json!("Another game or link is being created.")), "{refused}");
     lichess.release(SEEK);
     let posted = |reply: &Value| reply["type"] == "CorrespondenceSeekPosted" && reply["request_id"] == 104;
     let replies = frontend.read_until("the seek posted before the cancel", |replies| replies.iter().any(posted));
