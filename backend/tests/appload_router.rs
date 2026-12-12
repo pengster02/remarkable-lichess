@@ -52,7 +52,9 @@ fn main() {
         a_finished_game_opens_in_review_with_cloud_evaluations();
         chat_presets_opponent_lines_and_a_claimed_win();
         draw_offers_are_declined_and_accepted_with_a_human();
-        println!("appload_router: 15 scenarios passed in {:?}", started.elapsed());
+        abort_add_time_takeback_and_resign_with_a_human();
+        castling_posts_the_kings_move_and_chess960_is_refused();
+        println!("appload_router: 17 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -892,6 +894,102 @@ fn draw_offers_are_declined_and_accepted_with_a_human() {
     assert_eq!(drawn["can_offer_draw"], false, "{drawn}");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/draw/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/draw/false", "POST /api/board/game/g1/draw/true"]);
+}
+
+/// The other board actions with a human: abort before the second move; then,
+/// in another game, give time, offer a takeback in a casual game, and resign.
+#[cfg(feature = "test-endpoint")]
+fn abort_add_time_takeback_and_resign_with_a_human() {
+    let finished_board = |frontend: &mut Frontend, what: &str| {
+        let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
+        let replies = frontend.read_until(what, |replies| replies.iter().any(finished));
+        replies.into_iter().find(finished).unwrap()
+    };
+    let completed = |frontend: &mut Frontend, what: &str, id: u64| {
+        let replies = frontend.read_until(what, |replies| answered(replies, id));
+        let reply = replies.into_iter().find(|reply| answered(std::slice::from_ref(reply), id)).unwrap();
+        assert_eq!(reply["type"], "GameActionCompleted", "{reply}");
+    };
+
+    let (lichess, mut frontend, board) = signed_in_board("abort", &["e2e4"], human());
+    assert_eq!(board.last["can_abort"], true, "{}", board.last);
+    lichess.route("POST /api/board/game/g1/abort", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "Abort", "request_id": 160, "expected_game_id": "g1"}));
+    completed(&mut frontend, "the abort", 160);
+    lichess.push(GAME, game_state(&["e2e4"], "aborted", None));
+    let aborted = finished_board(&mut frontend, "the aborted game");
+    assert_eq!(aborted["outcome"]["reason"], "Aborted", "{aborted}");
+    drop((lichess, frontend));
+
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    let (lichess, mut frontend, board) = signed_in_board("resign", &moves, human());
+    assert_eq!(board.last["can_abort"], false);
+    assert_eq!(board.last["can_give_time"], true);
+    assert_eq!(board.last["can_offer_takeback"], true, "a casual game with a human: {}", board.last);
+    lichess.route("POST /api/round/g1/add-time/15", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "AddTime", "seconds": 15, "request_id": 161, "expected_game_id": "g1"}));
+    completed(&mut frontend, "the time gift", 161);
+    lichess.route("POST /api/board/game/g1/takeback/true", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 162,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    completed(&mut frontend, "the takeback offer", 162);
+    let mut offered = game_state(&moves, "started", None);
+    offered["wtakeback"] = json!(true);
+    lichess.push(GAME, offered);
+    let replies = frontend.read_until("our takeback offer", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["takeback_offered_by_you"] == true)
+    });
+    assert!(!has_type(&replies, "GameActionFailed"), "{replies:#?}");
+
+    lichess.route("POST /api/board/game/g1/resign", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "Resign", "request_id": 163, "expected_game_id": "g1"}));
+    completed(&mut frontend, "the resignation", 163);
+    lichess.push(GAME, game_state(&moves, "resign", Some("black")));
+    let resigned = finished_board(&mut frontend, "the resigned game");
+    assert_eq!(resigned["outcome"]["result"], "black", "{resigned}");
+    assert_eq!(resigned["outcome"]["reason"], "Resignation", "{resigned}");
+    let actions: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("POST /api/")).collect();
+    assert_eq!(actions, [
+        "POST /api/token/test", "POST /api/round/g1/add-time/15", "POST /api/board/game/g1/takeback/true",
+        "POST /api/board/game/g1/resign",
+    ], "each action posted once");
+}
+
+/// Castling through the router: the board offers the king's two-square move,
+/// which is what is posted, and Lichess's echo shows the rook moved too. A
+/// live Chess960 game is refused with a reason rather than half-supported.
+#[cfg(feature = "test-endpoint")]
+fn castling_posts_the_kings_move_and_chess960_is_refused() {
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6"];
+    let (lichess, mut frontend, mut board) = signed_in_board("castling", &moves, human());
+    let castle = board.last["legal_moves"].as_array().unwrap().iter()
+        .find(|m| m["san"] == "O-O").cloned().expect("castling is offered");
+    assert_eq!((castle["from"].as_str(), castle["to"].as_str()), (Some("e1"), Some("g1")), "{castle}");
+    lichess.route("POST /api/board/game/g1/move/e1g1", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e1", "to": "g1", "request_id": 170,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request("POST /api/board/game/g1/move/e1g1");
+    let played: Vec<&str> = moves.iter().copied().chain(["e1g1"]).collect();
+    lichess.push(GAME, game_state(&played, "started", None));
+    board.read(&mut frontend, "the castled board", played.len());
+    assert_eq!(board.sans.last().map(String::as_str), Some("O-O"));
+    assert_eq!(board.last["fen"], "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4", "the rook moved too");
+    drop((lichess, frontend));
+
+    let (lichess, mut frontend) = signed_in("chess960");
+    let mut full = game_full(&[], human());
+    full["variant"] = json!({"key": "chess960", "name": "Chess960"});
+    full["initialFen"] = json!("1r3kr1/pppppppp/8/8/8/8/PPPPPPPP/1R3KR1 w GBgb - 0 1");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let replies = frontend.read_until("the refused Chess960 game", |replies| has_type(replies, "GameStreamFailed"));
+    let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
+    assert_eq!(failed["message"], "Couldn't load this game: Chess960 games are not supported yet", "{failed}");
+    assert!(!has_type(&replies, "BoardState"), "no half-supported board: {replies:#?}");
 }
 
 #[cfg(feature = "test-endpoint")]
