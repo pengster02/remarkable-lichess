@@ -1097,9 +1097,9 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     assert_eq!(loaded(&mut frontend, 136), line, "the saved line, not the refused one");
 
     // Evaluations for the open review queue behind a slow answer, up to a
-    // full queue. A cancel
-    // for another review leaves them be; closing the review's queue hangs up
-    // and drops them unanswered. One for a review that is not open is never sent.
+    // full queue. A cancel for another review leaves them be; closing the
+    // review's queue hangs up and drops them unanswered. One for a review
+    // that is not open is never sent.
     const CLOUD: &str = "/api/cloud-eval";
     let cloud_reads = || lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {CLOUD}?"))).count();
     let evaluate = |frontend: &Frontend, request_id: u32, review_id: u32| {
