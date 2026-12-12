@@ -62,7 +62,9 @@ fn main() {
         slow_history_and_exports_can_be_cancelled();
         a_saved_sign_in_waits_out_lichess_being_down();
         the_opening_explorer_answers_refuses_and_waits();
-        println!("appload_router: 25 scenarios passed in {:?}", started.elapsed());
+        the_account_stream_reconnects_and_catches_up();
+        home_ratings_and_the_challenge_list_refresh_on_request();
+        println!("appload_router: 27 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -448,8 +450,18 @@ fn a_signed_in_game_is_played_to_the_end() {
         let (status, winner) = if played.len() == line.len() { ("mate", Some("black")) } else { ("started", None) };
         lichess.push(GAME, game_state(played, status, winner));
         board.read(&mut frontend, "the opponent's reply", played.len());
+        if turn == 0 {
+            // A board that missed an update asks for the whole of it again.
+            frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g1"}));
+            let replies = frontend.read_until("the snapshot", |replies| has_type(replies, "BoardState"));
+            let snapshot = replies.iter().find(|reply| reply["type"] == "BoardState").unwrap();
+            assert_eq!(snapshot["move_history"], json!(["f3", "e5"]), "the whole history, not an append: {snapshot}");
+            assert_eq!(snapshot["position_id"].as_u64(), Some(board.position_id), "the same position: {snapshot}");
+            frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g9"}));
+        }
     }
     assert_eq!(board.sans, ["f3", "e5", "g4", "Qh4#"]);
+    assert!(!board.others.iter().any(|reply| reply["game_id"] == "g9"), "nothing for a game not open: {:#?}", board.others);
     assert_eq!(board.last["last_move"], json!(["d8", "h4"]), "{}", board.last);
     assert_eq!(board.last["legal_moves"].as_array().unwrap().len(), 0, "a mated side has no moves");
     assert!(board.last["outcome"].is_object(), "the board shows the result: {}", board.last);
@@ -471,6 +483,13 @@ fn a_signed_in_game_is_played_to_the_end() {
     let moves: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(moves, ["POST /api/board/game/g1/move/f2f3", "POST /api/board/game/g1/move/g2g4"], "each move posted once");
     assert!(!board.urls_shown, "no request URLs on screen");
+
+    // The finished board is still there to ask for, with its result.
+    frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g1"}));
+    let replies = frontend.read_until("the final snapshot", |replies| has_type(replies, "BoardState"));
+    let last = replies.iter().find(|reply| reply["type"] == "BoardState").unwrap();
+    assert_eq!(last["move_history"], json!(["f3", "e5", "g4", "Qh4#"]), "{last}");
+    assert!(last["outcome"].is_object(), "{last}");
 }
 
 /// Wi-Fi drops after a move is posted and before Lichess echoes it; the
@@ -783,7 +802,8 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
 /// A finished game opens in review: its moves are replayed into positions
 /// with clocks and Lichess's analysis, and positions get cloud evaluations,
 /// or a plain "unavailable" when Lichess has none. A side line saved in the
-/// review is there again when the game is reviewed anew.
+/// review is there again when the game is reviewed anew. Evaluations still
+/// waiting when the review drops its queue are never answered.
 #[cfg(feature = "test-endpoint")]
 fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let (lichess, mut frontend) = signed_in("review");
@@ -875,6 +895,46 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": 136}));
     frontend.read_until("the review again", |replies| answered(replies, 136));
     assert_eq!(loaded(&mut frontend, 136), line, "the saved line, not the refused one");
+
+    // Evaluations for the open review queue behind a slow answer. A cancel
+    // for another review leaves them be; closing the review's queue hangs up
+    // and drops them unanswered. One for a review that is not open is never sent.
+    const CLOUD: &str = "/api/cloud-eval";
+    let cloud_reads = || lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {CLOUD}?"))).count();
+    let evaluate = |frontend: &Frontend, request_id: u32, review_id: u32| {
+        frontend.send(json!({"type": "RequestCloudEvaluation", "fen": fen, "request_id": request_id, "review_id": review_id}));
+    };
+    let settle = |frontend: &mut Frontend, what: &str| {
+        let until = Instant::now() + Duration::from_millis(400);
+        frontend.read_until(what, |_| Instant::now() >= until)
+    };
+    let asked = cloud_reads();
+    evaluate(&frontend, 137, 999);
+    let replies = settle(&mut frontend, "an evaluation for a closed review");
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 137), "{replies:#?}");
+    assert_eq!(cloud_reads(), asked, "{:#?}", lichess.requests());
+    lichess.stream(CLOUD);
+    evaluate(&frontend, 138, 136);
+    evaluate(&frontend, 139, 136);
+    lichess.wait_for_request(&format!("GET {CLOUD}?"));
+    frontend.send(json!({"type": "CancelCloudEvaluations", "review_id": 999}));
+    let replies = settle(&mut frontend, "a cancel for another review");
+    assert!(!lichess.requests().contains(&format!("CLOSED GET {CLOUD}")), "{:#?}", lichess.requests());
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 138 || reply["request_id"] == 139), "{replies:#?}");
+    frontend.send(json!({"type": "CancelCloudEvaluations", "review_id": 136}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lichess.requests().contains(&format!("CLOSED GET {CLOUD}")) {
+        assert!(Instant::now() < deadline, "the slow evaluation was never hung up: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let replies = settle(&mut frontend, "the cancelled evaluations");
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 138 || reply["request_id"] == 139), "{replies:#?}");
+    assert_eq!(cloud_reads(), asked + 1, "the queued evaluation is dropped, not sent: {:#?}", lichess.requests());
+    lichess.end_stream(CLOUD, 200, json!({"fen": fen, "knodes": 50_000, "depth": 38, "pvs": [{"moves": "g8f6", "cp": 15}]}));
+    evaluate(&frontend, 140, 136);
+    let replies = frontend.read_until("an evaluation after the cancel", |replies| answered(replies, 140));
+    let cloud = replies.iter().find(|reply| reply["request_id"] == 140).unwrap();
+    assert_eq!((&cloud["type"], &cloud["evaluation"]["best_line"]), (&json!("CloudEvaluation"), &json!(["Nf6"])), "{cloud}");
 }
 
 /// The social side of a live game: a chat preset goes to Lichess once, any
@@ -1117,6 +1177,138 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// Lichess drops the account event stream. The router reconnects on its own
+/// and, with the first line, says events are back and reloads the challenge
+/// list, so a challenge sent meanwhile shows; a game that started meanwhile
+/// is announced from the reconnected stream.
+#[cfg(feature = "test-endpoint")]
+fn the_account_stream_reconnects_and_catches_up() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, mut frontend) = signed_in("events");
+    let opened = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while lichess.requests().iter().filter(|request| **request == format!("GET {EVENTS}")).count() < count {
+            assert!(Instant::now() < deadline, "the event stream was not reopened: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    opened(1);
+    let challenge = json!({
+        "id": "c9", "url": "https://lichess.org/c9", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "correspondence",
+        "timeControl": {"type": "correspondence", "daysPerTurn": 3}, "color": "random", "finalColor": "black",
+        "perf": {"name": "Correspondence"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [challenge], "out": []}));
+    lichess.close(EVENTS);
+    opened(2);
+    lichess.push(EVENTS, json!({"type": "gameStart", "game": {
+        "id": "g2", "gameId": "g2", "fullId": "g2abcd", "color": "black", "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "e2e4", "source": "friend", "speed": "correspondence", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 259_200,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let listed = |reply: &Value| reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "c9";
+    let replies = frontend.read_until("the caught-up account", |replies| {
+        has_type(replies, "AccountEventsResumed") && has_type(replies, "GameStarted") && replies.iter().any(listed)
+    });
+    let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
+    assert_eq!(started["game_id"], "g2", "{started}");
+    assert_eq!(started["speed"], "correspondence", "{started}");
+    assert_eq!(started["from_realtime_lobby"], false, "a friend's game waits for Resume: {started}");
+    let resumed = replies.iter().position(|reply| reply["type"] == "AccountEventsResumed").unwrap();
+    assert!(resumed < replies.iter().position(listed).unwrap(), "events are back before the reloaded list: {replies:#?}");
+    assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+}
+
+/// Home asks again for ratings and challenges. Ratings come back for the
+/// speeds the player has played; a cached copy is shown first when asked
+/// for; a failed refresh keeps the last ratings; a rate limit is waited out
+/// on the tablet. The challenge list reloads on request, replays its last
+/// copy, and waits out a rate limit without asking Lichess again.
+#[cfg(feature = "test-endpoint")]
+fn home_ratings_and_the_challenge_list_refresh_on_request() {
+    let (lichess, mut frontend) = signed_in("ratings");
+    let account_reads = || lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
+    let ratings_reply = |frontend: &mut Frontend, what: &str, request_id: u64| {
+        let answer = |reply: &Value| reply["type"] == "HomeRatings" && reply["request_id"] == request_id;
+        let replies = frontend.read_until(what, |replies| replies.iter().any(answer));
+        let cached = replies.iter().find(|reply| reply["type"] == "HomeRatingsCached").cloned();
+        (replies.into_iter().find(answer).unwrap(), cached)
+    };
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {
+        "rapid": {"games": 12, "rating": 1612, "rd": 60, "prog": 4},
+        "blitz": {"games": 0, "rating": 1500, "rd": 500, "prog": 0, "prov": true},
+        "classical": {"games": 3, "rating": 1480, "rd": 150, "prog": 0, "prov": true},
+    }}));
+    let played = json!([{"speed": "rapid", "rating": 1612}, {"speed": "classical", "rating": 1480, "provisional": true}]);
+    frontend.send(json!({"type": "RequestHomeRatings", "request_id": 5}));
+    let (ratings, cached) = ratings_reply(&mut frontend, "the ratings", 5);
+    assert_eq!(ratings["ratings"], played, "an unplayed speed is left out: {ratings}");
+    assert!(ratings.get("message").is_none() && cached.is_none(), "{ratings}");
+
+    frontend.send(json!({"type": "RequestHomeRatings", "request_id": 6, "replay_cached": true}));
+    let (ratings, cached) = ratings_reply(&mut frontend, "the cached ratings", 6);
+    let cached = cached.expect("the last ratings are shown while Lichess answers");
+    assert_eq!((&cached["request_id"], &cached["ratings"]), (&json!(6), &played), "{cached}");
+    assert_eq!(ratings["ratings"], played, "{ratings}");
+
+    lichess.route("GET /api/account", 500, json!({"error": "Internal server error"}));
+    frontend.send(json!({"type": "RequestHomeRatings", "request_id": 7}));
+    let (ratings, _) = ratings_reply(&mut frontend, "the failed refresh", 7);
+    assert_eq!(ratings["message"], "Couldn't refresh ratings.", "{ratings}");
+    assert_eq!(ratings["ratings"], played, "a failed refresh keeps the last ratings: {ratings}");
+    assert!(ratings.get("retry_after_ms").is_none(), "{ratings}");
+
+    lichess.route("GET /api/account", 429, json!({"error": "Too many requests"}));
+    frontend.send(json!({"type": "RequestHomeRatings", "request_id": 8}));
+    let (ratings, _) = ratings_reply(&mut frontend, "the limited refresh", 8);
+    assert_eq!(ratings["message"], "Lichess is limiting rating requests. Trying again shortly.", "{ratings}");
+    let wait = ratings["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {ratings}"));
+    assert!(wait >= 59_000, "{ratings}");
+    assert_eq!(ratings["ratings"], played, "{ratings}");
+    let asked = account_reads();
+    frontend.send(json!({"type": "RequestHomeRatings", "request_id": 9, "replay_cached": true}));
+    let (ratings, cached) = ratings_reply(&mut frontend, "the refresh during the wait", 9);
+    assert!(cached.is_none(), "a cached copy is not offered as fresh during the wait: {cached:?}");
+    assert!(ratings["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{ratings}");
+    assert_eq!(account_reads(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
+
+    let challenge_reads = || lichess.requests().iter().filter(|request| *request == "GET /api/challenge").count();
+    let challenge = json!({
+        "id": "c7", "url": "https://lichess.org/c7", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "correspondence",
+        "timeControl": {"type": "correspondence", "daysPerTurn": 3}, "color": "random", "finalColor": "black",
+        "perf": {"name": "Correspondence"}, "direction": "in",
+    });
+    let listed = |reply: &Value| reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "c7";
+    lichess.route("GET /api/challenge", 200, json!({"in": [challenge], "out": []}));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let replies = frontend.read_until("the reloaded challenges", |replies| replies.iter().any(listed));
+    assert!(replies.iter().any(|reply| reply["type"] == "ChallengesLoading" && reply["loading"] == true), "{replies:#?}");
+    let row = &replies.iter().find(|reply| listed(reply)).unwrap()["challenges"][0];
+    assert_eq!((&row["challenger"], &row["days_per_turn"], &row["board_supported"]), (&json!("Opp"), &json!(3), &json!(true)), "{row}");
+
+    lichess.route("GET /api/challenge", 429, json!({"error": "Too many requests"}));
+    frontend.send(json!({"type": "RequestChallenges", "replay_cached": true}));
+    let replies = frontend.read_until("the limited challenges", |replies| has_type(replies, "ChallengesLoadFailed"));
+    let failed = replies.iter().position(|reply| reply["type"] == "ChallengesLoadFailed").unwrap();
+    assert!(replies[..failed].iter().any(listed), "the replayed list stays on Home: {replies:#?}");
+    assert_eq!(replies[failed]["message"], "Lichess is limiting challenge updates. The list will refresh shortly.", "{replies:#?}");
+    assert!(replies[failed]["retry_after_ms"].as_u64().is_some_and(|wait| wait >= 59_000), "{replies:#?}");
+    let replies = frontend.read_until("the retry flag", |replies| has_type(replies, "ChallengeRetryPending"));
+    assert_eq!(replies.iter().find(|reply| reply["type"] == "ChallengeRetryPending").unwrap()["pending"], true);
+    let asked = challenge_reads();
+    frontend.send(json!({"type": "RequestChallenges", "replay_cached": true}));
+    let replies = frontend.read_until("the challenges during the wait", |replies| has_type(replies, "ChallengesLoadFailed"));
+    assert!(replies.iter().any(listed), "{replies:#?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(challenge_reads(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    frontend.assert_alive("after the waits");
 }
 
 /// The opening explorer beside a review: statistics come back with readable
