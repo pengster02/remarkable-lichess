@@ -1234,7 +1234,8 @@ fn a_saved_sign_in_waits_out_lichess_being_down() {
     };
     frontend.send_raw(NEW_COORDINATOR, "");
     let failed = check(&mut frontend, "the failed check");
-    assert_eq!(failed["message"], "Could not verify your saved Lichess sign-in. Check your connection and try again.", "{failed}");
+    // Lichess answered, so the reason is its trouble, not the tablet's connection.
+    assert_eq!(failed["message"], "Could not verify your saved Lichess sign-in. Lichess is having trouble. Try again shortly.", "{failed}");
     assert!(failed.get("retry_after_ms").is_none(), "{failed}");
     assert!(frontend.config_dir().join("token").exists(), "an outage keeps the saved sign-in");
 

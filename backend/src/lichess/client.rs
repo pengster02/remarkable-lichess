@@ -156,8 +156,9 @@ impl std::error::Error for HeadersTimeout {}
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
     if let Some(http) = error.downcast_ref::<HttpResponseError>() {
-        // Lichess's own reason ("Not your turn, or game already over") is the most specific.
-        if let Some(reason) = &http.reason {
+        // Lichess's own reason ("Not your turn, or game already over") is the
+        // most specific, except from a server fault, whose body is generic.
+        if let Some(reason) = http.reason.as_ref().filter(|_| !http.status.is_server_error()) {
             return reason.clone();
         }
         return match http.status.as_u16() {
@@ -1425,6 +1426,8 @@ mod tests {
             (ResponseTemplate::new(403).set_body_string(""), "Lichess denied this request."),
             (ResponseTemplate::new(404).set_body_string(""), "Lichess couldn't find it."),
             (ResponseTemplate::new(502).insert_header("content-type", "text/html").set_body_string("<html>"),
+             "Lichess is having trouble. Try again shortly."),
+            (ResponseTemplate::new(500).set_body_string(r#"{"error":"Internal server error"}"#),
              "Lichess is having trouble. Try again shortly."),
             (ResponseTemplate::new(429), "Lichess is limiting requests. Wait before trying again."),
         ];
