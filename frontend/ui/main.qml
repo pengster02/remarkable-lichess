@@ -275,15 +275,28 @@ Rectangle {
         root.openGameReview(game.game_id, game)
     }
 
-    function rememberVariationDraft(lineHash, draft) {
+    function rememberVariationDraft(lineHash, draft, fens) {
         if (!root.hasToken || !draft.gameId) return
+        var key = draft.gameId + ":" + lineHash
         var drafts = Object.assign({}, root.reviewVariationDrafts)
-        drafts[draft.gameId + ":" + lineHash] = draft
+        drafts[key] = draft
+        // The review took in the game's other drafts that fit its archive, so
+        // its own draft stands for those positions now: a line deleted or
+        // saved there must not come back from an earlier replay's draft.
+        if (fens) Object.keys(drafts).forEach(function(candidate) {
+            var other = drafts[candidate]
+            if (candidate === key || other.gameId !== draft.gameId) return
+            var kept = other.variations.positions.filter(function(entry) { return fens[entry.ply] !== entry.fen })
+            if (kept.length === other.variations.positions.length) return
+            if (kept.length) drafts[candidate] = Object.assign({}, other, {variations: {positions: kept}})
+            else delete drafts[candidate]
+        })
         root.reviewVariationDrafts = drafts
     }
 
     function variationRecoveryFor(gameId, fens) {
         var recovered = {positions: []}
+        var saved = {positions: []}
         var error = ""
         var hasOtherPositions = false
         var drafts = Object.values(root.reviewVariationDrafts).filter(function(draft) {
@@ -295,9 +308,10 @@ Rectangle {
             if (matching.positions.length < draft.variations.positions.length) hasOtherPositions = true
             if (!matching.positions.length) return
             recovered = VariationTree.mergeSaved(recovered, matching)
+            if (draft.saved) saved = VariationTree.mergeSaved(saved, VariationTree.forArchive(draft.saved, fens))
             error = error || draft.error
         })
-        return {variations: recovered, error: error, hasOtherPositions: hasOtherPositions}
+        return {variations: recovered, saved: saved, error: error, hasOtherPositions: hasOtherPositions}
     }
 
     function handleVariationSaveReply(msg) {
@@ -1441,6 +1455,7 @@ Rectangle {
                         boardHistory: keepBoard ? sourceScreen.reviewBoardHistory() : null,
                         rememberVariationDraft: root.rememberVariationDraft,
                         reviewVariations: recovered.variations,
+                        savedReviewVariations: recovered.saved,
                         variationSaveError: recovered.error,
                         variationRecoveryNotice: !recovered.hasOtherPositions ? "" :
                             recovered.variations.positions.length ? "Some unsaved variations belong to a different replay."
