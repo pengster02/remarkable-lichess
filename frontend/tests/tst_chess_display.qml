@@ -18,6 +18,18 @@ TestCase {
         compare(display.terminationLabel("insufficientMaterialClaim"), "Insufficient material")
     }
 
+    function test_mateJudgmentCommentsAreShortenedAndOthersKept() {
+        compare(display.judgmentComment("Checkmate is now unavoidable. Nf6 was best."), "Allows mate. Nf6 was best.")
+        compare(display.judgmentComment("Lost forced checkmate sequence. Qxf7+ was best."), "Misses mate. Qxf7+ was best.")
+        compare(display.judgmentComment("Not the best checkmate sequence. Qh8# was best."), "Slower mate. Qh8# was best.")
+        compare(display.judgmentComment("Checkmate is now unavoidable."), "Allows mate.")
+        compare(display.judgmentComment("Blunder. Nxg6 was best."), "Blunder. Nxg6 was best.")
+        compare(display.judgmentComment("Développer le cavalier."), "Développer le cavalier.")
+        compare(display.judgmentComment("The checkmate is now unavoidable."), "The checkmate is now unavoidable.")
+        compare(display.judgmentComment(null), "")
+        compare(display.judgmentComment(undefined), "")
+    }
+
     function test_speedAndVariantIdentifiersAreReadable() {
         compare(display.speedLabel("ultraBullet"), "UltraBullet")
         compare(display.speedLabel("kingOfTheHill"), "King of the Hill")

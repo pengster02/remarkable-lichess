@@ -1574,16 +1574,21 @@ Rectangle {
                     color: theme.textMuted
                 }
 
+                // One line, so stepping onto a judged move never moves the
+                // score sheet. Lichess's long mate comments are shortened
+                // (ChessDisplay.judgmentComment); anything still too wide
+                // elides, and the badge and arrow keep the meaning.
                 Text {
                     objectName: "reviewMoveJudgment"
                     visible: text.length > 0
                     text: gameReviewScreen.displayedArchiveAnalysis
-                        ? gameReviewScreen.displayedArchiveAnalysis.judgment_comment ||
+                        ? chessDisplay.judgmentComment(gameReviewScreen.displayedArchiveAnalysis.judgment_comment) ||
                           gameReviewScreen.displayedArchiveAnalysis.judgment || "" : ""
                     textFormat: Text.PlainText
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
-                    wrapMode: Text.WordWrap
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
                     width: parent.width
                     color: gameReviewScreen.judgmentColor(
                         gameReviewScreen.displayedArchiveAnalysis

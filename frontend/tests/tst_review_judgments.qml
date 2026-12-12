@@ -551,4 +551,35 @@ TestCase {
         openMenu(review)
         verify(findChild(review, "reviewShowArrowsToggle").value)
     }
+
+    // lila's three mate comments ("Checkmate is now unavoidable. Nxg6 was
+    // best.") wrapped beside Next › and pushed the score sheet down by a line
+    // whenever such a move was shown. They are shortened to one line that
+    // still names the best move, and the sheet stays where it was.
+    function test_mateCommentsKeepTheJudgmentToOneLine_data() {
+        return [{tag: "mate created", comment: "Checkmate is now unavoidable. Nxg6 was best.",
+                 shown: "Allows mate. Nxg6 was best."},
+                {tag: "mate lost", comment: "Lost forced checkmate sequence. Qxf7+ was best.",
+                 shown: "Misses mate. Qxf7+ was best."},
+                {tag: "mate delayed", comment: "Not the best checkmate sequence. Qh8# was best.",
+                 shown: "Slower mate. Qh8# was best."}]
+    }
+
+    function test_mateCommentsKeepTheJudgmentToOneLine(data) {
+        var entries = sans.map(function(_, ply) { return {eval_cp: 20 + ply} })
+        entries[16] = {mate_in: 3, judgment: "Blunder", judgment_comment: data.comment, best: "d2d4"}
+        var review = openReview({game_id: "mate-comment", opponent_name: "Owl", result: "win", your_color: "white"},
+                                {moves: sans, fens: fens, analysis: entries})
+        var sheet = findChild(review, "reviewMoveList")
+        var judgment = findChild(review, "reviewMoveJudgment")
+        review.currentIndex = 16
+        verify(waitForRendering(review))
+        var sheetTop = sheet.mapToItem(review, 0, 0).y
+        review.currentIndex = 17
+        verify(waitForRendering(review))
+        compare(judgment.text, data.shown)
+        compare(judgment.lineCount, 1)
+        verify(!judgment.truncated)
+        compare(sheet.mapToItem(review, 0, 0).y, sheetTop)
+    }
 }

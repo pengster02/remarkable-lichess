@@ -283,6 +283,26 @@ QtObject {
         return minutes + ":" + paddedSeconds
     }
 
+    // lila builds a judgment comment as "<description>. <best move> was
+    // best." (Advice.scala). Its three mate descriptions run to ~720 px at
+    // the 30 px floor and would wrap beside Review's Next ›, moving the score
+    // sheet; these say the same in chess shorthand and fit even with
+    // "exd8=Q+". Any other comment is shown as Lichess wrote it.
+    readonly property var mateCommentLeads: [
+        ["Checkmate is now unavoidable.", "Allows mate."],
+        ["Lost forced checkmate sequence.", "Misses mate."],
+        ["Not the best checkmate sequence.", "Slower mate."]
+    ]
+
+    function judgmentComment(comment) {
+        var text = comment === null || comment === undefined ? "" : String(comment)
+        for (var i = 0; i < mateCommentLeads.length; ++i) {
+            var lead = mateCommentLeads[i][0]
+            if (text.indexOf(lead) === 0) return mateCommentLeads[i][1] + text.slice(lead.length)
+        }
+        return text
+    }
+
     function judgmentSuffix(judgment) {
         if (judgment === "Blunder") return "??"
         if (judgment === "Mistake") return "?"
