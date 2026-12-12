@@ -81,7 +81,8 @@ fn main() {
         a_move_with_a_revoked_token_signs_out();
         game_creation_waits_out_maintenance_and_rate_limits();
         a_rate_limited_sign_in_is_waited_out_on_the_tablet();
-        println!("appload_router: 44 scenarios passed in {:?}", started.elapsed());
+        a_finish_heard_while_the_board_reconnects_is_carried_through();
+        println!("appload_router: 45 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -2755,6 +2756,74 @@ fn a_reloaded_frontend_picks_the_game_up_again() {
     assert_eq!(posted, ["POST /api/board/game/g1/move/f1c4"], "only the new screen's move is posted");
     let rechecks = lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
     assert_eq!(rechecks, account_checks, "the reload asks Lichess nothing about the account");
+}
+
+/// The account stream reports the opponent's resignation, then the game
+/// stream drops before it brings the final state. The board is told while it
+/// reconnects that the game is over, offers no move meanwhile, and the
+/// stream's return settles the result. The same holds when the finish was
+/// heard before the board opened on a stale snapshot.
+#[cfg(feature = "test-endpoint")]
+fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
+    let finish_event = json!({"type": "gameFinish", "game": {
+        "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "status": {"id": 31, "name": "resign"}, "winner": "white",
+        "rated": false, "source": "friend", "speed": "rapid", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }});
+    let (lichess, mut frontend, _board) = signed_in_board("finish-reconnect", &["e2e4", "e7e5"], human());
+    lichess.push("/api/stream/event", finish_event.clone());
+    frontend.read_until("the finish", |replies| has_type(replies, "GameFinished"));
+    lichess.end_stream(GAME, 503, json!({}));
+    lichess.route_with_headers(&format!("GET {GAME}"), 503, json!({}), &[("retry-after", "1")]);
+    let waiting = |reply: &Value| reply["type"] == "GameStreamReconnecting" && reply["retry_after_ms"].is_u64();
+    let replies = frontend.read_until("the outage wait", |replies| replies.iter().any(waiting));
+    let notice = replies.iter().find(|reply| waiting(reply)).unwrap();
+    assert_eq!(notice["game_id"], "g1", "{notice}");
+    assert_eq!(notice["finish"], json!({"aborted": false, "rated": false}), "the board knows the game is over: {notice}");
+    assert_eq!(notice["wait_reason"], "unavailable", "{notice}");
+    // Meanwhile the board offers no move in the finished game.
+    frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g1"}));
+    let replies = frontend.read_until("the waiting board", |replies| has_type(replies, "BoardState"));
+    let waiting_board = replies.iter().find(|reply| reply["type"] == "BoardState").unwrap();
+    assert_eq!(waiting_board["awaiting_final_position"], true, "{waiting_board}");
+    assert_eq!(waiting_board["legal_moves"].as_array().map(Vec::len), Some(0), "{waiting_board}");
+
+    lichess.stream(GAME);
+    frontend.read_until("the retry", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameStreamReconnecting" && reply["retry_after_ms"].is_null())
+    });
+    let mut over = game_full(&["e2e4", "e7e5"], human());
+    over["state"] = game_state(&["e2e4", "e7e5"], "resign", Some("white"));
+    lichess.push(GAME, over);
+    let replies = frontend.read_until("the settled result", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["outcome"].is_object())
+    });
+    let board = replies.iter().rfind(|reply| reply["type"] == "BoardState").unwrap();
+    assert_eq!(board["outcome"]["result"], "white", "{board}");
+    assert_eq!(board["legal_moves"].as_array().map(Vec::len), Some(0), "{board}");
+    let settle = Instant::now() + Duration::from_millis(400);
+    let later = frontend.read_until("the board to settle", |_| Instant::now() >= settle);
+    let finishes = replies.iter().chain(&later).filter(|reply| reply["type"] == "GameFinished").count();
+    assert_eq!(finishes, 0, "the finish was already reported: {later:#?}");
+    drop((frontend, lichess));
+
+    // Here the finish is heard before the board opens, and the stream's
+    // first snapshot still says the game is on: the outage that follows
+    // still freezes the board.
+    let (lichess, mut frontend) = signed_in("finish-before-board");
+    lichess.push("/api/stream/event", finish_event);
+    frontend.read_until("the early finish", |replies| has_type(replies, "GameFinished"));
+    resume(&lichess, &mut frontend, &["e2e4", "e7e5"], human());
+    lichess.end_stream(GAME, 503, json!({}));
+    lichess.route_with_headers(&format!("GET {GAME}"), 503, json!({}), &[("retry-after", "30")]);
+    let replies = frontend.read_until("the outage wait", |replies| replies.iter().any(waiting));
+    let notice = replies.iter().find(|reply| waiting(reply)).unwrap();
+    assert_eq!(notice["finish"], json!({"aborted": false, "rated": false}), "{notice}");
+    frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g1"}));
+    let replies = frontend.read_until("the frozen board", |replies| has_type(replies, "BoardState"));
+    let frozen = replies.iter().find(|reply| reply["type"] == "BoardState").unwrap();
+    assert_eq!(frozen["awaiting_final_position"], true, "{frozen}");
+    assert_eq!(frozen["legal_moves"].as_array().map(Vec::len), Some(0), "{frozen}");
 }
 
 /// Lichess rate-limits checking a pasted token. The screen is told to wait
