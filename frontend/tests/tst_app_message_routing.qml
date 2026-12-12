@@ -8728,8 +8728,10 @@ TestCase {
         var done = findChild(screen.item, data.password ? "tokenKeyboardDoneButton" : "usernameKeyboardDoneButton")
         var hint = findChild(field, "textFieldPlaceholder")
         verify(hint)
-        verify(waitForRendering(field))
-        verify(hint.visible)
+        // The click's frame can already be out, and nothing else changes, so
+        // waiting for another one is best-effort (as in tapNewGame).
+        waitForRendering(field, 500)
+        tryVerify(function() { return hint.visible })
         compare(hint.text, data.password ? "lip_..." : "Lichess username")
         compare(hint.color, field.placeholderTextColor)
         compare(hint.mapToItem(field, 0, 0), Qt.point(field.leftPadding, field.topPadding))
@@ -8746,7 +8748,8 @@ TestCase {
         verify(hint.visible)
 
         keyClick(Qt.Key_A)
-        verify(waitForRendering(done))
+        tryVerify(function() { return done.visible && done.enabled })
+        waitForRendering(done, 500)
         mouseClick(done, done.width / 2, done.height / 2)
         verify(!field.activeFocus && !hint.visible)
         compare(field.text, "a")
