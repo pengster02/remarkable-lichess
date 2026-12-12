@@ -498,6 +498,64 @@ TestCase {
         compare(app.selectedGameId, "next1234")
         verify(sentOfType("ResumeGame").some(function(message) { return message.game_id === "next1234" }))
         compare(app.rematchOffers, [])
+        // The new game opens afresh: the old card and its replays go, so a
+        // tap meant for it cannot challenge back.
+        var next = findChild(app, "screenLoader").item
+        verify(next !== board)
+        verify(!next.gameOver && !next.rematchShown && !next.newOpponentOffered)
+        compare(findChild(next, "gameOverLoader").item, null)
+    }
+
+    // Lichess answers the accept before the game exists, and the board
+    // stream refuses it until then; the game's start brings it back.
+    function test_anAcceptedRematchRefusedAtFirstLoadsOnItsStart() {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(resultButton("rematchButton"))
+        var accept = sentOfType("AcceptChallenge")[0]
+        endpoint.reply({type: "ChallengeAccepted", game_id: "next1234", request_id: accept.request_id})
+        var next = findChild(app, "screenLoader").item
+        endpoint.reply({type: "GameStreamFailed", game_id: "next1234", message: "No such game"})
+        compare(next.streamError, "No such game")
+        var resumes = function() {
+            return sentOfType("ResumeGame").filter(function(message) { return message.game_id === "next1234" }).length
+        }
+        compare(resumes(), 1)
+        // Another game's start changes nothing.
+        endpoint.reply({type: "GameStarted", game_id: "other001"})
+        compare(resumes(), 1)
+        endpoint.reply({type: "GameStarted", game_id: "next1234"})
+        compare(resumes(), 2)
+        compare(next.streamError, "")
+        verify(next.awaitingBoard)
+        // Once it loads, a repeated start asks for nothing more.
+        endpoint.reply(Object.assign(finished(), {game_id: "next1234", outcome: undefined,
+                                                  legal_moves: [{from: "g1", to: "f3", promotion: null}]}))
+        compare(next.gameId, "next1234")
+        endpoint.reply({type: "GameStarted", game_id: "next1234"})
+        compare(resumes(), 2)
+        // A later refusal of the loaded game is retried on its next start.
+        endpoint.reply({type: "GameStreamFailed", game_id: "next1234", message: "Could not load this game."})
+        endpoint.reply({type: "GameStarted", game_id: "next1234"})
+        compare(resumes(), 3)
+    }
+
+    // While Next game loads another game into this board, the card left
+    // behind offers no replays: they would repeat the game being left.
+    function test_anotherGameLoadingTakesTheReplaysAway() {
+        openApp()
+        endpoint.reply(finished({username: "Rival", minutes: 10, increment: 5, rated: true, color: "black",
+                                 new_opponent: true}))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        verify(board.rematchShown && board.newOpponentOffered && board.rematchOffer !== null)
+        app.openGame("second12")
+        compare(findChild(app, "screenLoader").item, board)
+        verify(board.gameOver)
+        verify(!board.rematchShown)
+        verify(!board.newOpponentOffered)
+        compare(board.rematchOffer, null)
     }
 
     function test_onlyThisGamesPlayableOfferChangesRematch_data() {
@@ -540,8 +598,50 @@ TestCase {
         verify(screenSource().indexOf("BoardScreen.qml") >= 0)
         compare(app.selectedGameId, "selected")
         compare(button.text, "Accept rematch")
+        // The refusal shows on the card that asked, not later on Home.
+        var refusal = resultButton("rematchRefusalNotice")
+        verify(refusal.visible)
+        compare(refusal.text, "This challenge is no longer available.")
+        compare(app.invitationFailure, "")
         endpoint.reply({type: "PendingChallenges", challenges: [], cached: true})
         compare(button.text, "Rematch")
+        verify(refusal.visible)
+        // A newer offer accepted clears the old refusal while it is asked.
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer({id: "next5678"})]})
+        mouseClick(button)
+        compare(sentOfType("AcceptChallenge").length, 2)
+        verify(!refusal.visible)
+        // Another game loading into the board takes the refusal with it.
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "next5678",
+                        request_id: sentOfType("AcceptChallenge")[1].request_id, message: "Gone again."})
+        compare(refusal.text, "Gone again.")
+        app.openGame("second12")
+        endpoint.reply(Object.assign(finished(friendTerms), {game_id: "second12"}))
+        compare(board.gameId, "second12")
+        compare(board.rematchRefusal, "")
+    }
+
+    // From Game actions the card is down: the refusal takes the status
+    // line. While Lichess holds replies back, a tap says so and sends
+    // nothing.
+    function test_aRefusalOrAWaitShowsOnTheBoardThatAsked() {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        board.showGameOverDialog = false
+        board.showGameActions = true
+        var button = findChild(board, "rematchActionButton")
+        verify(waitForRendering(button))
+        mouseClick(button, button.width / 2, button.height / 2)
+        var accept = sentOfType("AcceptChallenge")[0]
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "next1234", request_id: accept.request_id,
+                        message: "This challenge is no longer available.", retry_after_ms: 30000})
+        compare(board.boardNotice.text, "This challenge is no longer available.")
+        compare(app.invitationFailure, "")
+        board.boardNotice = null
+        mouseClick(button, button.width / 2, button.height / 2)
+        compare(sentOfType("AcceptChallenge").length, 1)
+        compare(board.boardNotice.text, "Lichess is limiting challenge responses. Try again shortly.")
     }
 
     // Home lists the offer with the other invitations, named as a rematch;

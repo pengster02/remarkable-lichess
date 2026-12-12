@@ -684,10 +684,13 @@ Rectangle {
         }
         if (succeeded) root.rematchOffers = root.rematchOffers.filter(function(offer) { return offer.id !== id })
         var home = screenLoader.item
-        // A rematch accepted on its board opens there; the board is still
-        // the screen that asked (a screen change clears openOnSuccess).
-        if (accepted && request.openOnSuccess && home && home.hasOwnProperty("rematchOffers")) {
-            root.openGame(id)
+        // A rematch accepted on its board opens there, afresh, so the old
+        // result card goes with it; a refusal shows on that board. The
+        // board is still the screen that asked: a screen change clears
+        // openOnSuccess.
+        if (request.openOnSuccess && home && home.hasOwnProperty("rematchOffers")) {
+            if (accepted) root.openGame(id, true)
+            else if (msg.type === "ChallengeActionFailed") home.showRematchRefusal(msg.message)
             return
         }
         if (!home || !home.acceptsHomeReply) {
@@ -1015,6 +1018,17 @@ Rectangle {
                 (item.waiting || item.pendingAction.length > 0 || item.showingShare)) return
         if (String(screenLoader.source).endsWith("BoardScreen.qml")) return
         if (SeekMemory.takeClosedSeekMatch(msg)) root.openGame(msg.game_id, true)
+    }
+
+    // Lichess answers an accepted rematch before the game exists, and its
+    // board stream refuses it until then ("No such game"). The game's
+    // start says it is live now: the board showing that refusal asks again.
+    function retryRefusedStream(gameId) {
+        var board = screenLoader.item
+        if (!gameId || root.selectedGameId !== gameId || !board || !board.hasOwnProperty("streamFailure") ||
+                !board.streamError) return
+        board.streamFailure = null
+        root.sendToBackend({type: "ResumeGame", game_id: gameId})
     }
 
     function forgetAccountGames() {
@@ -1474,6 +1488,7 @@ Rectangle {
                     accountScreen.handleMessage(msg, receivedAtMs)
                 }
                 if (newStart) root.openClosedSeekMatch(msg)
+                if (msg.type === "GameStarted") root.retryRefusedStream(msg.game_id)
             } else if (msg.type === "MatchCreationCooldown") {
                 if (matchCreationCooldown.extend(msg.retry_after_ms)) {
                     matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
@@ -2083,7 +2098,16 @@ Rectangle {
                     return root.pendingInvitation && root.pendingInvitation.action === "accept"
                         ? root.pendingInvitation.challengeId : ""
                 })
-                item.acceptRematchOffer = function(id) { root.respondToChallenge("accept", id) }
+                // Returns why it was not sent, if it was not.
+                item.acceptRematchOffer = function(id) {
+                    if (challengeActionCooldown.running) {
+                        return challengeActionCooldown.unavailable
+                            ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
+                            : "Lichess is limiting challenge responses. Try again shortly."
+                    }
+                    root.respondToChallenge("accept", id)
+                    return ""
+                }
             }
             if (item.hasOwnProperty("respondToChallenge")) {
                 item.respondToChallenge = root.respondToChallenge

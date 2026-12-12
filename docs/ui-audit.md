@@ -236,9 +236,15 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   invitation to the next game naming the finished one (`rematch_of`),
   turns the board's Rematch into "Accept rematch" and accepts it rather
   than challenging back, which would leave each side waiting on the
-  other; Home lists it as "Rematch · …". A replay's request survives a
-  double tap: New game's Cancel, which opens where the tap landed, takes
-  taps a moment later.
+  other; Home lists it as "Rematch · …". An accepted rematch opens its
+  game afresh, so the old card and its replays go at once, and a board
+  stream that refuses the game in the moment before Lichess creates it
+  asks again when the game's start arrives; a refused accept, or one held
+  back while Lichess limits challenge replies, says so on the card or the
+  status line of the board that asked, not later on Home. While Next game
+  loads another game into the board, the card left behind offers no
+  replays. A replay's request survives a double tap: New game's Cancel,
+  which opens where the tap landed, takes taps a moment later.
   In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and

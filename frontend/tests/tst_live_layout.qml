@@ -756,6 +756,16 @@ TestCase {
         compare(rematch.text, "Accepting…")
         verify(!rematch.contentItem.truncated, rematch.text)
         verify(findChild(result.item, "dialogPager").pageCount <= 1)
+        // A refusal adds its line to the card, which still fits one page.
+        var accept = endpoint.sentMessages.filter(function(message) { return message.type === "AcceptChallenge" })[0]
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "next1234", request_id: accept.request_id,
+                        message: "Lichess challenge responses are temporarily unavailable. Try again shortly."})
+        var refusal = findChild(result.item, "rematchRefusalNotice")
+        verify(refusal.visible)
+        verify(waitForRendering(result.item))
+        verify(refusal.lineCount <= 2, refusal.lineCount)
+        compare(rematch.text, "Accept rematch")
+        verify(findChild(result.item, "dialogPager").pageCount <= 1)
     }
 
     // With only one of them, that row alone goes three-up.
