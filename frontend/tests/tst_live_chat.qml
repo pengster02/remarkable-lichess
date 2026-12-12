@@ -219,6 +219,28 @@ TestCase {
         compare(sentChat().length, count)
     }
 
+    // Lichess's answer can land after the player moved on: the game still
+    // keeps the preset, so its next board shows it sent.
+    function test_aPresetAnsweredAfterLeavingTheGameStaysSent() {
+        open()
+        board.showGameActions = true
+        preset("Hello").clicked()
+        app.openGame("next")
+        board = findChild(app, "screenLoader").item
+        endpoint.reply(snapshot({game_id: "next"}))
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Hello"})
+        compare(app.chatMemory.sentIn("chat"), ["Hello"])
+        board.showGameActions = true
+        verify(preset("Hello").enabled)
+
+        app.openGame("chat")
+        board = findChild(app, "screenLoader").item
+        endpoint.reply(snapshot())
+        board.showGameActions = true
+        verify(!preset("Hello").enabled)
+        compare(preset("Hello").icon.name, "check")
+    }
+
     // A preset sent before signing out names nothing for the next account.
     function test_signingOutForgetsSentPresets() {
         open()

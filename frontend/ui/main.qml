@@ -37,7 +37,8 @@ Rectangle {
     // Chat presets Lichess took, per game, for this app session. Every visit
     // to a game is a new board (Next game, Back then Resume), and each preset
     // goes once per game: a revisited board shows it sent, not ready again.
-    // The backend refuses a second post either way (backend/src/chat.rs).
+    // The message router records every ChatSent here; the backend refuses a
+    // second post either way (backend/src/chat.rs).
     readonly property QtObject chatMemory: QtObject {
         property var sent: ({})
         function sentIn(gameId) {
@@ -1358,7 +1359,14 @@ Rectangle {
                     if (hasBoardOutcome) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
                 }
             } else if (msg.type === "ChatLine" || msg.type === "ChatSent" || msg.type === "ChatFailed") {
-                // Chat belongs to the selected game's board and nowhere else.
+                // A preset Lichess took is that game's, even when its answer
+                // lands after the player moved on (Next game, Back): a later
+                // board for the game must show it sent.
+                if (root.hasToken && msg.type === "ChatSent" && typeof msg.game_id === "string" &&
+                        msg.game_id.length > 0 && typeof msg.text === "string") {
+                    root.chatMemory.remember(msg.game_id, msg.text)
+                }
+                // Otherwise chat belongs to the selected game's board and nowhere else.
                 if (!root.hasToken || !root.selectedGameId || msg.game_id !== root.selectedGameId) return
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)

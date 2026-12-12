@@ -14,9 +14,9 @@ QtObject {
     // The board's game. Another game starts with no line, and with only the
     // presets `memory` says were sent in it.
     property string gameId: ""
-    // main.qml's chatMemory (sentIn, remember): presets Lichess took in each
-    // game this session. A board is made per visit, so this one alone would
-    // offer a preset again in a game it already went to.
+    // main.qml's chatMemory: presets Lichess took in each game this session,
+    // recorded by its message router. A board is made per visit, so this one
+    // alone would offer a preset again in a game it already went to.
     property var memory: null
     // A human opponent and your own seat: an AI has no one to read the chat,
     // and only the two players write in the player room.
@@ -89,8 +89,8 @@ QtObject {
             chat.author = msg.username
             chat.text = msg.text
         } else if (msg.type === "ChatSent") {
+            // main.qml has already recorded it in `memory`.
             chat.setState(msg.text, "sent")
-            if (chat.memory) chat.memory.remember(chat.gameId, msg.text)
         } else if (msg.type === "ChatFailed") {
             // A late failure cannot undo a send Lichess already took.
             if (chat.stateOf(msg.text) === "sent") return true
