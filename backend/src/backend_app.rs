@@ -1098,8 +1098,17 @@ impl SignInRequest {
     }
 }
 
-/// A failed sign-in check, with what to do next: Lichess's reason when it
-/// answered, and connection advice only when it could not be reached.
+/// A replayed outcome tells the wait left now, not the wait when it was
+/// first sent; one that has run out is dropped. The reason is kept.
+fn aged_outcome(outcome: &BackendMessage, elapsed: Duration) -> BackendMessage {
+    let mut outcome = outcome.clone();
+    if let BackendMessage::SeekFailed { retry_after_ms, .. } = &mut outcome {
+        let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        *retry_after_ms = retry_after_ms.map(|wait| wait.saturating_sub(elapsed_ms)).filter(|&left| left > 0);
+    }
+    outcome
+}
+
 /// The system's own words ("Read-only file system (os error 30)") mean
 /// nothing on the tablet, so a failed sign-out says what went wrong plainly.
 fn sign_in_removal_failure(kind: std::io::ErrorKind) -> &'static str {
@@ -1110,6 +1119,8 @@ fn sign_in_removal_failure(kind: std::io::ErrorKind) -> &'static str {
     }
 }
 
+/// A failed sign-in check, with what to do next: Lichess's reason when it
+/// answered, and connection advice only when it could not be reached.
 fn sign_in_check_message(failed: &str, answer: Option<&str>) -> String {
     match answer {
         Some(reason) => format!("{failed} {reason}"),
@@ -1588,7 +1599,9 @@ impl LichessBackend {
             None if self.pending_match.as_ref().is_some_and(|pending| {
                 pending.request_id == Some(post.request_id) && !pending.task.is_finished()
             }) => vec![announcement],
-            Some((outcome, sent_at)) if sent_at.elapsed() < POSTED_SEEK_REPLAY_WINDOW => vec![announcement, outcome.clone()],
+            Some((outcome, sent_at)) if sent_at.elapsed() < POSTED_SEEK_REPLAY_WINDOW => {
+                vec![announcement, aged_outcome(outcome, sent_at.elapsed())]
+            }
             _ => Vec::new(),
         }
     }
@@ -6741,6 +6754,27 @@ mod correspondence_post_replay_tests {
         assert_eq!(backend.correspondence_post_replay(Some(&recent)), [announcement, posted()]);
         let old = Instant::now().checked_sub(POSTED_SEEK_REPLAY_WINDOW + Duration::from_secs(1)).unwrap();
         assert!(backend.correspondence_post_replay(Some(&post("alice", Some((posted(), old))))).is_empty());
+    }
+
+    #[test]
+    fn a_replayed_refusal_tells_the_wait_left_now() {
+        let refused = |retry_after_ms| BackendMessage::SeekFailed {
+            request_id: 104, message: "Lichess limited new games.".into(), retry_after_ms,
+            wait_reason: Some(ReadWaitReason::RateLimited),
+        };
+        let aged = |wait, elapsed| aged_outcome(&refused(wait), Duration::from_millis(elapsed));
+        assert_eq!(aged(Some(60_000), 20_000), refused(Some(40_000)));
+        assert_eq!(aged(Some(60_000), 60_000), refused(None), "a wait that has run out is dropped, its reason kept");
+        assert_eq!(aged(Some(60_000), 90_000), refused(None));
+        assert_eq!(aged(None, 5_000), refused(None));
+        assert_eq!(aged_outcome(&posted(), Duration::from_secs(5)), posted());
+
+        let mut backend = LichessBackend::new("unused-token".into());
+        backend.my_id = Some("alice".into());
+        let sent = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+        let replay = backend.correspondence_post_replay(Some(&post("alice", Some((refused(Some(60_000)), sent)))));
+        let BackendMessage::SeekFailed { retry_after_ms: Some(left), .. } = replay[1] else { panic!("{replay:?}") };
+        assert!(left <= 40_000, "{left}");
     }
 }
 
