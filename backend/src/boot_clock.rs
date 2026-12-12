@@ -15,8 +15,10 @@ static CLOCK: Mutex<BootClock> = Mutex::new(BootClock { base: None, slept: Durat
 /// `Instant::now()` plus the time slept since the first call. Only compare
 /// it with other instants from here.
 pub fn now() -> Instant {
-    let instant = Instant::now();
+    // Uptime first: a delay between the two reads then makes the time slept
+    // come out short, which the largest-reading rule drops, never long.
     let uptime = std::fs::read_to_string("/proc/uptime").ok().and_then(|text| parse_uptime(&text));
+    let instant = Instant::now();
     CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reading(instant, uptime)
 }
 
