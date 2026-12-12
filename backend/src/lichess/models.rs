@@ -376,6 +376,12 @@ pub struct IncomingChallenge {
     #[serde(flatten)]
     pub terms: ChallengeTerms,
     pub rated: Option<bool>,
+    // A rematch offer's finished game. Lichess sends the offer only as an
+    // account-stream challenge event; its id is the next game's.
+    #[serde(default, rename = "rematchOf", deserialize_with = "deserialize_optional_metadata")]
+    pub rematch_of: Option<String>,
+    #[serde(default, rename = "destUser", deserialize_with = "deserialize_optional_metadata")]
+    pub dest_user: Option<ChallengeUser>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -411,8 +417,13 @@ pub enum EventStreamMessage {
     GameStart { game: Box<EventGame> },
     #[serde(rename = "gameFinish")]
     GameFinish { game: GameFinishInfo },
+    // Only a rematch offer needs the payload; a list read finds the rest. An
+    // unusable payload still prompts that read.
     #[serde(rename = "challenge")]
-    Challenge,
+    Challenge {
+        #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+        challenge: Option<Box<IncomingChallenge>>,
+    },
     #[serde(rename = "challengeCanceled")]
     ChallengeCanceled {
         #[serde(default, deserialize_with = "deserialize_optional_named_object")]
@@ -1311,7 +1322,26 @@ mod tests {
     #[test]
     fn parses_challenge_lifecycle_events_ignoring_extra_fields() {
         let json = r#"{"type":"challenge","challenge":{"id":"H9fIRZUk","challenger":{"id":"bot1","name":"Bot1"}}}"#;
-        assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::Challenge);
+        let EventStreamMessage::Challenge { challenge: Some(challenge) } = serde_json::from_str::<EventStreamMessage>(json).unwrap() else {
+            panic!("a challenge event keeps its challenge");
+        };
+        assert_eq!((challenge.id.as_str(), challenge.rematch_of.as_deref()), ("H9fIRZUk", None));
+        // An unusable payload still reads as a challenge event, which prompts a list read.
+        for payload in [r#"{"id":"H9fIRZUk"}"#, "42", "null"] {
+            let json = format!(r#"{{"type":"challenge","challenge":{payload}}}"#);
+            assert_eq!(serde_json::from_str::<EventStreamMessage>(&json).unwrap(), EventStreamMessage::Challenge { challenge: None }, "{payload}");
+        }
+        assert_eq!(serde_json::from_str::<EventStreamMessage>(r#"{"type":"challenge"}"#).unwrap(), EventStreamMessage::Challenge { challenge: None });
+        // Lichess's rematch offer (EventStream's "pretend like the rematch is a challenge").
+        let json = r##"{"type":"challenge","challenge":{"id":"next1234","url":"https://lichess.org/next1234","status":"created",
+            "challenger":{"id":"opp","name":"Opp","rating":1500},"destUser":{"id":"me","name":"Me","rating":1500},
+            "variant":{"key":"standard","name":"Standard"},"rated":false,"speed":"rapid",
+            "timeControl":{"type":"clock","limit":600,"increment":0,"show":"10+0"},"color":"random",
+            "perf":{"icon":"#","name":"Rapid"},"rematchOf":"g1"},"compat":{"bot":false,"board":true}}"##;
+        let EventStreamMessage::Challenge { challenge: Some(offer) } = serde_json::from_str::<EventStreamMessage>(json).unwrap() else {
+            panic!("a rematch offer keeps its challenge");
+        };
+        assert_eq!((offer.rematch_of.as_deref(), offer.dest_user.map(|dest| dest.id)), (Some("g1"), Some("me".to_owned())));
 
         let json = r#"{"type":"challengeCanceled","challenge":{"id":"H9fIRZUk","timeControl":[]}}"#;
         assert_eq!(serde_json::from_str::<EventStreamMessage>(json).unwrap(), EventStreamMessage::ChallengeCanceled {

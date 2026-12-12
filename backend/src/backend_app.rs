@@ -493,6 +493,9 @@ struct ChallengeList {
     // Reuse the stream's active IDs for late list reads. Screen-only removal
     // misses replays, and polling for every start adds unrelated requests.
     announced_games: HashSet<String>,
+    // Opponents' rematch offers, which only the account stream announces: a
+    // list read never shows them, so each read keeps them listed.
+    rematch_offers: Vec<(ChallengeInfo, BoardSupport)>,
 }
 
 impl ChallengeList {
@@ -506,6 +509,7 @@ impl ChallengeList {
 
     fn remove(&mut self, id: &str) -> bool {
         self.support.remove(id);
+        self.rematch_offers.retain(|(offer, _)| offer.id != id);
         self.snapshot.as_mut().is_some_and(|snapshot| {
             let previous = snapshot.len();
             snapshot.retain(|challenge| challenge.id != id);
@@ -548,6 +552,27 @@ impl ChallengeList {
         if succeeded {
             self.resolved.extend(read_resolutions.into_iter().flatten());
         }
+    }
+
+    // A fresh offer counts even under an id an earlier answer resolved.
+    fn offer_rematch(&mut self, offer: ChallengeInfo, support: BoardSupport) -> Option<Vec<ChallengeInfo>> {
+        if self.announced_games.contains(&offer.id) {
+            return None;
+        }
+        self.resolved.remove(&offer.id);
+        if let Some(read_resolutions) = self.read_resolutions.as_mut() {
+            read_resolutions.remove(&offer.id);
+        }
+        self.rematch_offers.retain(|(kept, _)| kept.id != offer.id);
+        if support.summary_fields().0.is_some() {
+            self.support.insert(offer.id.clone(), support.clone());
+        }
+        let snapshot = self.snapshot.get_or_insert_with(Vec::new);
+        snapshot.retain(|listed| listed.id != offer.id);
+        snapshot.push(offer.clone());
+        let challenges = snapshot.clone();
+        self.rematch_offers.push((offer, support));
+        Some(challenges)
     }
 
     fn observe_start(&mut self, id: &str) -> (bool, Option<Vec<ChallengeInfo>>) {
@@ -3032,6 +3057,7 @@ impl LichessBackend {
         let declines = challenge_declines.clone();
         let cooldown = self.account_stream_cooldown.clone();
         let list_cooldown = self.challenge_list_cooldown.clone();
+        let player_id = self.my_id.clone().unwrap_or_default();
         let task = tokio::spawn(async move {
             // Both futures drop together when the account is replaced or signed out.
             let refresh = async {
@@ -3094,6 +3120,7 @@ impl LichessBackend {
                 read_account_events(&client, &replier, &write_lock, &event_refresh, AccountEventScope {
                     games: &games, challenges: &list, board_session: &board_session,
                     credential_rejected: &rejected, cooldown: &cooldown, declines: &declines,
+                    player_id: &player_id,
                 }),
                 refresh,
             );
@@ -3368,6 +3395,7 @@ struct AccountEventScope<'a> {
     credential_rejected: &'a Arc<AtomicBool>,
     cooldown: &'a HeaderRetryCooldown,
     declines: &'a ChallengeDeclines,
+    player_id: &'a str,
 }
 
 async fn read_account_events(
@@ -3377,7 +3405,7 @@ async fn read_account_events(
     refresh_challenges: &mpsc::Sender<()>,
     scope: AccountEventScope<'_>,
 ) {
-    let AccountEventScope { games, challenges, board_session, credential_rejected, cooldown, declines } = scope;
+    let AccountEventScope { games, challenges, board_session, credential_rejected, cooldown, declines, player_id } = scope;
     let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(30));
     let mut reconnecting = false;
     loop {
@@ -3457,7 +3485,18 @@ async fn read_account_events(
                             home_game,
                         });
                     }
-                    Some(EventStreamMessage::Challenge) => {
+                    Some(EventStreamMessage::Challenge { challenge }) => {
+                        // Lichess sends an offer only to the one it is for.
+                        let offer = challenge.filter(|challenge| challenge.rematch_of.is_some() &&
+                            !challenge.id.trim().is_empty() &&
+                            (player_id.is_empty() || challenge.dest_user.as_ref().is_none_or(|dest| dest.id.eq_ignore_ascii_case(player_id))));
+                        if let Some(offer) = offer {
+                            let (offer, support) = challenge_info(*offer);
+                            let mut list = challenges.lock().expect("challenge list lock poisoned");
+                            if let Some(challenges) = list.offer_rematch(offer, support) {
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
+                            }
+                        }
                         let _ = refresh_challenges.try_send(());
                     }
                     Some(EventStreamMessage::ChallengeCanceled { challenge })
@@ -3709,50 +3748,57 @@ fn encode_review_reply(reply: &mut BackendMessage) -> Option<String> {
     encode_bounded_reply(reply)
 }
 
+fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
+    use crate::protocol::ChallengeTimeControlKind;
+    let decision = challenge_board_support(&c.terms);
+    let (board_supported, board_unavailable_reason) = decision.summary_fields();
+    let clock = c.terms.time_control.unwrap_or_default();
+    let time_control = match clock.kind.as_deref() {
+        Some("clock") => ChallengeTimeControlKind::Clock,
+        Some("correspondence") => ChallengeTimeControlKind::Correspondence,
+        Some("unlimited") => ChallengeTimeControlKind::Unlimited,
+        None if clock.limit.is_some() && clock.increment.is_some() => {
+            ChallengeTimeControlKind::Clock
+        }
+        _ => ChallengeTimeControlKind::Unknown,
+    };
+    let days_per_turn = clock.days_per_turn
+        .filter(|_| time_control == ChallengeTimeControlKind::Correspondence)
+        .and_then(|days| u32::try_from(days).ok())
+        .filter(|days| *days > 0);
+    let variant = c.terms.variant.map(|variant| variant.key);
+    let info = ChallengeInfo {
+        id: c.id,
+        challenger: c.challenger.name,
+        limit_seconds: clock.limit,
+        increment_seconds: clock.increment,
+        time_control,
+        days_per_turn,
+        variant,
+        rated: c.rated,
+        board_supported,
+        board_unavailable_reason,
+        rematch_of: c.rematch_of.filter(|game_id| !game_id.trim().is_empty()),
+    };
+    (info, decision)
+}
+
 fn challenge_list_reply(
     result: anyhow::Result<Vec<IncomingChallenge>>,
     list: &mut ChallengeList,
     games: &AccountGames,
 ) -> BackendMessage {
-    use crate::protocol::ChallengeTimeControlKind;
     match result {
         Ok(challenges) => {
             let mut known_support = HashMap::new();
             let mut challenges: Vec<_> = challenges
                 .into_iter()
                 .map(|c| {
-                    let decision = challenge_board_support(&c.terms);
-                    let (board_supported, board_unavailable_reason) = decision.summary_fields();
-                    if board_supported.is_some() {
-                        known_support.insert(c.id.clone(), decision);
+                    let (info, decision) = challenge_info(c);
+                    if info.board_supported.is_some() {
+                        known_support.insert(info.id.clone(), decision);
                     }
-                    let clock = c.terms.time_control.unwrap_or_default();
-                    let time_control = match clock.kind.as_deref() {
-                        Some("clock") => ChallengeTimeControlKind::Clock,
-                        Some("correspondence") => ChallengeTimeControlKind::Correspondence,
-                        Some("unlimited") => ChallengeTimeControlKind::Unlimited,
-                        None if clock.limit.is_some() && clock.increment.is_some() => {
-                            ChallengeTimeControlKind::Clock
-                        }
-                        _ => ChallengeTimeControlKind::Unknown,
-                    };
-                    let days_per_turn = clock.days_per_turn
-                        .filter(|_| time_control == ChallengeTimeControlKind::Correspondence)
-                        .and_then(|days| u32::try_from(days).ok())
-                        .filter(|days| *days > 0);
-                    let variant = c.terms.variant.map(|variant| variant.key);
-                    ChallengeInfo {
-                        id: c.id,
-                        challenger: c.challenger.name,
-                        limit_seconds: clock.limit,
-                        increment_seconds: clock.increment,
-                        time_control,
-                        days_per_turn,
-                        variant,
-                        rated: c.rated,
-                        board_supported,
-                        board_unavailable_reason,
-                    }
+                    info
                 })
                 .collect();
             list.resolved.retain(|id| challenges.iter().any(|challenge| challenge.id == *id));
@@ -3760,6 +3806,15 @@ fn challenge_list_reply(
             let pending = |id: &str| !list.resolved.contains(id) &&
                 !list.announced_games.contains(id) && !games.has_finished(id);
             challenges.retain(|challenge| pending(&challenge.id));
+            list.rematch_offers.retain(|(offer, _)| pending(&offer.id));
+            for (offer, support) in &list.rematch_offers {
+                if !challenges.iter().any(|challenge| challenge.id == offer.id) {
+                    if offer.board_supported.is_some() {
+                        known_support.insert(offer.id.clone(), support.clone());
+                    }
+                    challenges.push(offer.clone());
+                }
+            }
             known_support.retain(|id, _| pending(id));
             list.support = known_support;
             list.snapshot = Some(challenges.clone());
@@ -3796,7 +3851,54 @@ fn challenge_read_denial() -> BackendMessage {
 
 #[cfg(test)]
 mod challenge_list_tests {
-    use super::{challenge_list_reply, AccountGames, BackendMessage, ChallengeList};
+    use super::{challenge_info, challenge_list_reply, AccountGames, BackendMessage, ChallengeList};
+
+    #[test]
+    fn a_rematch_offer_stays_listed_through_reads_until_answered() {
+        let mut list = ChallengeList::default();
+        let games = AccountGames::default();
+        let offer = || challenge_info(serde_json::from_value(serde_json::json!({
+            "id": "next1234", "challenger": {"id": "opp", "name": "Opp"}, "rematchOf": "g1", "rated": false,
+            "speed": "rapid", "variant": {"key": "standard", "name": "Standard"},
+            "timeControl": {"type": "clock", "limit": 600, "increment": 0},
+        })).unwrap());
+        let read = || serde_json::from_value(serde_json::json!([
+            {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"}},
+        ])).map_err(anyhow::Error::from);
+        let ids = |reply: BackendMessage| match reply {
+            BackendMessage::PendingChallenges { challenges, .. } => challenges.into_iter().map(|c| c.id).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+
+        // Before any read, the offer alone is listed.
+        let (info, support) = offer();
+        assert_eq!(info.rematch_of.as_deref(), Some("g1"));
+        let listed = list.offer_rematch(info, support).unwrap();
+        assert_eq!(listed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["next1234"]);
+        assert!(list.support.contains_key("next1234"), "accepting it needs no details lookup");
+        // A read cannot see it, yet keeps it, once, after the invitations.
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01", "next1234"]);
+        let (info, support) = offer();
+        assert_eq!(list.offer_rematch(info, support).map(|listed| listed.len()), Some(2));
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01", "next1234"]);
+        assert!(list.support.contains_key("next1234"));
+        // Withdrawn: gone from this list and the next read's.
+        assert_eq!(list.observe_resolution("next1234").map(|listed| listed.len()), Some(1));
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
+        assert!(!list.support.contains_key("next1234"));
+        // Offered again, then answered from the tablet.
+        let (info, support) = offer();
+        assert!(list.offer_rematch(info, support).is_some());
+        assert!(list.resolve("next1234"));
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
+        // Once its game has started, a late offer is not listed.
+        let (info, support) = offer();
+        assert!(list.offer_rematch(info, support).is_some());
+        assert!(list.observe_start("next1234").1.is_some());
+        let (info, support) = offer();
+        assert_eq!(list.offer_rematch(info, support), None);
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
+    }
 
     #[test]
     fn unseen_resolutions_only_survive_during_a_read_that_can_replay_them() {

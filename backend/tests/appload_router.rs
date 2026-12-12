@@ -81,6 +81,7 @@ fn main() {
             a_review_left_for_the_board_keeps_its_export_when_asked,
             invitations_outside_the_list_are_checked_before_accepting,
             an_invitation_lichess_no_longer_has_leaves_the_list,
+            an_opponents_rematch_offer_is_listed_and_accepted,
             action_waits_reach_a_reloaded_screen,
             a_tablet_that_cannot_save_says_so,
             account_events_withdraw_invitations_finish_casually_and_wait_out_outages,
@@ -2840,6 +2841,68 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
         let now = lichess.requests().iter().filter(|request| request.starts_with(&export_route)).count();
         assert_eq!(now, asked, "the retry stays on the tablet");
     }
+    drop((frontend, lichess));
+}
+
+/// An opponent's Rematch reaches the tablet only as an account-stream
+/// challenge event (Lichess never lists it). The offer is listed, stays
+/// through list reads, leaves when withdrawn, and is accepted with Lichess's
+/// own accept, its terms already known. An offer for someone else is not
+/// listed.
+#[cfg(feature = "test-endpoint")]
+fn an_opponents_rematch_offer_is_listed_and_accepted() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, mut frontend) = signed_in("rematch-offer");
+    let offer = |id: &str, dest: &str| json!({"type": "challenge", "challenge": {
+        "id": id, "url": format!("https://lichess.org/{id}"), "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": dest, "name": dest, "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "perf": {"icon": "#", "name": "Rapid"}, "rematchOf": "g1",
+    }, "compat": {"bot": false, "board": true}});
+    let ids = |reply: &Value| reply["challenges"].as_array().map(|list| {
+        list.iter().map(|challenge| challenge["id"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    }).unwrap_or_default();
+    let read_reply = |reply: &Value| reply["type"] == "PendingChallenges" && reply.get("cached").is_none();
+    frontend.send(json!({"type": "RequestChallenges"}));
+    frontend.read_until("the empty list", |replies| replies.iter().any(read_reply));
+
+    lichess.push(EVENTS, offer("next1234", "me"));
+    // Listed at once, then kept by the list read the event prompts.
+    let replies = frontend.read_until("the offer and the read after it", |replies| {
+        replies.iter().any(|reply| read_reply(reply) && ids(reply) == ["next1234"])
+    });
+    let first = replies.iter().find(|reply| reply["type"] == "PendingChallenges").unwrap();
+    assert_eq!((&first["cached"], ids(first)), (&json!(true), vec!["next1234".to_owned()]), "{first}");
+    let row = &first["challenges"][0];
+    assert_eq!((&row["rematch_of"], &row["challenger"], &row["board_supported"], &row["limit_seconds"]),
+        (&json!("g1"), &json!("Opp"), &json!(true), &json!(600)), "{row}");
+
+    // Someone else's offer is not this account's to answer.
+    lichess.push(EVENTS, offer("else1234", "someone"));
+    let replies = frontend.read_until("the read after the other offer", |replies| replies.iter().any(read_reply));
+    assert!(replies.iter().filter(|reply| reply["type"] == "PendingChallenges").all(|reply| ids(reply) == ["next1234"]), "{replies:#?}");
+
+    lichess.push(EVENTS, json!({"type": "challengeCanceled", "challenge": {"id": "next1234", "status": "canceled"}}));
+    frontend.read_until("the withdrawn offer", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply).is_empty())
+    });
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let replies = frontend.read_until("the read after the withdrawal", |replies| replies.iter().any(read_reply));
+    assert!(ids(replies.iter().find(|reply| read_reply(reply)).unwrap()).is_empty(), "{replies:#?}");
+
+    // Offered again and accepted: Lichess's accept takes the offer as is.
+    lichess.push(EVENTS, offer("next1234", "me"));
+    frontend.read_until("the second offer and the read after it", |replies| {
+        replies.iter().any(|reply| read_reply(reply) && ids(reply) == ["next1234"])
+    });
+    lichess.route("POST /api/challenge/next1234/accept", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "next1234", "request_id": 900}));
+    let replies = frontend.read_until("the accepted offer", |replies| answered(replies, 900));
+    let accepted = replies.iter().find(|reply| reply["request_id"] == 900).unwrap();
+    assert_eq!((&accepted["type"], &accepted["game_id"]), (&json!("ChallengeAccepted"), &json!("next1234")), "{accepted}");
+    let asked: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/api/challenge/next1234")).collect();
+    assert_eq!(asked, ["POST /api/challenge/next1234/accept"], "no details lookup: {asked:#?}");
     drop((frontend, lichess));
 }
 
