@@ -213,7 +213,7 @@ fn game_details(full: &GameFull) -> String {
         };
         parts.push(format!("{initial} + {} sec/move", clock.increment / 1_000));
     } else if let Some(days) = full.days_per_turn {
-        parts.push(format!("{days} days/move"));
+        parts.push(if days == 1 { "1 day/move".to_owned() } else { format!("{days} days/move") });
     }
     parts.join(" • ")
 }
@@ -977,6 +977,19 @@ mod tests {
                 assert_eq!(turn, "white");
             }
             _ => panic!("expected BoardState"),
+        }
+    }
+
+    #[test]
+    fn correspondence_details_name_one_day_in_the_singular() {
+        for (days, expected) in [(1, "Correspondence • 1 day/move"), (3, "Correspondence • 3 days/move")] {
+            let mut full = sample_full("");
+            full.speed = Some("correspondence".into());
+            full.clock = None;
+            full.days_per_turn = Some(days);
+            let (_, message) = GameSession::from_game_full(&full, "my-id").unwrap();
+            let BackendMessage::BoardState { game_details, .. } = message else { panic!("expected a board") };
+            assert_eq!(&*game_details, expected);
         }
     }
 
@@ -2667,3 +2680,7 @@ mod lichess_round_tests {
         assert_eq!(session.state.moves, "f1h1");
     }
 }
+
+#[cfg(test)]
+#[path = "session_scenarios.rs"]
+mod scenarios;
