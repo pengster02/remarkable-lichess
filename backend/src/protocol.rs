@@ -1054,6 +1054,10 @@ pub enum BackendMessage {
         // joins a posted correspondence seek, Lichess has used it up.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_lobby: bool,
+        // The account's own correspondence clock at a lobby start, whichever
+        // side is to move, so a joined seek can be matched by its days.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seconds_left: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         board_supported: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2430,12 +2434,14 @@ mod tests {
 
     #[test]
     fn a_lobby_start_is_named_only_when_it_came_from_the_lobby() {
-        let started = |from_lobby| serde_json::to_string(&BackendMessage::GameStarted {
-            game_id: "g1".into(), from_realtime_lobby: false, from_lobby, board_supported: None,
+        let started = |from_lobby, seconds_left| serde_json::to_string(&BackendMessage::GameStarted {
+            game_id: "g1".into(), from_realtime_lobby: false, from_lobby, seconds_left, board_supported: None,
             speed: Some("correspondence".into()), rated: None, color: None, home_game: None,
         }).unwrap();
-        assert_eq!(started(true), r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"from_lobby":true,"speed":"correspondence"}"#);
-        assert_eq!(started(false), r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"speed":"correspondence"}"#);
+        assert_eq!(started(true, None), r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"from_lobby":true,"speed":"correspondence"}"#);
+        assert_eq!(started(false, None), r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"speed":"correspondence"}"#);
+        assert_eq!(started(true, Some(432_000)),
+            r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"from_lobby":true,"seconds_left":432000,"speed":"correspondence"}"#);
     }
 
     #[test]

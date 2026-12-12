@@ -3423,10 +3423,17 @@ async fn read_account_events(
                         let from_lobby = matches!(game.source.as_deref(), Some("lobby" | "pool"));
                         let from_realtime_lobby = from_lobby &&
                             game.speed.as_deref().is_some_and(|speed| speed != "correspondence");
+                        // A joined correspondence seek is told apart by its days,
+                        // whichever side moves first; the Home row shows them only
+                        // on the account's own turn.
+                        let seconds_left = game.seconds_left
+                            .filter(|_| from_lobby && game.speed.as_deref() == Some("correspondence"))
+                            .and_then(|seconds| u32::try_from(seconds).ok());
                         send_locked(replier, write_lock, &BackendMessage::GameStarted {
                             game_id: game.id,
                             from_realtime_lobby,
                             from_lobby,
+                            seconds_left,
                             board_supported,
                             speed: game.speed.filter(|speed| matches!(speed.as_str(),
                                 "ultraBullet" | "bullet" | "blitz" | "rapid" | "classical" | "correspondence"

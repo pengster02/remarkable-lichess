@@ -1009,6 +1009,25 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     assert_eq!((&started["game_id"], &started["speed"]), (&json!("cs2game1"), &json!("correspondence")), "{started}");
     assert_eq!((&started["from_lobby"], &started["from_realtime_lobby"]), (&json!(true), &json!(false)), "{started}");
     assert_eq!(started["home_game"]["correspondence_seconds_left"], 432_000, "{started}");
+    assert_eq!(started["seconds_left"], 432_000, "{started}");
+
+    // When the poster gets Black, the joiner moves first: the Home row shows
+    // no clock, but the start still names the seek's days. A friend's
+    // correspondence game was no seek, so names none.
+    for (id, source, expected) in [("cs2game2", "lobby", json!(432_000)), ("cs2game3", "friend", Value::Null)] {
+        lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+            "id": id, "gameId": id, "fullId": format!("{id}abcd"), "color": "black",
+            "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": false,
+            "lastMove": "", "source": source, "speed": "correspondence", "rated": false, "secondsLeft": 432_000,
+            "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"},
+            "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+        }}));
+        let is_start = |reply: &Value| reply["type"] == "GameStarted" && reply["game_id"] == id;
+        let replies = frontend.read_until("the start as Black", |replies| replies.iter().any(is_start));
+        let started = replies.iter().find(|reply| is_start(reply)).unwrap();
+        assert_eq!((&started["color"], &started["seconds_left"]), (&json!("black"), &expected), "{started}");
+        assert!(started["home_game"].get("correspondence_seconds_left").is_none(), "not the account's turn: {started}");
+    }
 }
 
 /// Game history pages through the router, with the cursor carried by the
