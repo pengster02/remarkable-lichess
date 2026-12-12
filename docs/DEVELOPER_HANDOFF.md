@@ -145,8 +145,8 @@ lichess.org and its opening explorer:
   reload mid-game, a rate-limited move, replies that overtake a slow move or
   resignation, garbled stream lines, an unknown ending, Home and game-stream
   outages that are waited out, an account-stream outage and a token revoked
-  while it reconnects, a game that ended while the board was away, and action
-  waits that a reloaded screen is told about.
+  while it reconnects or before a move, a game that ended while the board was
+  away, and action waits that a reloaded screen is told about.
 - Home and challenges: rating and challenge refreshes, overlapping Home
   refreshes, incoming and outgoing challenges, open challenge links, a
   challenge withdrawn while accepting or while listed, invitations checked

@@ -78,7 +78,8 @@ fn main() {
         a_tablet_that_cannot_save_says_so();
         account_events_withdraw_invitations_finish_casually_and_wait_out_outages();
         the_emulator_signs_in_with_a_token_while_lichess_is_unreachable();
-        println!("appload_router: 41 scenarios passed in {:?}", started.elapsed());
+        a_move_with_a_revoked_token_signs_out();
+        println!("appload_router: 42 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -2565,6 +2566,36 @@ fn the_emulator_signs_in_with_a_token_while_lichess_is_unreachable() {
     assert_eq!(failed["type"], "LoginFailed", "{failed}");
     assert_eq!(failed["reason"], "Could not verify your sign-in. Check your connection and try again.", "{failed}");
     assert!(!frontend.config_dir().join("token").exists(), "nothing is saved");
+}
+
+/// The token is revoked between moves: Lichess answers the move with a 401.
+/// The tablet signs out once, the move is not reported as Lichess's refusal,
+/// and the next move is refused on the tablet without being posted.
+#[cfg(feature = "test-endpoint")]
+fn a_move_with_a_revoked_token_signs_out() {
+    let (lichess, mut frontend, board) = signed_in_board("revoked-move", &["e2e4", "e7e5"], human());
+    lichess.route("POST /api/board/game/g1/move/g1f3", 401, json!({"error": "No such token"}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 730,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "TokenInvalid"));
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    assert_eq!(invalid["reason"], "Lichess rejected the current sign-in. Sign in again.", "{invalid}");
+    assert!(!replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["reason"] == "No such token"), "{replies:#?}");
+    frontend.send(json!({
+        "type": "MakeMove", "from": "b1", "to": "c3", "request_id": 731,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the local refusal", |replies| answered(replies, 731));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 731).unwrap();
+    assert_eq!(refused["type"], "MoveRejected", "{refused}");
+    let settle = Instant::now() + Duration::from_millis(400);
+    let later = frontend.read_until("the backend to settle", |_| Instant::now() >= settle);
+    assert!(!has_type(&later, "TokenInvalid"), "signed out once: {later:#?}");
+    let moves: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
+    assert_eq!(moves, ["POST /api/board/game/g1/move/g1f3"], "nothing posted after the sign-out");
+    drop((frontend, lichess));
 }
 
 /// AppLoad reopens the app while a game is on: the backend keeps the sign-in
