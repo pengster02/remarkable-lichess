@@ -467,6 +467,17 @@ fn a_signed_in_game_is_played_to_the_end() {
             assert_eq!(snapshot["move_history"], json!(["f3", "e5"]), "the whole history, not an append: {snapshot}");
             assert_eq!(snapshot["position_id"].as_u64(), Some(board.position_id), "the same position: {snapshot}");
             frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g9"}));
+            // A frame with only new clocks keeps the position, so a queued premove survives.
+            let mut clocks = game_state(played, "started", None);
+            clocks["wtime"] = json!(580_000);
+            lichess.push(GAME, clocks);
+            let replies = frontend.read_until("the clock-only frame", |replies| {
+                replies.iter().any(|reply| reply["type"] == "BoardState" && reply["white_time_ms"] == 580_000)
+            });
+            for reply in replies.iter().filter(|reply| reply["type"] == "BoardState") {
+                assert_eq!(reply["position_id"].as_u64(), Some(board.position_id), "the same position: {reply}");
+                assert!(reply.get("appended_move").is_none(), "{reply}");
+            }
         }
     }
     assert_eq!(board.sans, ["f3", "e5", "g4", "Qh4#"]);
