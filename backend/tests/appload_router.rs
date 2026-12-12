@@ -891,8 +891,14 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     }
     frontend.send(json!({"type": "CancelMatch", "request_id": 104}));
     frontend.send(json!({"type": "CancelMatch"}));
+    // The reloaded screen never sent that id: right after the sign-in, which
+    // resets its seek memory, it is told the post is still out.
     frontend.send_raw(NEW_COORDINATOR, "");
-    let replies = frontend.read_until("the reload while posting", |replies| has_type(replies, "TokenVerified"));
+    let announced = |reply: &Value| reply["type"] == "CorrespondenceSeekPosting" && reply["request_id"] == 104;
+    let replies = frontend.read_until("the reload while posting", |replies| replies.iter().any(announced));
+    let position = |replies: &[Value], test: &dyn Fn(&Value) -> bool| replies.iter().position(test);
+    assert!(position(&replies, &|reply| reply["type"] == "TokenVerified") < position(&replies, &announced), "{replies:#?}");
+    assert_eq!(replies[position(&replies, &announced).unwrap()]["days"], 5, "{replies:#?}");
     assert!(!has_type(&replies, "CorrespondenceSeekPosted"), "{replies:#?}");
     lichess.release(SEEK);
     let posted = |reply: &Value| reply["type"] == "CorrespondenceSeekPosted" && reply["request_id"] == 104;
@@ -900,6 +906,16 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let seek = replies.iter().find(|reply| posted(reply)).unwrap();
     assert_eq!((&seek["seek_id"], &seek["days"]), (&json!("cs2"), &json!(5)), "{seek}");
     assert_eq!(posted_seeks(), before + 1, "posted once: {:#?}", lichess.requests());
+
+    // An outcome the closing screen may have missed is repeated, announced
+    // first, after the next screen signs in.
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the repeated outcome", |replies| replies.iter().any(posted));
+    let verified = position(&replies, &|reply| reply["type"] == "TokenVerified");
+    let (announcement, outcome) = (position(&replies, &announced), position(&replies, &posted));
+    assert!(verified < announcement && announcement < outcome, "{replies:#?}");
+    assert_eq!(replies[outcome.unwrap()]["seek_id"], "cs2", "{replies:#?}");
+    assert_eq!(posted_seeks(), before + 1, "nothing is posted again: {:#?}", lichess.requests());
 }
 
 /// Game history pages through the router, with the cursor carried by the
@@ -2981,6 +2997,16 @@ fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
     assert!((1..=60).contains(&seconds), "{invalid}");
     assert_eq!(sent(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
     assert!(!frontend.config_dir().join("token").exists(), "nothing is saved");
+
+    // A reloaded sign-in screen is told of the wait before it offers a paste.
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded sign-in wait", |replies| has_type(replies, "AuthenticationRequired"));
+    let position = |kind: &str| replies.iter().position(|reply| reply["type"] == kind);
+    let cooldown = &replies[position("SignInCooldown").unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"))];
+    assert_eq!(cooldown["message"], "Lichess limited sign-in requests.", "{cooldown}");
+    assert!(cooldown["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{cooldown}");
+    assert!(position("SignInCooldown") < position("AuthenticationRequired"), "{replies:#?}");
+    assert_eq!(sent(), asked, "{:#?}", lichess.requests());
 }
 
 /// Signing in by pasting a token: a blank one is refused on the tablet, one

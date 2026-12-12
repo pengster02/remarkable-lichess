@@ -967,6 +967,10 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
     },
+    // A reloaded frontend never sent this post's id. Announced right after
+    // TokenVerified, which resets the screen's seek memory, so the post's
+    // CorrespondenceSeekPosted or SeekFailed that follows is accepted.
+    CorrespondenceSeekPosting { request_id: u32, days: u32 },
     ChallengeCreated {
         game_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1019,6 +1023,9 @@ pub enum BackendMessage {
         wait_reason: Option<ReadWaitReason>,
     },
     ChallengeDetailsCooldown { retry_after_ms: u64 },
+    // Replays a sign-in wait to a reloaded, signed-out screen, whose token
+    // prompt would otherwise offer a paste the backend will refuse.
+    SignInCooldown { retry_after_ms: u64, message: String },
     ComputerGameCreated {
         game_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2397,6 +2404,16 @@ mod tests {
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"OpponentGone""#));
         assert!(json.contains(r#""claim_win_in_seconds":8"#));
+    }
+
+    #[test]
+    fn reload_replays_name_the_post_and_the_sign_in_wait() {
+        let posting = serde_json::to_string(&BackendMessage::CorrespondenceSeekPosting { request_id: 7, days: 3 }).unwrap();
+        assert_eq!(posting, r#"{"type":"CorrespondenceSeekPosting","request_id":7,"days":3}"#);
+        let wait = serde_json::to_string(&BackendMessage::SignInCooldown {
+            retry_after_ms: 4000, message: "Lichess limited sign-in requests.".into(),
+        }).unwrap();
+        assert_eq!(wait, r#"{"type":"SignInCooldown","retry_after_ms":4000,"message":"Lichess limited sign-in requests."}"#);
     }
 
     #[test]

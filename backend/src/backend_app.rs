@@ -487,6 +487,26 @@ impl BoardSupport {
 
 // Inline waits delay unrelated requests. Detached tasks can outlive the account
 // or screen that owns the work.
+// A correspondence post outlives a frontend reload, but the reloaded screen
+// never sent its id and drops its outcome. Kept so the reload can announce it.
+struct CorrespondencePost {
+    account_id: String,
+    request_id: u32,
+    days: u32,
+    outcome: Option<(BackendMessage, Instant)>,
+}
+
+// An outcome sent while the old screen was closing, or before the new one
+// had signed in, is lost. Covers a reload's start-up on the device.
+const POSTED_SEEK_REPLAY_WINDOW: Duration = Duration::from_secs(30);
+
+// How a match request ends: freeing an exclusive slot, and recording a
+// correspondence post's outcome for a reload.
+struct MatchCompletion {
+    creation_done: Option<oneshot::Sender<()>>,
+    correspondence_post: Arc<std::sync::Mutex<Option<CorrespondencePost>>>,
+}
+
 struct GameRequest {
     request_id: Option<u32>,
     task: tokio::task::JoinHandle<()>,
@@ -1027,10 +1047,7 @@ impl From<anyhow::Error> for SignInError {
 
 impl SignInRequest {
     fn cooling_down(self, remaining: Duration, wait_reason: ReadWaitReason) -> BackendMessage {
-        let message = match wait_reason {
-            ReadWaitReason::RateLimited => "Lichess limited sign-in requests.",
-            ReadWaitReason::Unavailable => "Lichess sign-in is temporarily unavailable.",
-        };
+        let message = wait_reason.sign_in_message();
         let retry_after_ms = Some(retry_wait_ms(remaining));
         if self.method == SignInMethod::Saved {
             return BackendMessage::AuthenticationCheckFailed { message: message.into(), retry_after_ms };
@@ -1323,6 +1340,7 @@ pub struct LichessBackend {
     // A correspondence seek exists once Lichess has the POST, and the API
     // cannot withdraw it: a cancel or reload lets it finish and report.
     pending_match_posts_seek: bool,
+    correspondence_post: Arc<std::sync::Mutex<Option<CorrespondencePost>>>,
     // Per-form state can be bypassed by switching actions. An account-wide
     // deadline would also block requests needed for games already in progress.
     // Per-method waits let a different creation route submit early. A global
@@ -1413,6 +1431,7 @@ impl LichessBackend {
             session: Arc::new(Mutex::new(None)),
             pending_match: None,
             pending_match_posts_seek: false,
+            correspondence_post: Arc::new(std::sync::Mutex::new(None)),
             match_creation_cooldown: HeaderRetryCooldown::default(),
             account_stream: None,
             account_stream_cooldown: HeaderRetryCooldown::default(),
@@ -1539,13 +1558,42 @@ impl LichessBackend {
         self.pending_sign_in.as_ref().is_some_and(|pending| pending.request() == request)
     }
 
-    fn sign_in_allowed(&self, replier: &BackendReplier<Self>, request: SignInRequest) -> bool {
+    // After TokenVerified, which resets a reloaded screen's seek memory. The
+    // post lock is held while sending, so the task's outcome cannot slip
+    // between the check and the announcement.
+    fn replay_correspondence_post(&self, replier: &BackendReplier<Self>) {
+        let post = self.correspondence_post.lock().expect("correspondence post lock poisoned");
+        for message in self.correspondence_post_replay(post.as_ref()) {
+            self.send(replier, &message);
+        }
+    }
+
+    fn correspondence_post_replay(&self, post: Option<&CorrespondencePost>) -> Vec<BackendMessage> {
+        let Some(post) = post.filter(|post| self.my_id.as_deref() == Some(post.account_id.as_str())) else {
+            return Vec::new();
+        };
+        let announcement = BackendMessage::CorrespondenceSeekPosting { request_id: post.request_id, days: post.days };
+        match &post.outcome {
+            // A post stopped without an outcome (a sign-out) is announced to no one.
+            None if self.pending_match.as_ref().is_some_and(|pending| {
+                pending.request_id == Some(post.request_id) && !pending.task.is_finished()
+            }) => vec![announcement],
+            Some((outcome, sent_at)) if sent_at.elapsed() < POSTED_SEEK_REPLAY_WINDOW => vec![announcement, outcome.clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    fn sign_in_wait(&self) -> Option<(Duration, ReadWaitReason)> {
         let sign_in_wait = self.sign_in_retry_after.lock().expect("sign-in retry deadline lock poisoned")
             .as_ref().and_then(RetryWait::remaining);
         let profile_wait = self.account_profile.pending_cooldown().and_then(|wait| wait.remaining());
         // Carry the reason for the longest gate. A shorter wait unlocks early,
         // while defaulting to the sign-in reason can mislabel a profile outage.
-        let Some((remaining, reason)) = sign_in_wait.into_iter().chain(profile_wait).max_by_key(|(remaining, _)| *remaining) else {
+        sign_in_wait.into_iter().chain(profile_wait).max_by_key(|(remaining, _)| *remaining)
+    }
+
+    fn sign_in_allowed(&self, replier: &BackendReplier<Self>, request: SignInRequest) -> bool {
+        let Some((remaining, reason)) = self.sign_in_wait() else {
             return true;
         };
         self.send(replier, &request.cooling_down(remaining, reason));
@@ -2411,6 +2459,13 @@ impl LichessBackend {
         }
         let request_id = request.request_id;
         self.pending_match_posts_seek = matches!(request.kind, MatchKind::Seek { .. }) && request.days.is_some();
+        let post = match (&request.kind, request.days, request_id, &self.my_id) {
+            (MatchKind::Seek { .. }, Some(days), Some(request_id), Some(account_id)) => Some(CorrespondencePost {
+                account_id: account_id.clone(), request_id, days, outcome: None,
+            }),
+            _ => None,
+        };
+        *self.correspondence_post.lock().expect("correspondence post lock poisoned") = post;
         let (creation_done, completion) = if request.is_creation() {
             let (done, in_flight) = oneshot::channel();
             (Some(done), Some(in_flight))
@@ -2418,7 +2473,8 @@ impl LichessBackend {
             (None, None)
         };
         let task = tokio::spawn(run_match_request(
-            client, replier.clone(), self.write_lock.clone(), request, creation_done,
+            client, replier.clone(), self.write_lock.clone(), request,
+            MatchCompletion { creation_done, correspondence_post: self.correspondence_post.clone() },
             self.match_creation_cooldown.clone(), credential_rejected,
         ));
         self.pending_match = Some(GameRequest { request_id, task, completion });
@@ -3713,6 +3769,13 @@ impl ReadWaitReason {
         }
     }
 
+    fn sign_in_message(self) -> &'static str {
+        match self {
+            Self::RateLimited => "Lichess limited sign-in requests.",
+            Self::Unavailable => "Lichess sign-in is temporarily unavailable.",
+        }
+    }
+
     fn home_games_message(self) -> &'static str {
         match self {
             Self::RateLimited => "Lichess is limiting game-list requests. Trying again shortly.",
@@ -4671,10 +4734,11 @@ async fn run_match_request(
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
     request: MatchRequest,
-    creation_done: Option<oneshot::Sender<()>>,
+    completion: MatchCompletion,
     cooldown: HeaderRetryCooldown,
     credential_rejected: Arc<AtomicBool>,
 ) {
+    let MatchCompletion { creation_done, correspondence_post } = completion;
     let MatchRequest { minutes, increment, request_id, .. } = request;
     let clock = request.clock();
     let result = match (&request.kind, request.days) {
@@ -4736,6 +4800,12 @@ async fn run_match_request(
         },
     };
     drop(creation_done);
+    // Recording and sending under one lock keeps the outcome after a reload's
+    // announcement, or lets the reload repeat an outcome sent before it.
+    let mut post = correspondence_post.lock().expect("correspondence post lock poisoned");
+    if let Some(post) = post.as_mut().filter(|post| Some(post.request_id) == request_id) {
+        post.outcome = Some((reply.clone(), Instant::now()));
+    }
     send_locked(&replier, &write_lock, &reply);
 }
 
@@ -5323,6 +5393,13 @@ impl AppLoadBackend for LichessBackend {
             if let Some(remaining) = export_wait {
                 self.send(replier, &BackendMessage::GameExportCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
+            if self.client.is_none() {
+                if let Some((remaining, reason)) = self.sign_in_wait() {
+                    self.send(replier, &BackendMessage::SignInCooldown {
+                        retry_after_ms: retry_wait_ms(remaining), message: reason.sign_in_message().into(),
+                    });
+                }
+            }
             if self.account_stream.as_ref().is_some_and(|account| account.credential_rejected.load(Ordering::Relaxed)) {
                 self.reject_authenticated_account(replier).await;
             } else if self.client.is_none() {
@@ -5335,6 +5412,7 @@ impl AppLoadBackend for LichessBackend {
                 // only message that navigates it to Home (see main.qml).
                 log::info!("NEW_COORDINATOR: already logged in as {username}, resending TokenVerified");
                 self.reattach_home(replier, username);
+                self.replay_correspondence_post(replier);
             }
             return;
         }
@@ -6577,6 +6655,49 @@ mod review_variation_reply_tests {
             if message == "Reload the review before saving variations."), "{refused:?}");
         assert_eq!(std::fs::read(&ledger).unwrap(), b"{\"positions\": [", "the damaged file is kept for a later reload");
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod correspondence_post_replay_tests {
+    use super::*;
+
+    fn post(account_id: &str, outcome: Option<(BackendMessage, Instant)>) -> CorrespondencePost {
+        CorrespondencePost { account_id: account_id.into(), request_id: 104, days: 5, outcome }
+    }
+
+    fn posted() -> BackendMessage {
+        BackendMessage::CorrespondenceSeekPosted { seek_id: "cs2".into(), days: 5, request_id: Some(104) }
+    }
+
+    #[tokio::test]
+    async fn a_reload_announces_only_a_live_or_recent_post_of_this_account() {
+        let mut backend = LichessBackend::new("unused-token".into());
+        backend.my_id = Some("alice".into());
+        let announcement = BackendMessage::CorrespondenceSeekPosting { request_id: 104, days: 5 };
+        assert!(backend.correspondence_post_replay(None).is_empty());
+
+        // In flight: announced alone; its outcome follows from the task.
+        backend.pending_match = Some(GameRequest {
+            request_id: Some(104), task: tokio::spawn(std::future::pending()), completion: None,
+        });
+        assert_eq!(backend.correspondence_post_replay(Some(&post("alice", None))), std::slice::from_ref(&announcement));
+        assert!(backend.correspondence_post_replay(Some(&post("bob", None))).is_empty(), "another account's post");
+
+        // Stopped without an outcome, as by a sign-out: nothing is still out.
+        let stopped = tokio::spawn(async {});
+        while !stopped.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        backend.pending_match.replace(GameRequest { request_id: Some(104), task: stopped, completion: None })
+            .unwrap().task.abort();
+        assert!(backend.correspondence_post_replay(Some(&post("alice", None))).is_empty());
+
+        // Finished: a recent outcome is repeated after the announcement; an old one is not.
+        let recent = post("alice", Some((posted(), Instant::now())));
+        assert_eq!(backend.correspondence_post_replay(Some(&recent)), [announcement, posted()]);
+        let old = Instant::now().checked_sub(POSTED_SEEK_REPLAY_WINDOW + Duration::from_secs(1)).unwrap();
+        assert!(backend.correspondence_post_replay(Some(&post("alice", Some((posted(), old))))).is_empty());
     }
 }
 
