@@ -1502,6 +1502,27 @@ fn the_account_stream_reconnects_and_catches_up() {
     let resumed = replies.iter().position(|reply| reply["type"] == "AccountEventsResumed").unwrap();
     assert!(resumed < replies.iter().position(listed).unwrap(), "events are back before the reloaded list: {replies:#?}");
     assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+
+    // Each reconnect repeats the games in progress. A repeat updates the
+    // Home row (here, the move made meanwhile) once, and announces nothing.
+    lichess.close(EVENTS);
+    opened(3);
+    let moved = json!({"type": "gameStart", "game": {
+        "id": "g2", "gameId": "g2", "fullId": "g2abcd", "color": "black", "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        "hasMoved": true, "isMyTurn": false, "lastMove": "e7e5", "source": "friend", "speed": "correspondence", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 259_200,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }});
+    lichess.push(EVENTS, moved.clone());
+    lichess.push(EVENTS, moved);
+    let replies = frontend.read_until("the repeated game", |replies| has_type(replies, "HomeGameUpdated"));
+    let settle = Instant::now() + Duration::from_millis(300);
+    let later = frontend.read_until("the repeat to settle", |_| Instant::now() >= settle);
+    let updates: Vec<&Value> = replies.iter().chain(&later).filter(|reply| reply["type"] == "HomeGameUpdated").collect();
+    assert_eq!(updates.len(), 1, "{replies:#?}\n{later:#?}");
+    assert_eq!((&updates[0]["game"]["game_id"], &updates[0]["game"]["is_my_turn"], &updates[0]["game"]["last_move"]),
+               (&json!("g2"), &json!(false), &json!("e7e5")), "{}", updates[0]);
+    assert!(!replies.iter().chain(&later).any(|reply| reply["type"] == "GameStarted"), "{replies:#?}\n{later:#?}");
 }
 
 /// A withdrawn invitation, or one accepted on the phone, leaves the list as
