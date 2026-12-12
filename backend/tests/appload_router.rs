@@ -46,7 +46,8 @@ fn main() {
         a_revoked_token_signs_the_board_out_once();
         a_computer_game_takes_back_but_offers_no_draw();
         an_incoming_challenge_is_accepted_and_starts_a_game();
-        println!("appload_router: 9 scenarios passed in {:?}", started.elapsed());
+        a_rate_limited_move_says_to_wait_and_is_not_retried();
+        println!("appload_router: 10 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -592,6 +593,31 @@ fn an_incoming_challenge_is_accepted_and_starts_a_game() {
     assert_eq!(started["color"], "white", "{started}");
     let accepts = lichess.requests().iter().filter(|request| request.contains("/accept")).count();
     assert_eq!(accepts, 1, "accepted once: {:#?}", lichess.requests());
+}
+
+/// Lichess rate-limits a move. The player is told to wait, for at least the
+/// minute Lichess asks of clients or longer if Lichess names a longer wait,
+/// and a second try is refused on the tablet instead of being posted again.
+#[cfg(feature = "test-endpoint")]
+fn a_rate_limited_move_says_to_wait_and_is_not_retried() {
+    let (lichess, mut frontend, board) = signed_in_board("rate-limited", &["e2e4", "e7e5"], human());
+    lichess.route_with_headers("POST /api/board/game/g1/move/g1f3", 429, json!({"error": "Too many requests"}), &[("retry-after", "120")]);
+    let mut waits = Vec::new();
+    for request_id in [90, 91] {
+        frontend.send(json!({
+            "type": "MakeMove", "from": "g1", "to": "f3", "request_id": request_id,
+            "expected_game_id": "g1", "expected_position_id": board.position_id,
+        }));
+        let is_refusal = |reply: &Value| reply["type"] == "MoveRejected" && reply["request_id"] == request_id;
+        let replies = frontend.read_until("the rate-limit refusal", |replies| replies.iter().any(is_refusal));
+        let refusal = replies.iter().find(|reply| is_refusal(reply)).unwrap();
+        assert_eq!(refusal["reason"], "Lichess is limiting moves. Wait before trying again.", "{refusal}");
+        waits.push(refusal["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {refusal}")));
+    }
+    assert!((110_000..=120_000).contains(&waits[0]), "Lichess's longer wait wins: {waits:?}");
+    assert!(waits[1] <= waits[0] && waits[1] > 100_000, "the second try reports what is left: {waits:?}");
+    let posted = lichess.requests().iter().filter(|request| request.contains("/move/")).count();
+    assert_eq!(posted, 1, "the wait is kept on the tablet: {:#?}", lichess.requests());
 }
 
 #[cfg(feature = "test-endpoint")]
