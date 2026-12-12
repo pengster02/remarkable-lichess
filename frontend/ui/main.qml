@@ -742,6 +742,7 @@ Rectangle {
         if (message.type !== "RequestHomeRatings" && (message.type !== "RequestHome" || message.games_only)) return
         root.speedRatingsRequestId = message.request_id || 0
         root.speedRatingsReadOpen = true
+        homeReadState.ratingsReadDue = false
     }
 
     // A cache replay only stands in while its read is open, as on Home.
@@ -753,15 +754,25 @@ Rectangle {
     }
 
     // A rated finish changes that speed's rating, and New game can open from
-    // the result card without passing Home. Home reads ratings again itself;
-    // elsewhere the read is made here, once per game. During a ratings wait
-    // it is left to Home, which reads again once the wait is over.
+    // the result card without passing Home. Home notes and makes the read
+    // itself; elsewhere it is noted here, once per game.
     function refreshRatingsAfterGame(msg) {
         var rated = msg.type === "RatingDiff" ? Number.isInteger(msg.rating_diff)
             : msg.rated === true && msg.aborted !== true
         var shown = screenLoader.item
         if (!root.hasToken || !rated || (shown && shown.readState === homeReadState) ||
-                homeReadState.ratingsHold.running || !homeReadState.rememberRatingGame(msg.game_id)) return
+                !homeReadState.rememberRatingGame(msg.game_id)) return
+        homeReadState.ratingsReadDue = true
+        root.readDueRatings()
+    }
+
+    // A noted ratings read stays due until one leaves. Home makes it on its
+    // own; Home left first, another screen makes it as it opens. During a
+    // ratings wait that read would only be refused, so it waits for the end.
+    function readDueRatings() {
+        var shown = screenLoader.item
+        if (!root.hasToken || !homeReadState.ratingsReadDue || homeReadState.ratingsHold.running ||
+                (shown && shown.readState === homeReadState)) return
         root.sendToBackend({type: "RequestHomeRatings", request_id: root.nextRequestId()})
     }
 
@@ -1164,6 +1175,10 @@ Rectangle {
     Connections {
         target: homeReadState.gamesHold
         function onExpired() { root.makeDueReread() }
+    }
+    Connections {
+        target: homeReadState.ratingsHold
+        function onExpired() { root.readDueRatings() }
     }
 
     function makeDueReread() {
@@ -1593,7 +1608,7 @@ Rectangle {
                 // explain it: the bar says Connecting… like the board's
                 // "Reconnecting…", and a stream frame brings Online back.
                 if (msg.type === "GameStreamReconnecting" && root.hasToken && msg.game_id === root.selectedGameId &&
-                        !(msg.retry_after_ms > 0) && !msg.finish && root.connectivityKnown) {
+                        !(msg.retry_after_ms > 0) && !msg.finish) {
                     root.connectivityKnown = false
                     root.online = false
                     root.gameStreamDown = true
@@ -1775,6 +1790,7 @@ Rectangle {
                 item.readState = homeReadState
                 item.restoreReadWaits()
             }
+            root.readDueRatings()
             if (item.hasOwnProperty("backendSender")) {
                 item.backendSender = root.sendToBackend
             }

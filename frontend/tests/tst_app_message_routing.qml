@@ -5552,6 +5552,97 @@ TestCase {
         compare(ratingsReads().length, before)
     }
 
+    // A board whose stream drops before the bar was settled (Home's first
+    // read put off) still waits for that stream, not for any other reply.
+    function test_aStreamDroppedBeforeTheBarWasSettledWaitsForItsFrame() {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 60000,
+                        message: "Lichess is limiting requests."})
+        app.openGame("early")
+        endpoint.reply(boardState("early"))
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "early"})
+        endpoint.reply({type: "AccountEventsResumed"})
+        compare(app.connectivityLabel(false), "Connecting…", "the board's own stream is still down")
+        compare(findChild(app, "topBarStatusDot").color.a, 0)
+        var snapshot = boardState("early")
+        snapshot.from_game_stream = true
+        endpoint.reply(snapshot)
+        compare(app.connectivityLabel(false), "Online")
+    }
+
+    function test_aRatingsReadHomeHadQueuedIsMadeWhenHomeCloses_data() {
+        return [{tag: "while Home's read is open", answered: false},
+                {tag: "within the queue's moment", answered: true}]
+    }
+
+    // Home queues its read after a rated finish; closing Home first still
+    // makes it, once, and the older read's reply no longer stands.
+    function test_aRatingsReadHomeHadQueuedIsMadeWhenHomeCloses(data) {
+        app.navigateTo("HomeScreen.qml")
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: request, wifi_connected: true,
+                        ongoing_games: [{game_id: "q1", is_my_turn: true}, {game_id: "q2", is_my_turn: true}]})
+        var old = [{speed: "rapid", rating: 1500}]
+        if (data.answered) endpoint.reply({type: "HomeRatings", request_id: request, ratings: old})
+        var before = ratingsReads().length
+        endpoint.reply({type: "GameFinished", game_id: "q1", rated: true})
+        compare(ratingsReads().length, before, "Home makes it after a moment")
+        app.openGame("q2")
+        compare(ratingsReads().length, before + 1, "made as Home closes")
+        var read = ratingsReads().pop()
+        endpoint.reply(boardState("q2"))
+        if (!data.answered) endpoint.reply({type: "HomeRatings", request_id: request, ratings: old})
+        endpoint.reply({type: "RatingDiff", game_id: "q1", rating_diff: 12})
+        endpoint.reply({type: "HomeRatings", request_id: read.request_id, ratings: [{speed: "rapid", rating: 1512}]})
+        compare(app.speedRatings, [{speed: "rapid", rating: 1512}])
+        wait(400)
+        compare(ratingsReads().length, before + 1)
+    }
+
+    // A read Home made itself leaves nothing due for the next screen.
+    function test_aRatingsReadHomeMadeIsNotMadeAgainOnLeaving() {
+        app.navigateTo("HomeScreen.qml")
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: request, wifi_connected: true,
+                        ongoing_games: [{game_id: "m1", is_my_turn: true}]})
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [{speed: "rapid", rating: 1500}]})
+        var before = ratingsReads().length
+        endpoint.reply({type: "GameFinished", game_id: "m1", rated: true})
+        tryVerify(function() { return ratingsReads().length === before + 1 }, 2000)
+        app.navigateTo("SeekScreen.qml")
+        compare(ratingsReads().length, before + 1)
+    }
+
+    // A rated finish during a ratings wait is read when the wait ends, by
+    // whichever screen shows then: Home itself, or main elsewhere. Once.
+    function test_aRatedFinishDuringARatingsWaitIsReadWhenItEnds_data() {
+        return [{tag: "away from Home", home: false}, {tag: "back on Home", home: true}]
+    }
+
+    function test_aRatedFinishDuringARatingsWaitIsReadWhenItEnds(data) {
+        app.navigateTo("HomeScreen.qml")
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: request, wifi_connected: true,
+                        ongoing_games: [{game_id: "w1", is_my_turn: true}]})
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [{speed: "rapid", rating: 1500}],
+                        retry_after_ms: 800, message: "Lichess is limiting requests."})
+        var ratingsWait = findChild(app, "savedRatingsWait")
+        verify(ratingsWait.running)
+        app.openGame("w1")
+        endpoint.reply(boardState("w1"))
+        var before = ratingsReads().length
+        endpoint.reply({type: "GameFinished", game_id: "w1", rated: true})
+        endpoint.reply({type: "RatingDiff", game_id: "w1", rating_diff: 9})
+        compare(ratingsReads().length, before, "that read would only be refused")
+        app.navigateTo(data.home ? "HomeScreen.qml" : "SeekScreen.qml")
+        var arrived = ratingsReads().length
+        tryVerify(function() { return !ratingsWait.running }, 3000)
+        tryVerify(function() { return ratingsReads().length === arrived + 1 }, 2000)
+        wait(400)
+        compare(ratingsReads().length, arrived + 1, "one read for the wait's end")
+        if (!data.home) compare(arrived, before, "nothing during the wait")
+    }
+
     // An account stream that reconnects away from a board may have missed
     // finishes, so the next board reads the game list; on Home, Home's own
     // read answers it.

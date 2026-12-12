@@ -20,6 +20,8 @@ QtObject {
     // reconnected until a games read answers: made whenever a board shows
     // and no saved games wait runs.
     property bool boardRereadDue: false
+    // A rated finish was heard and no ratings read has left since.
+    property bool ratingsReadDue: false
 
     function reset() {
         gamesWait = null
@@ -29,6 +31,7 @@ QtObject {
         gamesHold.retryAt = 0
         ratingsHold.retryAt = 0
         boardRereadDue = false
+        ratingsReadDue = false
     }
 
     function rememberRatingGame(gameId) {

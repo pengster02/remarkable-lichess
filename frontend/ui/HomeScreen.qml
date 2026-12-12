@@ -270,6 +270,12 @@ Rectangle {
         homeScreen.backendSender(request)
     }
 
+    // Noted as due too, so the read is still made if Home closes first.
+    function queueRatingsRefresh() {
+        homeScreen.ratingsRefreshQueued = true
+        homeScreen.readState.ratingsReadDue = true
+    }
+
     function beginRatingsRead(requestId) {
         homeScreen.ratingsRefreshQueued = false
         homeScreen.ratingsRequestId = requestId
@@ -943,10 +949,10 @@ Rectangle {
             // The delta can arrive without mode or speed. Applying it directly
             // can use a stale base; requiring finish metadata loses that update.
             if (Number.isInteger(msg.rating_diff) && homeScreen.readState.rememberRatingGame(msg.game_id))
-                homeScreen.ratingsRefreshQueued = true
+                homeScreen.queueRatingsRefresh()
         } else if (msg.type === "GameFinished") {
             if (msg.rated === true && msg.aborted !== true && homeScreen.readState.rememberRatingGame(msg.game_id))
-                homeScreen.ratingsRefreshQueued = true
+                homeScreen.queueRatingsRefresh()
             if (msg.metadata_only === true) return
             if (homeScreen.finishedGameIds.indexOf(msg.game_id) !== -1) return
             var remaining = homeScreen.ongoingGames.filter(function(game) { return game.game_id !== msg.game_id })
