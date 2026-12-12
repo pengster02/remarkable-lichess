@@ -204,8 +204,12 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   variations are full, or past the size a save can carry, still follow the
   screen as a draft, so leaving keeps them for Reopen; when saved variations
   cannot be loaded, the status says new lines last until the app closes or
-  the player signs out, and a line can be deleted from the draft, the last
-  one clearing Reopen. The audit still reports 50 states, 0 findings.
+  the player signs out, and an unsaved line can be deleted from the draft,
+  the last one clearing Reopen (a saved line stays, since the next load
+  would bring it back). A line deleted or saved in a later replay of the
+  game no longer returns from an earlier replay's draft, and a load that
+  restores only saved lines writes nothing. The audit still reports 50
+  states, 0 findings.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
   file labels reach the 30 px floor like the live board's; the capture waits

@@ -17,6 +17,7 @@ TestCase {
     property string e5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
     property string c5: "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
     property string d4: "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+    property string c4: "rnbqkbnr/pppppppp/8/8/2P5/8/PP1PPPPP/RNBQKBNR b KQkq - 0 1"
     property string nf3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
     property string blackStart: "4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"
     property string afterBlackE5: "4k3/8/8/4p3/8/8/P7/4K3 w - - 0 18"
@@ -328,6 +329,154 @@ TestCase {
         compare(app.recoverableVariationGames, [])
         app.navigateTo("HomeScreen.qml")
         verify(!findChild(app, "variationRecoveryButton").visible, "no empty draft is offered")
+    }
+
+    // Opens one replay of a game; `load` is "fail" or the saved positions.
+    function openReplay(gameId, moves, fens, lineHash, load) {
+        if (!screen.item.selectGameForReview) app.navigateTo("GameHistoryScreen.qml")
+        screen.item.selectGameForReview({game_id: gameId, opponent_name: gameId})
+        var reviewId = lastSent().request_id
+        endpoint.reply({type: "GameMoves", game_id: gameId, request_id: reviewId, moves: moves, fens: fens,
+                        line_hash: lineHash, variation_storage: true})
+        review = screen.item
+        compare(lastSent(), {type: "RequestReviewVariations", review_id: reviewId})
+        if (load === "fail")
+            endpoint.reply({type: "ReviewVariationsLoadFailed", review_id: reviewId,
+                            message: "Could not load saved variations."})
+        else
+            endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: load}})
+        return reviewId
+    }
+
+    function deleteActiveLine() {
+        var dialog = openLines()
+        var primary = findChild(findChild(dialog, "deleteVariationAction"), "confirmActionPrimary")
+        click(primary)
+        click(primary)
+    }
+
+    function selectRootMove(san, fen, legal) {
+        var index = review.activeVariation.nodes.findIndex(function(node) { return node.san === san })
+        verify(index >= 0, san + " is shown")
+        review.selectVariationNode(index)
+        position(fen, legal)
+    }
+
+    // The archive gained its last move between visits, so the game has two
+    // replays. A line kept from the first and deleted in the second, while
+    // saved lines cannot be read, does not come back from the first's draft.
+    function test_aLineDeletedInALaterReplayLeavesTheEarlierDraft() {
+        openReplay("two-replays", ["e4"], [startFen, e4], "shorter", "fail")
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        move("d2", "d4", "d4", d4)
+        app.navigateTo("HomeScreen.qml")
+        compare(draftSans("two-replays"), ["d4"])
+
+        openReplay("two-replays", ["e4", "e5"], [startFen, e4, e5], "longer", "fail")
+        compare(review.reviewVariations.positions.length, 1, "the first replay's line is restored")
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        selectRootMove("d4", d4)
+        deleteActiveLine()
+        app.navigateTo("HomeScreen.qml")
+        compare(Object.keys(app.reviewVariationDrafts).filter(function(key) {
+            return app.reviewVariationDrafts[key].variations.positions.length > 0
+        }), [], "no replay's draft keeps the deleted line")
+        verify(!findChild(app, "variationRecoveryButton").visible)
+    }
+
+    // Every standard game starts from the same position, so only drafts of
+    // the same game are taken over by a review's own draft.
+    function test_anotherGamesDraftAtTheSamePositionIsKept() {
+        openReplay("first-game", [], [startFen], "line", "fail")
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        move("d2", "d4", "d4", d4)
+        app.navigateTo("HomeScreen.qml")
+        compare(draftSans("first-game"), ["d4"])
+
+        openReplay("second-game", [], [startFen], "line", "fail")
+        compare(review.reviewVariations.positions.length, 0)
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}])
+        move("e2", "e4", "e4", e4)
+        selectRootMove("e4", e4)
+        deleteActiveLine()
+        app.navigateTo("HomeScreen.qml")
+        compare(draftSans("first-game"), ["d4"], "the other game's line is still offered")
+        verify(findChild(app, "variationRecoveryButton").visible)
+    }
+
+    // With a working store too: the game's saved variations are full, the
+    // line carried over from the first replay is deleted, and the save goes
+    // through, so nothing is left to reopen.
+    function test_aCarriedOverLineDeletedAndSavedIsNotOfferedAgain() {
+        var saved = [{ply: 0, fen: startFen, nodes: [{parent: null, san: "c4", fen: c4}]}]
+        var first = openReplay("carried", ["e4"], [startFen, e4], "shorter", saved)
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        move("d2", "d4", "d4", d4)
+        var save = lastSent()
+        compare(save.type, "SaveReviewVariations")
+        endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: first, request_id: save.request_id,
+                        message: "Saved variations are full for this game.", full: true})
+        app.navigateTo("HomeScreen.qml")
+        compare(draftSans("carried"), ["c4", "d4"])
+
+        var second = openReplay("carried", ["e4", "e5"], [startFen, e4, e5], "longer", saved)
+        save = lastSent()
+        compare(save.type, "SaveReviewVariations")
+        endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: second, request_id: save.request_id,
+                        message: "Saved variations are full for this game.", full: true})
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        selectRootMove("d4", d4)
+        deleteActiveLine()
+        save = sentOfType("SaveReviewVariations").slice(-1)[0]
+        compare(save.variations, {positions: saved})
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: second, request_id: save.request_id})
+        app.navigateTo("HomeScreen.qml")
+        compare(app.recoverableVariationGames, [], "nothing is unsaved once the deletion is saved")
+        verify(!findChild(app, "variationRecoveryButton").visible)
+    }
+
+    // A draft keeps whole positions, so a saved line beside an unsaved one is
+    // shown when saved variations cannot be read. Only the unsaved line can be
+    // deleted then, since the saved one would come back with the next load.
+    function test_aSavedLineStaysWhileSavedVariationsAreUnreadable() {
+        var saved = [{ply: 0, fen: startFen, nodes: [{parent: null, san: "c4", fen: c4}]}]
+        var first = openReplay("unreadable-saved", ["e4"], [startFen, e4], "line", saved)
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        move("d2", "d4", "d4", d4)
+        var save = lastSent()
+        endpoint.reply({type: "ReviewVariationsSaveFailed", review_id: first, request_id: save.request_id,
+                        message: "Could not save variations.", full: false})
+        app.navigateTo("HomeScreen.qml")
+        verify(findChild(app, "variationRecoveryButton").visible)
+
+        var second = openReplay("unreadable-saved", ["e4"], [startFen, e4], "line", "fail")
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        selectRootMove("c4", c4)
+        verify(!review.canDeleteVariation, "a saved line is not deleted beside an unreadable store")
+        var dialog = openLines()
+        verify(!findChild(dialog, "deleteVariationAction").visible)
+        review.showVariations = false
+        selectRootMove("d4", d4)
+        verify(review.canDeleteVariation)
+        deleteActiveLine()
+        compare(review.activeVariation.nodes.map(function(node) { return node.san }), ["c4"])
+        compare(app.recoverableVariationGames, [], "the saved line alone is nothing to reopen")
+
+        position(startFen)
+        dialog = openLines()
+        click(findChild(dialog, "retryLoadingVariationsButton"))
+        endpoint.reply({type: "ReviewVariations", review_id: second, variations: {positions: saved}})
+        compare(review.variationStoreState, "ready")
+        compare(review.activeVariation.nodes.map(function(node) { return node.san }), ["c4"])
+        compare(sentOfType("SaveReviewVariations").length, 1, "nothing unsaved is left to write")
     }
 
     function test_linesDrawnAfterAFullRefusalSurviveLeaving() {

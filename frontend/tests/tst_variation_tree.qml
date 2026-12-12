@@ -33,6 +33,27 @@ TestCase {
         compare(VariationTree.numberedLine(data.fen, data.moves, data.first), data.label)
     }
 
+    function test_aLineIsSavedOnlyMoveForMove() {
+        var saved = {positions: [{ply: 0, fen: startFen, nodes: [node(null, "a"), node(null, "b"), node(1, "x")]}]}
+        var local = {ply: 0, fen: startFen, nodes: [node(null, "a"), node(0, "x"), node(null, "c"), node(null, "b"),
+                                                    node(3, "x")]}
+        verify(!VariationTree.containsLine(saved, local, 1), "the same move after another one is not saved")
+        verify(VariationTree.containsLine(saved, local, 0))
+        verify(!VariationTree.containsLine(saved, local, 2))
+        verify(VariationTree.containsLine(saved, local, 4), "a saved line found by its moves, not its indices")
+        verify(!VariationTree.containsLine(saved, {ply: 1, fen: e4, nodes: [node(null, "a")]}, 0),
+               "the line must start from the same position")
+        verify(!VariationTree.containsLine(saved, local, 7), "an index from before the tree changed")
+    }
+
+    function test_aDraftKeepsTheSavedMovesOfItsOwnPositions() {
+        var kept = {positions: [{ply: 0, fen: startFen, nodes: [node(null, "d4")]}]}
+        var saved = {positions: [{ply: 0, fen: startFen, nodes: [node(null, "c4")]},
+                                 {ply: 1, fen: e4, nodes: [node(null, "e5")]}]}
+        compare(VariationTree.savedPart(kept, saved), {positions: [saved.positions[0]]})
+        compare(VariationTree.savedPart({positions: []}, saved), {positions: []})
+    }
+
     function test_tipsCarryMoveNumbersFromTheirRoot() {
         compare(VariationTree.tips({ply: 0, fen: blackStart, nodes: [
             node(null, "e6"), node(0, "a3"), node(null, "e5")

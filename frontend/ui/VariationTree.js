@@ -66,6 +66,35 @@ function unsavedPositions(variations, saved) {
     })}
 }
 
+// The saved moves of the positions a draft keeps, so a later visit that
+// cannot read the saved variations still knows which of its lines are saved.
+function savedPart(variations, saved) {
+    return {positions: saved.positions.filter(function(entry) {
+        return variations.positions.some(function(kept) {
+            return kept.ply === entry.ply && kept.fen === entry.fen
+        })
+    })}
+}
+
+// Whether the line from root to nodeIndex is in saved, move for move.
+function containsLine(saved, root, nodeIndex) {
+    var steps = []
+    for (var index = nodeIndex; index !== null; index = root.nodes[index].parent) {
+        // A binding can read a node index from before the tree changed.
+        if (!root.nodes[index]) return false
+        steps.unshift(root.nodes[index])
+    }
+    var known = position(saved, root.ply, root.fen)
+    var parent = null
+    return steps.every(function(step) {
+        var found = known.nodes.findIndex(function(node) {
+            return node.parent === parent && node.san === step.san && node.fen === step.fen
+        })
+        parent = found
+        return found >= 0
+    })
+}
+
 function mergeSaved(local, saved) {
     if (local.positions.length === 0) return saved
 

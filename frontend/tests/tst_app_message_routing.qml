@@ -5714,8 +5714,11 @@ TestCase {
         endpoint.reply({type: "ReviewVariations", review_id: corrected.request_id, variations: {positions: []}})
         var sent = endpoint.sentMessages.slice(-1)[0]
         compare(sent.variations, visibleDraft)
+        // The corrected replay's draft stands for the root it took in.
+        compare(app.recoverableVariationDraft.variations, {positions: [restoredRoot]})
         endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: older.request_id})
-        compare(app.recoverableVariationDraft.variations.positions.length, 2)
+        compare(app.recoverableVariationDraft.variations, {positions: [restoredRoot]},
+                "a superseded save acknowledges nothing")
         endpoint.reply({type: "ReviewVariationsSaved", review_id: corrected.request_id, request_id: sent.request_id})
         compare(app.recoverableVariationDraft.variations, {positions: [restoredRoot]})
     }

@@ -114,6 +114,7 @@ Rectangle {
     property var variationFens: []
     property var variationMoves: []
     property var reviewVariations: ({positions: []})
+    // Until a load answers, the saved moves the restored drafts knew of.
     property var savedReviewVariations: ({positions: []})
     property var pendingVariationSnapshot: null
     property var rememberVariationDraft
@@ -133,10 +134,12 @@ Rectangle {
     readonly property bool canExploreNext: exploreForwardNodes.length > 0 || (activeVariationNode !== null
         ? VariationTree.firstChild(activeVariation, activeVariationNode) >= 0
         : currentIndex < fens.length - 1 || VariationTree.firstChild(activeVariation, null) >= 0)
-    // A pending load can still merge the node back. After a failed load no
-    // saved line is shown, so deleting only discards a line from the drafts.
+    // A pending load can still merge the node back. After a failed load only
+    // an unsaved line can go: it lives in the drafts alone, while a saved one
+    // would come back with the next load.
     readonly property bool canDeleteVariation: exploreMode && activeVariationNode !== null &&
-        variationStoreState !== "loading"
+        variationStoreState !== "loading" && (variationStoreState !== "failed" ||
+        !VariationTree.containsLine(savedReviewVariations, activeVariation, activeVariationNode))
     property string variationStoreState: ""
     property string variationLoadError: ""
     property string variationSaveError: ""
@@ -660,8 +663,9 @@ Rectangle {
             rememberVariationDraft(archiveLineHash, {gameId: pgnGameId, reviewId: reviewRequestId,
                 game: game && game.game_id === pgnGameId ? game : null,
                 revision: revision, requestId: sending ? revision : null, variations: unsaved,
+                saved: VariationTree.savedPart(unsaved, savedReviewVariations),
                 submitted: sending ? reviewVariations : null,
-                error: variationSnapshotFull ? variationSaveError : ""})
+                error: variationSnapshotFull ? variationSaveError : ""}, fens)
         }
         if (!sending) return
         pendingVariationSaveId = revision
@@ -2201,7 +2205,8 @@ Rectangle {
         } else if (msg.type === "ReviewVariations" || msg.type === "ReviewVariationsLoadFailed") {
             if (msg.review_id !== reviewRequestId || variationStoreState !== "loading") return
             if (msg.type === "ReviewVariations") {
-                var hasUnsavedMoves = reviewVariations.positions.length > 0
+                // Restored saved lines alone need no write.
+                var hasUnsavedMoves = VariationTree.unsavedPositions(reviewVariations, msg.variations).positions.length > 0
                 savedReviewVariations = msg.variations
                 reviewVariations = VariationTree.mergeSaved(reviewVariations, msg.variations)
                 variationStoreState = "ready"
