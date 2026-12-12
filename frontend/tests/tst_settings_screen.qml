@@ -648,6 +648,28 @@ TestCase {
         verify(pager.pageHeight >= theme.touchTarget)
     }
 
+    function test_saveFailuresFromTheSystemReadPlainly_data() {
+        return [
+            {tag: "storage full", message: "failed to save settings: No space left on device (os error 28)",
+             shown: "The tablet's storage is full, so the change was not saved."},
+            {tag: "read-only", message: "failed to save settings: Read-only file system (os error 30)",
+             shown: "The tablet would not let the app save its settings."},
+            {tag: "other", message: "failed to save settings: Is a directory (os error 21)",
+             shown: "The change could not be saved on the tablet."},
+            {tag: "plain", message: "failed to save settings: Storage unavailable",
+             shown: "Storage unavailable"}
+        ]
+    }
+
+    function test_saveFailuresFromTheSystemReadPlainly(data) {
+        settings.saveError = data.message
+        var card = findChild(settings, "settingsSaveErrorCard")
+        verify(card.visible)
+        compare(findChild(card, "settingsSaveErrorMessage").text, data.shown)
+        compare(findChild(card, "settingsSaveErrorDetail").text, "Your last saved settings are still in use.")
+        settings.saveError = ""
+    }
+
     function test_signOutNeedsASecondTapAndCanBeCancelled() {
         var action = findChild(settings, "settingsLogOutAction")
         var primary = findChild(action, "confirmActionPrimary")
