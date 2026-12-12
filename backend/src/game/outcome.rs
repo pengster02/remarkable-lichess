@@ -245,6 +245,11 @@ mod game_over_result_tests {
             termination_label("futureFinishReason"),
             "Future Finish Reason"
         );
+        // Other spellings read the same, with one space per break, and an
+        // empty status is still named.
+        assert_eq!(termination_label("future_finish--reason"), "Future finish reason");
+        assert_eq!(termination_label("future_Finish"), "Future Finish");
+        assert_eq!(termination_label(""), "Unknown");
     }
 
     #[test]

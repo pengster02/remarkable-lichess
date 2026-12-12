@@ -406,14 +406,15 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
 lichess.org and its opening explorer:
 
-- Signing in: a QR sign-in from the phone, a pasted token, settings kept
-  across a restart, an outage at start-up, a reload during the sign-in check, a
-  revoked token, a rate-limited sign-in, storage that cannot be read or
-  written, the emulator's token-only sign-in while Lichess is unreachable.
+- Signing in: a QR sign-in from the phone, a pasted token and tokens Lichess
+  refuses or grants to another account, settings kept across a restart, an
+  outage at start-up, a reload during the sign-in check, a revoked token, a
+  rate-limited sign-in, storage that cannot be read or written (at sign-out
+  too), the emulator's token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate, castling, a correspondence promotion, a game
-  against Stockfish, draw offers, takebacks, abort, time gifts, resigning, an
-  arena berserk, a refused draw claim, chat and a claimed win, leaving a board,
-  the Chess960 refusal.
+  against Stockfish, draw offers, takebacks, abort, time gifts and a second
+  action while one posts, resigning, an arena berserk, a refused draw claim,
+  chat and a claimed win, leaving a board, the Chess960 refusal.
 - Unreliable connections: a dropped game stream, a dropped account stream, a
   reload mid-game, a rate-limited move, replies that overtake a slow move or
   resignation, garbled stream lines, an unknown ending, Home and game-stream
@@ -427,10 +428,10 @@ lichess.org and its opening explorer:
   before accepting, a token without challenge permission, real-time and
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload.
-- History and review: history paging and filters, a page too large to send,
-  PGN export, failed and rate-limited loads, cancelled loads, review with
-  cloud evaluations, a set-position review proven by the board, the opening
-  explorer and saved variations.
+- History and review: history paging and filters, a page or a game too
+  large to send, PGN export, failed and rate-limited loads, cancelled loads,
+  review with cloud evaluations and a full evaluation queue, a set-position
+  review proven by the board, the opening explorer and saved variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`

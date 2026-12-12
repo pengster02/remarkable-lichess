@@ -1520,6 +1520,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_html_error_page_is_never_shown_as_a_reason() {
+        // A page that opens with neither <html> nor a doctype is known by its type.
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/game/abcd1234/move/e2e4"))
+            .respond_with(ResponseTemplate::new(400)
+                .set_body_raw("<head><title>400</title></head> Bad request", "Text/HTML; charset=utf-8"))
+            .mount(&server).await;
+        let client = LichessClient::with_base_url("tok".into(), server.uri());
+        let error = client.make_move("abcd1234", "e2e4").await.unwrap_err();
+        assert_eq!(user_facing_reason(&error), "Lichess refused this request (HTTP 400).", "{error:#}");
+    }
+
+    #[tokio::test]
     async fn a_challenge_stream_that_ends_without_an_id_is_an_error() {
         let server = MockServer::start().await;
         Mock::given(method("POST")).and(path("/api/challenge/opponent"))

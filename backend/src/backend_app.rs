@@ -738,13 +738,9 @@ impl MatchRequest {
 
     fn cooling_down(&self, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
         let retry_after_ms = retry_wait_ms(remaining);
-        let seconds = retry_after_ms.div_ceil(1000);
-        let message = match reason {
-            ReadWaitReason::RateLimited => "Lichess is limiting game creation.",
-            ReadWaitReason::Unavailable => "Lichess game creation is temporarily unavailable.",
-        };
         self.failed_reply(
-            format!("{message} Try again in {seconds}s."), Some(retry_after_ms), reason.explicit_unavailability(),
+            game_creation_wait_message(reason, Some(retry_after_ms)), Some(retry_after_ms),
+            reason.explicit_unavailability(),
         )
     }
 
@@ -1098,8 +1094,35 @@ impl SignInRequest {
     }
 }
 
-/// A failed sign-in check, with what to do next: Lichess's reason when it
-/// answered, and connection advice only when it could not be reached.
+/// A game creation refusal names its wait while it runs, and only its
+/// cause, in the past tense, once it is over.
+fn game_creation_wait_message(reason: ReadWaitReason, left_ms: Option<u64>) -> String {
+    match (reason, left_ms) {
+        (ReadWaitReason::RateLimited, Some(ms)) => format!("Lichess is limiting game creation. Try again in {}s.", ms.div_ceil(1000)),
+        (ReadWaitReason::Unavailable, Some(ms)) => {
+            format!("Lichess game creation is temporarily unavailable. Try again in {}s.", ms.div_ceil(1000))
+        }
+        (ReadWaitReason::RateLimited, None) => "Lichess was limiting game creation.".into(),
+        (ReadWaitReason::Unavailable, None) => "Lichess game creation was temporarily unavailable.".into(),
+    }
+}
+
+/// A replayed outcome tells the wait left now, not the wait when it was
+/// first sent; one that has run out is dropped, and its message says so.
+/// Only a wait names its time, and only an outage names its reason
+/// (`explicit_unavailability`), so a timed refusal without one is a rate limit.
+fn aged_outcome(outcome: &BackendMessage, elapsed: Duration) -> BackendMessage {
+    let mut outcome = outcome.clone();
+    if let BackendMessage::SeekFailed { retry_after_ms, wait_reason, message, .. } = &mut outcome {
+        if let Some(wait) = *retry_after_ms {
+            let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+            *retry_after_ms = Some(wait.saturating_sub(elapsed_ms)).filter(|&left| left > 0);
+            *message = game_creation_wait_message(wait_reason.unwrap_or(ReadWaitReason::RateLimited), *retry_after_ms);
+        }
+    }
+    outcome
+}
+
 /// The system's own words ("Read-only file system (os error 30)") mean
 /// nothing on the tablet, so a failed sign-out says what went wrong plainly.
 fn sign_in_removal_failure(kind: std::io::ErrorKind) -> &'static str {
@@ -1110,6 +1133,8 @@ fn sign_in_removal_failure(kind: std::io::ErrorKind) -> &'static str {
     }
 }
 
+/// A failed sign-in check, with what to do next: Lichess's reason when it
+/// answered, and connection advice only when it could not be reached.
 fn sign_in_check_message(failed: &str, answer: Option<&str>) -> String {
     match answer {
         Some(reason) => format!("{failed} {reason}"),
@@ -1588,7 +1613,9 @@ impl LichessBackend {
             None if self.pending_match.as_ref().is_some_and(|pending| {
                 pending.request_id == Some(post.request_id) && !pending.task.is_finished()
             }) => vec![announcement],
-            Some((outcome, sent_at)) if sent_at.elapsed() < POSTED_SEEK_REPLAY_WINDOW => vec![announcement, outcome.clone()],
+            Some((outcome, sent_at)) if sent_at.elapsed() < POSTED_SEEK_REPLAY_WINDOW => {
+                vec![announcement, aged_outcome(outcome, sent_at.elapsed())]
+            }
             _ => Vec::new(),
         }
     }
@@ -5948,6 +5975,27 @@ mod cloud_evaluation_tests {
             let reply = serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap();
             assert_eq!(reply, json!({"type": "CloudEvaluationUnavailable", "request_id": 28, "requested_fen": fen}));
         }
+        // An answer with no line at all has nothing to show either. A line
+        // for a position the board cannot read is refused, not guessed at.
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        for (fen, pvs, expected) in [
+            (start, json!([]), json!({"type": "CloudEvaluationUnavailable", "request_id": 28, "requested_fen": start})),
+            ("not a position", json!([{"cp": 0, "moves": "e2e4"}]), json!({
+                "type": "CloudEvaluationFailed", "request_id": 28, "requested_fen": "not a position",
+                "message": "Could not read this position.",
+            })),
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(path("/api/cloud-eval"))
+                .and(query_param("fen", fen))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"fen": fen, "depth": 23, "knodes": 34, "pvs": pvs})))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let request = CloudEvaluationRequest { requested_fen: fen.into(), request_id: Some(28) };
+            let reply = serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap();
+            assert_eq!(reply, expected);
+        }
     }
 
     #[tokio::test]
@@ -6661,6 +6709,23 @@ mod review_variation_reply_tests {
         assert_eq!(std::fs::read(&ledger).unwrap(), b"{\"positions\": [", "the damaged file is kept for a later reload");
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn variations_load_only_for_the_open_review_once_its_replay_is_shown() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-review-unshown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut backend = backend_with_review(&dir, false);
+        assert!(backend.load_variations_reply(8).is_none(), "another review's request is not answered");
+        if let Some(scope) = backend.review_scope.as_mut() {
+            scope.archive_fens = Arc::new(OnceLock::new());
+        }
+        let reply = backend.load_variations_reply(7).unwrap();
+        assert!(matches!(&reply, BackendMessage::ReviewVariationsLoadFailed { review_id: 7, message }
+            if message == "Open this game in Review before loading saved variations."), "{reply:?}");
+        backend.my_id = None;
+        assert!(backend.load_variations_reply(7).is_none(), "nothing loads once signed out");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]
@@ -6703,6 +6768,41 @@ mod correspondence_post_replay_tests {
         assert_eq!(backend.correspondence_post_replay(Some(&recent)), [announcement, posted()]);
         let old = Instant::now().checked_sub(POSTED_SEEK_REPLAY_WINDOW + Duration::from_secs(1)).unwrap();
         assert!(backend.correspondence_post_replay(Some(&post("alice", Some((posted(), old))))).is_empty());
+    }
+
+    #[test]
+    fn a_replayed_refusal_tells_the_wait_left_now() {
+        let seek = MatchRequest {
+            kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
+            minutes: 0, increment: 0, days: Some(5), request_id: Some(104),
+        };
+        let refused = |message: &str, retry_after_ms, wait_reason| BackendMessage::SeekFailed {
+            request_id: 104, message: message.into(), retry_after_ms, wait_reason,
+        };
+        let limited = seek.cooling_down(Duration::from_secs(60), ReadWaitReason::RateLimited);
+        assert_eq!(limited, refused("Lichess is limiting game creation. Try again in 60s.", Some(60_000), None));
+        let aged = |outcome: &BackendMessage, elapsed| aged_outcome(outcome, Duration::from_millis(elapsed));
+        assert_eq!(aged(&limited, 20_500), refused("Lichess is limiting game creation. Try again in 40s.", Some(39_500), None));
+        for elapsed in [60_000, 90_000] {
+            assert_eq!(aged(&limited, elapsed), refused("Lichess was limiting game creation.", None, None),
+                "a wait that has run out is dropped, and the message no longer counts down");
+        }
+        let unavailable = seek.cooling_down(Duration::from_secs(30), ReadWaitReason::Unavailable);
+        let reason = Some(ReadWaitReason::Unavailable);
+        assert_eq!(aged(&unavailable, 10_000),
+            refused("Lichess game creation is temporarily unavailable. Try again in 20s.", Some(20_000), reason));
+        assert_eq!(aged(&unavailable, 30_000), refused("Lichess game creation was temporarily unavailable.", None, reason));
+        // A refusal with no wait, and a posted seek, are repeated as they were.
+        let plain = refused("Lichess refused this seek.", None, None);
+        assert_eq!(aged(&plain, 5_000), plain);
+        assert_eq!(aged_outcome(&posted(), Duration::from_secs(5)), posted());
+
+        let mut backend = LichessBackend::new("unused-token".into());
+        backend.my_id = Some("alice".into());
+        let sent = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+        let replay = backend.correspondence_post_replay(Some(&post("alice", Some((limited, sent)))));
+        let BackendMessage::SeekFailed { retry_after_ms: Some(left), .. } = replay[1] else { panic!("{replay:?}") };
+        assert!(left <= 40_000, "{left}");
     }
 }
 

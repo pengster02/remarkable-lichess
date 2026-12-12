@@ -316,4 +316,22 @@ mod tests {
         assert_eq!(load(&dir, account, game, &corrected).unwrap(), ReviewVariations::default());
         fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn an_oversized_or_unopenable_ledger_is_refused_and_kept() {
+        let dir = test_directory();
+        let archive = [START.into(), E4.into()];
+        let file = path(&dir, "alice", "example");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let oversized = vec![b' '; MAX_SNAPSHOT_BYTES + 1];
+        fs::write(&file, &oversized).unwrap();
+        assert_eq!(load(&dir, "alice", "example", &archive).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(save(&dir, "alice", "example", &archive, ReviewVariations::default()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), oversized, "the file is left for a later look");
+        // A ledger that cannot be read at all is an error, not an empty one.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(load(&dir, "alice", "example", &archive).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
