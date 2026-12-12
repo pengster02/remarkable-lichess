@@ -39,6 +39,9 @@ Rectangle {
     readonly property bool showingLink: showingUrl && linkRequested
     readonly property bool showingTokenEntry: manualEntry
     readonly property bool showingScanAlternative: manualEntry && qrSignInAvailable
+    // Red only while a failure is still something to fix: a spent wait leaves
+    // "Try signing in again." in plain ink beside an enabled Try again.
+    readonly property bool showingQrError: phase === "failed" && !signInCoolingDown && errorMessage.length > 0
     readonly property string tokenNoticeText: errorMessage || (signInCoolingDown ? waitMessage : "")
     readonly property bool showingTokenNotice: manualEntry && tokenNoticeText.length > 0
     readonly property bool keyboardActive: tokenField.activeFocus
@@ -126,10 +129,11 @@ Rectangle {
         }
     }
     onShowingUrlChanged: if (!loginScreen.showingUrl) loginScreen.linkRequested = false
-    // A token failure that only said "wait" is spent once the wait is over;
-    // leaving it up in red would read as a new problem.
+    // A failure that only said "wait" is spent once the wait is over, on the
+    // token page and the code page alike; leaving it up would read as a new
+    // problem.
     onSignInCoolingDownChanged: {
-        if (!loginScreen.signInCoolingDown && loginScreen.manualEntry && loginScreen.phase === "failed") {
+        if (!loginScreen.signInCoolingDown && loginScreen.phase === "failed") {
             loginScreen.errorMessage = ""
         }
     }
@@ -255,8 +259,7 @@ Rectangle {
                             radius: theme.cardRadius
                             color: "transparent"
                             border.width: 2
-                            border.color: loginScreen.phase === "failed" && !loginScreen.signInCoolingDown
-                                ? theme.errorText : theme.cardBorder
+                            border.color: loginScreen.showingQrError ? theme.errorText : theme.cardBorder
 
                             Column {
                                 anchors.centerIn: parent
@@ -285,8 +288,7 @@ Rectangle {
                                     text: LoginText.keepHyphenated(loginScreen.slotBody())
                                     font.family: theme.fontFamily
                                     font.pixelSize: theme.fontBody
-                                    color: loginScreen.phase === "failed" && !loginScreen.signInCoolingDown
-                                        ? theme.errorText : theme.text
+                                    color: loginScreen.showingQrError ? theme.errorText : theme.text
                                 }
 
                                 Text {
