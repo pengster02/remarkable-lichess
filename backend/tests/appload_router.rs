@@ -2820,8 +2820,10 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
 
 /// An invitation Lichess no longer has (withdrawn or expired without a cancel
 /// event) leaves the list when a response to it is refused, and a list read
-/// already under way does not bring it back. Another refusal rereads the list.
-/// Declining an invitation the board cannot play tells the challenger why.
+/// already under way does not bring it back; a request during that read gets
+/// the kept list and joins it. Another refusal rereads the list. Declining an
+/// invitation the board cannot play tells the challenger why, and declining
+/// one Lichess no longer has counts as declined.
 #[cfg(feature = "test-endpoint")]
 fn an_invitation_lichess_no_longer_has_leaves_the_list() {
     const LIST: &str = "GET /api/challenge";
@@ -2862,6 +2864,17 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
     let before = reads(&lichess);
     frontend.send(json!({"type": "RequestChallenges"}));
     wait_for_reads(&lichess, before + 1);
+    // A request meanwhile, say from a reloaded Home, gets the kept list and
+    // joins the read under way.
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let kept_then_loading = |replies: &[Value]| replies.iter().position(|reply| reply["type"] == "PendingChallenges")
+        .is_some_and(|at| replies[at..].iter().any(|reply| reply["type"] == "ChallengesLoading"));
+    let replies = frontend.read_until("the request during the read", kept_then_loading);
+    let kept = replies.iter().find(|reply| reply["type"] == "PendingChallenges").unwrap();
+    assert_eq!((&kept["cached"], ids(kept).map(|ids| ids.len())), (&json!(true), Some(4)), "{kept}");
+    let loading = replies.iter().rfind(|reply| reply["type"] == "ChallengesLoading").unwrap();
+    assert_eq!(loading["loading"], true, "{loading}");
+    assert_eq!(reads(&lichess), before + 1, "{:#?}", lichess.requests());
     lichess.route("POST /api/challenge/expired1/accept", 404, json!({"error": "Not found"}));
     frontend.send(json!({"type": "AcceptChallenge", "id": "expired1", "request_id": 760}));
     let without = |reply: &Value| reply["type"] == "PendingChallenges" && ids(reply).is_some_and(|ids| !ids.contains(&"expired1".to_owned()));
@@ -3878,6 +3891,8 @@ fn garbled_stream_lines_leave_the_game_playable() {
         json!({"type": "opponentGone", "gone": "yes"}),
         json!({"type": "somethingNew", "payload": [1, 2, 3]}),
         json!({"type": "gameFull", "id": "other123", "state": {"type": "gameState", "moves": ""}}),
+        // A whole snapshot, but of another game.
+        { let mut other = game_full(&["d2d4"], human()); other["id"] = json!("other123"); other },
     ];
     for line in lines {
         lichess.push(GAME, line);

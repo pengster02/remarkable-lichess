@@ -1431,6 +1431,17 @@ fn wifi_link_state_at(network_root: &Path) -> Option<bool> {
     found.then_some(connected)
 }
 
+// Why sign-in may not get through: a down link says so, not Lichess.
+fn connectivity_message(online: bool, wifi_connected: Option<bool>) -> Option<String> {
+    if online {
+        None
+    } else if wifi_connected == Some(false) {
+        Some("Wi-Fi is disconnected".to_owned())
+    } else {
+        Some("Can't reach Lichess".to_owned())
+    }
+}
+
 fn wifi_link_state() -> Option<bool> {
     wifi_link_state_at(Path::new("/sys/class/net"))
 }
@@ -1749,13 +1760,7 @@ impl LichessBackend {
             // wait would be a timeout rather than an answer.
             let online = wifi_connected != Some(false)
                 && crate::lichess::client::is_reachable(&router_base_url()).await;
-            let message = if online {
-                None
-            } else if wifi_connected == Some(false) {
-                Some("Wi-Fi is disconnected".to_owned())
-            } else {
-                Some("Can't reach Lichess".to_owned())
-            };
+            let message = connectivity_message(online, wifi_connected);
             send_locked(
                 &replier,
                 &write_lock,
@@ -6305,7 +6310,16 @@ mod cloud_evaluation_tests {
 
 #[cfg(test)]
 mod connectivity_tests {
-    use super::wifi_link_state_at;
+    use super::{connectivity_message, wifi_link_state_at};
+
+    #[test]
+    fn sign_in_says_whether_the_link_or_lichess_is_down() {
+        assert_eq!(connectivity_message(true, Some(true)), None);
+        assert_eq!(connectivity_message(true, None), None);
+        assert_eq!(connectivity_message(false, Some(false)).as_deref(), Some("Wi-Fi is disconnected"));
+        assert_eq!(connectivity_message(false, Some(true)).as_deref(), Some("Can't reach Lichess"));
+        assert_eq!(connectivity_message(false, None).as_deref(), Some("Can't reach Lichess"));
+    }
 
     #[test]
     fn wifi_link_state_distinguishes_connected_and_disconnected_interfaces() {
