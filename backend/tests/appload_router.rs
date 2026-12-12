@@ -1509,11 +1509,28 @@ fn account_events_withdraw_invitations_finish_casually_and_wait_out_outages() {
     lichess.push(EVENTS, json!({"type": "gameFinish", "game": {
         "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "status": {"id": 31, "name": "resign"}, "winner": "white",
         "rated": true, "source": "friend", "speed": "rapid", "variant": {"key": "standard", "name": "Standard"},
-        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "ratingDiff": 7,
     }}));
     let replies = frontend.read_until("the finish", |replies| has_type(replies, "GameFinished"));
     let finished = replies.iter().find(|reply| reply["type"] == "GameFinished").unwrap();
     assert_eq!(finished["rated"], false, "the casual board wins: {finished}");
+    assert!(!has_type(&replies, "RatingDiff"), "nor does it name a rating change: {replies:#?}");
+
+    // A rated finish for a game not on the board names the rating change; a
+    // casual one, and an aborted one, name none.
+    let finish = |id: &str, status: &str, diff: i32| json!({"type": "gameFinish", "game": {
+        "id": id, "gameId": id, "fullId": format!("{id}full"), "color": "white", "status": {"id": 31, "name": status},
+        "rated": true, "source": "friend", "speed": "rapid", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "ratingDiff": diff,
+    }});
+    lichess.push(EVENTS, finish("rated01", "aborted", -3));
+    lichess.push(EVENTS, finish("rated02", "resign", 9));
+    let diff = |reply: &Value| reply["type"] == "RatingDiff";
+    let replies = frontend.read_until("the rated finish", |replies| replies.iter().any(diff));
+    let diffs: Vec<&Value> = replies.iter().filter(|reply| diff(reply)).collect();
+    assert_eq!(diffs, [&json!({"type": "RatingDiff", "game_id": "rated02", "rating_diff": 9})], "{replies:#?}");
+    let rated = replies.iter().find(|reply| reply["type"] == "GameFinished" && reply["game_id"] == "rated02").unwrap();
+    assert_eq!(rated["rated"], true, "{rated}");
 
     let opened = || lichess.requests().iter().filter(|request| **request == format!("GET {EVENTS}")).count();
     let before = opened();
