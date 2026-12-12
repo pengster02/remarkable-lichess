@@ -486,10 +486,17 @@ Rectangle {
     // A correspondence seek sent before New game last closed may still be on
     // its way, and Lichess takes no other game meanwhile: say so here
     // rather than send a request bound to fail. Its answer reaches Home.
+    readonly property string postHoldMessage: "Your correspondence seek is still being posted. Try again in a moment."
     function postStillSending(retry) {
         if (!SeekMemory.hasPostingSeek()) return false
-        showSetupError("Your correspondence seek is still being posted. Try again in a moment.", retry, true)
+        showSetupError(postHoldMessage, retry, true)
         return true
+    }
+
+    // The post that held a submit back has its answer (main.qml took it and
+    // records it for Home), so the hold's message no longer holds.
+    function releasePostHold() {
+        if (formError === postHoldMessage && !SeekMemory.hasPostingSeek()) formError = ""
     }
 
     function cancelWaiting() {
@@ -1279,7 +1286,10 @@ Rectangle {
             seekScreen.waitingLabel = "Waiting for an opponent…"
             if (seekScreen.seekMatchBeforeAckId) seekScreen.openMatchedGame(seekScreen.seekMatchBeforeAckId)
         } else if (msg.type === "SeekFailed") {
-            if (seekScreen.pendingAction !== "seek" || msg.request_id !== seekScreen.matchRequestId) return
+            if (seekScreen.pendingAction !== "seek" || msg.request_id !== seekScreen.matchRequestId) {
+                seekScreen.releasePostHold()
+                return
+            }
             // main.qml has usually taken it already; a post is answered once.
             SeekMemory.takePostingSeek(msg.request_id)
             seekScreen.pendingAction = ""
@@ -1288,7 +1298,10 @@ Rectangle {
             seekScreen.showSetupError(msg.retry_after_ms > 0 ? "" : msg.message || "Lichess could not find an opponent.",
                                       findOpponentButton, true)
         } else if (msg.type === "CorrespondenceSeekPosted") {
-            if (seekScreen.postingSeekDays === 0 || msg.request_id !== seekScreen.matchRequestId) return
+            if (seekScreen.postingSeekDays === 0 || msg.request_id !== seekScreen.matchRequestId) {
+                seekScreen.releasePostHold()
+                return
+            }
             seekScreen.pendingAction = ""
             seekScreen.clearWaiting()
             // Home says the seek is out there until someone joins. main.qml

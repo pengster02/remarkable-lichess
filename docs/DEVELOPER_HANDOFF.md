@@ -463,10 +463,16 @@ Minimum emulator smoke test:
   posted sends no `CancelMatch` (that would abort a POST Lichess may already
   have): `SeekMemory` keeps the posts in flight and `main.qml` records a late
   `CorrespondenceSeekPosted` for Home's notice, or a late `SeekFailed` for
-  Home's "Seek not posted" note. Lichess takes no other game while a post is
-  sent, so New game refuses to submit meanwhile and says why; an entry older
-  than 45 s (the POST times out after 20 s) stops counting. Link or QR code
-  mode stays real-time.
+  Home's "Seek not posted" note. That note names only the cause of a
+  rate-limit or outage wait, never its "Try again in Ns", which would stand
+  still on a note kept until dismissed. Lichess takes no other game while a
+  post is sent, so New game refuses to submit meanwhile and says why, and
+  drops that message once the post is answered. An entry older than 45 s
+  (the POST times out after 20 s) stops holding New game back but is kept
+  (up to `SeekMemory.postingLimit`) to record a late answer, since the age
+  is wall-clock time; one dated after now (the clock went back) restarts
+  its 45 s. A sign-in as another account, with or without a sign-out, clears
+  `SeekMemory` and the sent-preset log. Link or QR code mode stays real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch

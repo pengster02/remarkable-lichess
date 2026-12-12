@@ -1379,6 +1379,71 @@ TestCase {
         verify(!SeekMemory.hasPostingSeek())
     }
 
+    // The lifetime runs on the wall clock, which can jump forward while a
+    // post is out: the post stops holding New game back, but its late
+    // answer still names the seek on Home.
+    function test_aPostPastItsLifetimeStillRecordsItsAnswer() {
+        SeekMemory.rememberPostingSeek(9079, 5, Date.now() - 60000)
+        verify(!SeekMemory.hasPostingSeek())
+        compare(SeekMemory.recordPostedSeek(9079, "late0005", 5), true)
+        compare(SeekMemory.postedSeeks(), [{id: "late0005", days: 5}])
+    }
+
+    // A clock set back while a post is out holds New game for one lifetime
+    // from then, not until the clock catches up.
+    function test_aClockSetBackHoldsNewGameForOneLifetime() {
+        var now = Date.now()
+        SeekMemory.rememberPostingSeek(9080, 3, now + 3600000)
+        verify(SeekMemory.hasPostingSeek(now))
+        verify(SeekMemory.hasPostingSeek(now + SeekMemory.postingLifetimeMs - 1))
+        verify(!SeekMemory.hasPostingSeek(now + SeekMemory.postingLifetimeMs))
+        compare(SeekMemory.takePostingSeek(9080), {requestId: 9080, days: 3})
+    }
+
+    // Posts kept for a late answer are few: the oldest go first.
+    function test_unansweredPostsKeptForTheirAnswerAreBounded() {
+        for (var i = 0; i < SeekMemory.postingLimit + 4; ++i) SeekMemory.rememberPostingSeek(9100 + i, 3, 0)
+        compare(SeekMemory.posting.length, SeekMemory.postingLimit)
+        compare(SeekMemory.takePostingSeek(9100), null)
+        compare(SeekMemory.takePostingSeek(9100 + SeekMemory.postingLimit + 3), {requestId: 9100 + SeekMemory.postingLimit + 3, days: 3})
+    }
+
+    function test_theHoldsMessageGoesOnceThePostIsAnswered_data() {
+        return [
+            {tag: "posted", answer: {type: "CorrespondenceSeekPosted", request_id: 9081, seek_id: "seek9081", days: 3}},
+            {tag: "failed", answer: {type: "SeekFailed", request_id: 9081, message: "Too many seeks."}}
+        ]
+    }
+
+    // "Still being posted" stops being true once the post is answered;
+    // main.qml has taken the answer before the screen sees it.
+    function test_theHoldsMessageGoesOnceThePostIsAnswered(data) {
+        SeekMemory.rememberPostingSeek(9081, 3)
+        tap(findChild(seek, "timeControl_10+0"))
+        seek.submitSeek()
+        compare(seek.formError, seek.postHoldMessage)
+        SeekMemory.takePostingSeek(9081)
+        seek.handleMessage(data.answer)
+        compare(seek.formError, "")
+        compare(sentMessages.length, 0)
+    }
+
+    // Another post still out keeps the message; another error is not the hold's.
+    function test_theHoldsMessageStaysWhileAnotherPostIsOut() {
+        SeekMemory.rememberPostingSeek(9082, 3)
+        SeekMemory.rememberPostingSeek(9083, 5)
+        tap(findChild(seek, "timeControl_10+0"))
+        seek.submitSeek()
+        SeekMemory.takePostingSeek(9082)
+        seek.handleMessage({type: "SeekFailed", request_id: 9082, message: "Too many seeks."})
+        compare(seek.formError, seek.postHoldMessage)
+
+        SeekMemory.takePostingSeek(9083)
+        seek.formError = "Choose an opponent."
+        seek.handleMessage({type: "CorrespondenceSeekPosted", request_id: 9083, seek_id: "seek9083", days: 5})
+        compare(seek.formError, "Choose an opponent.")
+    }
+
     // A real-time search still ends with the screen, as before.
     function test_leavingWhileSearchingStillCancelsTheSearch() {
         tap(findChild(seek, "timeControl_10+0"))

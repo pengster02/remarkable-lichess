@@ -8234,6 +8234,68 @@ TestCase {
         compare(SeekMemory.postedSeeks(), [])
     }
 
+    function test_aWaitOnALeftSeekNamesOnlyItsCauseOnHome_data() {
+        return [
+            {tag: "rate limited", reason: undefined,
+             message: "Lichess is limiting game creation. Try again in 60s.",
+             expected: "Lichess was limiting game creation. Post it again from New game."},
+            {tag: "unavailable", reason: "unavailable",
+             message: "Lichess game creation is temporarily unavailable. Try again in 60s.",
+             expected: "Lichess game creation was temporarily unavailable. Post it again from New game."}
+        ]
+    }
+
+    // Home's note stays until dismissed, so a "Try again in 60s" would still
+    // say 60s hours later. It names the cause; New game counts down itself.
+    function test_aWaitOnALeftSeekNamesOnlyItsCauseOnHome(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        findChild(app, "topBarBackButton").clicked()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        var failure = {type: "SeekFailed", request_id: request, message: data.message, retry_after_ms: 60000}
+        if (data.reason) failure.wait_reason = data.reason
+        endpoint.reply(failure)
+        var failed = findChild(screen.item, "failedSeekNotice")
+        verify(failed.visible)
+        compare(failed.title, "Seek not posted: 3 days per move")
+        compare(failed.text, data.expected)
+    }
+
+    // A sign-in that replaces another account without a sign-out between
+    // them: the old account's post neither holds New game back nor reports
+    // its failure to the new one, and its sent presets are forgotten.
+    function test_anotherAccountSigningInForgetsTheOldOnesSeeksAndChat() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        findChild(app, "topBarBackButton").clicked()
+        verify(SeekMemory.hasPostingSeek())
+        app.chatMemory.remember("oldgame1", "Good luck")
+        SeekMemory.rememberPostedSeek({id: "oldseek1", days: 3})
+
+        endpoint.reply({type: "TokenVerified", username: "other-account"})
+        verify(!SeekMemory.hasPostingSeek())
+        compare(SeekMemory.postedSeeks(), [])
+        compare(app.chatMemory.sentIn("oldgame1"), [])
+        endpoint.reply({type: "SeekFailed", request_id: request, message: "Too many seeks."})
+        compare(SeekMemory.lastFailedPost(), null)
+        app.navigateTo("HomeScreen.qml")
+        verify(!findChild(screen.item, "failedSeekNotice").visible)
+        verify(!postedSeeksNotice().visible)
+
+        // The same account verified again keeps what it has.
+        app.chatMemory.remember("newgame1", "Hello")
+        endpoint.reply({type: "TokenVerified", username: "other-account"})
+        compare(app.chatMemory.sentIn("newgame1"), ["Hello"])
+    }
+
     function test_correspondenceGameOpensOnceLichessStartsIt_data() {
         return [
             {tag: "challenge", mode: "challenge", button: "challengePlayerButton",

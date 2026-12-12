@@ -1069,6 +1069,10 @@ Rectangle {
                     pgnExport.reset()
                     root.forgetSpeedRatings()
                     root.forgetAccountGames()
+                    // The old account's posts, failures and sent presets are not
+                    // the new one's, even when no sign-out came between them.
+                    SeekMemory.reset()
+                    root.chatMemory.reset()
                 }
                 if (!root.hasToken) {
                     // A replayed sign-in does not check the network. Keeping the
@@ -1206,7 +1210,14 @@ Rectangle {
                     var seekScreenTracks = !!screenLoader.item && screenLoader.item.postingSeekDays > 0 &&
                         screenLoader.item.matchRequestId === msg.request_id
                     // New game shows its own failure; once it has closed, Home says so.
-                    if (failedPost && !seekScreenTracks) SeekMemory.rememberFailedPost(failedPost.days, msg.message)
+                    // A wait's "Try again in Ns" would stand still on Home's note,
+                    // so the note names only the cause; New game counts down.
+                    if (failedPost && !seekScreenTracks) {
+                        SeekMemory.rememberFailedPost(failedPost.days, msg.retry_after_ms > 0
+                            ? (msg.wait_reason === "unavailable" ? "Lichess game creation was temporarily unavailable."
+                                                                 : "Lichess was limiting game creation.")
+                            : msg.message)
+                    }
                 }
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""

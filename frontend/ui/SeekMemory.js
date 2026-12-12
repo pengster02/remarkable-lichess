@@ -24,6 +24,10 @@ var posting = []
 // client.rs). An entry this old has no answer coming, say after a backend
 // restart, and must not hold New game back.
 var postingLifetimeMs = 45000
+// Entries past their lifetime still record a late answer: the lifetime is
+// measured on the wall clock, which can jump forward while a post is out.
+// New game's hold keeps posts to about one at a time, so a few suffice.
+var postingLimit = 8
 
 // A correspondence seek that failed after New game closed, {days, message},
 // for Home to say it was not posted. A new post supersedes it.
@@ -59,15 +63,23 @@ function forgetPostedSeeks() {
 function rememberPostingSeek(requestId, days, now) {
     posting = posting.filter(function(known) { return known.requestId !== requestId })
         .concat([{requestId: requestId, days: days, sentAt: now === undefined ? Date.now() : now}])
+        .slice(-postingLimit)
     failedPost = null
 }
 
 // Lichess refuses any new game while a post is being sent, so New game
-// says so itself rather than sending a request bound to fail.
+// says so itself rather than sending a request bound to fail. An entry
+// past its lifetime stops holding New game back but is kept for its answer.
+// One sent "later than now" means the clock went back: its lifetime starts
+// again from now rather than holding New game until the clock catches up.
 function hasPostingSeek(now) {
     var at = now === undefined ? Date.now() : now
-    posting = posting.filter(function(known) { return at - known.sentAt < postingLifetimeMs })
-    return posting.length > 0
+    var holding = false
+    posting.forEach(function(known) {
+        if (known.sentAt > at) known.sentAt = at
+        if (at - known.sentAt < postingLifetimeMs) holding = true
+    })
+    return holding
 }
 
 function rememberFailedPost(days, message) {
