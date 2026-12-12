@@ -3129,7 +3129,8 @@ fn an_oversized_history_page_is_refused_plainly() {
 /// Lichess rate-limits checking a pasted token. The screen is told to wait
 /// at least Lichess's minute; pasting again during the wait is refused on the
 /// tablet without sending the token, as is an older screen's paste that names
-/// no request, which is told how long to wait. Nothing is saved.
+/// no request, which is told how long to wait. Nothing is saved. The same
+/// holds when only the token check is limited, for Lichess's own wait.
 #[cfg(feature = "test-endpoint")]
 fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
     const ACCOUNT: &str = "GET /api/account";
@@ -3177,6 +3178,26 @@ fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
     assert!(cooldown["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{cooldown}");
     assert!(position("SignInCooldown") < position("AuthenticationRequired"), "{replies:#?}");
     assert_eq!(sent(), asked, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
+
+    // On another tablet the account answers but the token check is limited:
+    // that wait is kept too, and told to a reloaded screen.
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route(ACCOUNT, 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.route_with_headers(TOKEN_TEST, 429, json!({"error": "Too many requests"}), &[("retry-after", "90")]);
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("limited-token-check", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    let wait = refused(&mut frontend, 732);
+    assert!((89_000..=90_000).contains(&wait), "Lichess's own wait: {wait}");
+    assert!(refused(&mut frontend, 733) <= wait);
+    let checks = lichess.requests().iter().filter(|request| request.starts_with(TOKEN_TEST)).count();
+    assert_eq!(checks, 1, "the second paste is refused on the tablet: {:#?}", lichess.requests());
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded token-check wait", |replies| has_type(replies, "SignInCooldown"));
+    let cooldown = replies.iter().find(|reply| reply["type"] == "SignInCooldown").unwrap();
+    assert!(cooldown["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{cooldown}");
 }
 
 /// Signing in by pasting a token: a blank one is refused on the tablet, and
