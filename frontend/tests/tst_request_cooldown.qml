@@ -118,4 +118,53 @@ TestCase {
         verify(!cooldown.running, "the wait ran on past its deadline")
         compare(expiredCount, 1)
     }
+
+    // The same wait reported again, a little earlier (the backend sends the
+    // time left), is turned down. A set-back afterwards still moves the wait
+    // back in full: the turned-down report never holds it at the old clock.
+    function test_aRepeatedWaitThenASetBackEndsOnTime() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(3000))
+        wait(100)
+        verify(!cooldown.extend(2850))
+        wait(400)
+        clockOffset = -600000
+        wait(3500)
+        verify(!cooldown.running, "the set-back stretched the wait")
+        compare(expiredCount, 1)
+        compare(runningChanges, [true, false])
+    }
+
+    // A wait turned down after a small set-back, and so held to its own end,
+    // ends on time though the clock goes back again before it does.
+    function test_aWaitTurnedDownEndsOnTimeAfterAnotherSetBack() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(4000))
+        wait(2000)
+        clockOffset = -1500
+        verify(!cooldown.extend(3000))
+        wait(500)
+        clockOffset = -601500
+        wait(2000)
+        verify(cooldown.running, "the wait ended at the first wait's deadline")
+        tryCompare(cooldown, "running", false, 2500)
+        compare(expiredCount, 1)
+        compare(runningChanges, [true, false])
+    }
+
+    // A deadline already reached when it is set (a saved wait restored a
+    // moment too late, a 1 ms retry time) ends at once rather than never:
+    // Qt does not fire a timer at an interval of 0.
+    function test_aDeadlineAlreadyReachedEnds() {
+        var cooldown = shiftedCooldown()
+        var base = Date.now()
+        cooldown.wallClock = function() { return base + 5 }
+        cooldown.retryAt = base + 5
+        cooldown.wallClock = function() { return Date.now() + clockOffset }
+        tryCompare(cooldown, "running", false, 1000)
+        compare(expiredCount, 1)
+        cooldown.retryAt = base - 1000
+        tryCompare(cooldown, "running", false, 1000)
+        compare(expiredCount, 2)
+    }
 }
