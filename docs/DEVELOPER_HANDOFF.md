@@ -132,9 +132,9 @@ tests in `backend_app.rs` and `tests/appload_router.rs`, which plays the tablet
 over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
 lichess.org (a game to mate, a dropped stream, a revoked token, Stockfish,
-an incoming challenge, a rate-limited move, seeks). It lets an environment
-variable redirect the router, so it never goes into a device build and
-refuses to compile with `production`:
+an incoming challenge, a rate-limited move, seeks, history paging and PGN
+export). It lets an environment variable redirect the router, so it never
+goes into a device build and refuses to compile with `production`:
 
 ```bash
 cargo test --features transport,test-endpoint

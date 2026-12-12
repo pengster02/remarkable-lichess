@@ -48,7 +48,8 @@ fn main() {
         an_incoming_challenge_is_accepted_and_starts_a_game();
         a_rate_limited_move_says_to_wait_and_is_not_retried();
         a_seek_is_matched_and_a_cancelled_seek_is_withdrawn();
-        println!("appload_router: 11 scenarios passed in {:?}", started.elapsed());
+        history_pages_without_repeats_and_exports_pgn_unchanged();
+        println!("appload_router: 12 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -668,6 +669,65 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     assert!(!has_type(&replies, "SeekFailed") && !has_type(&replies, "ErrorMsg"), "{replies:#?}");
     let seeks = lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count();
     assert_eq!(seeks, 2, "each seek posted once: {:#?}", lichess.requests());
+}
+
+/// Game history pages through the router, with the cursor carried by the
+/// frontend between pages. Two games share the page boundary's timestamp, so
+/// Lichess sends the earlier one again; it must not be listed twice. Then one
+/// game's PGN is exported and saved exactly as Lichess sent it.
+#[cfg(feature = "test-endpoint")]
+fn history_pages_without_repeats_and_exports_pgn_unchanged() {
+    const HISTORY: &str = "GET /api/games/user/me";
+    let (lichess, mut frontend) = signed_in("history");
+    // Newest first; games 19 and 20 (0-based) were created in the same millisecond.
+    let created = |index: i64| if index == 20 { 1_700_000_000_000 - 19 * 60_000 } else { 1_700_000_000_000 - index * 60_000 };
+    let row = |index: i64| json!({
+        "id": format!("hist{index:04}"), "rated": false, "variant": "standard", "speed": "rapid", "status": "mate",
+        "createdAt": created(index), "lastMoveAt": created(index) + 600_000, "winner": "white",
+        "players": {
+            "white": {"user": {"id": "me", "name": "Me"}, "rating": 1500},
+            "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500},
+        },
+        "clock": {"initial": 600, "increment": 0, "totalTime": 600},
+    }).to_string();
+    let ndjson = |range: std::ops::Range<i64>| range.map(|index| row(index) + "\n").collect::<String>();
+    let ndjson_headers = [("content-type", "application/x-ndjson")];
+    lichess.route_raw(HISTORY, 200, ndjson(0..21), &ndjson_headers);
+
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 110}));
+    let page = |replies: &[Value], id: u64| replies.iter().find(|reply| reply["type"] == "GameHistory" && reply["request_id"] == id).cloned();
+    let replies = frontend.read_until("the first history page", |replies| page(replies, 110).is_some());
+    let first = page(&replies, 110).unwrap();
+    let ids = |page: &Value| page["games"].as_array().unwrap().iter().map(|game| game["game_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let first_ids = ids(&first);
+    assert_eq!(first_ids.len(), 20, "{first_ids:?}");
+    assert_eq!(first_ids[0], "hist0000");
+    assert!(first["next_cursor"].is_object(), "there is another page: {first}");
+
+    // Lichess answers "until" with every game before it, the tied one included.
+    lichess.route_raw(HISTORY, 200, ndjson(19..25), &ndjson_headers);
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 111, "cursor": first["next_cursor"]}));
+    let replies = frontend.read_until("the second history page", |replies| page(replies, 111).is_some());
+    let second = page(&replies, 111).unwrap();
+    let second_ids = ids(&second);
+    assert_eq!(second_ids, ["hist0020", "hist0021", "hist0022", "hist0023", "hist0024"], "no repeat across pages");
+    assert!(second["next_cursor"].is_null(), "the archive ends here: {second}");
+    let reads: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with(HISTORY)).collect();
+    assert_eq!(reads.len(), 2, "{reads:#?}");
+    assert!(reads[1].contains(&format!("until={}", created(19) + 1)), "the second page starts below the boundary: {reads:#?}");
+
+    let pgn = "[Event \"Casual rapid game\"]\n[Site \"https://lichess.org/hist0001\"]\n[Date \"2023.11.14\"]\n\
+        [White \"Me\"]\n[Black \"Opp\"]\n[Result \"1-0\"]\n[Variant \"Standard\"]\n[TimeControl \"600+0\"]\n\
+        [Termination \"Normal\"]\n[GameId \"hist0001\"]\n\n1. e4 { [%clk 0:10:00] } 1... e5 { [%clk 0:10:00] } 2. Qh5 Nc6 3. Bc4 Nf6?? 4. Qxf7# 1-0\n\n\n";
+    lichess.route_raw("GET /game/export/hist0001", 200, pgn.to_owned(), &[("content-type", "application/x-chess-pgn")]);
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "hist0001", "request_id": 120}));
+    let replies = frontend.read_until("the exported PGN", |replies| {
+        replies.iter().any(|reply| reply["request_id"] == 120 && (reply["type"] == "PgnExported" || reply["type"] == "PgnExportFailed"))
+    });
+    let exported = replies.iter().find(|reply| reply["request_id"] == 120).unwrap();
+    assert_eq!(exported["type"], "PgnExported", "{exported}");
+    let saved = std::fs::read(exported["path"].as_str().unwrap()).expect("the export is on disk");
+    assert_eq!(saved, pgn.as_bytes(), "saved byte for byte");
 }
 
 #[cfg(feature = "test-endpoint")]
