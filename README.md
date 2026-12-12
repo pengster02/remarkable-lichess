@@ -404,14 +404,16 @@ On Linux, add the transport feature to also build and run the AppLoad router
 tests in `backend_app.rs` and `tests/appload_router.rs`, which plays the tablet
 over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
-lichess.org (a pasted token, settings kept across a restart, a game to mate,
-a dropped stream, a revoked token, Stockfish, incoming and outgoing
-challenges, open challenge links, a rate-limited move, seeks, history paging,
-PGN export, review with cloud evaluations and saved variations, chat and a
-claimed win, draw offers, abort, time gifts, takebacks, resigning, castling,
-the Chess960 refusal, a correspondence promotion, garbled stream lines and an
-unknown ending). It lets an environment variable redirect the router, so it
-never goes into a device build and refuses to compile with `production`:
+lichess.org and its opening explorer (a pasted token, settings kept across a
+restart, an outage at start-up, a game to mate, a dropped stream, a reload
+mid-game, a revoked token, Stockfish, incoming and outgoing challenges, open
+challenge links, a rate-limited move, seeks, history paging, PGN export,
+cancelled loads, review with cloud evaluations, the opening explorer and saved
+variations, chat and a claimed win, draw offers, abort, time gifts, takebacks,
+resigning, castling, the Chess960 refusal, a correspondence promotion, garbled
+stream lines and an unknown ending). It lets an environment variable redirect
+the router, so it never goes into a device build and refuses to compile with
+`production`:
 
 ```bash
 cargo test --features transport,test-endpoint
