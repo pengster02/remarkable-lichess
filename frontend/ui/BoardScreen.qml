@@ -495,6 +495,9 @@ Rectangle {
                 boardScreen.returnToLive()
                 boardScreen.showMoves = false
             }
+            // A premove firing under Actions: the dock confirms the board's
+            // move, which Actions would cover, under buttons still live.
+            boardScreen.showGameActions = false
             var parked = {from: from, to: to, promotion: promotion, previewRequestId: null}
             var canPreview = !!boardScreen.backendSender && !!boardScreen.nextRequestId &&
                 boardScreen.liveFen.length > 0
@@ -906,15 +909,19 @@ Rectangle {
                 ? "Reconnecting · " + boardScreen.statusText
                 : "Reconnecting..."
         }
+        // Names the decision its Accept/Decline pair answers on this line,
+        // ahead of any notice still showing, so Accept never reads as an
+        // answer to the notice.
+        if (boardScreen.incomingOffer.length > 0) {
+            var offer = boardScreen.incomingOffer === "draw" ? "Draw offered" : "Takeback offered"
+            return boardScreen.statusText.length > 0 ? offer + " · " + boardScreen.statusText : offer
+        }
         if (boardScreen.statusText.length > 0) {
             return boardScreen.awaitingBoard && boardScreen.finalPositionUnavailable
                 ? boardScreen.statusText + "\n" + boardScreen.finalPositionNotice : boardScreen.statusText
         }
         if (boardScreen.awaitingBoard) return "Loading game..."
         if (boardScreen.gameOver) return "Game over"
-        // Names the decision its Accept/Decline pair answers on this line.
-        if (boardScreen.incomingOffer === "draw") return "Draw offered"
-        if (boardScreen.incomingOffer === "takeback") return "Takeback offered"
         // Says that nothing here is sent, and what the game did meanwhile.
         if (boardScreen.exploring)
             return boardScreen.exploreGameChange || "Exploring · moves are not sent"
@@ -3157,6 +3164,9 @@ Rectangle {
         }
         boardScreen.clearGameInput()
         boardScreen.returnToLive()
+        // The result card docks over the board; Show board must show it.
+        boardScreen.showGameActions = false
+        boardScreen.showMoves = false
         boardScreen.clockPulse += 1
         boardScreen.liveClock = {
             whiteMs: boardScreen.displayClockFor("white"),

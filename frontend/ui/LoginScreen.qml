@@ -21,6 +21,9 @@ Rectangle {
     property int codeLifetimeSecs: 0
     property string errorMessage: ""
     property string savedSignInError: ""
+    // Settings' sign-out could not revoke the token. Still the player's to
+    // do, so a new attempt keeps it; signing in closes this screen.
+    property string signOutNote: ""
     property bool manualEntry: !qrSignInAvailable
     // The full link is ~300 characters: shown inline it buried the code, so it
     // opens on request in an in-canvas dialog where it can be read at size.
@@ -176,11 +179,14 @@ Rectangle {
                     pieceSource: "../assets/pieces/cburnett/wK.png"
                 }
 
+                // Token entry shows the sign-out note under its form instead:
+                // there the field and Sign in must stay above the keyboard.
                 LoginNotice {
                     id: savedNotice
                     objectName: "savedSignInErrorText"
                     darkMode: loginScreen.darkMode
-                    text: loginScreen.savedSignInError
+                    text: loginScreen.savedSignInError.length > 0 || loginScreen.showingTokenEntry
+                        ? loginScreen.savedSignInError : loginScreen.signOutNote
                 }
 
                 Column {
@@ -459,6 +465,15 @@ Rectangle {
                         enabled: !loginScreen.manualPending && !loginScreen.signInCoolingDown
                         highlighted: true
                         onClicked: loginScreen.saveToken()
+                    }
+
+                    // Below Sign in, in the room the keyboard takes only
+                    // while typing, so it never pushes the form under it.
+                    LoginNotice {
+                        objectName: "signOutNoteText"
+                        width: parent.width
+                        darkMode: loginScreen.darkMode
+                        text: loginScreen.signOutNote
                     }
                 }
             }

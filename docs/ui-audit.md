@@ -173,8 +173,15 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   rating, also when Home closes before its read or a ratings wait was
   running (the read is made when it ends); a game started while on a board joins
   Next game; the draft chooser closes
-  when a real-time game starts under it; and an invitation Lichess refused
-  after the player left Home is named when Home opens again. In the backend, a saved token is revoked through the router's
+  when a real-time game starts under it; an opponent's offer is named
+  ahead of any notice beside its one-tap Accept ("Draw offered · Premove
+  canceled…"); a game that ends under Game actions or Moves closes them, so
+  the result card's Show board shows the board, and a premove parked for
+  Confirm closes Game actions; the sign-out note about a token Lichess
+  could not revoke outlasts a new code or token attempt and sits under the
+  token form, clear of the keyboard; Settings offers no Back while signing
+  out; and an invitation Lichess refused after the player left Home is
+  named when Home opens again. In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on

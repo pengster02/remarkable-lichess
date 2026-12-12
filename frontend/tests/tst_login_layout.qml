@@ -209,13 +209,23 @@ TestCase {
             {tag: "rejected", error: "Lichess rejected this sign-in. Check the token and its permissions."},
             {tag: "network", error: "Could not verify your sign-in. Check your connection and try again."},
             {tag: "rate limited", wait: true},
-            {tag: "saved sign-in rejected", saved: "Lichess rejected the current sign-in. Sign in again."}
+            {tag: "saved sign-in rejected", saved: "Lichess rejected the current sign-in. Sign in again."},
+            // A sign-out Lichess could not confirm leaves a three-line note,
+            // which an attempt keeps: it sits under the form.
+            {tag: "unrevoked sign-out", note: unrevokedNote},
+            {tag: "unrevoked sign-out and a wait", note: unrevokedNote, wait: true},
+            {tag: "unrevoked sign-out and an error", note: unrevokedNote,
+             error: "Could not verify your sign-in. Check your connection and try again."}
         ]
     }
+
+    readonly property string unrevokedNote: "Signed out. Lichess could not be reached to revoke the token " +
+        "— revoke it at lichess.org/account/oauth/token."
 
     function test_tokenStatesKeepSignInAboveTheKeyboard(data) {
         login.showManualEntry()
         if (data.saved) login.savedSignInError = data.saved
+        if (data.note) login.signOutNote = data.note
         if (data.wait) {
             login.signInCoolingDown = true
             login.signInCooldownMessage = "Lichess limited sign-in requests."
@@ -243,10 +253,16 @@ TestCase {
         verify(qr.moduleSize >= theme.loginQrModuleMin)
         // The steps beside the code never make that row taller than it.
         verify(rectOf("tokenSteps").height <= qr.height, data.tag + ": steps taller than the code")
+        if (data.note) {
+            verify(findChild(login, "signOutNoteText").visible)
+            verify(!findChild(login, "savedSignInErrorText").visible)
+            verify(rectOf("signOutNoteText").y >= save.bottom)
+        }
         login.dismissKeyboard()
         login.signInCoolingDown = false
         login.signInCooldownMessage = ""
         login.errorMessage = ""
         login.savedSignInError = ""
+        login.signOutNote = ""
     }
 }

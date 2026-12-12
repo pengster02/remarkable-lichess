@@ -6705,7 +6705,8 @@ TestCase {
         snapshot.draw_offered_by_opponent = true
         endpoint.reply(snapshot)
         compare(board.blackTimeMs, 615000)
-        compare(board.topStatusText(), "15 seconds added to opponent")
+        // The notice stays, after the offer its Accept/Decline pair answers.
+        compare(board.topStatusText(), "Draw offered · 15 seconds added to opponent")
         compare(board.gameActionsLabel(), "Draw offer")
 
         snapshot.fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
@@ -6718,7 +6719,7 @@ TestCase {
         compare(board.topStatusText(), "Draw offered")
 
         endpoint.reply({type: "ErrorMsg", message: "Temporary board error"})
-        compare(board.topStatusText(), "Temporary board error")
+        compare(board.topStatusText(), "Draw offered · Temporary board error")
         endpoint.reply(snapshot)
         compare(board.topStatusText(), "Draw offered")
         delete snapshot.draw_offered_by_opponent
@@ -10131,15 +10132,52 @@ TestCase {
         endpoint.reply({type: "SignedOut", token_revoked: false})
         verify(String(screen.source).endsWith("LoginScreen.qml"))
         verify(!app.hasToken)
-        var notice = findChild(screen.item, "savedSignInErrorText")
+        // On the token page the note sits under the form, clear of the keyboard.
+        var notice = findChild(screen.item, "signOutNoteText")
         verify(notice.visible)
-        compare(notice.text, "Signed out. Lichess could not be reached to revoke the token — " +
-                             "revoke it at lichess.org/account/oauth/token.")
-        // Signing in again stays available beside the note.
+        verify(!findChild(screen.item, "savedSignInErrorText").visible)
+        compare(notice.text, unrevokedNote)
+        // Signing in again stays available beside the note, which an
+        // attempt keeps: the token is still the player's to revoke.
         verify(screen.item.showingTokenEntry)
         findChild(screen.item, "tokenField").text = "replacement_fixture_token"
         screen.item.saveToken()
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "SaveToken")
+        compare(notice.text, unrevokedNote)
+    }
+
+    readonly property string unrevokedNote: "Signed out. Lichess could not be reached to revoke the token — " +
+        "revoke it at lichess.org/account/oauth/token."
+
+    // With a code to scan, the note heads the page; a new code keeps it.
+    function test_anUnrevokedNoteOutlastsANewCode() {
+        signOutFromSettings()
+        endpoint.reply({type: "SignedOut", token_revoked: false})
+        var login = screen.item
+        verify(!login.showingTokenEntry)
+        var notice = findChild(login, "savedSignInErrorText")
+        compare(notice.text, unrevokedNote)
+        var start = endpoint.sentMessages.filter(function(message) { return message.type === "StartLogin" }).pop()
+        endpoint.reply({type: "LoginFailed", request_id: start.request_id,
+                        reason: "This reMarkable isn't on a Wi-Fi network yet."})
+        login.startLogin()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "StartLogin")
+        verify(notice.visible)
+        compare(notice.text, unrevokedNote)
+        login.showManualEntry()
+        verify(!notice.visible)
+        compare(findChild(login, "signOutNoteText").text, unrevokedNote)
+    }
+
+    // While it signs out the account is already gone: no way back to Home,
+    // until a refusal leaves the player signed in.
+    function test_backWaitsWhileSigningOut() {
+        signOutFromSettings()
+        compare(screen.item.navigationBackLabel, "")
+        verify(!findChild(app, "topBarBackButton").visible)
+        endpoint.reply({type: "LogoutFailed", message: "The tablet would not let the app remove its saved sign-in."})
+        compare(screen.item.navigationBackLabel, "Home")
+        verify(findChild(app, "topBarBackButton").visible)
     }
 
     function test_appInfoReachesOnlyTheScreenShowing() {
