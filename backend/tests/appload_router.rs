@@ -3839,14 +3839,16 @@ fn challenges_to_a_friend_by_link_and_declined() {
         (created, replies.into_iter().find(|reply| reply["type"] == "ChallengeResolved").unwrap())
     };
     for (request_id, id, done, error) in [
-        (110, "fc1", "declined", json!("friend declined the challenge.")),
+        // Named as Lichess writes the name, not as it was typed.
+        (110, "fc1", "declined", json!("Friend declined the challenge.")),
         (111, "fc2", "accepted", Value::Null),
         // Withdrawn on lichess.org, or replaced by a newer challenge to the friend.
         (118, "fc6", "canceled", json!("The challenge was canceled on Lichess.")),
     ] {
         lichess.stream(FRIEND);
         frontend.send(challenge(request_id));
-        lichess.push(FRIEND, json!({"id": id, "url": format!("https://lichess.org/{id}"), "status": "created"}));
+        lichess.push(FRIEND, json!({"id": id, "url": format!("https://lichess.org/{id}"), "status": "created",
+            "destUser": {"id": "friend", "name": "Friend", "rating": 1500}}));
         lichess.push(FRIEND, json!({"done": done}));
         let (created, ended) = resolved(&mut frontend, done, request_id);
         let created = created.expect("ChallengeCreated comes before the outcome");

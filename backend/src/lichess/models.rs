@@ -298,6 +298,9 @@ pub struct GameCompatibility {
 #[derive(Debug, Deserialize)]
 pub struct CreatedGame {
     pub id: String,
+    // A sent challenge names its opponent as Lichess writes the name.
+    #[serde(default, rename = "destUser", deserialize_with = "deserialize_optional_metadata")]
+    pub dest_user: Option<ChallengeUser>,
 }
 
 #[derive(Debug, Deserialize)]

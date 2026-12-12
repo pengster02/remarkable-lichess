@@ -5156,14 +5156,14 @@ async fn run_match_request(
         (MatchKind::Direct { username, rated, color, fen }, _) => match client.create_challenge(
             username, clock, *rated, color, fen.as_deref(),
         ).await {
-            Ok((game_id, lines)) => {
+            Ok((game_id, opponent_name, lines)) => {
                 send_locked(&replier, &write_lock, &BackendMessage::ChallengeCreated {
                     game_id: game_id.clone(), request_id,
                 });
                 let resolution = read_challenge_result(lines).await;
                 let error = match resolution {
                     Some(ChallengeResolution::Accepted) => None,
-                    Some(ChallengeResolution::Declined) => Some(declined_message(username, match &challenge_declines {
+                    Some(ChallengeResolution::Declined) => Some(declined_message(opponent_name.as_deref().unwrap_or(username), match &challenge_declines {
                         Some(declines) => declines.wait_for(&game_id, DECLINE_REASON_WAIT).await,
                         None => None,
                     })),

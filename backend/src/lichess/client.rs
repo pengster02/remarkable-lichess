@@ -1060,7 +1060,7 @@ impl LichessClient {
         rated: bool,
         color: &str,
         fen: Option<&str>,
-    ) -> Result<(String, std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>)> {
+    ) -> Result<(String, Option<String>, std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>)> {
         let username = username.trim();
         // Lichess uses its historical syntax for existing names. Signup
         // rules reject some legacy names, and URL encoding allows invalid ones.
@@ -1096,7 +1096,10 @@ impl LichessClient {
         .await
         .map_err(|_| anyhow!("Timed out waiting for the Lichess challenge ID"))??;
         let challenge: CreatedGame = serde_json::from_str(&first_line)?;
-        Ok((challenge.id, lines))
+        // Lichess's casing of the same name, never another player's.
+        let opponent_name = challenge.dest_user.map(|dest| dest.name)
+            .filter(|name| name.eq_ignore_ascii_case(username));
+        Ok((challenge.id, opponent_name, lines))
     }
 
     /// Confirmed against lichess-org/api's api-challenge-ai.yaml: unlike seeks/user
@@ -3031,9 +3034,30 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let (id, mut lines) = client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 5 }, false, "random", None).await.unwrap();
-        assert_eq!(id, "direct01");
+        let (id, name, mut lines) = client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 5 }, false, "random", None).await.unwrap();
+        assert_eq!((id.as_str(), name), ("direct01", None));
         assert_eq!(lines.next().await.as_deref(), Some(r#"{"done":"accepted"}"#));
+    }
+
+    #[tokio::test]
+    async fn a_sent_challenge_names_the_opponent_as_lichess_writes_it() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        for (dest, expected) in [
+            (r#"{"id":"friend","name":"FrIeNd"}"#, Some("FrIeNd")),
+            (r#"{"id":"someone","name":"Someone"}"#, None),
+            ("null", None),
+            ("42", None),
+        ] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .and(path("/api/challenge/friend"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(format!("{{\"id\":\"direct01\",\"destUser\":{dest}}}\n")))
+                .mount(&server)
+                .await;
+            let (id, name, _) = client.create_challenge("friend", GameClock::RealTime { minutes: 10, increment: 0 }, false, "white", None).await.unwrap();
+            assert_eq!((id.as_str(), name.as_deref()), ("direct01", expected), "{dest}");
+        }
     }
 
     #[tokio::test]
@@ -3065,7 +3089,7 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            let (id, _) = client.create_challenge(username, GameClock::RealTime { minutes: 10, increment: 0 }, false, "white", None).await.unwrap();
+            let (id, _, _) = client.create_challenge(username, GameClock::RealTime { minutes: 10, increment: 0 }, false, "white", None).await.unwrap();
             assert_eq!(id, "direct01");
         }
     }
@@ -3295,7 +3319,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let (id, mut lines) = client.create_challenge("opponent", GameClock::Correspondence { days: 7 }, true, "white", None)
+        let (id, _, mut lines) = client.create_challenge("opponent", GameClock::Correspondence { days: 7 }, true, "white", None)
             .await.unwrap();
         assert_eq!(id, "direct01");
         assert_eq!(lines.next().await.as_deref(), Some(r#"{"done":"accepted"}"#));
