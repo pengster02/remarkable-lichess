@@ -93,6 +93,7 @@ fn main() {
             an_oversized_history_page_is_refused_plainly,
             switching_between_two_games_follows_the_open_one,
             a_home_with_several_games_shows_each_as_it_stands,
+            a_removed_aborted_game_opens_as_aborted,
         ];
         signed_in.iter().for_each(|scenario| scenario());
         println!("appload_router: {} scenarios passed in {:?}", signed_out.len() + signed_in.len(), started.elapsed());
@@ -1489,6 +1490,38 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// Lichess removes an aborted game, so opening one the account stream saw
+/// aborted finds nothing: it opens as aborted, not as an error. A game the
+/// tablet never saw finish says Lichess could not find it, not a bare
+/// "Not found".
+#[cfg(feature = "test-endpoint")]
+fn a_removed_aborted_game_opens_as_aborted() {
+    let (lichess, mut frontend) = signed_in("removed-game");
+    lichess.push("/api/stream/event", json!({"type": "gameFinish", "game": {
+        "id": "gone0001", "gameId": "gone0001", "fullId": "gone0001abcd", "color": "white",
+        "status": {"id": 25, "name": "aborted"}, "rated": true, "source": "friend", "speed": "rapid",
+        "variant": {"key": "standard", "name": "Standard"}, "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }}));
+    frontend.read_until("the abort", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameFinished" && reply["game_id"] == "gone0001")
+    });
+    for id in ["gone0001", "miss0001"] {
+        lichess.route(&format!("GET /api/board/game/stream/{id}"), 404, json!({"error": "Not found"}));
+    }
+    frontend.send(json!({"type": "ResumeGame", "game_id": "gone0001"}));
+    let replies = frontend.read_until("the removed game", |replies| has_type(replies, "FinalPositionUnavailable"));
+    let board = replies.iter().find(|reply| reply["type"] == "FinalPositionUnavailable").unwrap();
+    assert_eq!((&board["game_id"], &board["outcome"]["result"]), (&json!("gone0001"), &json!("aborted")), "{board}");
+    assert_eq!(board["rated"], true, "{board}");
+    assert!(!has_type(&replies, "GameStreamFailed"), "{replies:#?}");
+
+    frontend.send(json!({"type": "ResumeGame", "game_id": "miss0001"}));
+    let replies = frontend.read_until("the missing game", |replies| has_type(replies, "GameStreamFailed"));
+    let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
+    assert_eq!((&failed["game_id"], &failed["message"]), (&json!("miss0001"), &json!("Lichess couldn't find this game.")), "{failed}");
+    drop((frontend, lichess));
 }
 
 /// Lichess drops the account event stream. The router reconnects on its own
@@ -3708,7 +3741,9 @@ fn challenges_to_a_friend_by_link_and_declined() {
             "id": id, "declineReason": "I'm not accepting challenges at the moment.", "declineReasonKey": "generic",
         }});
         if reason_first {
+            // Separate connections: give the account event time to land first.
             lichess.push("/api/stream/event", declined);
+            std::thread::sleep(Duration::from_millis(200));
             lichess.push(FRIEND, json!({"done": "declined"}));
         } else {
             lichess.push(FRIEND, json!({"done": "declined"}));
