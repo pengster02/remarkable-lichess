@@ -26,6 +26,15 @@ struct State {
     streams: HashMap<String, Option<mpsc::UnboundedSender<String>>>,
 }
 
+/// The newest mock's state, for a timed-out scenario to print its requests.
+static LATEST: Mutex<Option<std::sync::Weak<Mutex<State>>>> = Mutex::new(None);
+
+/// The requests the newest mock has seen, or none if it is gone.
+pub fn latest_requests() -> Vec<String> {
+    let latest = LATEST.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade);
+    latest.map(|state| state.lock().unwrap().requests.clone()).unwrap_or_default()
+}
+
 pub struct MockLichess {
     // Serves the connections; dropped with the mock.
     _runtime: tokio::runtime::Runtime,
@@ -39,6 +48,7 @@ impl MockLichess {
         let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State::default()));
+        *LATEST.lock().unwrap() = Some(Arc::downgrade(&state));
         let accepted = state.clone();
         runtime.spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
