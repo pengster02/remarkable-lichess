@@ -222,6 +222,9 @@ Rectangle {
     // A shared sequence survives screen changes. Per-screen counters can repeat
     // IDs after navigation, and timestamps can collide across rapid requests.
     property int requestSequence: 0
+    // A correspondence seek post the app's last run sent, heard before
+    // sign-in, which clears what New game remembers: {requestId, days}.
+    property var stagedSeekPosting: null
     property var pendingReview: null
     // Board-local feedback cannot cancel the backend request on navigation.
     // A game ID alone could reuse an archive from a superseded request.
@@ -620,6 +623,17 @@ Rectangle {
         return root.requestSequence
     }
 
+    // A correspondence seek the app's last run sent is still being posted
+    // after a reload. It counts as New game's own: it holds New game back,
+    // and its answer reaches Home. Ids start over with the app, so later
+    // ones skip past it.
+    function recordReplayedSeekPosting(msg) {
+        if (typeof msg.request_id !== "number" || !(msg.request_id > 0)) return
+        root.requestSequence = Math.max(root.requestSequence, msg.request_id)
+        if (root.hasToken) SeekMemory.rememberPostingSeek(msg.request_id, msg.days)
+        else root.stagedSeekPosting = {requestId: msg.request_id, days: msg.days}
+    }
+
     function respondToChallenge(action, challengeId) {
         if (!root.hasToken || root.pendingInvitation || challengeActionCooldown.running || !challengeId) return
         var requestId = root.nextRequestId()
@@ -864,6 +878,7 @@ Rectangle {
         // New game remembers its last setup, including a challenged username;
         // the next account to sign in starts from the defaults.
         SeekMemory.reset()
+        root.stagedSeekPosting = null
         root.chatMemory.reset()
         root.forgetSpeedRatings()
         root.forgetAccountGames()
@@ -1124,6 +1139,8 @@ Rectangle {
             root.noteLichessReached(msg)
             if (msg.type === "SignInOptions") {
                 root.qrSignInAvailable = msg.qr_available !== false
+            } else if (msg.type === "CorrespondenceSeekPosting") {
+                root.recordReplayedSeekPosting(msg)
             } else if (msg.type === "HomeReadCooldowns") {
                 if (!root.hasToken) homeReadState.stageStartup(msg)
             } else if (msg.type === "ChallengeRetryPending") {
@@ -1164,6 +1181,10 @@ Rectangle {
                 root.hasToken = true
                 root.authenticationState = "authenticated"
                 root.username = msg.username || ""
+                if (root.stagedSeekPosting) {
+                    SeekMemory.rememberPostingSeek(root.stagedSeekPosting.requestId, root.stagedSeekPosting.days)
+                    root.stagedSeekPosting = null
+                }
                 homeReadState.restoreStartup(root.username)
                 // Home shows a restored ratings wait without asking again.
                 if (homeReadState.ratingsWait) root.speedRatings = homeReadState.ratingsWait.ratings || []
