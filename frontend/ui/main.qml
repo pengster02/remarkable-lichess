@@ -409,11 +409,11 @@ Rectangle {
 
     function reviewReplayError(evidence, inferred, initialFen, lineHash) {
         if (evidence.requiresInitialFen && inferred)
-            return "The export is missing this game's starting position. Try again or export its PGN."
+            return "Lichess's export is missing this game's starting position. Try again or export its PGN."
         if (evidence.expectedInitialFen && evidence.expectedInitialFen !== initialFen)
-            return "The export's starting position differs from the Board. Try again or export its PGN."
+            return "Lichess's export starts from a different position than this game. Try again or export its PGN."
         if (evidence.expectedLineHash && evidence.expectedLineHash !== lineHash)
-            return "The export's moves differ from the finished Board. Try again or export its PGN."
+            return "Lichess's export has different moves than this game. Try again or export its PGN."
         return ""
     }
 
@@ -976,13 +976,33 @@ Rectangle {
     // start before, nor listed, is most likely the join of a seek posted
     // here. A seek joined on lichess.org with the same days retires one too:
     // the note is a reminder, and its Dismiss stays.
+    function gameStartSeen(gameId) {
+        return root.accountStartsSeen.indexOf(gameId) !== -1 ||
+            root.accountOngoingGames.some(function(game) { return game.game_id === gameId })
+    }
+
     function retireJoinedSeek(msg) {
-        var seen = root.accountStartsSeen.indexOf(msg.game_id) !== -1 ||
-            root.accountOngoingGames.some(function(game) { return game.game_id === msg.game_id })
+        var seen = root.gameStartSeen(msg.game_id)
         if (root.accountStartsSeen.indexOf(msg.game_id) === -1)
             root.accountStartsSeen = root.accountStartsSeen.concat([msg.game_id]).slice(-200)
-        if (seen || msg.from_lobby !== true || msg.speed !== "correspondence" || !msg.home_game) return
-        SeekMemory.retireJoinedSeek(msg.home_game.correspondence_seconds_left)
+        if (seen || msg.from_lobby !== true || msg.speed !== "correspondence") return
+        // The start's own clock, either turn; the Home row's shows only the
+        // account's own turn.
+        SeekMemory.retireJoinedSeek(typeof msg.seconds_left === "number" ? msg.seconds_left
+            : msg.home_game ? msg.home_game.correspondence_seconds_left : undefined)
+    }
+
+    // A real-time seek closed a moment ago (cancelled, left or ended) that
+    // Lichess paired first: its game waits on the first move, so it opens,
+    // as on Lichess's site. New game waiting on a seek of its own, or a
+    // board already showing, keeps its screen; Home lists the game. A start
+    // replayed for a game already known is no new pairing.
+    function openClosedSeekMatch(msg) {
+        if (msg.from_realtime_lobby !== true || msg.board_supported === false) return
+        var item = screenLoader.item
+        if (item && item.hasOwnProperty("seekPreferences") && (item.waiting || item.pendingAction === "seek")) return
+        if (String(screenLoader.source).endsWith("BoardScreen.qml")) return
+        if (SeekMemory.takeClosedSeekMatch(msg)) root.openGame(msg.game_id, true)
     }
 
     function forgetAccountGames() {
@@ -1405,6 +1425,7 @@ Rectangle {
                 // In SteadyClock's frame, like every clock receipt.
                 var receivedAtMs = SteadyClock.now()
                 var accountScreen = screenLoader.item
+                var newStart = msg.type === "GameStarted" && !root.gameStartSeen(msg.game_id)
                 if (msg.type === "GameStarted") root.retireJoinedSeek(msg)
                 if (msg.type !== "AccountEventsResumed") {
                     homeReadState.applyGameEvent(msg, receivedAtMs)
@@ -1438,6 +1459,7 @@ Rectangle {
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
                     accountScreen.handleMessage(msg, receivedAtMs)
                 }
+                if (newStart) root.openClosedSeekMatch(msg)
             } else if (msg.type === "MatchCreationCooldown") {
                 if (matchCreationCooldown.extend(msg.retry_after_ms)) {
                     matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"

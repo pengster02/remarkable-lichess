@@ -196,9 +196,13 @@ Rectangle {
     }
     // A correspondence seek being posted is left to finish: Lichess may
     // already have it, and the app records its answer for Home's notice.
+    // A real-time seek left this way may have been paired already: main.qml
+    // opens a matching start that follows (SeekMemory.closedSeek).
     Component.onDestruction: {
-        if (seekScreen.matchRequestId > 0 && seekScreen.postingSeekDays === 0 && seekScreen.backendSender)
+        if (seekScreen.matchRequestId > 0 && seekScreen.postingSeekDays === 0 && seekScreen.backendSender) {
+            SeekMemory.rememberClosedSeek(seekScreen.seekPreferences)
             seekScreen.backendSender({type: "CancelMatch", request_id: seekScreen.matchRequestId})
+        }
     }
 
     onModeChanged: rememberChoices()
@@ -281,6 +285,7 @@ Rectangle {
 
     Timer {
         id: matchSettlement
+        objectName: "matchSettlement"
         // EOF can precede the separate game event. Ending immediately loses
         // that match, while waiting forever strands the expired seek.
         interval: 5000
@@ -289,6 +294,8 @@ Rectangle {
                 seekScreen.finishChallenge("", seekScreen.challengeConnectionError)
                 return
             }
+            // A match announced later still opens (main.qml).
+            SeekMemory.rememberClosedSeek(seekScreen.seekPreferences)
             seekScreen.clearWaiting()
             seekScreen.seekEnded = true
         }
@@ -428,6 +435,7 @@ Rectangle {
                 ? "rapid" : "classical"
         }
         dismissKeyboard()
+        SeekMemory.rememberClosedSeek(null)
         matchRequestId = nextRequestId()
         seekMatchBeforeAckId = ""
         seekEnded = false
@@ -499,9 +507,29 @@ Rectangle {
         if (formError === postHoldMessage && !SeekMemory.hasPostingSeek()) formError = ""
     }
 
+    // A post with no answer stops holding once its lifetime runs out; the
+    // message goes with it rather than waiting for the next tap.
+    Timer {
+        id: postHoldCheck
+        objectName: "postHoldCheck"
+        readonly property bool holding: seekScreen.formError === seekScreen.postHoldMessage
+        onHoldingChanged: if (holding) rearm(); else stop()
+        function rearm() {
+            interval = Math.max(1, SeekMemory.postingHoldRemainingMs()) + 50
+            restart()
+        }
+        onTriggered: {
+            seekScreen.releasePostHold()
+            if (holding) rearm()
+        }
+    }
+
     function cancelWaiting() {
         var requestId = matchRequestId
         var posting = postingSeekDays > 0
+        // Lichess may pair a real-time seek before the cancel lands; main.qml
+        // then opens that game, as Lichess's site does.
+        if (requestId > 0 && !posting) SeekMemory.rememberClosedSeek(seekPreferences)
         pendingAction = ""
         clearWaiting()
         if (requestId > 0 && !posting) backendSender({type: "CancelMatch", request_id: requestId})
@@ -509,6 +537,7 @@ Rectangle {
 
     function openMatchedGame(gameId) {
         cancelWaiting()
+        SeekMemory.rememberClosedSeek(null)
         openGame(gameId)
     }
 
@@ -519,11 +548,7 @@ Rectangle {
     }
 
     function matchesSeekPreferences(game) {
-        var preferences = seekScreen.seekPreferences
-        return preferences !== null &&
-            (typeof game.rated !== "boolean" || game.rated === preferences.rated) &&
-            (!game.color || preferences.color === "random" || game.color === preferences.color) &&
-            (!game.speed || game.speed === preferences.speed)
+        return SeekMemory.seekMatches(seekScreen.seekPreferences, game)
     }
 
     function inSetupPager(item) {
