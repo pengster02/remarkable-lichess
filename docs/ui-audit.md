@@ -168,8 +168,10 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   any screen, and settles "Connecting…" when Home's first read was put off
   by a wait; a dropped game stream reads "Connecting…" in the bar too, with
   the hollow ring, until that board's own stream answers or the board is
-  left; a rated finish reads the ratings again, so New game opened from the
-  result card shows the new rating; a game started while on a board joins
+  left, even when it drops before the bar was settled; a rated finish reads
+  the ratings again, so New game opened from the result card shows the new
+  rating, also when Home closes before its read or a ratings wait was
+  running (the read is made when it ends); a game started while on a board joins
   Next game; the draft chooser closes
   when a real-time game starts under it; and an invitation Lichess refused
   after the player left Home is named when Home opens again. In the backend, a saved token is revoked through the router's
