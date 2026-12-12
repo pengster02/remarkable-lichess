@@ -321,6 +321,18 @@ fn signed_out_requests_are_answered_without_the_network() {
         assert!(!text.contains("http://") && !text.contains("https://"), "no request URLs on screen: {text}");
     }
 
+    // Reads that need an account say so, each to its own request.
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 24}));
+    frontend.send(json!({"type": "RequestGameMoves", "game_id": "abcd1234", "request_id": 25}));
+    frontend.send(json!({"type": "RequestCloudEvaluation", "fen": "startpos", "request_id": 26, "review_id": 1}));
+    let replies = frontend.read_until("the account reads", |replies| (24..=26).all(|id| answered(replies, id)));
+    let by_id = |id: u64| replies.iter().find(|reply| answered(std::slice::from_ref(reply), id)).unwrap();
+    for (id, kind) in [(24, "GameHistoryFailed"), (25, "GameMovesFailed"), (26, "CloudEvaluationFailed")] {
+        let reply = by_id(id);
+        assert_eq!((&reply["type"], &reply["message"]), (&json!(kind), &json!("Not signed in to Lichess")), "{reply}");
+    }
+    assert!(!has_type(&replies, "TokenInvalid"), "a scoped read is not a sign-out: {replies:#?}");
+
     // Requests that need no answer leave the backend running.
     frontend.send(json!({"type": "LeaveGame", "game_id": "abcd1234"}));
     frontend.send(json!({"type": "CancelLogin", "request_id": 30}));
