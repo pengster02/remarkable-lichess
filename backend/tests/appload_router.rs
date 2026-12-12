@@ -64,7 +64,8 @@ fn main() {
         the_opening_explorer_answers_refuses_and_waits();
         the_account_stream_reconnects_and_catches_up();
         home_ratings_and_the_challenge_list_refresh_on_request();
-        println!("appload_router: 27 scenarios passed in {:?}", started.elapsed());
+        a_reply_that_overtakes_our_slow_move();
+        println!("appload_router: 28 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -283,6 +284,10 @@ fn signed_out_requests_are_answered_without_the_network() {
     frontend.send(json!({"type": "CancelLogin", "request_id": 30}));
     frontend.send(json!({"type": "RequestSettings"}));
     frontend.read_until("settings after unanswered requests", |replies| has_type(replies, "SettingsState"));
+    frontend.send(json!({"type": "RequestAppInfo"}));
+    let replies = frontend.read_until("the app version", |replies| has_type(replies, "AppInfo"));
+    let info = replies.iter().find(|reply| reply["type"] == "AppInfo").unwrap();
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"), "the About screen shows the built version: {info}");
 }
 
 fn malformed_and_unknown_messages_get_an_error_and_the_backend_keeps_running() {
@@ -1222,6 +1227,59 @@ fn the_account_stream_reconnects_and_catches_up() {
     let resumed = replies.iter().position(|reply| reply["type"] == "AccountEventsResumed").unwrap();
     assert!(resumed < replies.iter().position(listed).unwrap(), "events are back before the reloaded list: {replies:#?}");
     assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+}
+
+/// Lichess is slow to answer our move's POST, but the game stream echoes the
+/// move and brings the opponent's reply first. The board moves on; the slow
+/// answer, when it comes, is a failure for a move Lichess already played, and
+/// the board pays it no heed. The next move is posted as usual.
+#[cfg(feature = "test-endpoint")]
+fn a_reply_that_overtakes_our_slow_move() {
+    const OURS: &str = "POST /api/board/game/g1/move/e2e4";
+    let (lichess, mut frontend, mut board) = signed_in_board("overtaken", &[], human());
+    let settle = |frontend: &mut Frontend, what: &str| {
+        let until = Instant::now() + Duration::from_millis(400);
+        frontend.read_until(what, |_| Instant::now() >= until)
+    };
+    lichess.route(OURS, 200, json!({"ok": true}));
+    lichess.hold(OURS);
+    lichess.route("POST /api/board/game/g1/move/d2d4", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e2", "to": "e4", "request_id": 280,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(OURS);
+    let replies = settle(&mut frontend, "the move while Lichess is slow");
+    let preview = replies.iter().find(|reply| reply["type"] == "MovePreview").unwrap_or_else(|| panic!("{replies:#?}"));
+    assert_eq!((&preview["request_id"], &preview["turn"]), (&json!(280), &json!("black")), "{preview}");
+    assert!(!has_type(&replies, "MoveSubmitted") && !has_type(&replies, "MoveRejected"), "{replies:#?}");
+
+    lichess.push(GAME, game_state(&["e2e4"], "started", None));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5"], "started", None));
+    board.read(&mut frontend, "the reply before our POST returns", 2);
+    assert_eq!(board.sans, ["e4", "e5"]);
+    assert_eq!(board.last["turn"], "white", "{}", board.last);
+    lichess.route(OURS, 400, json!({"error": "Not your turn, or game already over"}));
+    lichess.release(OURS);
+    let replies = settle(&mut frontend, "the slow answer");
+    assert!(!has_type(&replies, "MoveRejected") && !has_type(&replies, "MoveSubmitted"), "nothing late for a settled move: {replies:#?}");
+    assert!(!has_type(&replies, "BoardState"), "the board stays put: {replies:#?}");
+    frontend.send(json!({
+        "type": "MakeMove", "from": "d2", "to": "d4", "request_id": 281,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    board.read(&mut frontend, "the next move, posted at once", 3);
+    assert_eq!(board.sans, ["e4", "e5", "d4"]);
+    assert!(board.others.iter().any(|reply| reply["type"] == "MoveSubmitted" && reply["from"] == "d2"), "{:#?}", board.others);
+
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "d2d4"], "started", None));
+    let replies = settle(&mut frontend, "the echo of the next move");
+    for reply in replies.iter().filter(|reply| reply["type"] == "BoardState") {
+        assert!(reply.get("appended_move").is_none(), "the echo adds nothing: {reply}");
+    }
+    let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
+    assert_eq!(posted, [OURS, "POST /api/board/game/g1/move/d2d4"], "each move posted once");
+    frontend.assert_alive("after the slow answer");
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the
