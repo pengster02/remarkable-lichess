@@ -74,7 +74,9 @@ fn main() {
         home_and_board_failures_read_plainly_and_wait_out_outages();
         a_set_position_review_is_proven_by_the_board();
         invitations_outside_the_list_are_checked_before_accepting();
-        println!("appload_router: 37 scenarios passed in {:?}", started.elapsed());
+        action_waits_reach_a_reloaded_screen();
+        a_tablet_that_cannot_save_says_so();
+        println!("appload_router: 39 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -2343,6 +2345,115 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     let declined = act(&mut frontend, "DeclineChallenge", "slow0002", 604);
     assert_eq!(declined["type"], "ChallengeDeclined", "{declined}");
     assert_eq!(posts("slow0002"), 1);
+    drop((frontend, lichess));
+}
+
+/// Lichess's game actions are down for a while: the board hears how long
+/// before the action fails, and a second action waits without posting.
+/// Declining a challenge is rate limited the same way. Once Lichess reports
+/// the game finished, an action waits for the final position instead of
+/// posting. A reload tells the new screen about every wait still running.
+#[cfg(feature = "test-endpoint")]
+fn action_waits_reach_a_reloaded_screen() {
+    let (lichess, mut frontend, _board) = signed_in_board("waits", &["e2e4", "e7e5"], human());
+    let action = |frontend: &mut Frontend, message: Value| {
+        let request_id = message["request_id"].as_u64().unwrap();
+        frontend.send(message);
+        frontend.read_until("the action reply", |replies| {
+            replies.iter().any(|reply| reply["request_id"] == request_id && reply["type"] == "GameActionFailed")
+        })
+    };
+    let unavailable = "Lichess game actions are temporarily unavailable. Wait before trying again.";
+    lichess.route_with_headers("POST /api/board/game/g1/resign", 503, json!({}), &[("retry-after", "30")]);
+    let replies = action(&mut frontend, json!({"type": "Resign", "request_id": 700, "expected_game_id": "g1"}));
+    let wait = replies.iter().position(|reply| reply["type"] == "GameActionCooldown").expect("the wait is announced");
+    let failed = replies.iter().position(|reply| reply["type"] == "GameActionFailed").unwrap();
+    assert!(wait < failed, "the wait reaches the board first: {replies:#?}");
+    assert!(replies[wait]["retry_after_ms"].as_u64().is_some_and(|ms| (25_000..=30_000).contains(&ms)), "{}", replies[wait]);
+    assert_eq!(replies[wait]["wait_reason"], "unavailable");
+    assert_eq!(replies[failed]["message"], unavailable, "{}", replies[failed]);
+    assert_eq!(replies[failed]["wait_reason"], "unavailable");
+    lichess.route("POST /api/board/game/g1/abort", 200, json!({"ok": true}));
+    let replies = action(&mut frontend, json!({"type": "Abort", "request_id": 701, "expected_game_id": "g1"}));
+    let failed = replies.iter().find(|reply| reply["type"] == "GameActionFailed").unwrap();
+    assert_eq!(failed["message"], unavailable, "{failed}");
+    assert!(failed["retry_after_ms"].as_u64().is_some_and(|ms| ms <= 30_000), "{failed}");
+    assert!(!lichess.requests().iter().any(|request| request.ends_with("/abort")), "the wait holds without posting");
+
+    lichess.route("POST /api/challenge/c9/decline", 429, json!({}));
+    frontend.send(json!({"type": "DeclineChallenge", "id": "c9", "request_id": 702}));
+    let replies = frontend.read_until("the limited decline", |replies| answered(replies, 702));
+    let limited = replies.iter().find(|reply| reply["request_id"] == 702).unwrap();
+    assert_eq!(limited["type"], "ChallengeActionFailed", "{limited}");
+    assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting challenge responses. Try again in "), "{limited}");
+    assert!(limited["retry_after_ms"].as_u64().is_some_and(|ms| ms >= 59_000), "at least Lichess's minute: {limited}");
+    assert!(limited.get("wait_reason").is_none(), "a rate limit is not an outage: {limited}");
+
+    lichess.push("/api/stream/event", json!({"type": "gameFinish", "game": {
+        "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "status": {"id": 31, "name": "resign"}, "winner": "white",
+        "rated": false, "source": "friend", "speed": "rapid", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }}));
+    frontend.read_until("the finish", |replies| has_type(replies, "GameFinished"));
+    let replies = action(&mut frontend, json!({"type": "Abort", "request_id": 703, "expected_game_id": "g1"}));
+    let failed = replies.iter().find(|reply| reply["type"] == "GameActionFailed").unwrap();
+    assert_eq!(failed["message"], "The game ended. Waiting for the final position.", "{failed}");
+
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reload", |replies| has_type(replies, "TokenVerified"));
+    let action_wait = replies.iter().find(|reply| reply["type"] == "GameActionCooldown").expect("the action wait is replayed");
+    assert!(action_wait["retry_after_ms"].as_u64().is_some_and(|ms| ms <= 30_000), "{action_wait}");
+    assert_eq!(action_wait["wait_reason"], "unavailable", "{action_wait}");
+    let response_wait = replies.iter().find(|reply| reply["type"] == "ChallengeActionCooldown").expect("the response wait is replayed");
+    assert!(response_wait["retry_after_ms"].as_u64().is_some_and(|ms| (1..=60_000).contains(&ms)), "{response_wait}");
+    drop((frontend, lichess));
+}
+
+/// The tablet's storage fails. A saved token that cannot be read is reported,
+/// not taken for a sign-out. A token Lichess accepts is still not installed
+/// when it cannot be saved, so the next start is not signed out by surprise. A settings change that cannot be saved answers with the settings
+/// as they stand on disk.
+#[cfg(feature = "test-endpoint")]
+fn a_tablet_that_cannot_save_says_so() {
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.route("POST /api/token/test", 200, json!({"lip_good": {"userId": "me", "scopes": "board:play,challenge:read"}}));
+    let url = lichess.url();
+    // A directory where each file belongs makes every replace fail.
+    let mut frontend = Frontend::start_with("cannot-save", |dir| {
+        for file in ["token", "settings.json"] {
+            std::fs::create_dir_all(dir.join(file).join("occupied")).unwrap();
+        }
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    frontend.send_raw(NEW_COORDINATOR, "");
+    // An unreadable token is not taken for a sign-out.
+    let replies = frontend.read_until("the failed check", |replies| has_type(replies, "AuthenticationCheckFailed"));
+    let check = replies.iter().find(|reply| reply["type"] == "AuthenticationCheckFailed").unwrap();
+    assert_eq!(check["message"], "Could not read your saved Lichess sign-in.", "{check}");
+    assert!(!has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+    frontend.send(json!({"type": "SaveToken", "token": "lip_good", "request_id": 710}));
+    frontend.read_until("the verified token", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SignInReady" && reply["request_id"] == 710)
+    });
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 710}));
+    let replies = frontend.read_until("the unsaved sign-in", |replies| answered(replies, 710) && has_type(replies, "LoginFailed"));
+    let failed = replies.iter().find(|reply| reply["type"] == "LoginFailed").unwrap();
+    assert_eq!(failed["reason"], "Could not save the verified sign-in on this device.", "{failed}");
+    assert!(!has_type(&replies, "TokenVerified"), "{replies:#?}");
+    frontend.send(json!({"type": "RequestHome", "request_id": 711}));
+    let settle = Instant::now() + Duration::from_millis(400);
+    let replies = frontend.read_until("Home while signed out", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "HomeState"), "the account was not installed: {replies:#?}");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with("GET /api/account/playing")), "{:#?}", lichess.requests());
+
+    frontend.send(json!({"type": "SaveSettings", "request_id": 712, "dark_mode": true, "auto_queen_promotion": false, "board_theme": "blue"}));
+    let replies = frontend.read_until("the unsaved settings", |replies| answered(replies, 712));
+    let failed = replies.iter().find(|reply| reply["request_id"] == 712).unwrap();
+    assert_eq!(failed["type"], "SettingsSaveFailed", "{failed}");
+    assert!(failed["message"].as_str().unwrap().starts_with("failed to save settings: "), "the prefix the screen strips: {failed}");
+    // The settings are flattened into the reply.
+    assert_eq!((&failed["dark_mode"], &failed["board_theme"]), (&json!(false), &json!("brown")), "the settings on disk, not the unsaved change: {failed}");
     drop((frontend, lichess));
 }
 

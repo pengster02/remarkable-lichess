@@ -408,7 +408,7 @@ lichess.org and its opening explorer:
 
 - Signing in: a QR sign-in from the phone, a pasted token, settings kept
   across a restart, an outage at start-up, a reload during the sign-in check, a
-  revoked token.
+  revoked token, storage that cannot be read or written.
 - Playing: a game to mate, castling, a correspondence promotion, a game
   against Stockfish, draw offers, takebacks, abort, time gifts, resigning, an
   arena berserk, a refused draw claim, chat and a claimed win, leaving a board,
@@ -416,7 +416,8 @@ lichess.org and its opening explorer:
 - Unreliable connections: a dropped game stream, a dropped account stream, a
   reload mid-game, a rate-limited move, replies that overtake a slow move or
   resignation, garbled stream lines, an unknown ending, Home and game-stream
-  outages that are waited out, and a game that ended while the board was away.
+  outages that are waited out, a game that ended while the board was away, and
+  action waits that a reloaded screen is told about.
 - Home and challenges: rating and challenge refreshes, overlapping Home
   refreshes, incoming and outgoing challenges, open challenge links, a
   challenge withdrawn while accepting, invitations checked before accepting, a
