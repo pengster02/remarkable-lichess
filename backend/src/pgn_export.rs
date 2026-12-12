@@ -258,7 +258,7 @@ mod tests {
                     line_length += 1;
                 }
                 line_length += token.len();
-                movetext.push_str(&token);
+                movetext.push_str(token);
             }
             let headers = [
                 "[Event \"Rated blitz game\"]".to_owned(), "[Site \"https://lichess.org/abcd1234\"]".into(),
