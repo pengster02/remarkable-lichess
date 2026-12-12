@@ -56,7 +56,8 @@ fn main() {
         castling_posts_the_kings_move_and_chess960_is_refused();
         a_correspondence_promotion_from_a_set_position();
         garbled_stream_lines_leave_the_game_playable();
-        println!("appload_router: 19 scenarios passed in {:?}", started.elapsed());
+        challenges_to_a_friend_by_link_and_declined();
+        println!("appload_router: 20 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1037,6 +1038,105 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// Challenges made from the tablet: one to a friend is declined, the next is
+/// accepted, and a third loses its connection; a bad name is refused before
+/// anything is posted. An open challenge hands back its links, and an
+/// incoming challenge is declined.
+#[cfg(feature = "test-endpoint")]
+fn challenges_to_a_friend_by_link_and_declined() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    let (lichess, mut frontend) = signed_in("friend-challenge");
+    let challenge = |request_id: u32| json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 10, "increment": 0,
+        "rated": false, "color": "random", "request_id": request_id,
+    });
+    let resolved = |frontend: &mut Frontend, what: &str, request_id: u32| {
+        let replies = frontend.read_until(what, |replies| {
+            replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["request_id"] == request_id)
+        });
+        let created = replies.iter().find(|reply| reply["type"] == "ChallengeCreated").cloned();
+        (created, replies.into_iter().find(|reply| reply["type"] == "ChallengeResolved").unwrap())
+    };
+    for (request_id, id, done, error) in [
+        (110, "fc1", "declined", json!("Challenge declined.")),
+        (111, "fc2", "accepted", Value::Null),
+    ] {
+        lichess.stream(FRIEND);
+        frontend.send(challenge(request_id));
+        lichess.push(FRIEND, json!({"id": id, "url": format!("https://lichess.org/{id}"), "status": "created"}));
+        lichess.push(FRIEND, json!({"done": done}));
+        let (created, ended) = resolved(&mut frontend, done, request_id);
+        let created = created.expect("ChallengeCreated comes before the outcome");
+        assert_eq!(created["game_id"], id, "{created}");
+        assert_eq!(ended["game_id"], id, "{ended}");
+        assert_eq!(ended["error"], error, "{ended}");
+        assert!(ended.get("connection_lost").is_none(), "{ended}");
+        lichess.close(FRIEND);
+    }
+
+    lichess.stream(FRIEND);
+    frontend.send(challenge(112));
+    lichess.push(FRIEND, json!({"id": "fc3", "url": "https://lichess.org/fc3", "status": "created"}));
+    frontend.read_until("the third challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "fc3")
+    });
+    lichess.close(FRIEND);
+    let (_, lost) = resolved(&mut frontend, "the lost challenge", 112);
+    assert_eq!(lost["connection_lost"], true, "{lost}");
+    assert_eq!(lost["error"], "Lost the challenge connection. Check Home if the game started.", "{lost}");
+
+    let posted = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "a/b", "minutes": 10, "increment": 0,
+        "rated": false, "color": "random", "request_id": 113,
+    }));
+    let replies = frontend.read_until("the refused name", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreateFailed" && reply["request_id"] == 113)
+    });
+    let refused = replies.iter().find(|reply| reply["type"] == "ChallengeCreateFailed").unwrap();
+    assert!(refused["message"].as_str().unwrap().contains("Lichess username"), "{refused}");
+    let after = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
+    assert_eq!(after, posted, "a bad name is never posted: {:#?}", lichess.requests());
+
+    lichess.route("POST /api/challenge/open", 200, json!({
+        "id": "open1", "url": "https://lichess.org/open1", "status": "created",
+        "urlWhite": "https://lichess.org/open1?color=white", "urlBlack": "https://lichess.org/open1?color=black",
+    }));
+    frontend.send(json!({"type": "CreateOpenChallenge", "minutes": 5, "increment": 3, "rated": false, "request_id": 114}));
+    let replies = frontend.read_until("the open challenge", |replies| has_type(replies, "OpenChallengeCreated"));
+    let open = replies.iter().find(|reply| reply["type"] == "OpenChallengeCreated").unwrap();
+    assert_eq!(open["request_id"], 114, "{open}");
+    assert_eq!(open["game_id"], "open1", "{open}");
+    assert_eq!(open["url_white"], "https://lichess.org/open1?color=white", "{open}");
+    assert_eq!(open["url_black"], "https://lichess.org/open1?color=black", "{open}");
+    for side in ["join", "white", "black"] {
+        assert!(open["qr_codes"][side].is_object(), "a QR code to scan for {side}: {open}");
+    }
+
+    let incoming = json!({
+        "id": "in1", "url": "https://lichess.org/in1", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "finalColor": "white", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [incoming.clone()], "out": []}));
+    lichess.push("/api/stream/event", json!({"type": "challenge", "challenge": incoming}));
+    frontend.read_until("the incoming challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "in1")
+    });
+    lichess.route("POST /api/challenge/in1/decline", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "DeclineChallenge", "id": "in1", "request_id": 115}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    let replies = frontend.read_until("the declined challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeDeclined" && reply["request_id"] == 115)
+    });
+    let declined = replies.iter().find(|reply| reply["type"] == "ChallengeDeclined").unwrap();
+    assert_eq!(declined["challenge_id"], "in1", "{declined}");
+    let declines = lichess.requests().iter().filter(|request| request.ends_with("/decline")).count();
+    assert_eq!(declines, 1, "declined once: {:#?}", lichess.requests());
 }
 
 /// Garbled and hostile stream lines: none may crash the backend (any panic
