@@ -80,7 +80,8 @@ fn main() {
         the_emulator_signs_in_with_a_token_while_lichess_is_unreachable();
         a_move_with_a_revoked_token_signs_out();
         game_creation_waits_out_maintenance_and_rate_limits();
-        println!("appload_router: 43 scenarios passed in {:?}", started.elapsed());
+        a_rate_limited_sign_in_is_waited_out_on_the_tablet();
+        println!("appload_router: 44 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -2735,6 +2736,49 @@ fn a_reloaded_frontend_picks_the_game_up_again() {
     assert_eq!(posted, ["POST /api/board/game/g1/move/f1c4"], "only the new screen's move is posted");
     let rechecks = lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
     assert_eq!(rechecks, account_checks, "the reload asks Lichess nothing about the account");
+}
+
+/// Lichess rate-limits checking a pasted token. The screen is told to wait
+/// at least Lichess's minute; pasting again during the wait is refused on the
+/// tablet without sending the token, as is an older screen's paste that names
+/// no request, which is told how long to wait. Nothing is saved.
+#[cfg(feature = "test-endpoint")]
+fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
+    const ACCOUNT: &str = "GET /api/account";
+    const TOKEN_TEST: &str = "POST /api/token/test";
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route(ACCOUNT, 429, json!({"error": "Too many requests"}));
+    lichess.route(TOKEN_TEST, 429, json!({"error": "Too many requests"}));
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("limited-sign-in", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    let refused = |frontend: &mut Frontend, request_id: u64| {
+        frontend.send(json!({"type": "SaveToken", "token": "lip_good", "request_id": request_id}));
+        let replies = frontend.read_until("the limited sign-in", |replies| answered(replies, request_id));
+        let failed = replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap();
+        assert_eq!((&failed["type"], &failed["reason"]), (&json!("LoginFailed"), &json!("Lichess limited sign-in requests.")), "{failed}");
+        failed["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {failed}"))
+    };
+    let wait = refused(&mut frontend, 730);
+    assert!(wait >= 59_000, "at least Lichess's minute: {wait}");
+    let sent = || lichess.requests().iter()
+        .filter(|request| request.starts_with(ACCOUNT) || request.starts_with(TOKEN_TEST)).count();
+    let asked = sent();
+    assert!(asked >= 1, "{:#?}", lichess.requests());
+    assert!(refused(&mut frontend, 731) <= wait);
+
+    frontend.send(json!({"type": "SaveToken", "token": "lip_good"}));
+    let replies = frontend.read_until("the older screen's refusal", |replies| has_type(replies, "TokenInvalid"));
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    let reason = invalid["reason"].as_str().unwrap();
+    let seconds = reason.strip_prefix("Lichess is limiting sign-in requests. Wait ")
+        .and_then(|rest| rest.strip_suffix("s before trying again."))
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("{invalid}"));
+    assert!((1..=60).contains(&seconds), "{invalid}");
+    assert_eq!(sent(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    assert!(!frontend.config_dir().join("token").exists(), "nothing is saved");
 }
 
 /// Signing in by pasting a token: a blank one is refused on the tablet, one
