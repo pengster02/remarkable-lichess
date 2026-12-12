@@ -46,6 +46,8 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 // A sent challenge's stream stays quiet until the answer: Lichess writes only
 // a blank keep-alive line every 50 s there (and Play drops a socket idle for 75 s).
 const CHALLENGE_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+// lila's Rematches cache keeps an offer an hour after writing it.
+const REMATCH_OFFER_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const MOVE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(2);
 const FINAL_POSITION_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const START_SNAPSHOT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -495,7 +497,9 @@ struct ChallengeList {
     announced_games: HashSet<String>,
     // Opponents' rematch offers, which only the account stream announces: a
     // list read never shows them, so each read keeps them listed.
-    rematch_offers: Vec<(ChallengeInfo, BoardSupport)>,
+    // Lichess sends no cancel for an offer withdrawn, declined on lichess.org
+    // or expired, so a newer offer for the game replaces it and age ends it.
+    rematch_offers: Vec<(ChallengeInfo, BoardSupport, Instant)>,
 }
 
 impl ChallengeList {
@@ -509,7 +513,7 @@ impl ChallengeList {
 
     fn remove(&mut self, id: &str) -> bool {
         self.support.remove(id);
-        self.rematch_offers.retain(|(offer, _)| offer.id != id);
+        self.rematch_offers.retain(|(offer, _, _)| offer.id != id);
         self.snapshot.as_mut().is_some_and(|snapshot| {
             let previous = snapshot.len();
             snapshot.retain(|challenge| challenge.id != id);
@@ -555,7 +559,7 @@ impl ChallengeList {
     }
 
     // A fresh offer counts even under an id an earlier answer resolved.
-    fn offer_rematch(&mut self, offer: ChallengeInfo, support: BoardSupport) -> Option<Vec<ChallengeInfo>> {
+    fn offer_rematch(&mut self, offer: ChallengeInfo, support: BoardSupport, now: Instant) -> Option<Vec<ChallengeInfo>> {
         if self.announced_games.contains(&offer.id) {
             return None;
         }
@@ -563,7 +567,13 @@ impl ChallengeList {
         if let Some(read_resolutions) = self.read_resolutions.as_mut() {
             read_resolutions.remove(&offer.id);
         }
-        self.rematch_offers.retain(|(kept, _)| kept.id != offer.id);
+        let replaced: Vec<String> = self.rematch_offers.iter()
+            .filter(|(kept, _, _)| kept.id == offer.id || kept.rematch_of == offer.rematch_of)
+            .map(|(kept, _, _)| kept.id.clone())
+            .collect();
+        for id in replaced {
+            self.remove(&id);
+        }
         if support.summary_fields().0.is_some() {
             self.support.insert(offer.id.clone(), support.clone());
         }
@@ -571,8 +581,13 @@ impl ChallengeList {
         snapshot.retain(|listed| listed.id != offer.id);
         snapshot.push(offer.clone());
         let challenges = snapshot.clone();
-        self.rematch_offers.push((offer, support));
+        self.rematch_offers.push((offer, support, now));
         Some(challenges)
+    }
+
+    // Lichess forgets an offer an hour after making it.
+    fn expire_rematch_offers(&mut self, now: Instant) {
+        self.rematch_offers.retain(|(_, _, received_at)| now.saturating_duration_since(*received_at) < REMATCH_OFFER_LIFETIME);
     }
 
     fn observe_start(&mut self, id: &str) -> (bool, Option<Vec<ChallengeInfo>>) {
@@ -3487,13 +3502,13 @@ async fn read_account_events(
                     }
                     Some(EventStreamMessage::Challenge { challenge }) => {
                         // Lichess sends an offer only to the one it is for.
-                        let offer = challenge.filter(|challenge| challenge.rematch_of.is_some() &&
+                        let offer = challenge.filter(|challenge| challenge.rematch_of.as_deref().is_some_and(|game_id| !game_id.trim().is_empty()) &&
                             !challenge.id.trim().is_empty() &&
                             (player_id.is_empty() || challenge.dest_user.as_ref().is_none_or(|dest| dest.id.eq_ignore_ascii_case(player_id))));
                         if let Some(offer) = offer {
                             let (offer, support) = challenge_info(*offer);
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
-                            if let Some(challenges) = list.offer_rematch(offer, support) {
+                            if let Some(challenges) = list.offer_rematch(offer, support, Instant::now()) {
                                 send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
                             }
                         }
@@ -3802,12 +3817,13 @@ fn challenge_list_reply(
                 })
                 .collect();
             list.resolved.retain(|id| challenges.iter().any(|challenge| challenge.id == *id));
+            list.expire_rematch_offers(Instant::now());
             let games = games.list.lock().expect("home game list lock poisoned");
             let pending = |id: &str| !list.resolved.contains(id) &&
                 !list.announced_games.contains(id) && !games.has_finished(id);
             challenges.retain(|challenge| pending(&challenge.id));
-            list.rematch_offers.retain(|(offer, _)| pending(&offer.id));
-            for (offer, support) in &list.rematch_offers {
+            list.rematch_offers.retain(|(offer, _, _)| pending(&offer.id));
+            for (offer, support, _) in &list.rematch_offers {
                 if !challenges.iter().any(|challenge| challenge.id == offer.id) {
                     if offer.board_supported.is_some() {
                         known_support.insert(offer.id.clone(), support.clone());
@@ -3870,16 +3886,17 @@ mod challenge_list_tests {
             other => panic!("{other:?}"),
         };
 
+        let now = std::time::Instant::now();
         // Before any read, the offer alone is listed.
         let (info, support) = offer();
         assert_eq!(info.rematch_of.as_deref(), Some("g1"));
-        let listed = list.offer_rematch(info, support).unwrap();
+        let listed = list.offer_rematch(info, support, now).unwrap();
         assert_eq!(listed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["next1234"]);
         assert!(list.support.contains_key("next1234"), "accepting it needs no details lookup");
         // A read cannot see it, yet keeps it, once, after the invitations.
         assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01", "next1234"]);
         let (info, support) = offer();
-        assert_eq!(list.offer_rematch(info, support).map(|listed| listed.len()), Some(2));
+        assert_eq!(list.offer_rematch(info, support, now).map(|listed| listed.len()), Some(2));
         assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01", "next1234"]);
         assert!(list.support.contains_key("next1234"));
         // Withdrawn: gone from this list and the next read's.
@@ -3888,15 +3905,35 @@ mod challenge_list_tests {
         assert!(!list.support.contains_key("next1234"));
         // Offered again, then answered from the tablet.
         let (info, support) = offer();
-        assert!(list.offer_rematch(info, support).is_some());
+        assert!(list.offer_rematch(info, support, now).is_some());
         assert!(list.resolve("next1234"));
         assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
         // Once its game has started, a late offer is not listed.
         let (info, support) = offer();
-        assert!(list.offer_rematch(info, support).is_some());
+        assert!(list.offer_rematch(info, support, now).is_some());
         assert!(list.observe_start("next1234").1.is_some());
         let (info, support) = offer();
-        assert_eq!(list.offer_rematch(info, support), None);
+        assert_eq!(list.offer_rematch(info, support, now), None);
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
+
+        // Lichess sends no cancel when an offer is withdrawn: the next offer
+        // for the same game, under a new id, replaces it.
+        let fresh = |id: &str| {
+            let (mut info, support) = offer();
+            info.id = id.to_owned();
+            (info, support)
+        };
+        let (info, support) = fresh("first001");
+        assert!(list.offer_rematch(info, support, now).is_some());
+        let (info, support) = fresh("second01");
+        let listed = list.offer_rematch(info, support, now).unwrap();
+        assert_eq!(listed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["invite01", "second01"]);
+        assert!(!list.support.contains_key("first001"));
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01", "second01"]);
+        // Nor when it expires: an hour on, a read no longer keeps it.
+        list.expire_rematch_offers(now + super::REMATCH_OFFER_LIFETIME - std::time::Duration::from_secs(1));
+        assert_eq!(list.rematch_offers.len(), 1);
+        list.expire_rematch_offers(now + super::REMATCH_OFFER_LIFETIME);
         assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
     }
 

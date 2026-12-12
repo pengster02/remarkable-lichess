@@ -2846,9 +2846,10 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
 
 /// An opponent's Rematch reaches the tablet only as an account-stream
 /// challenge event (Lichess never lists it). The offer is listed, stays
-/// through list reads, leaves when withdrawn, and is accepted with Lichess's
-/// own accept, its terms already known. An offer for someone else is not
-/// listed.
+/// through list reads, leaves when withdrawn (or when a newer offer for the
+/// game replaces it, as Lichess may not say it was withdrawn), and is
+/// accepted with Lichess's own accept, its terms already known. An offer for
+/// someone else is not listed.
 #[cfg(feature = "test-endpoint")]
 fn an_opponents_rematch_offer_is_listed_and_accepted() {
     const EVENTS: &str = "/api/stream/event";
@@ -2891,6 +2892,12 @@ fn an_opponents_rematch_offer_is_listed_and_accepted() {
     let replies = frontend.read_until("the read after the withdrawal", |replies| replies.iter().any(read_reply));
     assert!(ids(replies.iter().find(|reply| read_reply(reply)).unwrap()).is_empty(), "{replies:#?}");
 
+    // Withdrawn without a cancel (Lichess drops the offer before it could
+    // say so): offered again under a new id, the new offer replaces it.
+    lichess.push(EVENTS, offer("stale123", "me"));
+    frontend.read_until("the offer later withdrawn", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply) == ["stale123"])
+    });
     // Offered again and accepted: Lichess's accept takes the offer as is.
     lichess.push(EVENTS, offer("next1234", "me"));
     frontend.read_until("the second offer and the read after it", |replies| {
