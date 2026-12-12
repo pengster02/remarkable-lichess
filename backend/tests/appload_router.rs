@@ -3009,8 +3009,9 @@ fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
     assert_eq!(sent(), asked, "{:#?}", lichess.requests());
 }
 
-/// Signing in by pasting a token: a blank one is refused on the tablet, one
-/// without Board play is refused and not saved, and a good one with stray
+/// Signing in by pasting a token: a blank one is refused on the tablet, and
+/// one without Board play, one Lichess no longer knows, or one for another
+/// account is refused and not saved, and a good one with stray
 /// whitespace is saved trimmed once the screen completes the sign-in. Settings saved then (with one
 /// unknown piece set) and the token both survive restarting the backend.
 #[cfg(feature = "test-endpoint")]
@@ -3044,6 +3045,25 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
     let readonly = refused(&mut frontend, "lip_readonly", 121);
     assert_eq!(readonly["reason"], "Create a Lichess token with Board play (board:play) permission.", "{readonly}");
     assert!(!token_file.exists(), "a refused token is not saved");
+
+    let rejected = "Lichess rejected this sign-in. Check the token and its permissions.";
+    lichess.route("POST /api/token/test", 200, json!({"lip_revoked": null}));
+    let revoked = refused(&mut frontend, "lip_revoked", 123);
+    assert_eq!(revoked["reason"], rejected, "{revoked}");
+    lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "someone", "scopes": "board:play"}}));
+    let other = refused(&mut frontend, "lip_other", 124);
+    assert_eq!(other["reason"], "Could not verify your sign-in. Lichess named another account for this token.", "{other}");
+    lichess.route("GET /api/account", 401, json!({"error": "No such token"}));
+    let unknown = refused(&mut frontend, "lip_unknown", 125);
+    assert_eq!(unknown["reason"], rejected, "{unknown}");
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    // A screen from before request IDs is told plainly, with no request to match.
+    lichess.route("POST /api/token/test", 200, json!({"lip_revoked": null}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_revoked"}));
+    let replies = frontend.read_until("the older screen's refusal", |replies| has_type(replies, "TokenInvalid"));
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    assert_eq!(invalid["reason"], "Lichess rejected the sign-in.", "{invalid}");
+    assert!(!token_file.exists(), "no refused token is saved");
 
     lichess.route("POST /api/token/test", 200, json!({"lip_good": {"userId": "me", "scopes": "board:play,challenge:read"}}));
     frontend.send(json!({"type": "SaveToken", "token": " lip_good\n", "request_id": 122}));
