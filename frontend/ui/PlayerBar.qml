@@ -379,12 +379,23 @@ Item {
             // The status gets the line first; it elides only if it alone overflows.
             width: Math.max(0, Math.min(Math.ceil(implicitWidth),
                 accessorySlot.x - x - (accessorySlot.width > 0 ? theme.spacingSmall : 0)))
+            height: parent.height
+            verticalAlignment: Text.AlignVCenter
             text: playerBar.statusText
             font.family: theme.fontFamily
             font.pixelSize: theme.fontLabel
             font.bold: playerBar.statusEmphasized
-            // Long service notices step down to fontSmall before eliding.
-            fontSizeMode: Text.HorizontalFit
+            // A long notice wraps to a second line where the band has room,
+            // stepping down to fontSmall, before it elides: the end of a
+            // notice is what says what to do ("Check the connection."). A
+            // one-line strip steps down to fontSmall on its one line.
+            // No line cap when wrapping: Fit sizes against the band's height,
+            // and a cap of 2 would let it measure only the lines it keeps,
+            // so it never stepped down. Height elides what still overflows.
+            readonly property bool twoLines: parent.height >= theme.fontSmall * 2.6
+            wrapMode: twoLines ? Text.WordWrap : Text.NoWrap
+            maximumLineCount: twoLines ? undefined : 1
+            fontSizeMode: twoLines ? Text.Fit : Text.HorizontalFit
             minimumPixelSize: theme.fontSmall
             elide: Text.ElideRight
             color: theme.text

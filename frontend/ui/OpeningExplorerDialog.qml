@@ -112,7 +112,8 @@ AppDialog {
         width: parent.width
         visible: !dialog.lookup || dialog.lookup.phase === "failed"
         enabled: !dialog.coolingDown
-        text: dialog.coolingDown ? "Retry available shortly" : dialog.lookup ? "Retry" : "Load statistics"
+        text: dialog.coolingDown ? (dialog.lookup ? "Retry available shortly" : "Statistics available shortly")
+            : dialog.lookup ? "Retry" : "Load statistics"
         onClicked: dialog.lookupRequested()
     }
 

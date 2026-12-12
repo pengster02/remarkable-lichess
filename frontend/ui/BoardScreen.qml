@@ -171,8 +171,7 @@ Rectangle {
         if (!boardScreen.gameOver) return ""
         var diff = boardScreen.resultRatingDiff
         if (diff === null) return boardScreen.gameOutcomeText
-        return boardScreen.gameOutcomeText + " · " +
-            (diff > 0 ? "+" : "") + diff + " rating"
+        return boardScreen.gameOutcomeText + " · " + chessDisplay.ratingChangeLabel(diff) + " rating"
     }
     property var flashSquares: []
     Timer {
@@ -884,12 +883,13 @@ Rectangle {
     }
 
     function gameActionsLabel() {
-        if (boardScreen.pendingGameAction.length > 0) return "Working..."
+        if (boardScreen.pendingGameAction.length > 0) return "Working…"
         if (boardScreen.gameOver) return "Game over"
         if (boardScreen.gameActionCoolingDown) return "Actions paused"
         if (boardScreen.offerActionsAvailable && boardScreen.drawOfferedByOpponent) return "Draw offer"
         if (boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByOpponent) return "Takeback offer"
-        if (boardScreen.opponentGone) return "Opponent left"
+        // Names what the button now does: the status line points to it.
+        if (boardScreen.opponentGone) return boardScreen.canClaimDeparture ? "Claim victory" : "Opponent left"
         if (boardScreen.offerActionsAvailable && boardScreen.drawOfferedByYou) return "Draw pending"
         if (boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByYou) return "Takeback pending"
         return "Actions"
@@ -908,7 +908,7 @@ Rectangle {
         if (boardScreen.streamReconnecting) {
             return boardScreen.statusText.length > 0
                 ? "Reconnecting · " + boardScreen.statusText
-                : "Reconnecting..."
+                : "Reconnecting…"
         }
         // Names the decision its Accept/Decline pair answers on this line,
         // ahead of any notice still showing, so Accept never reads as an
@@ -917,11 +917,21 @@ Rectangle {
             var offer = boardScreen.incomingOffer === "draw" ? "Draw offered" : "Takeback offered"
             return boardScreen.statusText.length > 0 ? offer + " · " + boardScreen.statusText : offer
         }
-        if (boardScreen.statusText.length > 0) {
+        // A confirmation (Berserk, a time gift) follows the live line rather
+        // than replacing it: Berserk comes at the start, while the first-move
+        // countdown matters most.
+        var confirmation = boardScreen.boardNotice !== null && boardScreen.boardNotice.confirmation === true
+        if (boardScreen.statusText.length > 0 && !confirmation) {
             return boardScreen.awaitingBoard && boardScreen.finalPositionUnavailable
                 ? boardScreen.statusText + "\n" + boardScreen.finalPositionNotice : boardScreen.statusText
         }
-        if (boardScreen.awaitingBoard) return "Loading game..."
+        var line = boardScreen.liveStatusText()
+        return confirmation ? line + " · " + boardScreen.statusText : line
+    }
+
+    // The line for the game as it stands, when no notice takes it.
+    function liveStatusText() {
+        if (boardScreen.awaitingBoard) return "Loading game…"
         if (boardScreen.gameOver) return "Game over"
         // Says that nothing here is sent, and what the game did meanwhile.
         if (boardScreen.exploring)
@@ -961,7 +971,7 @@ Rectangle {
         // Waiting on a player who left is misleading; say what can happen next.
         if (boardScreen.opponentGone && boardScreen.turn !== boardScreen.yourColor) {
             return boardScreen.canClaimDeparture
-                ? "Opponent left · claim in Actions"
+                ? "Opponent left · you can claim victory"
                 : "Opponent left · claim in ~" + boardScreen.claimWinInSeconds + "s"
         }
         return boardScreen.turn === boardScreen.yourColor
@@ -1365,7 +1375,7 @@ Rectangle {
             }
         }
         boardScreen.boardNotice = {
-            text: "Premove canceled: " + queued.from + "-" + queued.to + " is no longer legal.",
+            text: "Premove canceled: " + queued.from + "–" + queued.to + " is no longer legal.",
             positionBound: true
         }
     }
@@ -2264,7 +2274,8 @@ Rectangle {
                 rightPadding: leftPadding
                 text: !boardScreen.finishedReviewSupported ? "Export PGN"
                     : boardScreen.openingReview ? "Opening game…"
-                    : boardScreen.reviewBlockedByCooldown ? "Retry available shortly"
+                    : boardScreen.reviewBlockedByCooldown
+                        ? (boardScreen.reviewOpenError ? "Retry available shortly" : "Review available shortly")
                     : boardScreen.reviewOpenError ? "Retry review" : finishedAction.reviewText
                 // The cooldown label needs about 441 px on one line; a card
                 // cell is 255-390 px, so it takes two lines instead. The
@@ -2325,6 +2336,10 @@ Rectangle {
             darkMode: boardScreen.darkMode
             title: "Game actions"
             backdrop: "page"
+            // Pinned to the top: arming Resign or Abort adds a row, and a
+            // centred card would shift every row above it by half a row,
+            // repainting the whole card on e-ink.
+            verticalAlignment: Qt.AlignTop
             onDismissed: boardScreen.showGameActions = false
 
             function resetActions() {
@@ -2394,7 +2409,7 @@ Rectangle {
             actionText: "Accept draw"
             confirmText: "Confirm draw"
             cancelText: "Keep playing"
-            busyText: "Accepting draw"
+            busyText: "Accepting draw…"
             busy: boardScreen.pendingGameAction === "Draw"
             prominent: true
             critical: true
@@ -2418,8 +2433,8 @@ Rectangle {
             readonly property bool claimsThreefold: boardScreen.drawClaim === "threefold"
             actionText: claimsThreefold ? "Claim threefold repetition" : "Offer draw"
             confirmText: claimsThreefold ? "Confirm draw claim" : "Confirm draw offer"
-            cancelText: claimsThreefold ? "Keep playing" : "Don't offer draw"
-            busyText: claimsThreefold ? "Claiming draw" : "Sending draw offer"
+            cancelText: claimsThreefold ? "Keep playing" : "Cancel"
+            busyText: claimsThreefold ? "Claiming draw…" : "Offering draw…"
             busy: boardScreen.pendingGameAction === "Draw"
             critical: claimsThreefold
             enabled: !boardScreen.gameActionCoolingDown
@@ -2478,8 +2493,8 @@ Rectangle {
             width: parent.width
             actionText: "Abort"
             confirmText: "Confirm abort"
-            cancelText: "Cancel abort"
-            busyText: "Aborting game"
+            cancelText: "Keep playing"
+            busyText: "Aborting…"
             busy: boardScreen.pendingGameAction === "Abort"
             critical: true
             extraConfirm: boardScreen.confirmResign
@@ -2492,8 +2507,8 @@ Rectangle {
             width: parent.width
             actionText: "Berserk (halve clock)"
             confirmText: "Confirm Berserk"
-            cancelText: "Cancel Berserk"
-            busyText: "Berserk requested"
+            cancelText: "Cancel"
+            busyText: "Going berserk…"
             busy: boardScreen.pendingGameAction === "Berserk"
             enabled: !boardScreen.gameActionCoolingDown
             visible: boardScreen.gameplayAvailable && boardScreen.canBerserk
@@ -2504,8 +2519,8 @@ Rectangle {
             width: parent.width
             actionText: "Give opponent 15s"
             confirmText: "Confirm 15s gift"
-            cancelText: "Cancel time gift"
-            busyText: "Adding 15 seconds"
+            cancelText: "Cancel"
+            busyText: "Adding time…"
             busy: boardScreen.pendingGameAction === "AddTime"
             enabled: !boardScreen.gameActionCoolingDown
             visible: boardScreen.gameplayAvailable && boardScreen.canGiveTime
@@ -2534,7 +2549,7 @@ Rectangle {
             actionText: "Claim draw"
             confirmText: "Confirm draw claim"
             cancelText: "Keep playing"
-            busyText: "Claiming draw"
+            busyText: "Claiming draw…"
             busy: boardScreen.pendingGameAction === "ClaimDraw"
             critical: true
             enabled: !boardScreen.gameActionCoolingDown
@@ -2661,8 +2676,8 @@ Rectangle {
             width: parent.width
             actionText: "Resign"
             confirmText: "Confirm resignation"
-            cancelText: "Cancel resignation"
-            busyText: "Resigning game"
+            cancelText: "Keep playing"
+            busyText: "Resigning…"
             busy: boardScreen.pendingGameAction === "Resign"
             critical: true
             extraConfirm: boardScreen.confirmResign
@@ -3199,9 +3214,11 @@ Rectangle {
         boardScreen.streamReconnecting = false
         boardScreen.streamWaitReason = ""
         boardScreen.gameReason = reason
-        boardScreen.gameOutcomeText = reason && reason.length > 0 && reason !== outcome
-            ? outcome + " · " + reason
-            : outcome
+        // A reason that already names the outcome ("Draw by agreement")
+        // stands alone rather than reading "Draw · Draw by agreement".
+        boardScreen.gameOutcomeText = !reason || reason === outcome ? outcome
+            : reason.indexOf(outcome + " ") === 0 ? reason
+            : outcome + " · " + reason
         boardScreen.showGameOverDialog = true
     }
 
@@ -3681,9 +3698,10 @@ Rectangle {
                     : {text: msg.message, positionBound: true}
             } else if (msg.action === "Berserk") {
                 boardScreen.canBerserk = false
-                boardScreen.boardNotice = {text: "Berserk activated", positionBound: true}
+                boardScreen.boardNotice = {text: "Berserk activated", positionBound: true, confirmation: true}
             } else if (msg.action === "AddTime" && typeof msg.seconds === "number") {
-                boardScreen.boardNotice = {text: msg.seconds + " seconds added to opponent", positionBound: true}
+                boardScreen.boardNotice = {text: msg.seconds + " seconds added to opponent", positionBound: true,
+                                           confirmation: true}
             }
         } else if (msg.type === "MovePreview") {
             if (msg.game_id !== boardScreen.gameId || boardScreen.liveFen.length === 0 ||

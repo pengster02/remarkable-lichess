@@ -213,6 +213,48 @@ TestCase {
         verify(detail.width >= detail.implicitWidth - 0.5)
     }
 
+    function test_aLongNoticeWrapsInTheBandBeforeItElides_data() {
+        return [
+            {tag: "service notice", width: 862, fullSize: true,
+             text: "Lichess move submission is temporarily unavailable. Check the connection."},
+            {tag: "departure at a narrow width", width: 520, fullSize: true,
+             text: "Opponent left · you can claim victory"},
+            // Three lines at the label size: two only at fontSmall.
+            {tag: "notice that needs the smaller size", width: 654,
+             text: "Lichess move submission is temporarily unavailable. Check the connection."},
+            {tag: "premove notice", width: 600, fullSize: true,
+             text: "Premove canceled: e2–e4 is no longer legal."}
+        ]
+    }
+
+    // The board's band has room for two lines: a long notice wraps there,
+    // whole, rather than losing its end (the part that says what to do).
+    function test_aLongNoticeWrapsInTheBandBeforeItElides(data) {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: data.width, showStatusLine: true, statusLineHeight: theme.liveStatusBandHeight,
+            statusText: data.text
+        })
+        var status = findChild(bar, "playerStatusText")
+        tryVerify(function() { return status.width > 0 })
+        verify(status.twoLines)
+        verify(!status.truncated, data.text)
+        verify(status.lineCount <= 2)
+        verify(status.contentHeight <= theme.liveStatusBandHeight)
+        // Two lines that fit at the label size keep it; only a notice that
+        // needs it steps down.
+        if (data.fullSize) verify(status.contentHeight >= 2 * labelMetrics.height - 1, status.contentHeight)
+        // A short status keeps the full size on one line.
+        bar.statusText = "Your move"
+        tryVerify(function() { return status.lineCount === 1 })
+        verify(!status.truncated)
+    }
+
+    FontMetrics {
+        id: labelMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontLabel
+    }
+
     Component {
         id: textComponent
         Text {
@@ -429,7 +471,7 @@ TestCase {
         compare(annotate.text, "Draw on board")
         var drawOffer = findChild(board, "drawOfferAction")
         compare(drawOffer.actionText, "Offer draw")
-        compare(drawOffer.cancelText, "Don't offer draw")
+        compare(drawOffer.cancelText, "Cancel")
         var refresh = findChild(board, "refreshScreenButton")
         var clear = findChild(board, "clearDrawingsButton")
         verify(waitForRendering(findChild(board, "gameActionsLoader").item))
@@ -465,6 +507,29 @@ TestCase {
         compare(findChild(board, "reviewFinishedActionButton").text, "Review game")
         verify(findChild(board, "newGameActionButton").visible)
         verify(!findChild(board, "resignDivider").visible)
+    }
+
+    // Arming Resign adds "Keep playing" under it. The card is pinned to the
+    // top, so it grows downward: the rows above keep their place instead of
+    // all moving up by half a row, which repaints the whole card on e-ink.
+    function test_armingResignKeepsTheCardTop() {
+        open({game_stream_connected: true, can_offer_draw: true})
+        board.showGameActions = true
+        var dialog = findChild(board, "gameActionsLoader").item
+        verify(waitForRendering(dialog))
+        var panel = findChild(dialog, "dialogPanel")
+        var resign = findChild(board, "resignAction")
+        var drawOffer = findChild(board, "drawOfferAction")
+        var top = panel.y
+        var drawTop = rectIn(drawOffer, board).y
+        var height = panel.height
+        findChild(resign, "confirmActionPrimary").clicked()
+        verify(resign.armed)
+        compare(findChild(resign, "confirmActionCancel").text, "Keep playing")
+        verify(waitForRendering(dialog))
+        verify(panel.height > height)
+        compare(panel.y, top)
+        compare(rectIn(drawOffer, board).y, drawTop)
     }
 
     // A trade drops out of both trays: each card lists only the captures its
@@ -668,7 +733,7 @@ TestCase {
         compare(profile.text, "Disconnected")
         verify(profile.font.bold)
         endpoint.reply({type: "OpponentGone", game_id: "layout", gone: true, claim_win_in_seconds: 0})
-        compare(findChild(top, "playerStatusText").text, "Opponent left · claim in Actions")
+        compare(findChild(top, "playerStatusText").text, "Opponent left · you can claim victory")
         endpoint.reply({type: "OpponentGone", game_id: "layout", gone: false})
         compare(findChild(top, "playerStatusText").text, "Waiting for opponent")
         verify(!top.presenceAlert)

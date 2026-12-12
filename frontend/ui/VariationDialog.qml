@@ -5,6 +5,9 @@ AppDialog {
     objectName: "variationDialog"
     title: "Variations"
     pageByRow: true
+    // Arming Delete adds a row; pinned to the top, the rows above it stay
+    // where they were instead of moving by half a row.
+    verticalAlignment: Qt.AlignTop
     property var lines: []
     // Lines saved at other moves of the game, each with its own ply.
     property var otherLines: []

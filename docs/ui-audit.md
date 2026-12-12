@@ -206,7 +206,19 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   game that became theirs meanwhile; a reconnect with games listed reads
   the ratings again, for a rated finish missed while the tablet slept; and
   Back to Home shows the game just played as the opponent's, in the cached
-  list and in the one saved for a games wait. In the backend, a saved token is revoked through the router's
+  list and in the one saved for a games wait. Copy and refresh: Game
+  actions and Variations sit at the top, so arming Resign or Delete grows
+  the card downward instead of moving every row by half a row; a long
+  notice wraps onto a second line of the player band, stepping down to
+  fontSmall only when two lines at the label size will not hold it;
+  Berserk and a time gift follow the live line ("Move in ~24s · Berserk
+  activated") rather than replacing it; a wait names the action it holds
+  back ("Review available shortly", "Saving available shortly") and says
+  Retry only after that action failed; a draw reason that already names
+  the outcome stands alone ("Draw by agreement"); rating changes read
+  "−5" and "±0"; Game actions reads "Claim victory" once the claim is
+  open; and a seek's failure note never says "Try again" before "Post it
+  again". In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on
@@ -539,6 +551,10 @@ loses contrast.
   in "Back to Home" vs "Game history".
 - Start actions with verbs ("Review game", "Export PGN").
 - Use the ellipsis only when more input follows ("Custom…", "Filters…").
+  A progress state ends with the ellipsis character, never three dots
+  ("Resigning…", "Loading game…").
+- A confirm's way back says what staying means: "Keep playing" for Resign,
+  Abort and draw claims, "Cancel" for an offer.
 - No "you"-heavy explanations in compact UI (KDE HIG, P13).
 - Specific fixes:
   - "Back to Home" → "Home"

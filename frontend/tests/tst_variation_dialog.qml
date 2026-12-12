@@ -74,4 +74,31 @@ TestCase {
         }
         compare(orphaned.join(", "), "")
     }
+
+    // Arming Delete adds "Keep moves" below it. The card is pinned to the
+    // top, so it grows downward: the title and Delete itself stay where they
+    // were (the lines below Delete move down by the new row).
+    function test_armingDeleteKeepsTheCardTop() {
+        width = 954
+        height = 1600
+        dialog.lines = [{nodeIndex: 1, label: "7. c3 Nf6 8. d4"}]
+        dialog.deleteLabel = "Delete from 7. c3"
+        dialog.deleteCount = 3
+        wait(30)
+        var panel = findChild(dialog, "dialogPanel")
+        var action = findChild(dialog, "deleteVariationAction")
+        var title = findChild(dialog, "dialogTitle")
+        var top = panel.y
+        var titleTop = title.mapToItem(dialog, 0, 0).y
+        var actionTop = action.mapToItem(dialog, 0, 0).y
+        var height = panel.height
+        findChild(action, "confirmActionPrimary").clicked()
+        verify(action.armed)
+        verify(findChild(action, "confirmActionCancel").visible)
+        wait(30)
+        verify(panel.height > height)
+        compare(panel.y, top)
+        compare(title.mapToItem(dialog, 0, 0).y, titleTop)
+        compare(action.mapToItem(dialog, 0, 0).y, actionTop)
+    }
 }

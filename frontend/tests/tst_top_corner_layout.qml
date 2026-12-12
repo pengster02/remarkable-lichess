@@ -267,7 +267,7 @@ TestCase {
         board.turn = "black"
         compare(board.topStatusText(), "Waiting for opponent")
         board.streamReconnecting = true
-        compare(board.topStatusText(), "Reconnecting...")
+        compare(board.topStatusText(), "Reconnecting…")
     }
 
     function test_homeNavigationRequiresGameOver() {
@@ -568,7 +568,7 @@ TestCase {
         compare(board.turn, "black")
         compare(board.whiteTimeMs, 59000)
         compare(board.statusText, "")
-        compare(board.topStatusText(), "Reconnecting...")
+        compare(board.topStatusText(), "Reconnecting…")
 
         var update = {
             type: "BoardState", game_id: "g1",
@@ -578,7 +578,7 @@ TestCase {
         }
         board.handleMessage(update)
         compare(board.liveFen, previewFen)
-        compare(board.topStatusText(), "Reconnecting...")
+        compare(board.topStatusText(), "Reconnecting…")
 
         update.game_stream_connected = true
         board.handleMessage(update)

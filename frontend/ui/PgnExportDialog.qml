@@ -89,9 +89,9 @@ AppDialog {
         visible: !dialog.saving
         enabled: !dialog.gameExportCoolingDown
         highlighted: !dialog.savedPath
-        text: dialog.gameExportCoolingDown ? "Retry available shortly"
+        text: dialog.gameExportCoolingDown ? (dialog.errorMessage ? "Retry available shortly" : "Saving available shortly")
             : dialog.errorMessage ? "Retry"
-            : dialog.savedPath ? "Export again" : "Save PGN"
+            : dialog.savedPath ? "Save again" : "Save PGN"
         onClicked: dialog.requestSave()
     }
 

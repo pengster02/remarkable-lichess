@@ -93,7 +93,7 @@ TestCase {
         var status = findChild(home, "challengeListStatusCard")
         var message = findChild(status, "challengeListWaitMessage")
         compare(status.title, "Challenge refresh failed")
-        compare(message.text, error + "\nShowing the last loaded invitations.")
+        compare(message.text, error + "\nShowing the last loaded challenges.")
         verify(findChild(home, "homeDeclineChallenge").enabled)
         findChild(status, "retryChallengesButton").clicked()
         compare(sentMessages, [{type: "RequestChallenges"}])
