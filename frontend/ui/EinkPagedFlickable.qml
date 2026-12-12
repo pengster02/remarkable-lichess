@@ -135,9 +135,12 @@ Item {
                 origin = nextOrigin
                 stops.push(origin)
             }
-            // Only an oversized row needs an internal page break. Split at full
-            // heights to retain its details without overlapping or truncating them.
-            while (together && row.y + row.height > origin + pager.pageHeight + positionTolerance) {
+            // Only an oversized row needs an internal page break. keepRowsTogether
+            // splits it at full heights to retain its details without overlapping
+            // or truncating them. The default mode leaves it to the page plan,
+            // which breaks it between its own rows: a full-height break there
+            // would hide the row it cuts and skip that row's content.
+            while (keepRowsTogether && together && row.y + row.height > origin + pager.pageHeight + positionTolerance) {
                 origin += pager.pageHeight
                 stops.push(origin)
             }
@@ -285,9 +288,13 @@ Item {
                     }
                     // The first block that does not fit starts the next page,
                     // unless only blank space precedes it: then it is taller
-                    // than a page and gets overlapping strides instead.
+                    // than a page and gets overlapping strides instead. Every
+                    // earlier block ended on this page, so when this one starts
+                    // below the bottom edge only spacing lies between: the next
+                    // page starts at the block, not in that gap, or it would
+                    // show the gap alone and split a block that fits a page.
                     if (block.top > origin + tolerance && contentBefore) {
-                        next = Math.min(block.top, limit)
+                        next = block.top
                     } else {
                         next = origin + step
                         boundary = false

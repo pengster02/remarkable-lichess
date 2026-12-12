@@ -122,6 +122,54 @@ TestCase {
         }
     }
 
+    // Blocks 0-480, 500-985 and 1005-1105: the second fits a page but starts
+    // in the spacing just below the first page's bottom edge (492).
+    EinkPagedFlickable {
+        id: gapPager
+        width: 600
+        height: 600
+        contentHeight: gapColumn.height
+
+        Column {
+            id: gapColumn
+            width: parent.width
+            spacing: 20
+            Rectangle { width: parent.width; height: 480 }
+            Rectangle { id: gapFittingBlock; width: parent.width; height: 485 }
+            Rectangle { width: parent.width; height: 100 }
+        }
+    }
+
+    // AppDialog's pageByRow pattern: rowPageStops(children, true) in the
+    // default mode, with one card taller than a page whose 130 px rows do not
+    // line up with page-height breaks.
+    EinkPagedFlickable {
+        id: dialogRowPager
+        width: 600
+        height: 600
+        contentHeight: dialogRowColumn.height
+
+        Column {
+            id: dialogRowColumn
+            width: parent.width
+            spacing: 10
+            Rectangle { width: parent.width; height: 100 }
+            Rectangle {
+                width: parent.width
+                height: dialogCardRows.height
+                Column {
+                    id: dialogCardRows
+                    width: parent.width
+                    Repeater {
+                        model: 9
+                        Rectangle { width: dialogCardRows.width; height: 130 }
+                    }
+                }
+            }
+            Rectangle { width: parent.width; height: 100 }
+        }
+    }
+
     // keepRowsTogether with sparse stops: page 1 shows rows up to 300 even
     // though the viewport could reach further.
     EinkPagedFlickable {
@@ -317,6 +365,51 @@ TestCase {
         compare(rowPager.visiblePageHeight, cut - origin)
         rowPager.moveTo(stops[stops.length - 1])
         compare(rowPager.visiblePageHeight, rowPager.pageHeight)
+    }
+
+    // Whether `top`-`bottom` (content coordinates) shows whole on some page.
+    function shownWholeOnSomePage(flick, top, bottom) {
+        for (var p = 0; p < flick.pageCount; ++p) {
+            if (top >= flick.effectivePageStops[p] - 0.5 && bottom <= flick.pageVisibleBottom(p) + 0.5)
+                return true
+        }
+        return false
+    }
+
+    function test_aBlockStartingInTheSpacingBelowAPageOpensTheNextPage() {
+        compare(gapPager.pageHeight, 492)
+        compare(gapFittingBlock.y, 500)
+        // The second page starts on the block, not in the 8 px of spacing
+        // above it, so it shows whole instead of being split by strides.
+        compare(gapPager.effectivePageStops, [0, 500, 1005])
+        compare(gapPager.pageBoundaries, [true, true, true])
+        verify(shownWholeOnSomePage(gapPager, 500, 985))
+        gapPager.pageDown()
+        compare(gapPager.contentY, 500)
+        compare(gapPager.visiblePageHeight, 492)
+        gapPager.firstPage()
+    }
+
+    function test_dialogRowStopsBreakAnOversizedCardBetweenItsRows() {
+        dialogRowPager.pageStops = dialogRowPager.rowPageStops(dialogRowColumn.children, true)
+        // The card's own rows start every page inside it. Full-height breaks
+        // at 602 and 1094 hid the rows they cut, and Next skipped them.
+        compare(dialogRowPager.effectivePageStops, [0, 110, 500, 890, 1290])
+        for (var i = 0; i < 9; ++i) {
+            var top = 110 + i * 130
+            verify(shownWholeOnSomePage(dialogRowPager, top, top + 130), "row " + i + " at " + top)
+        }
+        dialogRowPager.firstPage()
+        var covered = 0
+        for (var guard = 0; guard < 10; ++guard) {
+            verify(dialogRowPager.contentY <= covered + 0.5, "Next skipped " + covered + "-" + dialogRowPager.contentY)
+            covered = Math.max(covered, dialogRowPager.contentY + dialogRowPager.visiblePageHeight)
+            if (dialogRowPager.currentPage >= dialogRowPager.pageCount) break
+            dialogRowPager.pageDown()
+        }
+        verify(covered >= dialogRowColumn.height - 0.5)
+        dialogRowPager.pageStops = []
+        dialogRowPager.firstPage()
     }
 
     // A supplied page start does not hide a block that fits: on a tall
