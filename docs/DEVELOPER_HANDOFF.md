@@ -134,9 +134,9 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 lichess.org (a game to mate, a dropped stream, a revoked token, Stockfish,
 an incoming challenge, a rate-limited move, seeks, history paging, PGN export,
 review with cloud evaluations, chat and a claimed win, draw offers, abort,
-time gifts, takebacks and resigning). It lets an environment variable redirect
-the router, so it never goes into a device build and refuses to compile with
-`production`:
+time gifts, takebacks, resigning, castling and the Chess960 refusal). It lets
+an environment variable redirect the router, so it never goes into a device
+build and refuses to compile with `production`:
 
 ```bash
 cargo test --features transport,test-endpoint
