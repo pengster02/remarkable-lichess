@@ -5105,6 +5105,145 @@ TestCase {
         compare(closes().length, 1)
     }
 
+    // Nothing probes connectivity once signed in. A reply only Lichess could
+    // have sent shows it is reachable again, on whichever screen it lands.
+    function test_aSuccessfulReplyOffHomeBringsTheBarBackOnline_data() {
+        return [{tag: "history page"}, {tag: "seek posted"}]
+    }
+
+    function test_aSuccessfulReplyOffHomeBringsTheBarBackOnline(data) {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), wifi_connected: false,
+                        message: "Wi-Fi is disconnected. Check your connection and retry."})
+        compare(app.connectivityLabel(false), "Offline — Wi-Fi disconnected")
+        if (data.tag === "history page") {
+            app.navigateTo("GameHistoryScreen.qml")
+            var history = screen.item
+            endpoint.reply({type: "GameHistory", request_id: history.pendingHistoryRequest,
+                            games: [{game_id: "done0001", opponent_name: "Owl"}]})
+            compare(history.games.length, 1)
+        } else {
+            app.navigateTo("SeekScreen.qml")
+            var seek = screen.item
+            verify(waitForRendering(seek))
+            seek.selectMode("seek")
+            findChild(seek, "findOpponentButton").clicked()
+            var create = endpoint.sentMessages.filter(function(m) { return m.type === "CreateSeek" }).slice(-1)[0]
+            endpoint.reply({type: "SeekCreated", request_id: create.request_id})
+            verify(seek.waiting)
+        }
+        compare(app.connectivityLabel(false), "Online")
+        compare(app.connectionMessage, "")
+    }
+
+    // A cached replay is not an answer from Lichess.
+    function test_aCachedReplayLeavesTheBarOffline() {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), wifi_connected: true,
+                        message: "Can't reach Lichess. Check your connection and retry."})
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        endpoint.reply({type: "HomeRatingsCached", ratings: [], age_ms: 1000})
+        compare(app.connectivityLabel(false), "Offline — Lichess unreachable")
+    }
+
+    // The board's "Reconnecting…" and the bar agree; a stream frame or a
+    // rate-limit wait does not read as a lost connection.
+    function test_aDroppedGameStreamShowsConnectingInTheBar() {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: [{game_id: "active", is_my_turn: true}]})
+        app.openGame("active")
+        var snapshot = boardState("active")
+        snapshot.from_game_stream = true
+        endpoint.reply(snapshot)
+        compare(app.connectivityLabel(false), "Online")
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "active", retry_after_ms: 30000,
+                        wait_reason: "rate_limited"})
+        compare(app.connectivityLabel(false), "Online")
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "other"})
+        compare(app.connectivityLabel(false), "Online")
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "active"})
+        compare(app.connectivityLabel(false), "Connecting…")
+        endpoint.reply(snapshot)
+        compare(app.connectivityLabel(false), "Online")
+    }
+
+    // Next game moves between boards without passing Home, so a game that
+    // starts meanwhile must join its list.
+    function test_aGameStartedOnABoardJoinsNextGame() {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: [{game_id: "corrA", is_my_turn: true, speed: "correspondence"}]})
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        var board = screen.item
+        compare(board.nextGameIds, [])
+        endpoint.reply({type: "GameStarted", game_id: "corrB", board_supported: true, speed: "correspondence",
+                        home_game: {game_id: "corrB", is_my_turn: true, speed: "correspondence"}})
+        compare(board.nextGameIds, ["corrB"])
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "corrB", is_my_turn: false, speed: "correspondence"}})
+        compare(board.nextGameIds, [])
+        compare(app.accountOngoingGames.length, 2)
+        // A game already reported finished does not come back.
+        endpoint.reply({type: "GameFinished", game_id: "corrC"})
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "corrC", is_my_turn: true}})
+        compare(app.accountOngoingGames.length, 2)
+    }
+
+    // The chooser for several drafts closes with its button when a real-time
+    // game starts under it.
+    function test_theDraftChooserClosesWhenALiveGameStarts() {
+        var draft = function(gameId, revision) {
+            return {gameId: gameId, revision: revision, requestId: null, error: "",
+                    variations: {positions: [{fen: startFen, nodes: []}]}, game: null}
+        }
+        app.reviewVariationDrafts = {"a:1": draft("a", 1), "b:1": draft("b", 2)}
+        app.openGame("live")
+        var snapshot = boardState("live")
+        snapshot.awaiting_game_start = true
+        snapshot.initial_clock_ms = 180000
+        snapshot.main_clock_paused = true
+        endpoint.reply(snapshot)
+        var button = findChild(app, "variationRecoveryButton")
+        verify(button.visible && button.enabled)
+        button.clicked()
+        var dialog = findChild(app, "variationRecoveryDialog")
+        verify(dialog.visible)
+        delete snapshot.awaiting_game_start
+        snapshot.main_clock_paused = false
+        snapshot.legal_moves = [{from: "e2", to: "e4"}]
+        endpoint.reply(snapshot)
+        verify(!button.visible)
+        verify(!dialog.visible)
+    }
+
+    // An accept Lichess refused after the player left Home is named when
+    // Home opens again; a wait is not, since the cooldown shows itself.
+    function test_aRefusedAcceptWaitsForHome_data() {
+        return [{tag: "refused", wait: false}, {tag: "rate limited", wait: true}]
+    }
+
+    function test_aRefusedAcceptWaitsForHome(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "PendingChallenges", challenges: [{id: "c1", challenger: "Owl"}]})
+        home.submitChallengeAction("accept", "c1")
+        var accept = endpoint.sentMessages.filter(function(m) { return m.type === "AcceptChallenge" }).slice(-1)[0]
+        verify(accept)
+        app.navigateTo("SettingsScreen.qml")
+        var failure = {type: "ChallengeActionFailed", challenge_id: "c1", request_id: accept.request_id,
+                       message: "The challenge was cancelled."}
+        if (data.wait) failure.retry_after_ms = 60000
+        endpoint.reply(failure)
+        compare(app.pendingInvitation, null)
+        app.navigateTo("HomeScreen.qml")
+        compare(screen.item.actionError, data.wait ? "" : "The challenge was cancelled.")
+        // Shown once: the next visit starts clean.
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        compare(screen.item.actionError, "")
+    }
+
     // Back is hidden while a real-time game is playable; the draft's shortcut
     // in the top bar must not be a second way off the board.
     function test_anUnsavedDraftWaitsUntilALiveGameCanBeLeft() {

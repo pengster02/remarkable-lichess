@@ -131,6 +131,7 @@ Rectangle {
     // A real-time board that is still playable hides Back; reopening a draft
     // would leave it just the same, so the draft waits until it can.
     readonly property bool screenKeepsPlayer: !!screenLoader.item && screenLoader.item.canNavigateHome === false
+    onScreenKeepsPlayerChanged: if (screenKeepsPlayer) variationRecoveryDialog.visible = false
     // Screen timers reset on navigation. A single shared deadline would pause unrelated features.
     RequestCooldown {
         id: cloudCooldown
@@ -252,6 +253,8 @@ Rectangle {
     // A remounted Home still needs the pending response. Page-local state permits
     // another POST, while always opening on acceptance can replace a later screen.
     property var pendingInvitation: null
+    // A refused accept or decline that came back while Home was closed.
+    property string invitationFailure: ""
 
     function connectivityLabel(compact) {
         if (!root.connectivityKnown) return "Connecting…"
@@ -639,7 +642,12 @@ Rectangle {
             root.resolvedChallengeIds = root.resolvedChallengeIds.concat([id])
         }
         var home = screenLoader.item
-        if (!home || !home.acceptsHomeReply) return
+        if (!home || !home.acceptsHomeReply) {
+            // Home names a refusal when it opens again; a wait shows itself.
+            if (msg.type === "ChallengeActionFailed" && !(msg.retry_after_ms > 0) && !(msg.details_retry_after_ms > 0))
+                root.invitationFailure = msg.message || "Lichess could not complete that action."
+            return
+        }
         home.handleMessage(msg)
         if (accepted) {
             if (request.openOnSuccess) root.openGame(id)
@@ -791,7 +799,15 @@ Rectangle {
             root.accountTurnsSinceRead = seen
         }
         var index = root.accountOngoingGames.findIndex(function(game) { return game.game_id === gameId })
-        if (index === -1) return
+        if (index === -1) {
+            // A game that started after the last read (Next game moves between
+            // boards without passing Home) joins at the end until the next one.
+            if (msg.type === "BoardState" || msg.type === "GameFinished" ||
+                    root.accountFinishedGameIds.indexOf(gameId) !== -1) return
+            root.accountOngoingGames = root.accountOngoingGames.concat(
+                [Object.assign({}, summary, {is_my_turn: myTurn})])
+            return
+        }
         var rows = root.accountOngoingGames.slice()
         if (msg.type === "GameFinished") {
             rows.splice(index, 1)
@@ -800,6 +816,23 @@ Rectangle {
             rows[index] = Object.assign({}, rows[index], {is_my_turn: myTurn})
         }
         root.accountOngoingGames = rows
+    }
+
+    // Replies only a fresh Lichess request produces. Once signed in nothing
+    // probes connectivity, so without them an earlier failed Home read would
+    // leave the bar offline on every other screen. They only clear a known
+    // offline state: until Home's games read answers, that read decides (so
+    // Home's own ratings are not here), and cached replays never count.
+    readonly property var lichessReachedTypes: [
+        "GameHistory", "GameMoves", "SeekCreated", "CorrespondenceSeekPosted", "ChallengeCreated",
+        "ComputerGameCreated", "OpenChallengeCreated", "ChallengeAccepted", "ChallengeDeclined",
+        "MoveSubmitted", "GameActionCompleted", "ChatSent", "AccountEventsResumed", "PgnExported"
+    ]
+
+    function noteLichessReached(msg) {
+        if (!root.hasToken || !root.connectivityKnown || root.online ||
+                root.lichessReachedTypes.indexOf(msg.type) === -1) return
+        root.applyConnectivity({type: "ConnectivityState", online: true})
     }
 
     function forgetAccountGames() {
@@ -829,6 +862,7 @@ Rectangle {
         root.challengeRetryPending = false
         root.challengesLoading = false
         root.pendingInvitation = null
+        root.invitationFailure = ""
         root.pendingReview = null
         root.reviewRetryCandidate = null
         root.reviewVariationDrafts = {}
@@ -1059,6 +1093,7 @@ Rectangle {
         applicationID: "remarkable-lichess"
         onMessageReceived: (type, contents) => {
             var msg = JSON.parse(contents)
+            root.noteLichessReached(msg)
             if (msg.type === "SignInOptions") {
                 root.qrSignInAvailable = msg.qr_available !== false
             } else if (msg.type === "HomeReadCooldowns") {
@@ -1080,6 +1115,7 @@ Rectangle {
                     }
                     root.resolvedChallengeIds = []
                     root.pendingInvitation = null
+                    root.invitationFailure = ""
                     root.reviewVariationDrafts = {}
                     pgnExport.reset()
                     root.forgetSpeedRatings()
@@ -1439,6 +1475,13 @@ Rectangle {
                 if (msg.type === "GameStreamReconnecting" && root.hasToken && msg.finish)
                     root.applyFinishToReview({game_id: msg.game_id, rated: msg.finish.rated, aborted: msg.finish.aborted})
                 if (msg.type === "GameStreamFailed") root.releaseReviewBoard(msg.game_id)
+                // The open board lost its stream with no wait or finish to
+                // explain it: the bar says Connecting… like the board's
+                // "Reconnecting…", and a stream frame brings Online back.
+                if (msg.type === "GameStreamReconnecting" && root.hasToken && msg.game_id === root.selectedGameId &&
+                        !(msg.retry_after_ms > 0) && !msg.finish && root.connectivityKnown) {
+                    root.connectivityKnown = false
+                }
                 // Deliberately never navigates on its own (confirmed via the PC
                 // emulator: a bare reconnect message with no real game yet threw the
                 // user onto a genuinely empty, un-escapable Board screen). Only
@@ -1791,6 +1834,11 @@ Rectangle {
             if (item.hasOwnProperty("gameActionCoolingDown")) {
                 item.gameActionCoolingDown = Qt.binding(function() { return gameActionCooldown.running })
                 item.gameActionUnavailable = Qt.binding(function() { return gameActionCooldown.unavailable })
+            }
+            // After backendSender: Home's opening refresh clears its notices.
+            if (root.invitationFailure && item.hasOwnProperty("actionError")) {
+                item.actionError = root.invitationFailure
+                root.invitationFailure = ""
             }
         }
     }
