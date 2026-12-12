@@ -2749,12 +2749,15 @@ fn a_set_position_review_is_proven_by_the_board() {
 /// so Review infers the usual start and opens. The finished board then shows
 /// the real start; leaving Review for it keeps the export only when asked to,
 /// and the board's retry replays that export from the board's start without
-/// asking Lichess again.
+/// asking Lichess again. Closing that review again without keeping it lets
+/// the export go.
 #[cfg(feature = "test-endpoint")]
 fn a_review_left_for_the_board_keeps_its_export_when_asked() {
     const START: &str = "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w KQkq - 0 1";
     let (lichess, mut frontend) = signed_in("kept-review");
-    for (id, retain, opens) in [("kept0001", true, true), ("kept0002", false, false)] {
+    // The third keeps the export, then lets it go when the board is left too.
+    for (id, retain, released) in [("kept0001", true, false), ("kept0002", false, false), ("kept0003", true, true)] {
+        let opens = retain && !released;
         let stream = format!("/api/board/game/stream/{id}");
         let export_route = format!("GET /game/export/{id}");
         lichess.stream(&stream);
@@ -2783,7 +2786,7 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
             },
             "moves": "e4 e5", "clock": {"initial": 600, "increment": 0, "totalTime": 600},
         }));
-        let request_id = if retain { 600 } else { 610 };
+        let request_id = match id { "kept0001" => 600, "kept0002" => 610, _ => 620 };
         let inferred = review(&mut frontend, json!({"type": "RequestGameMoves", "game_id": id, "request_id": request_id}));
         assert_eq!((&inferred["type"], &inferred["initial_fen_inferred"], &inferred["archive_retained"]),
                    (&json!("GameMoves"), &json!(true), &json!(true)), "{inferred}");
@@ -2798,6 +2801,9 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
         let line_hash = board["terminal_line_hash"].as_str().unwrap().to_owned();
 
         frontend.send(json!({"type": "CancelGameReview", "request_id": request_id, "retain_archive": retain}));
+        if released {
+            frontend.send(json!({"type": "CancelGameReview", "request_id": request_id, "retain_archive": false}));
+        }
         lichess.route(&export_route, 500, json!({"error": "boom"}));
         let asked = lichess.requests().iter().filter(|request| request.starts_with(&export_route)).count();
         let reply = review(&mut frontend, json!({
