@@ -1100,6 +1100,16 @@ impl SignInRequest {
 
 /// A failed sign-in check, with what to do next: Lichess's reason when it
 /// answered, and connection advice only when it could not be reached.
+/// The system's own words ("Read-only file system (os error 30)") mean
+/// nothing on the tablet, so a failed sign-out says what went wrong plainly.
+fn sign_in_removal_failure(kind: std::io::ErrorKind) -> &'static str {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+    match kind {
+        PermissionDenied | ReadOnlyFilesystem => "The tablet would not let the app remove its saved sign-in.",
+        _ => "Could not remove the saved sign-in from this tablet.",
+    }
+}
+
 fn sign_in_check_message(failed: &str, answer: Option<&str>) -> String {
     match answer {
         Some(reason) => format!("{failed} {reason}"),
@@ -2610,7 +2620,8 @@ impl LichessBackend {
         });
         if let Err(error) = std::fs::remove_file(&self.token_path) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("Could not remove the saved sign-in: {error}"));
+                log::warn!("could not remove the saved sign-in: {error}");
+                return Err(sign_in_removal_failure(error.kind()).into());
             }
         }
         self.clear_authenticated_account().await;
@@ -5157,15 +5168,9 @@ async fn announce_game_reconnect(
         rated: game.rated,
     });
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) {
+        // The account event and the open that follows a recorded finish
+        // already freeze this board and apply Casual; neither is undone.
         session.mark_stream_disconnected();
-        // A backstop: the account event and the next open already freeze the
-        // board and apply Casual. A finish recorded any other way still must.
-        if let Some(finish) = finish {
-            if !session.awaiting_final_position() {
-                session.wait_for_final_position();
-            }
-            session.rated &= finish.rated.unwrap_or(true);
-        }
     }
     send_locked(replier, write_lock, &BackendMessage::GameStreamReconnecting {
         game_id: game_id.to_owned(),
@@ -6795,7 +6800,10 @@ mod sign_out_tests {
 
         // The client has no Debug output, which would print its token.
         let error = backend.remove_sign_in().await.err().expect("the token could not be removed");
-        assert!(error.starts_with("Could not remove the saved sign-in: "), "{error}");
+        assert_eq!(error, "Could not remove the saved sign-in from this tablet.");
+        for kind in [std::io::ErrorKind::PermissionDenied, std::io::ErrorKind::ReadOnlyFilesystem] {
+            assert_eq!(super::sign_in_removal_failure(kind), "The tablet would not let the app remove its saved sign-in.");
+        }
         assert!(backend.client.is_some());
         assert_eq!(backend.username.as_deref(), Some("Alice"));
         assert!(server.received_requests().await.unwrap().is_empty());

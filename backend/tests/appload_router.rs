@@ -334,6 +334,22 @@ fn signed_out_requests_are_answered_without_the_network() {
     }
     assert!(!has_type(&replies, "TokenInvalid"), "a scoped read is not a sign-out: {replies:#?}");
 
+    // So do requests that would start a game or export one.
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "request_id": 27}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c1", "request_id": 28}));
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "abcd1234", "request_id": 29}));
+    let replies = frontend.read_until("the account actions", |replies| (27..=29).all(|id| answered(replies, id)));
+    let by_id = |id: u64| replies.iter().find(|reply| answered(std::slice::from_ref(reply), id)).unwrap();
+    for (id, kind, message) in [
+        (27, "SeekFailed", "Sign in to Lichess to find an opponent."),
+        (28, "ChallengeActionFailed", "Sign in to Lichess to respond to challenges."),
+        (29, "PgnExportFailed", "Not signed in to Lichess"),
+    ] {
+        let reply = by_id(id);
+        assert_eq!(reply["type"], kind, "{reply}");
+        assert!(reply.as_object().unwrap().values().any(|value| value == message), "{reply}");
+    }
+
     // Requests that need no answer leave the backend running.
     frontend.send(json!({"type": "LeaveGame", "game_id": "abcd1234"}));
     frontend.send(json!({"type": "CancelLogin", "request_id": 30}));
@@ -900,6 +916,12 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     assert!(position(&replies, &|reply| reply["type"] == "TokenVerified") < position(&replies, &announced), "{replies:#?}");
     assert_eq!(replies[position(&replies, &announced).unwrap()]["days"], 5, "{replies:#?}");
     assert!(!has_type(&replies, "CorrespondenceSeekPosted"), "{replies:#?}");
+    // The reloaded screen, starting its ids again, cannot post a second game meanwhile.
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "request_id": 105}));
+    let replies = frontend.read_until("the refused second game", |replies| answered(replies, 105));
+    let refused = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 105)).unwrap();
+    assert_eq!((&refused["type"], &refused["message"]),
+        (&json!("SeekFailed"), &json!("Another game or link is being created.")), "{refused}");
     lichess.release(SEEK);
     let posted = |reply: &Value| reply["type"] == "CorrespondenceSeekPosted" && reply["request_id"] == 104;
     let replies = frontend.read_until("the seek posted before the cancel", |replies| replies.iter().any(posted));
@@ -1217,7 +1239,8 @@ fn draw_offers_are_declined_and_accepted_with_a_human() {
 }
 
 /// The other board actions with a human: abort before the second move; then,
-/// in another game, give time, offer a takeback in a casual game, and resign.
+/// in another game, give time (refusing a gift out of range and a second
+/// action while it posts), offer a takeback in a casual game, and resign.
 #[cfg(feature = "test-endpoint")]
 fn abort_add_time_takeback_and_resign_with_a_human() {
     let finished_board = |frontend: &mut Frontend, what: &str| {
@@ -1247,8 +1270,22 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
     assert_eq!(board.last["can_abort"], false);
     assert_eq!(board.last["can_give_time"], true);
     assert_eq!(board.last["can_offer_takeback"], true, "a casual game with a human: {}", board.last);
+    let refused = |frontend: &mut Frontend, what: &str, id: u64| {
+        let replies = frontend.read_until(what, |replies| answered(replies, id));
+        let reply = replies.into_iter().find(|reply| answered(std::slice::from_ref(reply), id)).unwrap();
+        assert_eq!(reply["type"], "GameActionFailed", "{reply}");
+        reply["message"].as_str().unwrap().to_owned()
+    };
+    frontend.send(json!({"type": "AddTime", "seconds": 90, "request_id": 158, "expected_game_id": "g1"}));
+    assert_eq!(refused(&mut frontend, "a gift too large", 158), "Time gift must be between 5 and 60 seconds");
+    // A second action while one is posting is refused rather than queued.
     lichess.route("POST /api/round/g1/add-time/15", 200, json!({"ok": true}));
+    lichess.hold("POST /api/round/g1/add-time/15");
     frontend.send(json!({"type": "AddTime", "seconds": 15, "request_id": 161, "expected_game_id": "g1"}));
+    lichess.wait_for_request("POST /api/round/g1/add-time/15");
+    frontend.send(json!({"type": "Resign", "request_id": 159, "expected_game_id": "g1"}));
+    assert_eq!(refused(&mut frontend, "a second action", 159), "A board action is already in progress.");
+    lichess.release("POST /api/round/g1/add-time/15");
     completed(&mut frontend, "the time gift", 161);
     lichess.route("POST /api/board/game/g1/takeback/true", 200, json!({"ok": true}));
     frontend.send(json!({
@@ -2625,7 +2662,7 @@ fn action_waits_reach_a_reloaded_screen() {
 /// The tablet's storage fails. A saved token that cannot be read is reported,
 /// not taken for a sign-out. A token Lichess accepts is still not installed
 /// when it cannot be saved, so the next start is not signed out by surprise. A settings change that cannot be saved answers with the settings
-/// as they stand on disk.
+/// as they stand on disk, and a sign-out that cannot remove the token says so.
 #[cfg(feature = "test-endpoint")]
 fn a_tablet_that_cannot_save_says_so() {
     let lichess = mock_lichess::MockLichess::start();
@@ -2667,6 +2704,13 @@ fn a_tablet_that_cannot_save_says_so() {
     assert!(failed["message"].as_str().unwrap().starts_with("failed to save settings: "), "the prefix the screen strips: {failed}");
     // The settings are flattened into the reply.
     assert_eq!((&failed["dark_mode"], &failed["board_theme"]), (&json!(false), &json!("brown")), "the settings on disk, not the unsaved change: {failed}");
+
+    // Signing out cannot remove the saved token either, and says so plainly.
+    frontend.send(json!({"type": "LogOut"}));
+    let replies = frontend.read_until("the failed sign-out", |replies| has_type(replies, "LogoutFailed"));
+    let failed = replies.iter().find(|reply| reply["type"] == "LogoutFailed").unwrap();
+    assert_eq!(failed["message"], "Could not remove the saved sign-in from this tablet.", "{failed}");
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
     drop((frontend, lichess));
 }
 
@@ -3009,8 +3053,9 @@ fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
     assert_eq!(sent(), asked, "{:#?}", lichess.requests());
 }
 
-/// Signing in by pasting a token: a blank one is refused on the tablet, one
-/// without Board play is refused and not saved, and a good one with stray
+/// Signing in by pasting a token: a blank one is refused on the tablet, and
+/// one without Board play, one Lichess no longer knows, or one for another
+/// account is refused and not saved, and a good one with stray
 /// whitespace is saved trimmed once the screen completes the sign-in. Settings saved then (with one
 /// unknown piece set) and the token both survive restarting the backend.
 #[cfg(feature = "test-endpoint")]
@@ -3044,6 +3089,25 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
     let readonly = refused(&mut frontend, "lip_readonly", 121);
     assert_eq!(readonly["reason"], "Create a Lichess token with Board play (board:play) permission.", "{readonly}");
     assert!(!token_file.exists(), "a refused token is not saved");
+
+    let rejected = "Lichess rejected this sign-in. Check the token and its permissions.";
+    lichess.route("POST /api/token/test", 200, json!({"lip_revoked": null}));
+    let revoked = refused(&mut frontend, "lip_revoked", 123);
+    assert_eq!(revoked["reason"], rejected, "{revoked}");
+    lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "someone", "scopes": "board:play"}}));
+    let other = refused(&mut frontend, "lip_other", 124);
+    assert_eq!(other["reason"], "Could not verify your sign-in. Lichess named another account for this token.", "{other}");
+    lichess.route("GET /api/account", 401, json!({"error": "No such token"}));
+    let unknown = refused(&mut frontend, "lip_unknown", 125);
+    assert_eq!(unknown["reason"], rejected, "{unknown}");
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    // A screen from before request IDs is told plainly, with no request to match.
+    lichess.route("POST /api/token/test", 200, json!({"lip_revoked": null}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_revoked"}));
+    let replies = frontend.read_until("the older screen's refusal", |replies| has_type(replies, "TokenInvalid"));
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    assert_eq!(invalid["reason"], "Lichess rejected the sign-in.", "{invalid}");
+    assert!(!token_file.exists(), "no refused token is saved");
 
     lichess.route("POST /api/token/test", 200, json!({"lip_good": {"userId": "me", "scopes": "board:play,challenge:read"}}));
     frontend.send(json!({"type": "SaveToken", "token": " lip_good\n", "request_id": 122}));
