@@ -1320,8 +1320,10 @@ pub enum BackendMessage {
     PlayerStatuses { game_id: String, players: Box<[PlayerStatusSummary]> },
     PendingChallenges {
         challenges: Vec<ChallengeInfo>,
-        // The list kept from an earlier read, replayed before a read or a
-        // failure: it proves no read succeeded, so a list error stays shown.
+        // Set on every list that is not a read's own reply: the kept list
+        // replayed before a read or a failure, and the kept list trimmed by
+        // an event or a gone invitation. It proves no read succeeded, so a
+        // list error stays shown.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cached: bool,
     },

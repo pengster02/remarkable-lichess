@@ -3150,10 +3150,14 @@ impl LichessBackend {
                 }
                 ChallengeAction::Decline => {
                     let reason = list.lock().expect("challenge list lock poisoned").decline_reason(&request.challenge_id);
-                    client.decline_challenge(&request.challenge_id, reason).await.map_err(ChallengeResponseError::Request)
+                    match client.decline_challenge(&request.challenge_id, reason).await {
+                        // An invitation Lichess no longer has is as good as declined.
+                        Err(error) if challenge_gone(&error) => Ok(()),
+                        result => result.map_err(ChallengeResponseError::Request),
+                    }
                 }
             };
-            // An invitation Lichess no longer has may never get a cancel event.
+            // An accept Lichess can't find may never get a cancel event.
             let gone = matches!(&result, Err(ChallengeResponseError::Request(error)) if challenge_gone(error));
             let (failure, reread) = match result {
                 Ok(()) => (None, false),
@@ -3177,7 +3181,7 @@ impl LichessBackend {
                     let mut list = list.lock().expect("challenge list lock poisoned");
                     if list.resolve(&request.challenge_id) {
                         if let Some(challenges) = list.snapshot.clone() {
-                            send_locked(&replier, &write_lock, &BackendMessage::PendingChallenges { challenges, cached: false });
+                            send_locked(&replier, &write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
                         }
                     }
                 }
@@ -3388,7 +3392,7 @@ async fn read_account_events(
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             let (first, changed) = list.observe_start(&game.id);
                             if let Some(challenges) = changed {
-                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: false });
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
                             }
                             first
                         };
@@ -3438,7 +3442,7 @@ async fn read_account_events(
                             }
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             if let Some(challenges) = list.observe_resolution(&challenge.id) {
-                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: false });
+                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
                             }
                         }
                         let _ = refresh_challenges.try_send(());

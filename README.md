@@ -430,11 +430,11 @@ lichess.org and its opening explorer:
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
   or accepted on the phone, rating changes after a rated finish, an invitation
-  Lichess no longer has, invitations checked before accepting (terms gone,
-  unreadable or too vague included), declines that say why in both directions,
-  a token without challenge permission, real-time and correspondence seeks,
-  and game creation that waits out maintenance and rate limits, even across a
-  reload.
+  Lichess no longer has (accepting fails, declining succeeds), invitations
+  checked before accepting (terms gone, unreadable or too vague included),
+  declines that say why in both directions, a token without challenge
+  permission, real-time and correspondence seeks, and game creation that
+  waits out maintenance and rate limits, even across a reload.
 - History and review: history paging and filters, a page or a game too large
   to send, PGN export, failed and rate-limited loads, cancelled loads, review
   with cloud evaluations and a full evaluation queue, a set-position review
