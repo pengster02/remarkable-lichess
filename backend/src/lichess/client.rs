@@ -19,6 +19,13 @@ use std::time::{Duration, SystemTime};
 pub struct LichessClient {
     http: reqwest::Client,
     no_redirect_http: reqwest::Client,
+    // Long-lived streams get a fresh connection each and never share a pool.
+    // hyper can hand a connection back to its pool once a response's headers
+    // are in, before the body ends. A one-shot request that took a streaming
+    // connection from the pool would then wait behind a stream that never
+    // ends, until its timeout (seen under load in the router scenarios). A
+    // stream gains nothing from a pool: it holds its connection to the end.
+    stream_http: reqwest::Client,
     base_url: String,
     token: String,
     request_timeout: std::time::Duration,
@@ -410,6 +417,14 @@ impl LichessClient {
                 .user_agent(LICHESS_USER_AGENT)
                 .build()
                 .expect("nonredirecting HTTP client always builds"),
+            // A redirect could drop the bearer and make a valid account look unauthorized.
+            stream_http: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .pool_max_idle_per_host(0)
+                .user_agent(LICHESS_USER_AGENT)
+                .build()
+                .expect("stream HTTP client always builds"),
             base_url,
             token,
             request_timeout: ONE_SHOT_REQUEST_TIMEOUT,
@@ -930,7 +945,7 @@ impl LichessClient {
         }
         form.extend(seek_rating_range_field(rating_range)?);
         let resp = self
-            .send_direct_authenticated_stream("create_seek", self.no_redirect_http.post(format!("{}/api/board/seek", self.base_url))
+            .send_direct_authenticated_stream("create_seek", self.stream_http.post(format!("{}/api/board/seek", self.base_url))
                 .form(&form))
             .await?;
         Ok(response_to_lines(resp))
@@ -993,7 +1008,7 @@ impl LichessClient {
         form.extend([("keepAliveStream", "true".to_string()), ("color", color.to_string())]);
         form.extend(start_position_form(fen));
         let resp = self
-            .send_direct_authenticated_stream("create_challenge", self.no_redirect_http.post(format!("{}/api/challenge/{}", self.base_url, username))
+            .send_direct_authenticated_stream("create_challenge", self.stream_http.post(format!("{}/api/challenge/{}", self.base_url, username))
                 .form(&form))
             .await?;
         let mut lines = response_to_lines(resp);
@@ -1059,7 +1074,7 @@ impl LichessClient {
         let resp = self
             .send_direct_authenticated_stream(
                 &format!("stream {url_path}"),
-                self.no_redirect_http.get(format!("{}{}", self.base_url, url_path)),
+                self.stream_http.get(format!("{}{}", self.base_url, url_path)),
             )
             .await?;
         Ok(response_to_lines(resp))
