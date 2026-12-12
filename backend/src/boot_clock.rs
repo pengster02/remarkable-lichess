@@ -12,14 +12,22 @@ use std::time::{Duration, Instant};
 
 static CLOCK: Mutex<BootClock> = Mutex::new(BootClock { base: None, slept: Duration::ZERO });
 
+/// The most uptime that may pass around the first reading's instant before
+/// it is taken again. Uptime counts hundredths, so one tick is usual.
+const BASE_GAP: Duration = Duration::from_millis(50);
+/// How many times the first reading is taken before its gap is accepted.
+const BASE_ATTEMPTS: usize = 3;
+
 /// `Instant::now()` plus the time slept since the first call. Only compare
 /// it with other instants from here.
 pub fn now() -> Instant {
-    // Uptime first: a delay between the two reads then makes the time slept
-    // come out short, which the largest-reading rule drops, never long.
-    let uptime = std::fs::read_to_string("/proc/uptime").ok().and_then(|text| parse_uptime(&text));
-    let instant = Instant::now();
-    CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reading(instant, uptime)
+    let mut clock = CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (instant, uptime) = clock.sample(read_uptime, Instant::now);
+    clock.reading(instant, uptime)
+}
+
+fn read_uptime() -> Option<Duration> {
+    std::fs::read_to_string("/proc/uptime").ok().and_then(|text| parse_uptime(&text))
 }
 
 struct BootClock {
@@ -28,6 +36,32 @@ struct BootClock {
 }
 
 impl BootClock {
+    /// One reading of both clocks, uptime first: a delay between the two
+    /// then makes the time slept come out short, which the largest-reading
+    /// rule in [`BootClock::reading`] drops. The first reading is the base,
+    /// where a delay or a suspend between the two would instead count as time
+    /// slept in every later reading, so uptime is read again after the
+    /// instant, and the pair taken again while the two uptimes are apart.
+    fn sample(
+        &self,
+        mut read_uptime: impl FnMut() -> Option<Duration>,
+        mut read_instant: impl FnMut() -> Instant,
+    ) -> (Instant, Option<Duration>) {
+        let mut attempt = 1;
+        loop {
+            let uptime = read_uptime();
+            let instant = read_instant();
+            let Some(before) = uptime.filter(|_| self.base.is_none()) else {
+                return (instant, uptime);
+            };
+            let settled = read_uptime().is_none_or(|after| after.saturating_sub(before) <= BASE_GAP);
+            if settled || attempt == BASE_ATTEMPTS {
+                return (instant, uptime);
+            }
+            attempt += 1;
+        }
+    }
+
     fn reading(&mut self, instant: Instant, uptime: Option<Duration>) -> Instant {
         if let Some(uptime) = uptime {
             let (base_instant, base_uptime) = *self.base.get_or_insert((instant, uptime));
@@ -101,6 +135,67 @@ mod tests {
         assert_eq!(parse_uptime(""), None);
         assert_eq!(parse_uptime("soon 1.0"), None);
         assert_eq!(parse_uptime("-4.00 1.0"), None);
+    }
+
+    /// Scripted readings of uptime (in milliseconds) and of the instant (in
+    /// milliseconds after `start`), with how many of each were taken.
+    fn scripted(
+        clock: &BootClock,
+        start: Instant,
+        uptimes: &[u64],
+        instants: &[u64],
+    ) -> ((Instant, Option<Duration>), usize, usize) {
+        let (mut uptime_reads, mut instant_reads) = (0, 0);
+        let sample = clock.sample(
+            || {
+                uptime_reads += 1;
+                Some(Duration::from_millis(uptimes[uptime_reads - 1]))
+            },
+            || {
+                instant_reads += 1;
+                start + Duration::from_millis(instants[instant_reads - 1])
+            },
+        );
+        (sample, uptime_reads, instant_reads)
+    }
+
+    #[test]
+    fn a_sleep_during_the_first_reading_is_not_counted() {
+        let start = Instant::now();
+        let mut clock = BootClock { base: None, slept: Duration::ZERO };
+        // An hour asleep between the first uptime and the instant.
+        let ((instant, uptime), uptime_reads, instant_reads) =
+            scripted(&clock, start, &[100_000, 3_700_000, 3_700_000, 3_700_000], &[0, 5]);
+        assert_eq!((uptime_reads, instant_reads), (4, 2));
+        assert_eq!(uptime, Some(Duration::from_millis(3_700_000)));
+        let first = clock.reading(instant, uptime);
+        // Two seconds awake after it.
+        let later = clock.reading(start + Duration::from_millis(2_005), Some(Duration::from_millis(3_702_000)));
+        assert_eq!(later - first, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn later_readings_and_settled_first_ones_read_uptime_once() {
+        let start = Instant::now();
+        let mut clock = BootClock { base: None, slept: Duration::ZERO };
+        // One hundredth between the two uptimes is the counter's own step.
+        let ((instant, uptime), uptime_reads, _) = scripted(&clock, start, &[100_000, 100_010], &[0]);
+        assert_eq!(uptime_reads, 2);
+        assert_eq!(uptime, Some(Duration::from_millis(100_000)));
+        clock.reading(instant, uptime);
+        let (sample, uptime_reads, instant_reads) = scripted(&clock, start, &[101_000], &[1_000]);
+        assert_eq!((uptime_reads, instant_reads), (1, 1));
+        assert_eq!(sample, (start + Duration::from_secs(1), Some(Duration::from_millis(101_000))));
+    }
+
+    #[test]
+    fn a_first_reading_that_never_settles_is_taken_at_the_last_attempt() {
+        let start = Instant::now();
+        let clock = BootClock { base: None, slept: Duration::ZERO };
+        let uptimes = [100_000, 100_100, 100_200, 100_300, 100_400, 100_500];
+        let ((instant, uptime), uptime_reads, instant_reads) = scripted(&clock, start, &uptimes, &[0, 100, 200]);
+        assert_eq!((uptime_reads, instant_reads), (6, 3));
+        assert_eq!((instant, uptime), (start + Duration::from_millis(200), Some(Duration::from_millis(100_400))));
     }
 
     #[test]

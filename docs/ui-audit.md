@@ -177,11 +177,15 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   ends on real time after the tablet's clock is set back, and the board and
   Home clocks keep running (they read `SteadyClock.js`, a clock that never
   runs back and catches up on each tick's proven interval); the same wait
-  reported twice runs from its second report; a Home wait saved before a
+  reported twice runs from its second report, a shorter one turned down
+  before a set-back still holds to its own end, and a wait's `running`
+  changes only when it starts or ends, so a later deadline no longer clears
+  move prompts, premoves or errors; a Home wait saved before a
   set-back keeps only what was left of it; a board reads the game list again when the account
   stream reconnects, so Next game drops a game that finished while the
   tablet slept; and the backend ages cached Home games and board clocks by
-  time slept too (`boot_clock`, from the kernel's uptime). The
+  time slept too (`boot_clock`, from the kernel's uptime, whose first
+  reading is taken again if the tablet sleeps in the middle of it). The
   audit still reports 50 states, 0 findings.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
