@@ -39,7 +39,9 @@ TestCase {
         compare(cooldown.retryAt, 0)
     }
 
-    // A clock set forward never ends a wait early.
+    // A clock set forward does not by itself end a wait early: its count
+    // runs its time. (A shorter wait reported after one can: the jump reads
+    // like sleep.)
     function test_aClockSetForwardDoesNotCutTheWaitShort() {
         var cooldown = shiftedCooldown()
         verify(cooldown.extend(1500))
@@ -244,5 +246,56 @@ TestCase {
         wait(1500)
         compare(expiredCount, 0)
         compare(runningChanges, [true, false])
+    }
+
+    // However many waits are reported, one that ends later than the rest is
+    // never dropped to make room: here the one turned down after a set-back.
+    function test_manyWaitsKeepTheOneThatEndsLast() {
+        var cooldown = shiftedCooldown()
+        var start = Date.now()
+        verify(cooldown.extend(6000))
+        verify(!cooldown.extend(5990))
+        verify(!cooldown.extend(5980))
+        wait(2500)
+        clockOffset = -2000
+        verify(!cooldown.extend(5000))
+        verify(!cooldown.extend(100))
+        verify(!cooldown.extend(50))
+        wait(4500)
+        verify(cooldown.running, "the wait that ends last was dropped")
+        tryCompare(cooldown, "running", false, 2500)
+        verify(Date.now() - start >= 7400, "the wait ended early")
+        compare(expiredCount, 1)
+    }
+
+    // A handler of the latest count changing may extend the wait: retryAt
+    // then shows the extension, not the count it replaced.
+    function test_aHandlerOfTheLatestCountCanExtendTheWait() {
+        var cooldown = shiftedCooldown()
+        var armed = true
+        cooldown.primaryChanged.connect(function() {
+            if (!armed || !cooldown.primary) return
+            armed = false
+            verify(cooldown.extend(5000))
+        })
+        var start = Date.now()
+        verify(cooldown.extend(1000))
+        verify(Math.abs(cooldown.retryAt - (start + 5000)) < 100, "retryAt shows " + (cooldown.retryAt - start))
+        wait(2000)
+        verify(cooldown.running, "the extension ended with the count it replaced")
+        tryCompare(cooldown, "running", false, 4500)
+        compare(expiredCount, 1)
+    }
+
+    // A wait saved for later reads no later than it can end: retryAt still
+    // reads on the clock from before a set-back until a count ticks.
+    function test_theSavedDeadlineAllowsForASetBack() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(5000))
+        compare(cooldown.latestDeadline(), cooldown.retryAt)
+        clockOffset = -10000
+        verify(cooldown.latestDeadline() <= cooldown.retryAt - 9900)
+        cooldown.retryAt = 0
+        compare(cooldown.latestDeadline(), 0)
     }
 }

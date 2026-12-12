@@ -6,7 +6,10 @@ import QtQuick 2.5
 // last count runs out. retryAt is when that is, read on the wall clock; it is
 // written from outside too, which starts over with one count to that time.
 // `running` changes only when a wait starts or ends, never as a count
-// restarts, since screens clear prompts and errors when it changes.
+// restarts, since screens clear prompts and errors when it changes. A handler
+// of `running`, or of a binding to it, must not change the wait at once (QML
+// drops a write to a binding's source from its own change); writing retryAt
+// the value it shows changes nothing, as QML sends no change for it.
 QtObject {
     id: cooldown
     property double retryAt: 0
@@ -25,10 +28,14 @@ QtObject {
     property Timer primary: null
     property double sampledAt: 0
     readonly property int interval: cooldown.primary ? cooldown.primary.interval : 0
+    // Each count lasts no longer than its own wait, and the same wait
+    // reported again replaces its count, so few are ever kept.
     property var counts: []
     // retryAt as the counts last showed it; any other value came from outside.
     property double shownAt: 0
-    readonly property int maxCounts: 4
+    // Counts one show() from the next, so that a handler of a change it makes
+    // that shows the counts again leaves the rest of the earlier one undone.
+    property int showing: 0
 
     property Component countComponent: Component {
         Timer {
@@ -76,10 +83,6 @@ QtObject {
         // late, so the new wait may end before them, or after.
         var kept = cooldown.counts.filter(function(count) { return cooldown.latestEnd(count, now) > deadline })
         cooldown.counts.filter(function(count) { return kept.indexOf(count) === -1 }).forEach(cooldown.drop)
-        if (kept.length >= cooldown.maxCounts) {
-            kept.sort(function(a, b) { return cooldown.latestEnd(a, now) - cooldown.latestEnd(b, now) })
-            cooldown.drop(kept[0])
-        }
         cooldown.add(deadline - now, now)
         cooldown.show()
         return kept.length === 0
@@ -91,6 +94,15 @@ QtObject {
     // the count end later.
     function latestEnd(count, now) {
         return count.anchor + count.left - Math.max(0, count.anchor - now)
+    }
+
+    // The latest the wait can end, for saving it: retryAt can read late
+    // after a set-back that shows.
+    function latestDeadline() {
+        var now = cooldown.wallClock()
+        return cooldown.counts.reduce(function(latest, count) {
+            return Math.max(latest, cooldown.latestEnd(count, now))
+        }, 0)
     }
 
     function tick(count) {
@@ -135,12 +147,15 @@ QtObject {
     // Shows the count that ends last. The state is complete before retryAt
     // changes, since handlers of that change may extend or clear the wait.
     function show() {
+        var showing = ++cooldown.showing
         var latest = null
         cooldown.counts.forEach(function(count) {
             if (!latest || count.anchor + count.left > latest.anchor + latest.left) latest = count
         })
         cooldown.primary = latest
+        if (showing !== cooldown.showing) return
         if (latest) cooldown.sampledAt = latest.anchor
+        if (showing !== cooldown.showing) return
         var shown = latest ? Math.max(1, latest.anchor + latest.left) : 0
         cooldown.shownAt = shown
         cooldown.retryAt = shown
