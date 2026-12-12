@@ -369,10 +369,12 @@ Rectangle {
     // the opponent's own offer came (rematchOffer); New opponent seeks
     // again for a seek's game.
     property var rematchTerms: null
-    readonly property bool rematchOffered: !!boardScreen.rematchTerms &&
+    // Another game being opened (Next game, an accepted rematch) takes the
+    // replays away until it loads: they would repeat the game left.
+    readonly property bool rematchOffered: boardScreen.finishedGameSelected && !!boardScreen.rematchTerms &&
         ((typeof boardScreen.rematchTerms.username === "string" && boardScreen.rematchTerms.username.length > 0) ||
          boardScreen.rematchTerms.level >= 1)
-    readonly property bool newOpponentOffered: !!boardScreen.rematchTerms &&
+    readonly property bool newOpponentOffered: boardScreen.finishedGameSelected && !!boardScreen.rematchTerms &&
         boardScreen.rematchTerms.new_opponent === true
     // The opponent's own Rematch reaches the account as an invitation to
     // the next game (main.qml keeps those naming a finished game). Rematch
@@ -381,8 +383,11 @@ Rectangle {
     property var rematchOffers: []
     property var acceptRematchOffer: null
     property string acceptingInvitationId: ""
+    // Why Lichess refused the accept, shown on the card that asked.
+    property string rematchRefusal: ""
+    onGameIdChanged: rematchRefusal = ""
     readonly property var rematchOffer: {
-        if (!boardScreen.gameOver || !boardScreen.gameId) return null
+        if (!boardScreen.finishedGameSelected) return null
         var offers = boardScreen.rematchOffers || []
         for (var i = 0; i < offers.length; i++) {
             if (offers[i].rematch_of === boardScreen.gameId && offers[i].board_supported !== false) return offers[i]
@@ -2959,6 +2964,16 @@ Rectangle {
                     color: theme.text
                 }
                 Text {
+                    objectName: "rematchRefusalNotice"
+                    width: parent.width
+                    visible: text.length > 0
+                    text: boardScreen.rematchRefusal
+                    wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    color: theme.textMuted
+                }
+                Text {
                     objectName: "gameOverFinalPositionNotice"
                     width: parent.width
                     visible: boardScreen.finalPositionUnavailable
@@ -3258,8 +3273,10 @@ Rectangle {
     function startRematch() {
         var offer = boardScreen.rematchOffer
         if (offer !== null) {
-            if (!boardScreen.acceptingRematch && boardScreen.acceptRematchOffer)
-                boardScreen.acceptRematchOffer(offer.id)
+            if (boardScreen.acceptingRematch || !boardScreen.acceptRematchOffer) return
+            boardScreen.rematchRefusal = ""
+            var refusal = boardScreen.acceptRematchOffer(offer.id)
+            if (refusal) boardScreen.showRematchRefusal(refusal)
             return
         }
         var terms = boardScreen.rematchTerms
@@ -3270,6 +3287,13 @@ Rectangle {
             minutes: terms.minutes, increment: terms.increment, days: terms.days,
             rated: terms.rated === true, color: terms.color, fen: terms.fen || ""
         })
+    }
+
+    // On the result card when it is up, else in the status line.
+    function showRematchRefusal(message) {
+        var text = message || "Lichess could not accept the rematch."
+        if (boardScreen.gameOver && boardScreen.showGameOverDialog) boardScreen.rematchRefusal = text
+        else boardScreen.boardNotice = {text: text, positionBound: false}
     }
 
     function findNewOpponent() {
