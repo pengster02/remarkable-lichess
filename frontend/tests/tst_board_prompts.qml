@@ -55,6 +55,93 @@ TestCase {
         mouseClick(item, item.width / 2, item.height / 2)
     }
 
+    // The game ends under Game actions or Moves: the result card docks over
+    // the board, and its Show board shows the board, not the page.
+    function test_theResultCardsShowBoardShowsTheBoardOverAnOpenPage_data() {
+        return [{tag: "Game actions", page: "showGameActions", loader: "gameActionsLoader"},
+                {tag: "Moves", page: "showMoves", loader: "moveHistoryLoader"}]
+    }
+
+    function test_theResultCardsShowBoardShowsTheBoardOverAnOpenPage(row) {
+        endpoint.reply(state([start, afterE4, afterE5], ["e4", "e5"], "white"))
+        board[row.page] = true
+        verify(findChild(board, row.loader).active)
+        var finished = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        finished.outcome = {result: "white", reason: "Resignation"}
+        endpoint.reply(finished)
+        verify(!findChild(board, row.loader).active, "the page closes as the game ends")
+        // The card's frame is out by the end of its tap guard.
+        wait(board.decisionArmDelay + 100)
+        tapAgain(findChild(findChild(board, "gameOverLoader").item, "viewFinalBoardButton"))
+        verify(!board.showGameOverDialog)
+        verify(!board.showGameActions && !board.showMoves)
+    }
+
+    // A premove that fires into Confirm while Game actions is open: the dock
+    // confirms the board's move, so Actions closes over it.
+    function test_aPremoveParkedForConfirmationClosesGameActions() {
+        var line = [start, afterE4, afterE5, afterNf3]
+        var moves = ["e4", "e5", "Nf3"]
+        endpoint.reply(state(line, moves, "black"))
+        board.premovesEnabled = true
+        board.moveConfirmation = true
+        board.onSquareTapped("d2")
+        board.onSquareTapped("d4")
+        verify(board.pendingPremove !== null)
+        board.showGameActions = true
+        var after = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
+        after.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        endpoint.reply(after)
+        verify(board.pendingMoveConfirmation !== null)
+        verify(!board.showGameActions)
+        verify(!findChild(board, "gameActionsLoader").active)
+    }
+
+    // One-tap Accept answers the offer its line names first, never a
+    // notice standing there: a premove canceled by the same update, or an
+    // earlier action's result. The notice comes back once the offer goes.
+    function test_anOfferIsNamedAheadOfAStandingNotice_data() {
+        return [{tag: "premove canceled by the offering move", premove: true},
+                {tag: "an earlier action's result", premove: false}]
+    }
+
+    function test_anOfferIsNamedAheadOfAStandingNotice(row) {
+        var line = [start, afterE4, afterE5, afterNf3]
+        var moves = ["e4", "e5", "Nf3"]
+        var offer
+        if (row.premove) {
+            endpoint.reply(state(line, moves, "black"))
+            board.premovesEnabled = true
+            board.onSquareTapped("f1")
+            board.onSquareTapped("b5")
+            verify(board.pendingPremove !== null)
+            offer = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
+            offer.legal_moves = [{from: "f1", to: "c4", promotion: null}]
+        } else {
+            var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+            snapshot.can_give_time = true
+            endpoint.reply(snapshot)
+            board.requestGameAction({type: "AddTime", seconds: 15}, "AddTime")
+            var sent = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+            endpoint.reply({type: "GameActionCompleted", game_id: "selected", request_id: sent.request_id,
+                            action: "AddTime", seconds: 15})
+            offer = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        }
+        var notice = board.statusText
+        offer.draw_offered_by_opponent = true
+        endpoint.reply(offer)
+        notice = board.statusText
+        verify(notice.length > 0, "a notice still stands")
+        verify(findChild(board, "offerResponse").visible)
+        var bar = findChild(board, "topPlayerBar")
+        compare(bar.statusText, "Draw offered · " + notice)
+        var withdrawn = JSON.parse(JSON.stringify(offer))
+        withdrawn.draw_offered_by_opponent = false
+        endpoint.reply(withdrawn)
+        verify(!findChild(board, "offerResponse").visible)
+        compare(bar.statusText, notice)
+    }
+
     function test_confirmationNamesTheMoveInSan_data() {
         return [
             {tag: "knight", from: "g1", to: "f3", san: "Nf3", title: "Confirm Nf3"},
@@ -410,7 +497,10 @@ TestCase {
         endpoint.reply({type: "GameActionFailed", game_id: "selected", action: row.action,
                         request_id: request.request_id, message: "Offer changed."})
         compare(board.pendingGameAction, "")
-        compare(board.topStatusText(), "Offer changed.")
+        // An offer still open is named first; the refusal follows it.
+        var open = row.flag === "draw_offered_by_opponent" ? "Draw offered · "
+            : row.flag === "takeback_offered_by_opponent" ? "Takeback offered · " : ""
+        compare(board.topStatusText(), open + "Offer changed.")
     }
 
     // Lichess takes a move back against Stockfish at once, so the button

@@ -314,7 +314,9 @@ Rectangle {
 
     // Top bar (main.qml): title and Back.
     readonly property string navigationTitle: "Settings"
-    readonly property string navigationBackLabel: "Home"
+    // The account is already gone while it signs out: Home would sit
+    // loading under the old name until sign-in opens.
+    readonly property string navigationBackLabel: logOutPending ? "" : "Home"
 
     function navigateBack() {
         settingsScreen.navigateTo("HomeScreen.qml")

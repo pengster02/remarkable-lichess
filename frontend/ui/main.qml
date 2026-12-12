@@ -1257,8 +1257,8 @@ Rectangle {
                 // revocation Lichess did not confirm is a note, not a blocking step.
                 root.requireAuthentication()
                 if (msg.token_revoked === false && screenLoader.item &&
-                        screenLoader.item.hasOwnProperty("savedSignInError")) {
-                    screenLoader.item.savedSignInError = "Signed out. Lichess could not be reached to revoke " +
+                        screenLoader.item.hasOwnProperty("signOutNote")) {
+                    screenLoader.item.signOutNote = "Signed out. Lichess could not be reached to revoke " +
                         "the token — revoke it at lichess.org/account/oauth/token."
                 }
             } else if (msg.type === "AppInfo") {
