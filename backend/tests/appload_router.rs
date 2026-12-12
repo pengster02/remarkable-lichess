@@ -102,6 +102,11 @@ impl Frontend {
         Self { socket, child, _dir: TempDir(dir) }
     }
 
+    #[cfg(feature = "test-endpoint")]
+    fn config_dir(&self) -> &Path {
+        &self._dir.0
+    }
+
     fn send_raw(&self, msg_type: u32, body: &str) {
         let mut header = [0u8; 8];
         header[..4].copy_from_slice(&msg_type.to_ne_bytes());
@@ -472,6 +477,15 @@ fn a_revoked_token_signs_the_board_out_once() {
     let refusal = replies.iter().find(|reply| reply["type"] == "MoveRejected").unwrap();
     assert_eq!(refusal["reason"], "Not connected to Lichess", "{refusal}");
     assert!(!lichess.requests().iter().any(|request| request.contains("/move/")), "nothing posted after the sign-out");
+
+    // Logging out now revokes the saved token at the same host and forgets it.
+    lichess.route("DELETE /api/token", 204, json!({}));
+    frontend.send(json!({"type": "LogOut"}));
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+    let signed_out = replies.iter().find(|reply| reply["type"] == "SignedOut").unwrap();
+    assert_eq!(signed_out["token_revoked"], true, "{signed_out}");
+    lichess.wait_for_request("DELETE /api/token");
+    assert!(!frontend.config_dir().join("token").exists(), "the saved token is gone");
 }
 
 #[cfg(feature = "test-endpoint")]
