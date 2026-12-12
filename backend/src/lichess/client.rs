@@ -1492,6 +1492,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn slow_and_cut_off_replies_read_plainly() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/game/abcd1234/move/e2e4"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(500)))
+            .mount(&server).await;
+        let mut client = LichessClient::with_base_url("tok".into(), server.uri());
+        client.request_timeout = Duration::from_millis(20);
+        let error = client.make_move("abcd1234", "e2e4").await.unwrap_err();
+        assert_eq!(user_facing_reason(&error), "Lichess didn't answer in time. Try again.");
+
+        // Each reply promises more body than it sends, then hangs up.
+        for (head, expected) in [
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/json", "The connection to Lichess failed. Try again."),
+            ("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json", "Lichess is having trouble. Try again shortly."),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let lichess = tokio::spawn(async move {
+                let mut socket = accept_http_request(listener).await;
+                socket.write_all(format!("{head}\r\nContent-Length: 80\r\n\r\n{{\"nowPl").as_bytes()).await.unwrap();
+            });
+            let error = LichessClient::with_base_url("tok".into(), endpoint).get_playing().await.unwrap_err();
+            lichess.await.unwrap();
+            assert_eq!(user_facing_reason(&error), expected, "{error:#}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_challenge_stream_that_ends_without_an_id_is_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/challenge/opponent"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("\n\n"))
+            .mount(&server).await;
+        let client = LichessClient::with_base_url("tok".into(), server.uri());
+        let error = client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random", None)
+            .await.err().unwrap();
+        assert_eq!(error.to_string(), "Lichess closed the challenge before returning its ID");
+    }
+
+    #[tokio::test]
     async fn a_withdrawn_challenge_is_named_as_such() {
         let server = MockServer::start().await;
         Mock::given(method("POST")).and(path("/api/challenge/gone/accept"))

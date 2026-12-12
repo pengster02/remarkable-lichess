@@ -578,18 +578,19 @@ mod tests {
 
         let browser = tokio::spawn(async move {
             let _preconnect = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-            for (target, status) in [
-                ("/favicon.ico", "404 Not Found"),
-                ("/?error=access_denied&state=previous-attempt", "404 Not Found"),
-                ("/?code=old-code&state=previous-attempt", "404 Not Found"),
-                ("/?code=the-code&state=current-attempt", "200 OK"),
+            for (request_line, status) in [
+                ("POST /?code=the-code&state=current-attempt HTTP/1.1", "400 Bad Request"),
+                ("GET /favicon.ico HTTP/1.1", "404 Not Found"),
+                ("GET /?error=access_denied&state=previous-attempt HTTP/1.1", "404 Not Found"),
+                ("GET /?code=old-code&state=previous-attempt HTTP/1.1", "404 Not Found"),
+                ("GET /?code=the-code&state=current-attempt HTTP/1.1", "200 OK"),
             ] {
                 let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
                 // Only the request line is read: headers left over, like a
                 // phone's long cookie line, must not cost the page.
                 let filler = "a".repeat(64 * 1024);
                 stream
-                    .write_all(format!("GET {target} HTTP/1.1\r\nHost: x\r\nX-Filler: {filler}\r\n\r\n").as_bytes())
+                    .write_all(format!("{request_line}\r\nHost: x\r\nX-Filler: {filler}\r\n\r\n").as_bytes())
                     .await
                     .unwrap();
                 let mut reply = Vec::new();
