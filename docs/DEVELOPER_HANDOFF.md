@@ -143,12 +143,14 @@ lichess.org and its opening explorer:
 - Unreliable connections: a dropped game stream, a dropped account stream, a
   reload mid-game, a rate-limited move, replies that overtake a slow move or
   resignation, garbled stream lines, an unknown ending, Home and game-stream
-  outages that are waited out, a game that ended while the board was away, and
-  action waits that a reloaded screen is told about.
+  outages that are waited out, an account-stream outage and a token revoked
+  while it reconnects, a game that ended while the board was away, and action
+  waits that a reloaded screen is told about.
 - Home and challenges: rating and challenge refreshes, overlapping Home
   refreshes, incoming and outgoing challenges, open challenge links, a
-  challenge withdrawn while accepting, invitations checked before accepting, a
-  token without challenge permission, real-time and correspondence seeks.
+  challenge withdrawn while accepting or while listed, invitations checked
+  before accepting, a token without challenge permission, real-time and
+  correspondence seeks.
 - History and review: history paging and filters, PGN export, failed and
   rate-limited loads, cancelled loads, review with cloud evaluations, a
   set-position review proven by the board, the opening explorer and saved

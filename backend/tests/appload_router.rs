@@ -76,7 +76,8 @@ fn main() {
         invitations_outside_the_list_are_checked_before_accepting();
         action_waits_reach_a_reloaded_screen();
         a_tablet_that_cannot_save_says_so();
-        println!("appload_router: 39 scenarios passed in {:?}", started.elapsed());
+        account_events_withdraw_invitations_finish_casually_and_wait_out_outages();
+        println!("appload_router: 40 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1309,6 +1310,74 @@ fn the_account_stream_reconnects_and_catches_up() {
     let resumed = replies.iter().position(|reply| reply["type"] == "AccountEventsResumed").unwrap();
     assert!(resumed < replies.iter().position(listed).unwrap(), "events are back before the reloaded list: {replies:#?}");
     assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+}
+
+/// A withdrawn invitation leaves the list as soon as Lichess says so. A finish
+/// event that calls the game rated cannot override the casual board. The
+/// account stream waits out an outage, says when it is back, and a revoked
+/// token on reconnecting signs the tablet out once.
+#[cfg(feature = "test-endpoint")]
+fn account_events_withdraw_invitations_finish_casually_and_wait_out_outages() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, mut frontend, _board) = signed_in_board("account-events", &["e2e4"], human());
+    let challenge = json!({
+        "id": "inv00001", "url": "https://lichess.org/inv00001", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [challenge.clone()], "out": []}));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let listed = |reply: &Value| reply["type"] == "PendingChallenges" && reply.to_string().contains("inv00001");
+    frontend.read_until("the invitation listed", |replies| replies.iter().any(listed));
+    // The list read the event prompts is held, and would still list it: the
+    // event alone takes the invitation off.
+    lichess.hold("GET /api/challenge");
+    lichess.push(EVENTS, json!({"type": "challengeCanceled", "challenge": challenge}));
+    let replies = frontend.read_until("the withdrawn invitation gone", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && !listed(reply))
+    });
+    assert!(!replies.iter().any(listed), "{replies:#?}");
+    lichess.release("GET /api/challenge");
+    let settle = Instant::now() + Duration::from_millis(400);
+    let replies = frontend.read_until("the stale list", |_| Instant::now() >= settle);
+    assert!(!replies.iter().any(listed), "a stale read does not bring it back: {replies:#?}");
+
+    lichess.push(EVENTS, json!({"type": "gameFinish", "game": {
+        "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "status": {"id": 31, "name": "resign"}, "winner": "white",
+        "rated": true, "source": "friend", "speed": "rapid", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }}));
+    let replies = frontend.read_until("the finish", |replies| has_type(replies, "GameFinished"));
+    let finished = replies.iter().find(|reply| reply["type"] == "GameFinished").unwrap();
+    assert_eq!(finished["rated"], false, "the casual board wins: {finished}");
+
+    let opened = || lichess.requests().iter().filter(|request| **request == format!("GET {EVENTS}")).count();
+    let before = opened();
+    lichess.end_stream(EVENTS, 503, json!({}));
+    lichess.route_with_headers(&format!("GET {EVENTS}"), 503, json!({}), &[("retry-after", "1")]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while opened() < before + 1 {
+        assert!(Instant::now() < deadline, "the stream was not retried: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.stream(EVENTS);
+    lichess.push(EVENTS, json!({"type": "notAnEventWeKnow"}));
+    let replies = frontend.read_until("the account back", |replies| has_type(replies, "AccountEventsResumed"));
+    assert!(!has_type(&replies, "TokenInvalid"), "{replies:#?}");
+    let retries = opened() - before;
+    assert_eq!(retries, 2, "one refused try, then the open stream: {:#?}", lichess.requests());
+
+    lichess.end_stream(EVENTS, 401, json!({"error": "No such token"}));
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "TokenInvalid"));
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    assert_eq!(invalid["reason"], "Lichess rejected the current sign-in. Sign in again.", "{invalid}");
+    let settle = Instant::now() + Duration::from_millis(2500);
+    let later = frontend.read_until("the backend to settle", |_| Instant::now() >= settle);
+    assert!(!has_type(&later, "TokenInvalid"), "signed out once: {later:#?}");
+    assert_eq!(opened() - before, 3, "no retry after the rejection: {:#?}", lichess.requests());
+    drop((frontend, lichess));
 }
 
 /// Lichess is slow to answer our move's POST, but the game stream echoes the
