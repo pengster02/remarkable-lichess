@@ -2371,6 +2371,24 @@ fn a_set_position_review_is_proven_by_the_board() {
         assert_eq!(failed["pgn_fallback"], pgn_fallback, "{failed}");
         assert!(failed.get("missing_initial_fen").is_none(), "{failed}");
     }
+
+    // Lichess limits exports: each later review, a kept-archive retry
+    // included, waits on the tablet instead of asking again.
+    lichess.route(EXPORT, 429, json!({"error": "Too many requests"}));
+    let limited = review(&mut frontend, proven(508));
+    assert_eq!((&limited["type"], &limited["message"]), (&json!("GameMovesFailed"), &json!("Lichess limited game export requests.")), "{limited}");
+    let wait = limited["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {limited}"));
+    assert!(wait >= 59_000, "{limited}");
+    let asked = exports();
+    let mut kept = proven(509);
+    kept["retry_from_request_id"] = json!(508);
+    kept["local_archive_only"] = json!(true);
+    for request in [proven(510), kept] {
+        let waiting = review(&mut frontend, request);
+        assert_eq!(waiting["message"], "Lichess limited game export requests.", "{waiting}");
+        assert!(waiting["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{waiting}");
+    }
+    assert_eq!(exports(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 
