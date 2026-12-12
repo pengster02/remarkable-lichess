@@ -74,6 +74,7 @@ fn main() {
         history_and_exports_recheck_filters_and_wait_out_limits();
         home_and_board_failures_read_plainly_and_wait_out_outages();
         a_set_position_review_is_proven_by_the_board();
+        a_review_left_for_the_board_keeps_its_export_when_asked();
         invitations_outside_the_list_are_checked_before_accepting();
         action_waits_reach_a_reloaded_screen();
         a_tablet_that_cannot_save_says_so();
@@ -86,7 +87,7 @@ fn main() {
         an_oversized_history_page_is_refused_plainly();
         switching_between_two_games_follows_the_open_one();
         a_home_with_several_games_shows_each_as_it_stands();
-        println!("appload_router: 49 scenarios passed in {:?}", started.elapsed());
+        println!("appload_router: 50 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -563,21 +564,46 @@ fn a_signed_in_game_is_played_to_the_end() {
         lichess.route(&format!("POST /api/board/game/g1/move/{uci}"), 200, json!({"ok": true}));
     }
 
+    // A move the board should not have sent is refused on the tablet.
+    let refused = |frontend: &mut Frontend, board: &BoardModel, request_id: u64, from: &str, to: &str| {
+        frontend.send(json!({
+            "type": "MakeMove", "from": from, "to": to, "request_id": request_id,
+            "expected_game_id": "g1", "expected_position_id": board.position_id,
+        }));
+        let is_refusal = |reply: &Value| reply["type"] == "MoveRejected" && reply["request_id"] == request_id;
+        let replies = frontend.read_until("the refused move", |replies| replies.iter().any(is_refusal));
+        replies.into_iter().find(is_refusal).unwrap()["reason"].clone()
+    };
+    assert_eq!(refused(&mut frontend, &board, 30, "e2", "e5"), "That move is not legal.");
+
     // Each of our moves is posted once, then Lichess echoes it and the opponent answers.
     let line = ["f2f3", "e7e5", "g2g4", "d8h4"];
     for (turn, pair) in line.chunks(2).enumerate() {
         let ours = pair[0];
         let request_id = 40 + turn as u64;
+        let route = format!("POST /api/board/game/g1/move/{ours}");
+        if turn == 0 {
+            lichess.hold(&route);
+        }
         frontend.send(json!({
             "type": "MakeMove", "from": &ours[..2], "to": &ours[2..], "request_id": request_id,
             "expected_game_id": "g1", "expected_position_id": board.position_id,
         }));
+        if turn == 0 {
+            // A second move while Lichess has the first is refused, not queued.
+            lichess.wait_for_request(&route);
+            assert_eq!(refused(&mut frontend, &board, 31, "g2", "g4"), "A move is already being submitted.");
+            lichess.release(&route);
+        }
         let replies = frontend.read_until("the move to be submitted", |replies| has_type(replies, "MoveSubmitted"));
-        assert!(!has_type(&replies, "MoveRejected"), "{replies:#?}");
-        lichess.wait_for_request(&format!("POST /api/board/game/g1/move/{ours}"));
+        assert!(!replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == request_id), "{replies:#?}");
+        lichess.wait_for_request(&route);
         let played = &line[..turn * 2 + 1];
         lichess.push(GAME, game_state(played, "started", None));
         board.read(&mut frontend, "our move's echo", played.len());
+        if turn == 0 {
+            assert_eq!(refused(&mut frontend, &board, 32, "g2", "g4"), "It is not your turn.");
+        }
         let played = &line[..turn * 2 + 2];
         let (status, winner) = if played.len() == line.len() { ("mate", Some("black")) } else { ("started", None) };
         lichess.push(GAME, game_state(played, status, winner));
@@ -2604,6 +2630,79 @@ fn a_set_position_review_is_proven_by_the_board() {
         assert!(waiting["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{waiting}");
     }
     assert_eq!(exports(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    drop((frontend, lichess));
+}
+
+/// Lichess's export of a set-position game still reads as a standard game,
+/// so Review infers the usual start and opens. The finished board then shows
+/// the real start; leaving Review for it keeps the export only when asked to,
+/// and the board's retry replays that export from the board's start without
+/// asking Lichess again.
+#[cfg(feature = "test-endpoint")]
+fn a_review_left_for_the_board_keeps_its_export_when_asked() {
+    const START: &str = "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w KQkq - 0 1";
+    let (lichess, mut frontend) = signed_in("kept-review");
+    for (id, retain, opens) in [("kept0001", true, true), ("kept0002", false, false)] {
+        let stream = format!("/api/board/game/stream/{id}");
+        let export_route = format!("GET /game/export/{id}");
+        lichess.stream(&stream);
+        let mut full = game_full(&["e2e4"], human());
+        full["id"] = json!(id);
+        full["variant"] = json!({"key": "fromPosition", "name": "From Position"});
+        full["initialFen"] = json!(START);
+        frontend.send(json!({"type": "ResumeGame", "game_id": id}));
+        lichess.push(&stream, full);
+        frontend.read_until("the game on the board", |replies| has_type(replies, "BoardState"));
+
+        let review = |frontend: &mut Frontend, request: Value| {
+            let request_id = request["request_id"].as_u64().unwrap();
+            frontend.send(request);
+            let replies = frontend.read_until("the review reply", |replies| {
+                replies.iter().any(|reply| reply["request_id"] == request_id && reply["type"].as_str().is_some_and(|kind| kind.starts_with("GameMoves")))
+            });
+            replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+        };
+        lichess.route(&export_route, 200, json!({
+            "id": id, "rated": false, "variant": "standard", "speed": "rapid", "status": "resign", "winner": "white",
+            "createdAt": 1_700_000_000_000u64,
+            "players": {
+                "white": {"user": {"id": "me", "name": "Me"}, "rating": 1500},
+                "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500},
+            },
+            "moves": "e4 e5", "clock": {"initial": 600, "increment": 0, "totalTime": 600},
+        }));
+        let request_id = if retain { 600 } else { 610 };
+        let inferred = review(&mut frontend, json!({"type": "RequestGameMoves", "game_id": id, "request_id": request_id}));
+        assert_eq!((&inferred["type"], &inferred["initial_fen_inferred"], &inferred["archive_retained"]),
+                   (&json!("GameMoves"), &json!(true), &json!(true)), "{inferred}");
+        assert_ne!(inferred["fens"][0], START, "{inferred}");
+
+        lichess.push(&stream, game_state(&["e2e4", "e7e5"], "resign", Some("white")));
+        let replies = frontend.read_until("the finished board", |replies| {
+            replies.iter().any(|reply| reply["type"] == "BoardState" && reply["terminal_line_hash"].is_string())
+        });
+        let board = replies.iter().find(|reply| reply["type"] == "BoardState" && reply["terminal_line_hash"].is_string()).unwrap();
+        assert_eq!(board["review_requires_initial_fen"], true, "{board}");
+        let line_hash = board["terminal_line_hash"].as_str().unwrap().to_owned();
+
+        frontend.send(json!({"type": "CancelGameReview", "request_id": request_id, "retain_archive": retain}));
+        lichess.route(&export_route, 500, json!({"error": "boom"}));
+        let asked = lichess.requests().iter().filter(|request| request.starts_with(&export_route)).count();
+        let reply = review(&mut frontend, json!({
+            "type": "RequestGameMoves", "game_id": id, "request_id": request_id + 1, "requires_initial_fen": true,
+            "expected_initial_fen": START, "expected_line_hash": line_hash,
+            "retry_from_request_id": request_id, "local_archive_only": true,
+        }));
+        if opens {
+            assert_eq!((&reply["type"], &reply["fens"][0], &reply["line_hash"]),
+                       (&json!("GameMoves"), &json!(START), &json!(line_hash)), "{reply}");
+            assert_ne!(reply["initial_fen_inferred"], true, "the start came from the board: {reply}");
+        } else {
+            assert_eq!(reply["message"], "Could not verify the saved replay. Try again.", "{reply}");
+        }
+        let now = lichess.requests().iter().filter(|request| request.starts_with(&export_route)).count();
+        assert_eq!(now, asked, "the retry stays on the tablet");
+    }
     drop((frontend, lichess));
 }
 
