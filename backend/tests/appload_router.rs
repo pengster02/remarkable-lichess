@@ -1045,6 +1045,15 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
     assert_eq!(exported["type"], "PgnExported", "{exported}");
     let saved = std::fs::read(exported["path"].as_str().unwrap()).expect("the export is on disk");
     assert_eq!(saved, pgn.as_bytes(), "saved byte for byte");
+    // A tablet that cannot write the file says so instead of naming a path.
+    let exports = frontend.config_dir().join("exports");
+    std::fs::remove_dir_all(&exports).unwrap();
+    std::fs::write(&exports, "").unwrap();
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "hist0001", "request_id": 121}));
+    let replies = frontend.read_until("the unsaved PGN", |replies| answered(replies, 121));
+    let unsaved = replies.iter().find(|reply| reply["request_id"] == 121).unwrap();
+    assert_eq!((&unsaved["type"], &unsaved["message"]), (&json!("PgnExportFailed"), &json!("Could not save the PGN file.")), "{unsaved}");
+    std::fs::remove_file(&exports).unwrap();
 }
 
 /// A finished game opens in review: its moves are replayed into positions
@@ -2130,7 +2139,8 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
 
 /// The opening explorer beside a review: statistics come back with readable
 /// moves; a refused rated-games database is an explorer answer, not a reason
-/// to sign out; inconsistent counts are not shown; a slow lookup is cancelled;
+/// to sign out; inconsistent counts, a line that does not reach the position
+/// and a plain failure read plainly; a slow lookup is cancelled;
 /// a rate limit is waited out on the tablet. A lookup for a review that is not
 /// open gets no answer.
 #[cfg(feature = "test-endpoint")]
@@ -2189,11 +2199,25 @@ fn the_opening_explorer_answers_refuses_and_waits() {
     let inconsistent = answer(&mut frontend, 205);
     assert_eq!(inconsistent["message"], "Lichess returned inconsistent opening statistics. Try again.", "{inconsistent}");
 
+    // A line that does not reach the position shown is refused without a lookup.
+    let asked = lichess.requests().iter().filter(|request| request.starts_with("GET /explorer/")).count();
+    let mut astray = lookup(211, 200, "lichess");
+    astray["played_san"] = json!(["e4", "e6"]);
+    frontend.send(astray);
+    let astray = answer(&mut frontend, 211);
+    assert_eq!((&astray["type"], &astray["message"]), (&json!("OpeningExplorerFailed"), &json!("Could not reconstruct this position.")), "{astray}");
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with("GET /explorer/")).count(), asked);
+    // Lichess failing without a wait reads plainly and sets none.
+    lichess.route(&format!("GET {RATED}"), 500, json!({"error": "boom"}));
+    frontend.send(lookup(212, 200, "lichess"));
+    let failed = answer(&mut frontend, 212);
+    assert_eq!((&failed["message"], &failed.get("retry_after_ms")), (&json!("Could not load opening statistics."), &None), "{failed}");
+
     lichess.stream_as(RATED, "application/json");
     frontend.send(lookup(206, 200, "lichess"));
-    // Two earlier lookups reached the rated database; wait for this third.
+    // Three earlier lookups reached the rated database; wait for this fourth.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {RATED}"))).count() < 3 {
+    while lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {RATED}"))).count() < 4 {
         assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
