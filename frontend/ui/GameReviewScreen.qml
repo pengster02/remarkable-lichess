@@ -688,7 +688,7 @@ Rectangle {
         gameReviewScreen.exploreStatusCode = "playing"
         gameReviewScreen.refreshBoard()
         gameReviewScreen.sendAnalysisRequest({type: "RequestAnalysisPosition", fen: gameReviewScreen.exploreFen},
-                                              "Loading legal moves...")
+                                              "Loading legal moves…")
     }
 
     function sendAnalysisRequest(message, status) {
@@ -700,7 +700,7 @@ Rectangle {
 
     function submitExplorationMove(from, to, promotion) {
         gameReviewScreen.sendAnalysisRequest({type: "MakeAnalysisMove", fen: gameReviewScreen.exploreFen,
-                                              from: from, to: to, promotion: promotion}, "Applying move...")
+                                              from: from, to: to, promotion: promotion}, "Applying move…")
     }
 
     function beginExploration(openingMove) {
@@ -948,7 +948,7 @@ Rectangle {
 
     function cloudEvaluationLabel() {
         if (gameReviewScreen.cloudEvaluationPhase === "pending") {
-            return "Cloud evaluation: loading..."
+            return "Cloud evaluation: loading…"
         }
         if (gameReviewScreen.cloudEvaluationPhase === "unavailable") {
             return "No cached cloud evaluation for this position."
@@ -1893,7 +1893,7 @@ Rectangle {
                         : gameReviewScreen.cloudEvaluationPhase === "unavailable"
                             ? "No cloud evaluation cached"
                             : gameReviewScreen.cloudEvaluationPhase === "pending"
-                                ? "Loading cloud evaluation..."
+                                ? "Loading cloud evaluation…"
                                 : gameReviewScreen.cloudEvaluationCoolingDown
                                     ? "Cloud evaluation paused" : "Cloud evaluation"
                     enabled: gameReviewScreen.canRequestCloudEvaluation

@@ -495,7 +495,7 @@ Rectangle {
                     compact: true
                     visible: gameHistoryScreen.showDraftPgnFallback
                     enabled: !gameHistoryScreen.gameExportCoolingDown && !gameHistoryScreen.openingReview
-                    text: gameHistoryScreen.gameExportCoolingDown ? "Retry available shortly" : "Export PGN"
+                    text: gameHistoryScreen.gameExportCoolingDown ? "Export available shortly" : "Export PGN"
                     onClicked: gameHistoryScreen.openPgnExport(gameHistoryScreen.draftPgnGameId, false)
                 }
 

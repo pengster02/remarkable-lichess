@@ -1290,18 +1290,18 @@ TestCase {
         var review = screen.item
         var status = findChild(review, "reviewPositionStatus")
         review.beginExploration()
-        compare(status.text, "Loading legal moves...")
+        compare(status.text, "Loading legal moves…")
         endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
                         requested_fen: base, fen: base, legal_moves: [{from: "f7", to: "g7"}]})
         verify(review.requestExplorationMove("f7", "g7"))
-        compare(status.text, "Applying move...")
+        compare(status.text, "Applying move…")
 
         var firstAttempt = review.pendingAnalysisRequestId
         endpoint.reply({type: "AnalysisFailed", request_id: firstAttempt, message: "Retry this move"})
         compare(status.text, "Retry this move")
         verify(review.requestExplorationMove("f7", "g7"))
         endpoint.reply({type: "AnalysisFailed", request_id: firstAttempt, message: "stale error"})
-        compare(status.text, "Applying move...")
+        compare(status.text, "Applying move…")
         endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
                         from_fen: base, fen: afterMate, san: "Qg7#", legal_moves: [],
                         status: "checkmate", in_check: true})
@@ -1310,7 +1310,7 @@ TestCase {
         var row = findChild(review, "candidateMoveRow")
         compare(row.whiteMove.san, "Qg7#")
         review.undoExplorationMove()
-        compare(status.text, "Loading legal moves...")
+        compare(status.text, "Loading legal moves…")
         compare(review.variationMoves, [])
         compare(review.currentFen(), base)
     }
@@ -3175,7 +3175,7 @@ TestCase {
         compare(dialog.gameId, "var00001")
         var save = findChild(dialog, "savePgnButton")
         verify(!save.enabled)
-        compare(save.text, "Retry available shortly")
+        compare(save.text, "Saving available shortly")
         dialog.requestSave()
         compare(pgnRequests().length, 0)
         endpoint.reply({type: "PgnExportFailed", request_id: 0, game_id: "older001",
@@ -3339,7 +3339,7 @@ TestCase {
         verify(file.visible)
         compare(review.currentIndex, 1)
 
-        compare(retry.text, "Export again")
+        compare(retry.text, "Save again")
         retry.clicked()
         var canceled = pgnRequests().slice(-1)[0]
         var close = findChild(dialog, "closePgnExportButton")
@@ -3623,7 +3623,7 @@ TestCase {
         var savedPath = "/home/root/.config/remarkable-lichess/exports/atomic01.pgn"
         endpoint.reply({type: "PgnExported", request_id: retry.request_id, game_id: "atomic01", path: savedPath})
         compare(file.text, savedPath)
-        compare(save.text, "Export again")
+        compare(save.text, "Save again")
 
         save.clicked()
         var canceled = pgnRequests().slice(-1)[0]
@@ -5107,6 +5107,8 @@ TestCase {
         var retry = findChild(dialog, "openingExplorerRetry")
         verify(dialog.visible && retry.visible && !retry.enabled)
         compare(findChild(dialog, "openingExplorerStatus").text, data.message)
+        // This review asked for nothing yet: the wait names the statistics.
+        compare(retry.text, "Statistics available shortly")
         verify(review.canRequestCloudEvaluation)
         findChild(dialog, "openingDatabaseSelector").selected("lichess")
         compare(endpoint.sentMessages.length, count)
@@ -5120,6 +5122,7 @@ TestCase {
 
         app.openingExplorerRetryAt = Date.now() + 50
         tryCompare(retry, "enabled", true)
+        compare(retry.text, "Load statistics")
         retry.clicked()
         var resumed = endpoint.sentMessages.slice(-1)[0]
         compare(resumed.type, "RequestOpeningExplorer")
@@ -6323,6 +6326,13 @@ TestCase {
                             message: "Could not replay this game. Try again or export its PGN.", pgn_fallback: true})
             var exportAction = findChild(history, "historyDraftExportPgn")
             verify(exportAction.visible && exportAction.enabled)
+            compare(exportAction.text, "Export PGN")
+            // Nothing was exported yet, so the wait names the export.
+            app.gameExportRetryAt = Date.now() + 60000
+            verify(!exportAction.enabled)
+            compare(exportAction.text, "Export available shortly")
+            app.gameExportRetryAt = Date.now() + 50
+            tryCompare(exportAction, "enabled", true)
             endpoint.reply({type: "GameHistory", request_id: historyId, games: [
                 Object.assign({}, row, {variant: "standard", review_supported: true})]})
             verify(exportAction.visible)
@@ -6761,7 +6771,7 @@ TestCase {
         app.openGame("active")
         snapshot.pending_game_action = {action: "AddTime", request_id: first, seconds: 30}
         endpoint.reply(snapshot)
-        compare(screen.item.gameActionsLabel(), "Working...")
+        compare(screen.item.gameActionsLabel(), "Working…")
         var messageCount = endpoint.sentMessages.length
         screen.item.requestGameAction({type: "AddTime", seconds: 30}, "AddTime")
         compare(endpoint.sentMessages.length, messageCount)
@@ -6777,7 +6787,7 @@ TestCase {
                         request_id: first, message: "old error"})
         endpoint.reply({type: "GameActionCompleted", game_id: "active", action: "Berserk",
                         request_id: second})
-        compare(screen.item.gameActionsLabel(), "Working...")
+        compare(screen.item.gameActionsLabel(), "Working…")
         compare(screen.item.statusText, "")
 
         endpoint.reply({type: "GameOver", game_id: "active", result: "draw", reason: "Agreement"})
@@ -7871,15 +7881,15 @@ TestCase {
         var loadingStatus = findChild(screen.item, "boardLoadingStatus")
         verify(back.visible)
         verify(loadingStatus.visible)
-        compare(loadingStatus.text, "Loading game...")
+        compare(loadingStatus.text, "Loading game…")
         compare(screen.item.activeTurnColor, "")
 
         endpoint.reply({type: "GameStreamReconnecting", game_id: "old"})
-        compare(loadingStatus.text, "Loading game...")
+        compare(loadingStatus.text, "Loading game…")
         endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
-        compare(loadingStatus.text, "Reconnecting...")
+        compare(loadingStatus.text, "Reconnecting…")
         endpoint.reply({type: "GameStreamFailed", game_id: "old", message: "Wrong game"})
-        compare(loadingStatus.text, "Reconnecting...")
+        compare(loadingStatus.text, "Reconnecting…")
         endpoint.reply({type: "GameStreamFailed", game_id: "selected", message: "Game unavailable"})
         compare(loadingStatus.text, "Game unavailable")
         compare(loadingStatus.textFormat, Text.PlainText)
@@ -7914,7 +7924,7 @@ TestCase {
         var originalSquareSize = square.width
         verify(!notice.visible)
         endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
-        compare(playerStatus.text, "Reconnecting...")
+        compare(playerStatus.text, "Reconnecting…")
         verify(!notice.visible)
 
         var message = "Updates stopped. Reference <board>" +
@@ -8057,7 +8067,7 @@ TestCase {
         var snapshot = boardState("selected")
         snapshot.game_stream_connected = false
         endpoint.reply(snapshot)
-        compare(screen.item.topStatusText(), "Reconnecting...")
+        compare(screen.item.topStatusText(), "Reconnecting…")
         compare(screen.item.liveFen, snapshot.fen)
 
         snapshot.game_stream_connected = true
@@ -8080,7 +8090,7 @@ TestCase {
         var back = findChild(app, "topBarBackButton")
         endpoint.reply({type: "GameStreamReconnecting", game_id: "older",
                         retry_after_ms: 60000, wait_reason: data.reason})
-        compare(board.topStatusText(), "Loading game...")
+        compare(board.topStatusText(), "Loading game…")
         endpoint.reply({type: "GameStreamReconnecting", game_id: "selected",
                         retry_after_ms: 5000000000, wait_reason: data.reason})
         compare(board.topStatusText(), data.text)
@@ -8099,7 +8109,7 @@ TestCase {
         compare(board.topStatusText(), data.text)
 
         endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
-        compare(board.topStatusText(), "Reconnecting...")
+        compare(board.topStatusText(), "Reconnecting…")
         verify(!back.visible)
     }
 
@@ -8126,6 +8136,9 @@ TestCase {
                         claim_win_in_seconds: 0})
         verify(claim.enabled)
         verify(draw.visible)
+        // The status line says "you can claim victory"; the button it points
+        // to says the same.
+        compare(screen.item.gameActionsLabel(), "Claim victory")
         endpoint.reply({type: "OpponentGone", game_id: "selected", gone: false})
         verify(!claim.visible)
         verify(!draw.visible)
@@ -9205,7 +9218,16 @@ TestCase {
              expected: "Lichess was limiting game creation. Post it again from New game."},
             {tag: "unavailable", reason: "unavailable",
              message: "Lichess game creation is temporarily unavailable. Try again in 60s.",
-             expected: "Lichess game creation was temporarily unavailable. Post it again from New game."}
+             expected: "Lichess game creation was temporarily unavailable. Post it again from New game."},
+            // A refusal's own "Try again." would read "Try again. Post it
+            // again"; a reason without a period still ends its sentence.
+            {tag: "refusal that says try again", retry: false,
+             message: "Lichess did not accept the seek. Try again.",
+             expected: "Lichess did not accept the seek. Post it again from New game."},
+            {tag: "reason without a period", retry: false, message: "Too many seeks",
+             expected: "Too many seeks. Post it again from New game."},
+            {tag: "only try again", retry: false, message: "Try again later.",
+             expected: "Lichess did not post it. Post it again from New game."}
         ]
     }
 
@@ -9220,7 +9242,8 @@ TestCase {
         var request = seek.matchRequestId
         findChild(app, "topBarBackButton").clicked()
         verify(String(screen.source).endsWith("HomeScreen.qml"))
-        var failure = {type: "SeekFailed", request_id: request, message: data.message, retry_after_ms: 60000}
+        var failure = {type: "SeekFailed", request_id: request, message: data.message}
+        if (data.retry !== false) failure.retry_after_ms = 60000
         if (data.reason) failure.wait_reason = data.reason
         endpoint.reply(failure)
         var failed = findChild(screen.item, "failedSeekNotice")
@@ -9613,7 +9636,7 @@ TestCase {
         app.challengeListRetryAt = Date.now() + 50
         tryCompare(status, "title", "Refreshing challenges")
         verify(status.visible)
-        compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded invitations.")
+        compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded challenges.")
         var before = endpoint.sentMessages.length
         home.refreshChallenges()
         compare(endpoint.sentMessages.length, before)
@@ -9892,7 +9915,7 @@ TestCase {
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1], {type: "RequestChallenges"})
         endpoint.reply({type: "ChallengesLoading", loading: true})
         compare(status.title, "Refreshing challenges")
-        compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded invitations.")
+        compare(findChild(status, "challengeListWaitMessage").text, "Showing the last loaded challenges.")
         verify(findChild(home, "homeDeclineChallenge").enabled)
         var sent = endpoint.sentMessages.length
         home.refreshChallenges()
@@ -10573,16 +10596,16 @@ TestCase {
         endpoint.reply({type: "RatingDiff", game_id: "other", rating_diff: -12})
         compare(screen.item.statusText, "You lost · Checkmate")
         endpoint.reply({type: "RatingDiff", game_id: "g1", rating_diff: -5})
-        compare(screen.item.statusText, "You lost · Checkmate · -5 rating")
+        compare(screen.item.statusText, "You lost · Checkmate · \u22125 rating")
         compare(findChild(screen.item, "gameOverSummary").text,
-                "You lost · Checkmate · -5 rating")
+                "You lost · Checkmate · \u22125 rating")
         endpoint.reply({type: "RatingDiff", game_id: "g1", rating_diff: -5})
-        compare(screen.item.statusText, "You lost · Checkmate · -5 rating")
+        compare(screen.item.statusText, "You lost · Checkmate · \u22125 rating")
         endpoint.reply({type: "BoardState", game_id: "g1", fen: startFen})
         endpoint.reply({type: "MoveRejected", game_id: "g1", reason: "late HTTP reply"})
         verify(screen.item.gameOver)
         compare(screen.item.fen, finalFen)
-        compare(screen.item.statusText, "You lost · Checkmate · -5 rating")
+        compare(screen.item.statusText, "You lost · Checkmate · \u22125 rating")
     }
 
     function test_terminalResultAndReasonReachGameOverAndReview_data() {
@@ -10646,7 +10669,7 @@ TestCase {
         verify(notice && notice.visible)
         var view = findChild(board, "viewFinalBoardButton")
         if (data.loaded) {
-            compare(status.text, "You lost · Checkmate · -5 rating")
+            compare(status.text, "You lost · Checkmate · \u22125 rating")
             compare(notice.text, "Final position unavailable · showing last loaded position")
             verify(view.visible)
             compare(view.text, "Show last position")
@@ -12126,7 +12149,7 @@ TestCase {
         verify(screen.item.awaitingBoard)
         endpoint.reply({type: "RatingDiff", game_id: "selected", rating_diff: 7})
         endpoint.reply({type: "RatingDiff", game_id: "other", rating_diff: 90})
-        compare(screen.item.topStatusText(), "Loading game...")
+        compare(screen.item.topStatusText(), "Loading game…")
 
         var snapshot = boardState("selected")
         if (data.firstSnapshotFinished)
@@ -12159,9 +12182,9 @@ TestCase {
         snapshot.your_color = "black"
         snapshot.outcome = {result: "white", reason: "Resignation", rating_diff: -7}
         endpoint.reply(snapshot)
-        compare(screen.item.statusText, "You lost · Resignation · -7 rating")
+        compare(screen.item.statusText, "You lost · Resignation · \u22127 rating")
         endpoint.reply({type: "RatingDiff", game_id: "finished", rating_diff: -7})
-        compare(screen.item.statusText, "You lost · Resignation · -7 rating")
+        compare(screen.item.statusText, "You lost · Resignation · \u22127 rating")
         findChild(screen.item, "reviewFinishedGameButton").clicked()
         var review = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         compare(review.type, "RequestGameMoves")
@@ -12240,7 +12263,64 @@ TestCase {
         compare(screen.item.statusText, "Draw")
         snapshot.outcome.rating_diff = 0
         endpoint.reply(snapshot)
-        compare(screen.item.statusText, "Draw · 0 rating")
+        compare(screen.item.statusText, "Draw · \u00b10 rating")
+    }
+
+    function test_aReasonThatNamesTheOutcomeStandsAlone_data() {
+        return [
+            {tag: "agreement", result: "draw", reason: "Draw by agreement", expected: "Draw by agreement"},
+            {tag: "agreement with rating", result: "draw", reason: "Draw by agreement", diff: -3,
+             expected: "Draw by agreement · \u22123 rating"},
+            {tag: "repetition", result: "draw", reason: "Threefold repetition",
+             expected: "Draw · Threefold repetition"},
+            {tag: "bare draw", result: "draw", reason: "Draw", expected: "Draw"},
+            {tag: "a word that only starts alike", result: "draw", reason: "Drawn by the arbiter",
+             expected: "Draw · Drawn by the arbiter"},
+            {tag: "win", result: "white", reason: "Checkmate", expected: "You won · Checkmate"}
+        ]
+    }
+
+    // "Draw · Draw by agreement" says the outcome twice; the reason that
+    // already names it stands alone, on the status line and the result card.
+    function test_aReasonThatNamesTheOutcomeStandsAlone(data) {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("finished")
+        var snapshot = boardState("finished")
+        snapshot.outcome = {result: data.result, reason: data.reason}
+        if (data.diff !== undefined) snapshot.outcome.rating_diff = data.diff
+        endpoint.reply(snapshot)
+        compare(screen.item.statusText, data.expected)
+        compare(findChild(screen.item, "gameOverSummary").text, data.expected)
+    }
+
+    // Another game's refused export holds every review back. A game whose
+    // review was never asked for says when its review comes, not "Retry";
+    // the game that was refused says Retry, then "Retry review".
+    function test_aFirstReviewDuringAnotherGamesWaitIsNotARetry() {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("finished")
+        var snapshot = boardState("finished")
+        snapshot.outcome = {result: "white", reason: "Checkmate"}
+        endpoint.reply(snapshot)
+        var review = findChild(screen.item, "reviewFinishedGameButton")
+        review.clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMovesFailed", request_id: request.request_id,
+                        message: "Lichess limited game export requests.", retry_after_ms: 60000})
+        compare(review.text, "Retry available shortly")
+
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("second01")
+        var second = boardState("second01")
+        second.outcome = {result: "black", reason: "Resignation"}
+        endpoint.reply(second)
+        compare(screen.item.gameId, "second01")
+        review = findChild(screen.item, "reviewFinishedGameButton")
+        verify(review.visible && !review.enabled)
+        compare(review.text, "Review available shortly")
+        app.gameExportRetryAt = Date.now() + 50
+        tryCompare(review, "enabled", true)
+        compare(review.text, "Review game")
     }
 
     function test_lateAbortCorrectsTheBoardAndReview_data() {

@@ -250,6 +250,15 @@ Rectangle {
         }
     }
 
+    // The cause, then the one way on. A cause's own "Try again" would
+    // double it, and Lichess's reasons may end without a period.
+    function failedPostText(message) {
+        var cause = (message || "Lichess did not post it.").replace(/\s*Try again[^.]*\.?\s*$/, "").trim()
+        if (cause.length === 0) cause = "Lichess did not post it."
+        if (!/[.!?]$/.test(cause)) cause += "."
+        return cause + " Post it again from New game."
+    }
+
     function refresh() {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return
         homeScreen.actionError = ""
@@ -357,7 +366,7 @@ Rectangle {
     }
 
     function connectivityLabel() {
-        if (!homeScreen.connectivityKnown) return "Checking connection..."
+        if (!homeScreen.connectivityKnown) return "Checking connection…"
         if (homeScreen.online) return "Online"
         if (homeScreen.wifiConnected === false) return "Offline — Wi-Fi disconnected"
         return "Offline — Lichess unreachable"
@@ -520,9 +529,9 @@ Rectangle {
                         text: homeScreen.challengeRefreshPaused
                             ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
                             : homeScreen.challengeRefreshInFlight
-                                ? (homeScreen.pendingChallenges.length > 0 ? "Showing the last loaded invitations." : "")
+                                ? (homeScreen.pendingChallenges.length > 0 ? "Showing the last loaded challenges." : "")
                             : homeScreen.challengesError + (homeScreen.showingLastLoadedChallenges
-                                ? "\nShowing the last loaded invitations." : "")
+                                ? "\nShowing the last loaded challenges." : "")
                         visible: text.length > 0
                         wrapMode: Text.WordWrap
                         font.family: theme.fontFamily
@@ -695,7 +704,7 @@ Rectangle {
                     visible: failure !== null
                     title: failure ? "Seek not posted: " + (failure.days === 1 ? "1 day" : failure.days + " days") +
                         " per move" : ""
-                    text: failure ? (failure.message || "Lichess did not post it.") + " Post it again from New game." : ""
+                    text: failure ? homeScreen.failedPostText(failure.message) : ""
                     actionText: "Dismiss"
                     onActionClicked: {
                         SeekMemory.forgetFailedPost()
@@ -732,7 +741,7 @@ Rectangle {
                     darkMode: homeScreen.darkMode
                     visible: homeScreen.loadedOnce && !homeScreen.loadError && homeScreen.ongoingGames.length === 0
                     title: "No games in progress"
-                    text: "Start one with New game: find an opponent, challenge a player, or play the computer."
+                    text: "Start one with New game: find an opponent, challenge a friend, or play the computer."
                 }
                 Repeater {
                     model: gameCardIds

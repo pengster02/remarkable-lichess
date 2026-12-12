@@ -108,8 +108,8 @@ TestCase {
     // notice standing there: a premove canceled by the same update, or an
     // earlier action's result. The notice comes back once the offer goes.
     function test_anOfferIsNamedAheadOfAStandingNotice_data() {
-        return [{tag: "premove canceled by the offering move", premove: true},
-                {tag: "an earlier action's result", premove: false}]
+        return [{tag: "premove canceled by the offering move", premove: true, alone: true},
+                {tag: "an earlier action's result", premove: false, alone: false}]
     }
 
     function test_anOfferIsNamedAheadOfAStandingNotice(row) {
@@ -146,7 +146,37 @@ TestCase {
         withdrawn.draw_offered_by_opponent = false
         endpoint.reply(withdrawn)
         verify(!findChild(board, "offerResponse").visible)
-        compare(bar.statusText, notice)
+        // A confirmation (the time gift) follows the live line; a notice
+        // that something failed stands alone.
+        compare(bar.statusText, row.alone ? notice : "Your move · " + notice)
+    }
+
+    function test_aConfirmationKeepsTheLiveLine_data() {
+        return [{tag: "Berserk keeps the first-move countdown", berserk: true},
+                {tag: "a time gift keeps Your move", berserk: false}]
+    }
+
+    // Berserk comes at the start, while the first-move countdown matters
+    // most: its confirmation follows the countdown instead of hiding it.
+    function test_aConfirmationKeepsTheLiveLine(row) {
+        var snapshot = state([start], [], "white")
+        if (row.berserk) {
+            snapshot.can_berserk = true
+            snapshot.first_move_time_ms = 25000
+        } else {
+            snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+            snapshot.can_give_time = true
+        }
+        endpoint.reply(snapshot)
+        var action = row.berserk ? {type: "Berserk"} : {type: "AddTime", seconds: 15}
+        board.requestGameAction(action, action.type)
+        var sent = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var done = {type: "GameActionCompleted", game_id: "selected", request_id: sent.request_id, action: action.type}
+        if (!row.berserk) done.seconds = 15
+        endpoint.reply(done)
+        var text = findChild(board, "topPlayerBar").statusText
+        if (row.berserk) verify(/^Move in ~2[45]s · Berserk activated$/.test(text), text)
+        else compare(text, "Your move · 15 seconds added to opponent")
     }
 
     function test_confirmationNamesTheMoveInSan_data() {
@@ -447,7 +477,7 @@ TestCase {
         compare(request.offer_intent, "offer")
         compare(request.accept, true)
         compare(request.expected_position_id, 42)
-        compare(button.text, "Claiming draw")
+        compare(button.text, "Claiming draw…")
 
         endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Draw",
                         request_id: request.request_id, message: "Offer changed."})
@@ -585,6 +615,23 @@ TestCase {
         board.confirmPendingMove()
         compare(sentMoves().length, 1)
         compare(sentMoves()[0].expected_position_id, 4294967294)
+    }
+
+    // The notice names the squares with an en dash, the app's move range.
+    function test_aBlockedPremoveSaysWhichMoveWasCanceled() {
+        var start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onBoardGesture("e4", "e5")
+        verify(board.pendingPremove !== null)
+        var blocked = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        blocked.legal_moves = [{from: "g1", to: "f3"}, {from: "d2", to: "d4"}]
+        endpoint.reply(blocked)
+        compare(board.pendingPremove, null)
+        compare(sentMoves().length, 0)
+        compare(board.statusText, "Premove canceled: e4\u2013e5 is no longer legal.")
     }
 
     function test_opponentMoveClosesAnUnfinishedPremovePromotion() {
