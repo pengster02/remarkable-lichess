@@ -61,6 +61,9 @@ Rectangle {
     // Lichess's playing list lags behind finishes (Home keeps its own
     // finished IDs for the same reason), and a turn seen on a board or an
     // account event after the request outranks the read's is_my_turn.
+    // Turns are kept per game as {myTurn, request}: the games request that
+    // was newest when the turn was seen. A fresh read outranks a turn seen
+    // before it was requested; a cached list, an older read, never does.
     property var accountFinishedGameIds: []
     property var accountTurnsSinceRead: ({})
     property bool settingsReceived: false
@@ -709,15 +712,17 @@ Rectangle {
         if (message.type !== "RequestHome") return
         root.accountGamesRequestId = message.request_id || 0
         root.accountGamesReadOpen = true
-        root.accountTurnsSinceRead = ({})
     }
 
-    function accountGameRows(games) {
+    // `fresh`: rows from the read just answered, which only turns seen since
+    // it was requested outrank. A cached list keeps every turn seen.
+    function accountGameRows(games, fresh) {
         return (games || []).filter(function(game) {
             return root.accountFinishedGameIds.indexOf(game.game_id) === -1
         }).map(function(game) {
             var seen = root.accountTurnsSinceRead[game.game_id]
-            return {game_id: game.game_id, is_my_turn: seen !== undefined ? seen : game.is_my_turn === true,
+            var applies = seen !== undefined && (!fresh || seen.request === root.accountGamesRequestId)
+            return {game_id: game.game_id, is_my_turn: applies ? seen.myTurn : game.is_my_turn === true,
                     board_supported: game.board_supported}
         })
     }
@@ -732,7 +737,14 @@ Rectangle {
         }
         root.accountGamesReadOpen = false
         if (msg.type === "HomeState") {
-            root.accountOngoingGames = root.accountGameRows(msg.ongoing_games)
+            root.accountOngoingGames = root.accountGameRows(msg.ongoing_games, true)
+            // The fresh read has the turns seen before it was requested.
+            var newer = {}
+            for (var id in root.accountTurnsSinceRead) {
+                if (root.accountTurnsSinceRead[id].request === root.accountGamesRequestId)
+                    newer[id] = root.accountTurnsSinceRead[id]
+            }
+            root.accountTurnsSinceRead = newer
             // As on Home: once Lichess stops listing a finished game, its ID
             // has done its job.
             var listed = (msg.ongoing_games || []).map(function(game) { return game.game_id })
@@ -761,7 +773,7 @@ Rectangle {
                 ? !msg.outcome && msg.awaiting_final_position !== true && msg.turn === msg.your_color
                 : summary.is_my_turn === true
             var seen = Object.assign({}, root.accountTurnsSinceRead)
-            seen[gameId] = myTurn
+            seen[gameId] = {myTurn: myTurn, request: root.accountGamesRequestId}
             root.accountTurnsSinceRead = seen
         }
         var index = root.accountOngoingGames.findIndex(function(game) { return game.game_id === gameId })

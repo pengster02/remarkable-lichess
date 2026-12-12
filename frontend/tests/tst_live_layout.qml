@@ -920,6 +920,32 @@ TestCase {
         compare(app.accountFinishedGameIds, [])
     }
 
+    // A cached list is the last read Lichess answered, older than a turn seen
+    // since: neither its replay nor a failed read carrying it may give the
+    // turn back. Only a fresh read requested after the turn decides it.
+    function test_aCachedGamesListKeepsATurnSeenBeforeItsRequest() {
+        open(correspondence())
+        listGames([{game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true}])
+        compare(board.nextGameIds, ["A"])
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "A", is_my_turn: false}})
+        compare(board.nextGameIds, [])
+        var stale = {games: [{game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true}], age_ms: 5000}
+        app.sendToBackend({type: "RequestHome", request_id: 9101, games_only: true})
+        endpoint.reply({type: "HomeGamesCached", request_id: 9101, cached_games: stale})
+        compare(board.nextGameIds, [])
+        endpoint.reply({type: "HomeLoadFailed", request_id: 9101, message: "Lichess is limiting requests.",
+                        cached_games: stale})
+        compare(board.nextGameIds, [])
+        compare(app.accountOngoingGames[1].is_my_turn, false)
+
+        app.sendToBackend({type: "RequestHome", request_id: 9102, games_only: true})
+        endpoint.reply({type: "HomeState", request_id: 9102, ongoing_games: [
+            {game_id: "layout", is_my_turn: false}, {game_id: "A", is_my_turn: true}]})
+        compare(board.nextGameIds, ["A"])
+        // The fresh read settled it: an older cache cannot take it back now.
+        compare(Object.keys(app.accountTurnsSinceRead).indexOf("A"), -1)
+    }
+
     function test_nextGamePicksTheNextGameAwaitingYourMove(data) {
         open(correspondence())
         listGames(data.rows.map(function(row) {
