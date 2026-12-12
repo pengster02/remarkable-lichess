@@ -57,7 +57,8 @@ fn main() {
         a_correspondence_promotion_from_a_set_position();
         garbled_stream_lines_leave_the_game_playable();
         challenges_to_a_friend_by_link_and_declined();
-        println!("appload_router: 20 scenarios passed in {:?}", started.elapsed());
+        a_pasted_token_signs_in_and_settings_survive_a_restart();
+        println!("appload_router: 21 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1038,6 +1039,98 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// Signing in by pasting a token: a blank one is refused on the tablet, one
+/// without Board play is refused and not saved, and a good one with stray
+/// whitespace is saved trimmed once the screen completes the sign-in. Settings saved then (with one
+/// unknown piece set) and the token both survive restarting the backend.
+#[cfg(feature = "test-endpoint")]
+fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": []}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.route("GET /api/users/status", 200, json!([]));
+    lichess.stream("/api/stream/event");
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("pasted-token", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    let token_file = frontend.config_dir().join("token");
+
+    let refused = |frontend: &mut Frontend, token: &str, request_id: u32| {
+        frontend.send(json!({"type": "SaveToken", "token": token, "request_id": request_id}));
+        let replies = frontend.read_until("a refused token", |replies| {
+            replies.iter().any(|reply| reply["type"] == "LoginFailed" && reply["request_id"] == request_id)
+        });
+        assert!(!has_type(&replies, "TokenVerified"), "{replies:#?}");
+        replies.into_iter().find(|reply| reply["type"] == "LoginFailed").unwrap()
+    };
+    let blank = refused(&mut frontend, "  \n", 120);
+    assert_eq!(blank["reason"], "Enter a personal access token.", "{blank}");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with("GET /api/account")),
+        "a blank token is never sent: {:#?}", lichess.requests());
+
+    lichess.route("POST /api/token/test", 200, json!({"lip_readonly": {"userId": "me", "scopes": "challenge:read"}}));
+    let readonly = refused(&mut frontend, "lip_readonly", 121);
+    assert_eq!(readonly["reason"], "Create a Lichess token with Board play (board:play) permission.", "{readonly}");
+    assert!(!token_file.exists(), "a refused token is not saved");
+
+    lichess.route("POST /api/token/test", 200, json!({"lip_good": {"userId": "me", "scopes": "board:play,challenge:read"}}));
+    frontend.send(json!({"type": "SaveToken", "token": " lip_good\n", "request_id": 122}));
+    frontend.read_until("the verified token", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SignInReady" && reply["request_id"] == 122)
+    });
+    // The sign-in screen finishes its own animation before the account is installed.
+    assert!(!token_file.exists(), "nothing is saved before the screen completes the sign-in");
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 122}));
+    let replies = frontend.read_until("the good token", |replies| has_type(replies, "TokenVerified"));
+    let verified = replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap();
+    assert_eq!(verified["username"], "Me", "{verified}");
+    assert_eq!(std::fs::read_to_string(&token_file).unwrap().trim_end(), "lip_good", "saved without the stray spaces");
+
+    frontend.send(json!({"type": "RequestSettings"}));
+    let replies = frontend.read_until("the default settings", |replies| has_type(replies, "SettingsState"));
+    // The settings are flattened into the reply; drop its tags to compare them.
+    let settings = |mut reply: Value| {
+        let fields = reply.as_object_mut().unwrap();
+        fields.remove("type");
+        fields.remove("request_id");
+        reply
+    };
+    let defaults = settings(replies.into_iter().find(|reply| reply["type"] == "SettingsState").unwrap());
+    assert_eq!(defaults["dark_mode"], false, "{defaults}");
+    frontend.send(json!({
+        "type": "SaveSettings", "request_id": 123, "dark_mode": true, "auto_queen_promotion": true,
+        "confirm_moves": "always", "board_theme": "blue", "piece_set": "plaid", "show_coordinates": false,
+    }));
+    let replies = frontend.read_until("the saved settings", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SettingsState" && reply["request_id"] == 123)
+    });
+    let saved = settings(replies.into_iter().find(|reply| reply["request_id"] == 123).unwrap());
+    for (key, value) in [
+        ("dark_mode", json!(true)), ("auto_queen_promotion", json!(true)), ("confirm_moves", json!("always")),
+        ("board_theme", json!("blue")), ("show_coordinates", json!(false)), ("piece_set", defaults["piece_set"].clone()),
+    ] {
+        assert_eq!(saved[key], value, "{key} in {saved}");
+    }
+
+    let saved_dir = frontend.config_dir().to_owned();
+    let mut restarted = Frontend::start_with("pasted-token-restarted", |dir| {
+        for file in ["token", "settings.json"] {
+            std::fs::copy(saved_dir.join(file), dir.join(file)).unwrap();
+        }
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    drop(frontend);
+    restarted.send_raw(NEW_COORDINATOR, "");
+    let replies = restarted.read_until("the saved sign-in after a restart", |replies| has_type(replies, "TokenVerified"));
+    assert!(!has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+    restarted.send(json!({"type": "RequestSettings"}));
+    let replies = restarted.read_until("the settings after a restart", |replies| has_type(replies, "SettingsState"));
+    let reloaded = settings(replies.into_iter().find(|reply| reply["type"] == "SettingsState").unwrap());
+    assert_eq!(reloaded, saved, "settings survive a restart");
 }
 
 /// Challenges made from the tablet: one to a friend is declined, the next is
