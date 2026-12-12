@@ -10,12 +10,20 @@ QtObject {
     // The game list drops finished IDs after a read. A screen-local set also
     // forgets them on navigation, so keep scheduled and excluded updates here.
     property var ratingsSeenGameIds: []
+    // Whether a saved wait still runs. Each keeps time on counts of its own,
+    // which outlast Home and no clock change moves (a deadline saved on the
+    // wall clock would outlast the wait after a set-back): Home extends and
+    // clears them along with its own waits.
+    property RequestCooldown gamesHold: RequestCooldown { objectName: "savedGamesWait" }
+    property RequestCooldown ratingsHold: RequestCooldown { objectName: "savedRatingsWait" }
 
     function reset() {
         gamesWait = null
         ratingsWait = null
         startup = null
         ratingsSeenGameIds = []
+        gamesHold.retryAt = 0
+        ratingsHold.retryAt = 0
     }
 
     function rememberRatingGame(gameId) {
@@ -51,23 +59,24 @@ QtObject {
         return {games: next, clocks: nextClocks}
     }
 
-    // When a saved wait still ends. One saved before the wall clock was set
-    // back would last longer by as much, so it keeps at most what was left
-    // of it when it was saved.
-    function retryAtFor(wait, now) {
-        return Math.min(wait.retryAt, now + Math.max(0, wait.retryAt - wait.savedAt))
-    }
-
     function stageStartup(reply) {
-        // Waits keep wall-clock deadlines; game clocks age in SteadyClock's frame.
-        startup = {reply: reply, receivedAt: Date.now(), clocksReceivedAt: SteadyClock.now()}
+        // Game clocks age in SteadyClock's frame; the waits count from here.
+        startup = {reply: reply, clocksReceivedAt: SteadyClock.now()}
+        gamesHold.retryAt = 0
+        ratingsHold.retryAt = 0
+        if (reply.games && reply.games.retry_after_ms > 0) gamesHold.extend(reply.games.retry_after_ms)
+        if (reply.ratings && reply.ratings.retry_after_ms > 0) ratingsHold.extend(reply.ratings.retry_after_ms)
     }
 
     function restoreStartup(username) {
         var staged = startup
         startup = null
-        if (!staged || staged.reply.username !== username) return
-        var receivedAt = staged.receivedAt
+        if (!staged) return
+        if (staged.reply.username !== username) {
+            gamesHold.retryAt = 0
+            ratingsHold.retryAt = 0
+            return
+        }
         var games = staged.reply.games
         var ratings = staged.reply.ratings
         if (games && games.retry_after_ms > 0) {
@@ -77,12 +86,10 @@ QtObject {
             rows.forEach(function(game) {
                 state.recordGameClock(clocks, game, cache.age_ms, staged.clocksReceivedAt)
             })
-            gamesWait = {retryAt: Math.min(Number.MAX_SAFE_INTEGER, receivedAt + games.retry_after_ms),
-                         savedAt: receivedAt, message: games.message, games: rows, clocks: clocks, finished: []}
+            gamesWait = {message: games.message, games: rows, clocks: clocks, finished: []}
         }
         if (ratings && ratings.retry_after_ms > 0) {
-            ratingsWait = {retryAt: Math.min(Number.MAX_SAFE_INTEGER, receivedAt + ratings.retry_after_ms),
-                           savedAt: receivedAt, message: ratings.message, ratings: ratings.ratings}
+            ratingsWait = {message: ratings.message, ratings: ratings.ratings}
         }
     }
 

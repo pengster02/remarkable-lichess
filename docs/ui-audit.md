@@ -186,8 +186,11 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   no longer clears move prompts, premoves or errors. Waits count time awake,
   as the backend's do, so one running when the tablet sleeps finishes what
   was left after it wakes; a clock set forward reads like sleep and may end
-  a wait early, never late. A Home wait saved before a
-  set-back keeps only what was left of it; a board reads the game list again when the account
+  a wait early, never late. A Home wait saved for later keeps time on
+  counts of its own (`HomeReadState`'s holds), so it ends on time whatever
+  the clock did meanwhile: Home reopens without it once it has run, a board
+  may read the game list again, and Home's restored wait ends with it.
+  A board reads the game list again when the account
   stream reconnects, so Next game drops a game that finished while the
   tablet slept; and the backend ages cached Home games and board clocks by
   time slept too (`boot_clock`, from the kernel's uptime, whose first

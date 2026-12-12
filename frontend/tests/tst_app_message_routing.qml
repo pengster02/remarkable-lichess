@@ -2649,22 +2649,20 @@ TestCase {
         app.setLiveClockEnabled(true)
     }
 
-    // Waits saved before the wall clock was set back (moved here as that
-    // leaves them) keep only what was left of them when Home reopens.
+    // Waits read before the wall clock was set back (their counts read on a
+    // clock that far ahead) keep only what was left of them when Home reopens.
     function test_savedHomeWaitsAreNotStretchedByAClockSetBack() {
         app.navigateTo("HomeScreen.qml")
+        var readState = screen.item.readState
+        var holds = [readState.gamesHold, readState.ratingsHold]
+        var setBack = 600000
+        holds.forEach(function(hold) { hold.wallClock = function() { return Date.now() + setBack } })
         var request = latestHomeRequest()
         endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 60000,
                         message: "Lichess is limiting requests.", cached_games: {games: [], age_ms: 0}})
         endpoint.reply({type: "HomeRatings", request_id: request, ratings: [], retry_after_ms: 60000,
                         message: "Ratings will refresh shortly."})
-        var readState = screen.item.readState
-        var setBack = 600000
-        var moved = function(wait) {
-            return Object.assign({}, wait, {retryAt: wait.retryAt + setBack, savedAt: wait.savedAt + setBack})
-        }
-        readState.gamesWait = moved(readState.gamesWait)
-        readState.ratingsWait = moved(readState.ratingsWait)
+        holds.forEach(function(hold) { hold.wallClock = function() { return Date.now() } })
         app.navigateTo("SettingsScreen.qml")
         app.navigateTo("HomeScreen.qml")
         var limit = Date.now() + 60000
@@ -2674,6 +2672,65 @@ TestCase {
             verify(cooldown.retryAt <= limit, name)
             verify(cooldown.retryAt > limit - 5000, name)
         })
+    }
+
+    // A saved wait runs its own time, which a clock set back since it began
+    // does not stretch: once it has, a board rereads the account games and
+    // Home reopens without it.
+    function test_aSavedHomeWaitEndsOnTimeAfterAClockSetBack() {
+        app.navigateTo("HomeScreen.qml")
+        var readState = screen.item.readState
+        var holds = [readState.gamesHold, readState.ratingsHold]
+        holds.forEach(function(hold) { hold.wallClock = function() { return Date.now() + 600000 } })
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 1500,
+                        message: "Lichess is limiting requests.",
+                        cached_games: {games: [{game_id: "corrA", is_my_turn: true}], age_ms: 0}})
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [], retry_after_ms: 1500,
+                        message: "Ratings will refresh shortly."})
+        holds.forEach(function(hold) { hold.wallClock = function() { return Date.now() } })
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        var reads = function() {
+            return endpoint.sentMessages.filter(function(message) { return message.type === "RequestHome" }).length
+        }
+        var waiting = reads()
+        endpoint.reply({type: "AccountEventsResumed"})
+        compare(reads(), waiting)
+        tryVerify(function() { return !readState.gamesHold.running && !readState.ratingsHold.running }, 3000)
+        endpoint.reply({type: "AccountEventsResumed"})
+        compare(reads(), waiting + 1)
+
+        app.navigateTo("HomeScreen.qml")
+        verify(!findChild(screen.item, "homeGamesCooldown").running)
+        verify(!findChild(screen.item, "homeRatingsCooldown").running)
+    }
+
+    // Home's restored waits end with the saved ones, even shown as ending
+    // later, and then read again.
+    function test_aRestoredHomeWaitEndsWithTheSavedOne() {
+        app.navigateTo("HomeScreen.qml")
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 1500,
+                        message: "Lichess is limiting requests.", cached_games: {games: [], age_ms: 0}})
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [], retry_after_ms: 1500,
+                        message: "Ratings will refresh shortly."})
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        var games = findChild(screen.item, "homeGamesCooldown")
+        var ratings = findChild(screen.item, "homeRatingsCooldown")
+        verify(games.running)
+        verify(ratings.running)
+        // As a deadline read late would show them.
+        games.retryAt = Date.now() + 600000
+        ratings.retryAt = Date.now() + 600000
+        var before = endpoint.sentMessages.length
+        tryVerify(function() { return !games.running && !ratings.running }, 3000)
+        tryVerify(function() {
+            var sent = endpoint.sentMessages.slice(before)
+            return sent.some(function(message) { return message.type === "RequestHome" && message.games_only }) &&
+                sent.some(function(message) { return message.type === "RequestHomeRatings" })
+        }, 1000)
     }
 
     function test_homeShowsAStartedGameDuringCooldownWithItsOwnClock() {

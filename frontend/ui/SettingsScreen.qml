@@ -92,11 +92,16 @@ Rectangle {
     function plainSaveError(message) {
         var reason = message.replace(/^failed to save settings: /, "")
         var code = /\(os error (\d+)\)\s*$/.exec(reason)
-        if (!code) return reason
+        if (!code) {
+            // A failed random name for the new file, or a short write.
+            if (/^OS Error: \d+$/.test(reason) || reason === "failed to write whole buffer")
+                return "The change could not be saved on the tablet."
+            return reason
+        }
         switch (Number(code[1])) {
         case 28:
         case 122:
-            return "The tablet's storage is full, so the change was not saved."
+            return "The tablet's storage is full."
         case 1:
         case 13:
         case 30:

@@ -157,6 +157,25 @@ Rectangle {
         objectName: "homeRatingsCooldown"
         onExpired: homeScreen.refreshRatings()
     }
+    // The saved waits end Home's when their counts run out, which they
+    // count alongside Home's own: a restored wait shows only a deadline no
+    // earlier than its end.
+    Connections {
+        target: homeScreen.readState.gamesHold
+        function onExpired() {
+            if (!gameRetryDelay.running) return
+            gameRetryDelay.retryAt = 0
+            homeScreen.queueGamesRefresh()
+        }
+    }
+    Connections {
+        target: homeScreen.readState.ratingsHold
+        function onExpired() {
+            if (!ratingsRetryDelay.running) return
+            ratingsRetryDelay.retryAt = 0
+            homeScreen.refreshRatings()
+        }
+    }
     ClockTickTimer {
         objectName: "homeClockTimer"
         interval: Math.max(1, homeScreen.nextCorrespondenceRefreshMs)
@@ -206,8 +225,9 @@ Rectangle {
         return expected > 0 && msg.request_id === expected
     }
 
+    // A saved wait is shown until its own count ends (see the Connections
+    // below); retryAt is only the latest that can be.
     function restoreReadWaits() {
-        var now = Date.now()
         var games = readState.gamesWait
         if (games) {
             loadedOnce = true
@@ -216,9 +236,8 @@ Rectangle {
             correspondenceClocks = games.clocks
             correspondenceNowMs = SteadyClock.now()
             finishedGameIds = games.finished
-            var gamesRetryAt = readState.retryAtFor(games, now)
-            if (gamesRetryAt > now) {
-                gameRetryDelay.retryAt = gamesRetryAt
+            if (readState.gamesHold.running) {
+                gameRetryDelay.retryAt = readState.gamesHold.latestDeadline()
                 gamesRefreshQueued = true
             }
         }
@@ -226,8 +245,7 @@ Rectangle {
         if (savedRatings) {
             ratings = savedRatings.ratings
             ratingsNotice = savedRatings.message
-            var ratingsRetryAt = readState.retryAtFor(savedRatings, now)
-            if (ratingsRetryAt > now) ratingsRetryDelay.retryAt = ratingsRetryAt
+            if (readState.ratingsHold.running) ratingsRetryDelay.retryAt = readState.ratingsHold.latestDeadline()
         }
     }
 
@@ -879,6 +897,7 @@ Rectangle {
             homeScreen.loadedOnce = true
             homeScreen.loadError = ""
             gameRetryDelay.retryAt = 0
+            homeScreen.readState.gamesHold.retryAt = 0
             homeScreen.readState.gamesWait = null
             var games = msg.ongoing_games || []
             homeScreen.updateGames(games, 0)
@@ -897,11 +916,15 @@ Rectangle {
             if (!homeScreen.acceptsHomeReply(msg)) return
             homeScreen.ratings = msg.ratings || []
             homeScreen.ratingsNotice = msg.message || ""
-            if (msg.retry_after_ms > 0) ratingsRetryDelay.extend(msg.retry_after_ms)
-            else ratingsRetryDelay.retryAt = 0
+            if (msg.retry_after_ms > 0) {
+                ratingsRetryDelay.extend(msg.retry_after_ms)
+                homeScreen.readState.ratingsHold.extend(msg.retry_after_ms)
+            } else {
+                ratingsRetryDelay.retryAt = 0
+            }
+            if (!ratingsRetryDelay.running) homeScreen.readState.ratingsHold.retryAt = 0
             homeScreen.readState.ratingsWait = ratingsRetryDelay.running
-                ? {retryAt: ratingsRetryDelay.latestDeadline(), savedAt: Date.now(), message: homeScreen.ratingsNotice,
-                   ratings: homeScreen.ratings}
+                ? {message: homeScreen.ratingsNotice, ratings: homeScreen.ratings}
                 : null
             homeScreen.ratingsLoadPending = false
         } else if (msg.type === "GameStarted") {
@@ -963,12 +986,14 @@ Rectangle {
             if (msg.cached_games) homeScreen.updateGames(msg.cached_games.games, msg.cached_games.age_ms)
             if (msg.retry_after_ms > 0) {
                 gameRetryDelay.extend(msg.retry_after_ms)
+                homeScreen.readState.gamesHold.extend(msg.retry_after_ms)
                 homeScreen.gamesRefreshQueued = true
             } else if (homeScreen.gamesRefreshQueued) {
                 homeScreen.queueGamesRefresh()
             }
+            if (!gameRetryDelay.running) homeScreen.readState.gamesHold.retryAt = 0
             homeScreen.readState.gamesWait = gameRetryDelay.running
-                ? {retryAt: gameRetryDelay.latestDeadline(), savedAt: Date.now(), message: homeScreen.loadError,
+                ? {message: homeScreen.loadError,
                    games: homeScreen.ongoingGames,
                    clocks: homeScreen.correspondenceClocks, finished: homeScreen.finishedGameIds}
                 : null

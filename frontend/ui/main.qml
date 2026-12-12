@@ -727,9 +727,7 @@ Rectangle {
     // A games-only read for the account list alone. Not during a games wait
     // Home saved: that read would only be refused.
     function rereadAccountGames() {
-        var wait = homeReadState.gamesWait
-        var now = Date.now()
-        if (!root.hasToken || (wait && homeReadState.retryAtFor(wait, now) > now)) return
+        if (!root.hasToken || (homeReadState.gamesWait && homeReadState.gamesHold.running)) return
         root.sendToBackend({type: "RequestHome", request_id: root.nextRequestId(), games_only: true})
     }
 
