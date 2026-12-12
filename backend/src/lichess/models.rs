@@ -2023,6 +2023,22 @@ mod tests {
     }
 
     #[test]
+    fn history_names_unfinished_and_unknown_games_that_have_no_winner() {
+        for (status, expected) in [
+            (Some("started"), ("started", "In progress")),
+            (Some("someFutureStatus"), ("someFutureStatus", "Some Future Status")),
+            (None, ("unknown", "Unknown")),
+        ] {
+            let mut row = serde_json::json!({"id": "abcd1234", "players": {"white": {"user": {"id": "player"}}, "black": {}}});
+            if let Some(status) = status {
+                row["status"] = status.into();
+            }
+            let game: HistoryGame = serde_json::from_value(row).unwrap();
+            assert_eq!(game.history_outcome(Some(Color::White)), (expected.0.into(), expected.1.into()), "{status:?}");
+        }
+    }
+
+    #[test]
     fn parses_game_export_clocks_and_analysis_when_present() {
         // Trimmed real shape (see games-exportOneGame.json.yaml's own example) --
         // one inaccuracy-judged move, one plain eval, one forced-mate eval.
