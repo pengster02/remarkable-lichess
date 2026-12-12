@@ -3389,7 +3389,7 @@ fn switching_between_two_games_follows_the_open_one() {
         let open = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == game_id &&
             reply["move_history"].as_array().is_some_and(|history| history.len() == plies);
         let replies = frontend.read_until(what, |replies| replies.iter().any(open));
-        replies.into_iter().filter(open).last().unwrap()
+        replies.into_iter().rfind(open).unwrap()
     };
     let hung_up = |lichess: &mock_lichess::MockLichess, path: &str, times: usize| {
         let deadline = Instant::now() + Duration::from_secs(5);
