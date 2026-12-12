@@ -67,6 +67,9 @@ pub struct GameSession {
     pub is_tournament: bool,
     pub berserked: bool,
     pub opponent_is_human: bool,
+    // Lichess takes a move back against Stockfish at once, without asking
+    // anyone's takeback preference (lila Takebacker: hasAi, opponent.isAi).
+    opponent_is_ai: bool,
     pub state: GameState,
     // Each side's starting allotment in ms, from GameFull.clock.initial -- fixed
     // for the game's lifetime like opponent_player above, unlike
@@ -432,6 +435,7 @@ impl GameSession {
             is_tournament: full.tournament_id.is_some(),
             berserked: false,
             opponent_is_human: opp.ai_level.is_none() && opp.id.is_some(),
+            opponent_is_ai: opp.ai_level.is_some(),
             state: GameState { moves, ..full.state.clone() },
             initial_clock_ms: full.clock.as_ref().map(|c| c.initial),
             has_correspondence_clock: full.clock.is_none()
@@ -598,14 +602,19 @@ impl GameSession {
             } else {
                 (wdraw, bdraw, state.wtakeback, state.btakeback)
             };
-        let eligible = state.status == "started" && !self.awaiting_final_position
-            && self.move_history.len() >= 2 && self.opponent_is_human;
+        let playable = state.status == "started" && !self.awaiting_final_position
+            && self.move_history.len() >= 2;
+        // Lichess ignores draw offers to Stockfish (playerCanOfferDraw).
+        let eligible = playable && self.opponent_is_human;
+        // A human opponent's preference can refuse a rated takeback, and the
+        // Board API would drop that offer silently, so rated games stay out.
+        let takeback_eligible = playable && !self.is_tournament &&
+            (self.opponent_is_ai || (self.opponent_is_human && !self.rated));
         // Lichess drops a repeated offer silently (Game.playerHasOfferedDrawRecently).
         let draw_rested = self.own_draw_offer_ply.is_none_or(|ply| ply + 20 < self.move_history.len());
         GameOffers {
             draw: OfferState::new(draw_yours, draw_theirs, eligible && draw_rested),
-            takeback: OfferState::new(takeback_yours, takeback_theirs,
-                eligible && !self.rated && !self.is_tournament),
+            takeback: OfferState::new(takeback_yours, takeback_theirs, takeback_eligible),
         }
     }
 
@@ -977,6 +986,38 @@ mod tests {
                 assert_eq!(turn, "white");
             }
             _ => panic!("expected BoardState"),
+        }
+    }
+
+    #[test]
+    fn a_computer_game_can_take_back_but_not_offer_a_draw() {
+        for (moves, expected) in [("e2e4", false), ("e2e4 e7e5", true), ("e2e4 e7e5 g1f3", true)] {
+            let mut full = sample_full(moves);
+            full.black.id = None;
+            full.black.ai_level = Some(3);
+            let (session, message) = GameSession::from_game_full(&full, "my-id").unwrap();
+            let BackendMessage::BoardState { can_offer_takeback, can_offer_draw, position_id, .. } = message
+                else { panic!("expected a board") };
+            assert_eq!(can_offer_takeback, expected, "{moves}");
+            assert!(!can_offer_draw, "{moves}");
+            let offer = OfferRequest {
+                request_id: Some(1), accept: true, offer_intent: Some(OfferIntent::Offer),
+                expected_position_id: Some(position_id),
+            };
+            assert_eq!(session.validate_offer(GameAction::Takeback, offer).is_ok(), expected, "{moves}");
+            assert!(session.validate_offer(GameAction::Draw, offer).is_err(), "{moves}");
+        }
+    }
+
+    #[test]
+    fn rated_and_tournament_games_offer_no_takeback() {
+        for (rated, tournament) in [(true, false), (false, true)] {
+            let mut full = sample_full("e2e4 e7e5");
+            full.rated = rated;
+            full.tournament_id = tournament.then(|| "arena".into());
+            let (_, message) = GameSession::from_game_full(&full, "my-id").unwrap();
+            let BackendMessage::BoardState { can_offer_takeback, .. } = message else { panic!("expected a board") };
+            assert!(!can_offer_takeback, "rated {rated} tournament {tournament}");
         }
     }
 
