@@ -912,8 +912,18 @@ Rectangle {
 
     function noteLichessReached(msg) {
         if (!root.hasToken || root.lichessReachedTypes.indexOf(msg.type) === -1) return
-        if (root.connectivityKnown ? root.online : root.gameStreamDown) return
+        if (root.connectivityKnown ? root.online : root.gameStreamDown) {
+            // The reply may be the one that leaves the board (Review's moves):
+            // once its handling is over and the board is gone, it counts.
+            if (!root.connectivityKnown) Qt.callLater(root.noteLichessReachedOffBoard)
+            return
+        }
         root.applyConnectivity({type: "ConnectivityState", online: true})
+    }
+
+    function noteLichessReachedOffBoard() {
+        if (root.hasToken && !root.connectivityKnown && !root.gameStreamDown)
+            root.applyConnectivity({type: "ConnectivityState", online: true})
     }
 
     function forgetAccountGames() {

@@ -840,7 +840,9 @@ Rectangle {
         }
         // Break only between groups, so a page never ends inside the
         // time-control tiles or halfway through an action.
-        pageStops: seekScreen.showingSetup ? seekPager.rowPageStops(seekColumn.children) : [0]
+        // Every page starts on a group, the last one included: a bottom-aligned
+        // last page would open on slivers of the controls above, still tappable.
+        pageStops: seekScreen.showingSetup ? seekPager.rowPageStops(seekColumn.children, true) : [0]
 
     Column {
         id: seekColumn

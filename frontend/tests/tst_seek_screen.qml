@@ -286,33 +286,57 @@ TestCase {
     }
 
     // Smaller canvases still page, but only between groups: a page never
-    // starts inside the tiles, a form section, or an action.
-    function test_overflowPagesBetweenGroups() {
+    // starts inside the tiles, a form section, or an action, the last page
+    // included (a bottom-aligned one opened on slivers of tappable controls).
+    function test_overflowPagesBetweenGroups_data() {
+        return [
+            {tag: "computer, custom clock, 900", mode: "computer", custom: true, height: 900},
+            {tag: "computer, 900", mode: "computer", custom: false, height: 900},
+            {tag: "computer, custom clock, 1100", mode: "computer", custom: true, height: 1100},
+            {tag: "challenge, custom clock, 900", mode: "challenge", custom: true, height: 900},
+            {tag: "link, custom clock, 900", mode: "open", custom: true, height: 900},
+            {tag: "quick pairing, custom clock, 900", mode: "seek", custom: true, height: 900}
+        ]
+    }
+
+    function test_overflowPagesBetweenGroups(row) {
         var pager = findChild(seek, "seekFlickable")
         var column = findChild(seek, "timeControlSection").parent
-        seek.selectMode("computer")
-        findChild(seek, "timeControlCustom").clicked()
-        screenArea.height = 900
+        seek.selectMode(row.mode)
+        if (row.custom) findChild(seek, "timeControlCustom").clicked()
+        screenArea.height = row.height
         try {
             verify(waitForRendering(seek))
             verify(pager.pageCount > 1)
+            // A group taller than a page breaks between its own rows.
             var starts = []
             for (var i = 0; i < column.children.length; ++i) {
-                if (column.children[i].visible) starts.push(column.children[i].y)
+                var group = column.children[i]
+                if (!group.visible) continue
+                starts.push(group.y)
+                if (group.height <= pager.pageHeight) continue
+                for (var j = 0; j < group.children.length; ++j) {
+                    if (group.children[j].visible) starts.push(group.y + group.children[j].y)
+                }
             }
             var stops = pager.effectivePageStops
-            for (var page = 1; page < stops.length - 1; ++page) {
+            for (var page = 1; page < stops.length; ++page) {
                 verify(starts.some(function(y) { return Math.abs(y - stops[page]) < 1 }),
                        "page " + (page + 1) + " starts at " + stops[page])
             }
             // The action is docked, so every page of the form can send it.
-            var start = findChild(seek, "computerGameButton")
-            verify(docked(start), "page 1")
-            while (pager.currentPage < pager.pageCount) {
-                pager.pageDown()
-                verify(docked(start), "page " + pager.currentPage)
+            if (row.mode === "computer") {
+                var start = findChild(seek, "computerGameButton")
+                verify(docked(start), "page 1")
+                while (pager.currentPage < pager.pageCount) {
+                    pager.pageDown()
+                    verify(docked(start), "page " + pager.currentPage)
+                }
+            } else {
+                while (pager.currentPage < pager.pageCount) pager.pageDown()
             }
-            seek.selectMode("challenge")
+            compare(pager.contentY, stops[stops.length - 1], "the last page opens on its group")
+            seek.selectMode(row.mode === "challenge" ? "computer" : "challenge")
             compare(pager.contentY, 0)
         } finally {
             screenArea.height = 1600

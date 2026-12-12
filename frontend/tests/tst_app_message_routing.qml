@@ -5562,6 +5562,7 @@ TestCase {
         endpoint.reply(boardState("early"))
         endpoint.reply({type: "GameStreamReconnecting", game_id: "early"})
         endpoint.reply({type: "AccountEventsResumed"})
+        wait(50)
         compare(app.connectivityLabel(false), "Connecting…", "the board's own stream is still down")
         compare(findChild(app, "topBarStatusDot").color.a, 0)
         var snapshot = boardState("early")
@@ -5641,6 +5642,74 @@ TestCase {
         wait(400)
         compare(ratingsReads().length, arrived + 1, "one read for the wait's end")
         if (!data.home) compare(arrived, before, "nothing during the wait")
+    }
+
+    // A game that ends while Game actions opens its Review: the final
+    // position arriving first closes nothing that would cancel that Review.
+    function test_aReviewAskedFromGameActionsSurvivesTheFinalPosition() {
+        app.openGame("ended")
+        endpoint.reply(boardState("ended"))
+        var board = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "ended", finish: {aborted: false, rated: true}})
+        verify(board.awaitingFinalPosition)
+        board.showGameActions = true
+        var review = findChild(findChild(board, "gameActionsLoader"), "reviewFinishedActionButton")
+        verify(review && review.visible)
+        review.clicked()
+        var request = gameMoveRequests().pop()
+        verify(board.openingReview)
+        var terminal = boardState("ended")
+        terminal.outcome = {result: "white", reason: "Resignation"}
+        terminal.from_game_stream = true
+        endpoint.reply(terminal)
+        verify(!endpoint.sentMessages.some(function(message) {
+            return message.type === "CancelGameReview" && message.request_id === request.request_id
+        }), "the Review asked for is not cancelled by the finish")
+        endpoint.reply({type: "GameMoves", game_id: "ended", request_id: request.request_id,
+                        moves: ["e4"], fens: [startFen, startFen]})
+        verify(String(screen.source).endsWith("GameReviewScreen.qml"))
+    }
+
+    function test_theReplyThatLeavesADroppedBoardSettlesTheBar_data() {
+        return [{tag: "bar not yet settled", settled: false}, {tag: "bar online", settled: true}]
+    }
+
+    // Review's moves are a fresh Lichess reply. They arrive while the dropped
+    // board still shows, and the board they replace is gone once handled.
+    function test_theReplyThatLeavesADroppedBoardSettlesTheBar(data) {
+        app.openGame("dropped")
+        var snapshot = boardState("dropped")
+        snapshot.from_game_stream = true
+        endpoint.reply(data.settled ? snapshot : boardState("dropped"))
+        compare(app.connectivityLabel(false), data.settled ? "Online" : "Connecting…")
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "dropped"})
+        compare(app.connectivityLabel(false), "Connecting…")
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "dropped",
+                        your_color: "white", outcome: {result: "white", reason: "Resignation"}})
+        findChild(screen.item, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().pop()
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "dropped",
+                        moves: ["e4"], fens: [startFen, startFen], your_color: "white"})
+        verify(String(screen.source).endsWith("GameReviewScreen.qml"))
+        tryCompare(app, "online", true)
+        compare(app.connectivityLabel(false), "Online")
+    }
+
+    // Signing out holds the player on Settings: the top bar's draft Reopen
+    // would open History under the account being signed out.
+    function test_signingOutHidesTheDraftReopen() {
+        app.rememberVariationDraft("line", {gameId: "g1", revision: 1, requestId: null, error: "",
+            game: {game_id: "g1", variant: "standard"},
+            variations: {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4",
+                fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"}]}]}})
+        app.navigateTo("SettingsScreen.qml")
+        var recover = findChild(app, "variationRecoveryButton")
+        verify(recover.visible)
+        signOutFromSettings()
+        verify(!recover.visible)
+        verify(!app.canReopenVariationDraft)
+        endpoint.reply({type: "LogoutFailed", message: "The tablet would not let the app remove its saved sign-in."})
+        verify(recover.visible)
     }
 
     // An account stream that reconnects away from a board may have missed
@@ -9560,9 +9629,15 @@ TestCase {
         status = findChild(home, "challengeListStatusCard")
         compare(status.title, "Refreshing challenges")
         endpoint.reply({type: "PendingChallenges", challenges: []})
-        verify(status.visible && !findChild(status, "retryChallengesButton").visible)
+        // The answer settles the card; the read's end changes nothing more.
+        verify(!status.visible)
         endpoint.reply({type: "ChallengesLoading", loading: false})
         verify(!status.visible)
+        // An ordinary read, with nothing wrong, shows no card at all: one
+        // runs on every Home visit and challenge event.
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        verify(!status.visible)
+        endpoint.reply({type: "ChallengesLoading", loading: false})
 
         endpoint.reply({type: "ChallengesLoading", loading: true})
         endpoint.reply({type: "AuthenticationRequired"})

@@ -177,11 +177,24 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   ahead of any notice beside its one-tap Accept ("Draw offered · Premove
   canceled…"); a game that ends under Game actions or Moves closes them, so
   the result card's Show board shows the board, and a premove parked for
-  Confirm closes Game actions; the sign-out note about a token Lichess
+  Confirm closes Game actions and Moves, while a Review asked from Game
+  actions survives the final position arriving; Home shows no "Refreshing
+  challenges" card for an ordinary invitation read, so its rows no longer
+  jump on every visit, and a retry keeps its card until the list answers;
+  the fresh reply that opens Review from a dropped board settles the bar
+  once the board is gone; the sign-out note about a token Lichess
   could not revoke outlasts a new code or token attempt and sits under the
-  token form, clear of the keyboard; Settings offers no Back while signing
-  out; and an invitation Lichess refused after the player left Home is
-  named when Home opens again. In the backend, a saved token is revoked through the router's
+  token form, clear of the keyboard; Settings offers no Back, and no draft
+  Reopen, while signing out; and an invitation Lichess refused after the player left Home is
+  named when Home opens again. On long content, New game's last page
+  starts on a group like the others, not bottom-aligned on slivers of the
+  tappable controls above; the score sheet gives each pair four and a half
+  touch targets, so an eight-character move keeps its judgment mark
+  ("Nbxd7+??", "exd8=Q+?!") on every canvas; the variations dialog's
+  "Elsewhere in the game" heading pages with the first line it heads; and
+  the opening explorer abbreviates counts from ten million ("419M",
+  "1.8B", never rounded up), keeping the Games column at its font, and
+  names its bar "Results" where "White · Draw · Black" would elide. In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
   an error status or unreadable reply from Lichess names its reason on
