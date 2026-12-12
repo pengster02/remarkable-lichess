@@ -5948,6 +5948,27 @@ mod cloud_evaluation_tests {
             let reply = serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap();
             assert_eq!(reply, json!({"type": "CloudEvaluationUnavailable", "request_id": 28, "requested_fen": fen}));
         }
+        // An answer with no line at all has nothing to show either. A line
+        // for a position the board cannot read is refused, not guessed at.
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        for (fen, pvs, expected) in [
+            (start, json!([]), json!({"type": "CloudEvaluationUnavailable", "request_id": 28, "requested_fen": start})),
+            ("not a position", json!([{"cp": 0, "moves": "e2e4"}]), json!({
+                "type": "CloudEvaluationFailed", "request_id": 28, "requested_fen": "not a position",
+                "message": "Could not read this position.",
+            })),
+        ] {
+            let _mock = Mock::given(method("GET"))
+                .and(path("/api/cloud-eval"))
+                .and(query_param("fen", fen))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"fen": fen, "depth": 23, "knodes": 34, "pvs": pvs})))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let request = CloudEvaluationRequest { requested_fen: fen.into(), request_id: Some(28) };
+            let reply = serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap();
+            assert_eq!(reply, expected);
+        }
     }
 
     #[tokio::test]

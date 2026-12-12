@@ -1096,7 +1096,8 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     frontend.read_until("the review again", |replies| answered(replies, 136));
     assert_eq!(loaded(&mut frontend, 136), line, "the saved line, not the refused one");
 
-    // Evaluations for the open review queue behind a slow answer. A cancel
+    // Evaluations for the open review queue behind a slow answer, up to a
+    // full queue. A cancel
     // for another review leaves them be; closing the review's queue hangs up
     // and drops them unanswered. One for a review that is not open is never sent.
     const CLOUD: &str = "/api/cloud-eval";
@@ -1117,10 +1118,20 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     evaluate(&frontend, 138, 136);
     evaluate(&frontend, 139, 136);
     lichess.wait_for_request(&format!("GET {CLOUD}?"));
+    // Four wait behind the slow one; a fifth is refused rather than queued.
+    for request_id in 141..=144 {
+        evaluate(&frontend, request_id, 136);
+    }
+    let replies = frontend.read_until("the full queue", |replies| answered(replies, 144));
+    let busy = replies.iter().find(|reply| reply["request_id"] == 144).unwrap();
+    assert_eq!((&busy["type"], &busy["message"]),
+        (&json!("CloudEvaluationFailed"), &json!("Cloud evaluation is busy. Try again shortly.")), "{busy}");
+    let queued = |reply: &Value| [138, 139, 141, 142, 143].contains(&reply["request_id"].as_u64().unwrap_or(0));
+    assert!(!replies.iter().any(queued), "{replies:#?}");
     frontend.send(json!({"type": "CancelCloudEvaluations", "review_id": 999}));
     let replies = settle(&mut frontend, "a cancel for another review");
     assert!(!lichess.requests().contains(&format!("CLOSED GET {CLOUD}")), "{:#?}", lichess.requests());
-    assert!(!replies.iter().any(|reply| reply["request_id"] == 138 || reply["request_id"] == 139), "{replies:#?}");
+    assert!(!replies.iter().any(queued), "{replies:#?}");
     frontend.send(json!({"type": "CancelCloudEvaluations", "review_id": 136}));
     let deadline = Instant::now() + Duration::from_secs(5);
     while !lichess.requests().contains(&format!("CLOSED GET {CLOUD}")) {
@@ -1128,8 +1139,8 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let replies = settle(&mut frontend, "the cancelled evaluations");
-    assert!(!replies.iter().any(|reply| reply["request_id"] == 138 || reply["request_id"] == 139), "{replies:#?}");
-    assert_eq!(cloud_reads(), asked + 1, "the queued evaluation is dropped, not sent: {:#?}", lichess.requests());
+    assert!(!replies.iter().any(queued), "{replies:#?}");
+    assert_eq!(cloud_reads(), asked + 1, "the queued evaluations are dropped, not sent: {:#?}", lichess.requests());
     lichess.end_stream(CLOUD, 200, json!({"fen": fen, "knodes": 50_000, "depth": 38, "pvs": [{"moves": "g8f6", "cp": 15}]}));
     evaluate(&frontend, 140, 136);
     let replies = frontend.read_until("an evaluation after the cancel", |replies| answered(replies, 140));
