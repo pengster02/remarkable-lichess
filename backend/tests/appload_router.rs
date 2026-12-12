@@ -45,7 +45,8 @@ fn main() {
         a_dropped_game_stream_catches_up_after_reconnecting();
         a_revoked_token_signs_the_board_out_once();
         a_computer_game_takes_back_but_offers_no_draw();
-        println!("appload_router: 8 scenarios passed in {:?}", started.elapsed());
+        an_incoming_challenge_is_accepted_and_starts_a_game();
+        println!("appload_router: 9 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -546,6 +547,51 @@ fn a_computer_game_takes_back_but_offers_no_draw() {
     let replies: Vec<&Value> = board.others.iter().chain(&replies).collect();
     assert!(!replies.iter().any(|reply| reply["type"] == "GameActionFailed" && reply["request_id"] == 70), "the takeback went through");
     assert!(!lichess.requests().iter().any(|request| request.contains("/draw/")), "no draw offer reached Lichess");
+}
+
+/// A friend's challenge arrives on the account stream; the player accepts it
+/// from Home and the game starts.
+#[cfg(feature = "test-endpoint")]
+fn an_incoming_challenge_is_accepted_and_starts_a_game() {
+    let (lichess, mut frontend) = signed_in("challenge");
+    let challenge = json!({
+        "id": "c1", "url": "https://lichess.org/c1", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "finalColor": "white", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [challenge.clone()], "out": []}));
+    lichess.push("/api/stream/event", json!({"type": "challenge", "challenge": challenge}));
+    let replies = frontend.read_until("the challenge on Home", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply["challenges"].as_array().is_some_and(|list| !list.is_empty()))
+    });
+    let pending = replies.iter().rev().find(|reply| reply["type"] == "PendingChallenges").unwrap();
+    assert_eq!(pending["challenges"][0]["id"], "c1", "{pending}");
+    assert!(!pending.to_string().contains("https://"), "no links on screen: {pending}");
+
+    lichess.route("POST /api/challenge/c1/accept", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "c1", "request_id": 80}));
+    lichess.wait_for_request("POST /api/challenge/c1/accept");
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "c1", "gameId": "c1", "fullId": "c1abcd", "color": "white", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "", "source": "friend", "speed": "rapid", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let replies = frontend.read_until("the accepted challenge and its game", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeAccepted" && reply["request_id"] == 80) &&
+            has_type(replies, "GameStarted")
+    });
+    let accepted = replies.iter().find(|reply| reply["type"] == "ChallengeAccepted").unwrap();
+    assert_eq!(accepted["game_id"], "c1", "{accepted}");
+    let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
+    assert_eq!(started["game_id"], "c1", "{started}");
+    assert_eq!(started["board_supported"], true, "{started}");
+    assert_eq!(started["color"], "white", "{started}");
+    let accepts = lichess.requests().iter().filter(|request| request.contains("/accept")).count();
+    assert_eq!(accepts, 1, "accepted once: {:#?}", lichess.requests());
 }
 
 #[cfg(feature = "test-endpoint")]
