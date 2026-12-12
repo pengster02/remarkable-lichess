@@ -2983,7 +2983,8 @@ fn a_reloaded_frontend_picks_the_game_up_again() {
 /// stream drops before it brings the final state. The board is told while it
 /// reconnects that the game is over, offers no move meanwhile, and the
 /// stream's return settles the result. The same holds when the finish was
-/// heard before the board opened on a stale snapshot.
+/// heard before the board opened on a stale snapshot. A finish that leaves
+/// the mode out takes the open board's.
 #[cfg(feature = "test-endpoint")]
 fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
     let finish_event = json!({"type": "gameFinish", "game": {
@@ -3032,7 +3033,7 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
     // first snapshot still says the game is on: the outage that follows
     // still freezes the board.
     let (lichess, mut frontend) = signed_in("finish-before-board");
-    lichess.push("/api/stream/event", finish_event);
+    lichess.push("/api/stream/event", finish_event.clone());
     frontend.read_until("the early finish", |replies| has_type(replies, "GameFinished"));
     // The board calls the game rated; the account stream's casual word wins.
     frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
@@ -3051,6 +3052,28 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
     assert_eq!(frozen["awaiting_final_position"], true, "{frozen}");
     assert_eq!(frozen["legal_moves"].as_array().map(Vec::len), Some(0), "{frozen}");
     assert_eq!(frozen["rated"], false, "{frozen}");
+    drop((frontend, lichess));
+
+    // A finish that leaves the mode out takes the open board's: rated, so
+    // its rating change is named.
+    let (lichess, mut frontend) = signed_in("finish-board-mode");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    let mut rated = game_full(&["e2e4", "e7e5"], human());
+    rated["rated"] = json!(true);
+    lichess.push(GAME, rated);
+    BoardModel::default().read(&mut frontend, "the rated board", 2);
+    let mut unmoded = finish_event.clone();
+    let game = unmoded["game"].as_object_mut().unwrap();
+    game.remove("rated");
+    game.insert("ratingDiff".into(), json!(5));
+    lichess.push("/api/stream/event", unmoded);
+    let replies = frontend.read_until("the finish and its change", |replies| {
+        has_type(replies, "GameFinished") && has_type(replies, "RatingDiff")
+    });
+    let finished = replies.iter().find(|reply| reply["type"] == "GameFinished").unwrap();
+    assert_eq!(finished["rated"], true, "{finished}");
+    let change = replies.iter().find(|reply| reply["type"] == "RatingDiff").unwrap();
+    assert_eq!(change["rating_diff"], 5, "{change}");
 }
 
 /// A History page whose names alone overflow one AppLoad record is refused
