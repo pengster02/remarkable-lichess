@@ -1117,7 +1117,12 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     lichess.stream(CLOUD);
     evaluate(&frontend, 138, 136);
     evaluate(&frontend, 139, 136);
-    lichess.wait_for_request(&format!("GET {CLOUD}?"));
+    // Earlier evaluations are on record too, so wait for this one's read.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cloud_reads() == asked {
+        assert!(Instant::now() < deadline, "the slow evaluation was never read: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // Four wait behind the slow one; a fifth is refused rather than queued.
     for request_id in 141..=144 {
         evaluate(&frontend, request_id, 136);
