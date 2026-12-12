@@ -8071,6 +8071,25 @@ TestCase {
         return findChild(screen.item, "postedSeeksNotice")
     }
 
+    function test_postedSeeksTitleNamesEachLengthOnce_data() {
+        return [
+            {tag: "one day", days: [1], title: "Seek posted: 1 day per move"},
+            {tag: "two one-day seeks", days: [1, 1], title: "2 seeks posted: 1 day per move"},
+            {tag: "two lengths", days: [3, 1], title: "2 seeks posted: 1 and 3 days per move"},
+            {tag: "a repeat among three lengths", days: [7, 3, 7, 1],
+             title: "4 seeks posted: 1, 3 and 7 days per move"}
+        ]
+    }
+
+    function test_postedSeeksTitleNamesEachLengthOnce(data) {
+        app.navigateTo("HomeScreen.qml")
+        var notice = postedSeeksNotice()
+        notice.seeks = data.days.map(function(days, index) { return {id: "seek000" + index, days: days} })
+        verify(notice.visible)
+        compare(notice.title, data.title)
+        notice.seeks = []
+    }
+
     // A correspondence seek can wait days for an opponent, so nothing waits on
     // it here: once Lichess has it, New game hands over to Home, which says
     // where the game will appear until the note is dismissed.
