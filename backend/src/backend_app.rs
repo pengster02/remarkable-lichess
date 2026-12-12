@@ -6682,6 +6682,23 @@ mod review_variation_reply_tests {
         assert_eq!(std::fs::read(&ledger).unwrap(), b"{\"positions\": [", "the damaged file is kept for a later reload");
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn variations_load_only_for_the_open_review_once_its_replay_is_shown() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-review-unshown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut backend = backend_with_review(&dir, false);
+        assert!(backend.load_variations_reply(8).is_none(), "another review's request is not answered");
+        if let Some(scope) = backend.review_scope.as_mut() {
+            scope.archive_fens = Arc::new(OnceLock::new());
+        }
+        let reply = backend.load_variations_reply(7).unwrap();
+        assert!(matches!(&reply, BackendMessage::ReviewVariationsLoadFailed { review_id: 7, message }
+            if message == "Open this game in Review before loading saved variations."), "{reply:?}");
+        backend.my_id = None;
+        assert!(backend.load_variations_reply(7).is_none(), "nothing loads once signed out");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(test)]
