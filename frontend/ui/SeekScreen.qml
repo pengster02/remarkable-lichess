@@ -412,6 +412,7 @@ Rectangle {
         // A submitted action shows its own form, so a rejection lands next to its retry.
         mode = "seek"
         if (!validateTimeControl(seekClockLimits)) return
+        if (postStillSending(findOpponentButton)) return
         if (correspondenceActive) {
             postCorrespondenceSeek()
             return
@@ -480,6 +481,15 @@ Rectangle {
         matchRequestId = 0
         seekMatchBeforeAckId = ""
         seekPreferences = null
+    }
+
+    // A correspondence seek sent before New game last closed may still be on
+    // its way, and Lichess takes no other game meanwhile: say so here
+    // rather than send a request bound to fail. Its answer reaches Home.
+    function postStillSending(retry) {
+        if (!SeekMemory.hasPostingSeek()) return false
+        showSetupError("Your correspondence seek is still being posted. Try again in a moment.", retry, true)
+        return true
     }
 
     function cancelWaiting() {
@@ -574,6 +584,7 @@ Rectangle {
                            playerChallengeSection, true)
             return
         }
+        if (postStillSending(playerChallengeSection)) return
         dismissKeyboard()
         matchRequestId = nextRequestId()
         matchSummary = username + " · " + timeControlDescription() + " · " +
@@ -643,6 +654,7 @@ Rectangle {
         if (!showingSetup || !canSubmit || openChallengeUrls !== null) return
         mode = "open"
         if (!validateTimeControl(challengeClockLimits)) return
+        if (postStillSending(openChallengeButton)) return
         dismissKeyboard()
         matchRequestId = nextRequestId()
         matchSummary = clockDescription(clockMinutes, clockIncrement) + " · " + (rated ? "Rated" : "Casual")
@@ -665,6 +677,7 @@ Rectangle {
             showSetupError("Computer level must be a whole number from 1 to 8.", computerLevelSection, true)
             return
         }
+        if (postStillSending(computerGameButton)) return
         dismissKeyboard()
         matchRequestId = nextRequestId()
         pendingAction = "computer"
@@ -1267,6 +1280,8 @@ Rectangle {
             if (seekScreen.seekMatchBeforeAckId) seekScreen.openMatchedGame(seekScreen.seekMatchBeforeAckId)
         } else if (msg.type === "SeekFailed") {
             if (seekScreen.pendingAction !== "seek" || msg.request_id !== seekScreen.matchRequestId) return
+            // main.qml has usually taken it already; a post is answered once.
+            SeekMemory.takePostingSeek(msg.request_id)
             seekScreen.pendingAction = ""
             seekScreen.clearWaiting()
             seekScreen.seekEnded = false

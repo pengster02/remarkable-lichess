@@ -1202,7 +1202,11 @@ Rectangle {
                 if (msg.type === "CorrespondenceSeekPosted") {
                     SeekMemory.recordPostedSeek(msg.request_id, msg.seek_id, msg.days)
                 } else if (msg.type === "SeekFailed") {
-                    SeekMemory.takePostingSeek(msg.request_id)
+                    var failedPost = SeekMemory.takePostingSeek(msg.request_id)
+                    var seekScreenTracks = !!screenLoader.item && screenLoader.item.postingSeekDays > 0 &&
+                        screenLoader.item.matchRequestId === msg.request_id
+                    // New game shows its own failure; once it has closed, Home says so.
+                    if (failedPost && !seekScreenTracks) SeekMemory.rememberFailedPost(failedPost.days, msg.message)
                 }
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""

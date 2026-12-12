@@ -1,4 +1,5 @@
 import QtQuick 2.5
+import "SeekMemory.js" as SeekMemory
 
 Rectangle {
     id: homeScreen
@@ -652,6 +653,24 @@ Rectangle {
                     objectName: "postedSeeksNotice"
                     darkMode: homeScreen.darkMode
                 }
+                // A seek New game was still sending when it closed, which
+                // Lichess then refused: nothing waits for an opponent.
+                HomeNotice {
+                    id: failedSeekNotice
+                    objectName: "failedSeekNotice"
+                    property var failure: SeekMemory.lastFailedPost()
+                    darkMode: homeScreen.darkMode
+                    error: true
+                    visible: failure !== null
+                    title: failure ? "Seek not posted: " + (failure.days === 1 ? "1 day" : failure.days + " days") +
+                        " per move" : ""
+                    text: failure ? (failure.message || "Lichess did not post it.") + " Post it again from New game." : ""
+                    actionText: "Dismiss"
+                    onActionClicked: {
+                        SeekMemory.forgetFailedPost()
+                        failedSeekNotice.failure = null
+                    }
+                }
                 // Hold the rows' place while the first list loads. A bare line of
                 // text looked like an empty account and let the rows jump in.
                 HomeNotice {
@@ -842,6 +861,9 @@ Rectangle {
         if (msg.type === "CorrespondenceSeekPosted") {
             // A seek New game was still sending when it closed.
             postedSeeksNotice.refresh()
+            failedSeekNotice.failure = SeekMemory.lastFailedPost()
+        } else if (msg.type === "SeekFailed") {
+            failedSeekNotice.failure = SeekMemory.lastFailedPost()
         } else if (msg.type === "HomeGamesCached") {
             if (!homeScreen.gamesLoadPending || !homeScreen.acceptsHomeReply(msg)) return
             homeScreen.displayingGamesCache = true

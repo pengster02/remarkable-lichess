@@ -16,10 +16,18 @@ var correspondenceDays = [1, 2, 3, 5, 7, 10, 14]
 // them, so the notice lasts until it is dismissed or the account changes.
 var posted = []
 
-// Correspondence seeks sent but not yet answered, [{requestId, days}]. New
-// game can close while one is sent, and Lichess may still post it; the app
-// then records the answer here so Home's notice names it.
+// Correspondence seeks sent but not yet answered, [{requestId, days, sentAt}].
+// New game can close while one is sent, and Lichess may still post it; the
+// app then records the answer here so Home's notice names it.
 var posting = []
+// The backend gives up on the POST after 20 s (ONE_SHOT_REQUEST_TIMEOUT in
+// client.rs). An entry this old has no answer coming, say after a backend
+// restart, and must not hold New game back.
+var postingLifetimeMs = 45000
+
+// A correspondence seek that failed after New game closed, {days, message},
+// for Home to say it was not posted. A new post supersedes it.
+var failedPost = null
 
 // The game a result card's Rematch or New opponent asked for, until the New
 // game screen it opens takes it. Board and New game are separate Loader
@@ -48,9 +56,30 @@ function forgetPostedSeeks() {
     posted = []
 }
 
-function rememberPostingSeek(requestId, days) {
+function rememberPostingSeek(requestId, days, now) {
     posting = posting.filter(function(known) { return known.requestId !== requestId })
-        .concat([{requestId: requestId, days: days}])
+        .concat([{requestId: requestId, days: days, sentAt: now === undefined ? Date.now() : now}])
+    failedPost = null
+}
+
+// Lichess refuses any new game while a post is being sent, so New game
+// says so itself rather than sending a request bound to fail.
+function hasPostingSeek(now) {
+    var at = now === undefined ? Date.now() : now
+    posting = posting.filter(function(known) { return at - known.sentAt < postingLifetimeMs })
+    return posting.length > 0
+}
+
+function rememberFailedPost(days, message) {
+    failedPost = {days: days, message: message || ""}
+}
+
+function lastFailedPost() {
+    return failedPost ? Object.assign({}, failedPost) : null
+}
+
+function forgetFailedPost() {
+    failedPost = null
 }
 
 // Taken once, by whichever answer arrives first: {requestId, days} or null.
@@ -58,7 +87,7 @@ function takePostingSeek(requestId) {
     var found = null
     posting = posting.filter(function(known) {
         if (known.requestId !== requestId) return true
-        found = Object.assign({}, known)
+        found = {requestId: known.requestId, days: known.days}
         return false
     })
     return found
@@ -93,5 +122,6 @@ function reset() {
     saved = null
     posted = []
     posting = []
+    failedPost = null
     queued = null
 }

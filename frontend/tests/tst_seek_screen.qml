@@ -1339,6 +1339,46 @@ TestCase {
         }
     }
 
+    function test_aSeekStillBeingPostedHoldsBackEveryNewGame_data() {
+        return [
+            {tag: "quick pairing", mode: "seek"},
+            {tag: "challenge", mode: "challenge"},
+            {tag: "link", mode: "open"},
+            {tag: "computer", mode: "computer"}
+        ]
+    }
+
+    // Lichess takes no other game while a correspondence seek from an
+    // earlier New game is still sent, so New game says so instead of
+    // sending a request that fails with a generic reason.
+    function test_aSeekStillBeingPostedHoldsBackEveryNewGame(data) {
+        SeekMemory.rememberPostingSeek(9077, 3)
+        seek.selectMode(data.mode)
+        tap(findChild(seek, "timeControl_10+0"))
+        findChild(seek, "usernameField").text = "Friend_1"
+        var submit = {seek: seek.submitSeek, challenge: seek.submitChallenge,
+                      open: seek.submitOpenChallenge, computer: seek.submitComputerGame}[data.mode]
+        submit()
+        compare(sentMessages.length, 0)
+        compare(seek.formError, "Your correspondence seek is still being posted. Try again in a moment.")
+        compare(seek.pendingAction, "")
+        // Once it is answered, the same tap goes through.
+        SeekMemory.takePostingSeek(9077)
+        submit()
+        compare(sentMessages.length, 1)
+    }
+
+    // The backend gives up on the POST after 20 s; an entry far older has no
+    // answer coming and must not hold New game back.
+    function test_aLongUnansweredPostStopsHoldingBackNewGames() {
+        SeekMemory.rememberPostingSeek(9078, 3, Date.now() - 60000)
+        tap(findChild(seek, "timeControl_10+0"))
+        seek.submitSeek()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].type, "CreateSeek")
+        verify(!SeekMemory.hasPostingSeek())
+    }
+
     // A real-time search still ends with the screen, as before.
     function test_leavingWhileSearchingStillCancelsTheSearch() {
         tap(findChild(seek, "timeControl_10+0"))

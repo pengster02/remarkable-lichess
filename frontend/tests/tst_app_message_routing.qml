@@ -8159,9 +8159,9 @@ TestCase {
         compare(postedSeeksNotice().title, "Seek posted: 3 days per move")
     }
 
-    // A post that fails after New game closed leaves no note, and its id
-    // cannot be answered again.
-    function test_aSeekFailingAfterLeavingNewGameLeavesNoNote() {
+    // A post that fails after New game closed is no posted seek: Home says
+    // it was not posted, and its id cannot be answered again.
+    function test_aSeekFailingAfterLeavingNewGameSaysSoOnHome() {
         app.navigateTo("SeekScreen.qml")
         var seek = screen.item
         verify(waitForRendering(seek))
@@ -8170,11 +8170,52 @@ TestCase {
         var request = seek.matchRequestId
         findChild(app, "topBarBackButton").clicked()
         verify(String(screen.source).endsWith("HomeScreen.qml"))
-        endpoint.reply({type: "SeekFailed", request_id: request, message: "Too many seeks"})
+        var failed = findChild(screen.item, "failedSeekNotice")
+        verify(!failed.visible)
+        endpoint.reply({type: "SeekFailed", request_id: request, message: "Too many seeks."})
         verify(!postedSeeksNotice().visible)
+        verify(failed.visible)
+        compare(failed.title, "Seek not posted: 3 days per move")
+        compare(failed.text, "Too many seeks. Post it again from New game.")
         endpoint.reply({type: "CorrespondenceSeekPosted", request_id: request, seek_id: "stale", days: 3})
         verify(!postedSeeksNotice().visible)
         compare(SeekMemory.postedSeeks(), [])
+
+        // The note lasts across visits until dismissed.
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        failed = findChild(screen.item, "failedSeekNotice")
+        verify(failed.visible)
+        var dismiss = findChild(failed, "failedSeekNoticeAction")
+        verify(dismiss && dismiss.height >= 96)
+        tapNewGame(dismiss)
+        verify(!failed.visible)
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        verify(!findChild(screen.item, "failedSeekNotice").visible)
+    }
+
+    // New game shows its own failure, so Home gets no note for it; and a new
+    // post replaces an older failure's note.
+    function test_aSeekFailureNewGameShowsLeavesHomeClear() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        endpoint.reply({type: "SeekFailed", request_id: seek.matchRequestId, message: "Too many seeks."})
+        compare(seek.formError, "Too many seeks.")
+        compare(SeekMemory.lastFailedPost(), null)
+        app.navigateTo("HomeScreen.qml")
+        verify(!findChild(screen.item, "failedSeekNotice").visible)
+
+        SeekMemory.rememberFailedPost(5, "Too many seeks.")
+        app.navigateTo("SeekScreen.qml")
+        seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        compare(SeekMemory.lastFailedPost(), null)
     }
 
     // The note names a seek of this account; the next one to sign in must not see it.
