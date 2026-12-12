@@ -1844,6 +1844,26 @@ mod tests {
     }
 
     #[test]
+    fn try_move_waits_for_the_players_turn() {
+        let (session, _msg) = GameSession::from_game_full(&sample_full("e2e4"), "my-id").unwrap();
+        assert_eq!(session.try_move("e7", "e5", None), Err("It is not your turn."));
+    }
+
+    #[test]
+    fn an_offer_made_against_an_older_board_is_refused() {
+        let (session, _msg) = GameSession::from_game_full(&sample_full("e2e4 e7e5"), "my-id").unwrap();
+        let request = OfferRequest {
+            accept: true,
+            request_id: Some(3),
+            offer_intent: Some(OfferIntent::Offer),
+            expected_position_id: Some(PositionId(session.position_id.0.wrapping_add(1))),
+        };
+        assert_eq!(session.validate_offer(GameAction::Draw, request), Err("Board changed."));
+        let current = OfferRequest { expected_position_id: Some(session.position_id), ..request };
+        assert_eq!(session.validate_offer(GameAction::Draw, current), Ok(()));
+    }
+
+    #[test]
     fn apply_state_update_advances_position_and_last_move() {
         let full = sample_full("");
         let (mut session, _msg) = GameSession::from_game_full(&full, "my-id").unwrap();
@@ -2479,6 +2499,26 @@ mod lichess_round_tests {
 
         // Later frames still append one ply instead of rebuilding the line.
         let reply = board(session.apply_stream_update(state("e1h1 a7a6")).unwrap().unwrap());
+        assert!(matches!(reply, BackendMessage::BoardState {
+            move_history: None, appended_move: Some(ref san), ..
+        } if &**san == "a6"));
+        assert_eq!(session.state.moves, "e1g1 a7a6");
+    }
+
+    // The predicted echo can guess the spelling wrong; the board must not be
+    // rebuilt, which would issue a new position ID and drop a queued premove.
+    #[test]
+    fn a_castle_echo_in_the_other_spelling_keeps_the_predicted_board() {
+        let (session, predicted, confirmed) = confirm_castle("fromPosition", "e1g1");
+        assert_eq!(session.position_id, predicted);
+        assert!(matches!(confirmed, None | Some(BackendMessage::BoardState {
+            move_history: None, appended_move: None, ..
+        })));
+        assert_eq!(session.state.moves, "e1g1");
+
+        let (mut session, _) = GameSession::from_game_full(&full("fromPosition", CASTLE_START, ""), "my-id").unwrap();
+        session.apply_accepted_move("", "e1g1").unwrap().unwrap();
+        let reply = board(session.apply_stream_update(state("e1g1 a7a6")).unwrap().unwrap());
         assert!(matches!(reply, BackendMessage::BoardState {
             move_history: None, appended_move: Some(ref san), ..
         } if &**san == "a6"));
