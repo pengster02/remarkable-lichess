@@ -43,6 +43,9 @@ use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 
 type LineStream = Pin<Box<dyn futures_util::Stream<Item = String> + Send>>;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+// A sent challenge's stream stays quiet until the answer: Lichess writes only
+// a blank keep-alive line every 50 s there (and Play drops a socket idle for 75 s).
+const CHALLENGE_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 const MOVE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(2);
 const FINAL_POSITION_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const START_SNAPSHOT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -242,10 +245,21 @@ impl ChallengeDeclines {
     }
 }
 
-fn declined_message(reason: Option<String>) -> String {
+// Lichess's reasons are the friend's own words, so they are quoted.
+fn declined_message(username: &str, reason: Option<String>) -> String {
     match reason {
-        Some(reason) => format!("Challenge declined: {reason}"),
-        None => "Challenge declined.".into(),
+        Some(reason) => format!("Declined: \u{201c}{reason}\u{201d}"),
+        None => format!("{username} declined the challenge."),
+    }
+}
+
+// Lichess keeps a correspondence challenge open without the stream; a
+// real-time one goes offline soon after its stream closes.
+fn challenge_connection_lost_message(correspondence: bool) -> &'static str {
+    if correspondence {
+        "Lost the connection, but the challenge stays open on Lichess. If accepted, the game appears on Home."
+    } else {
+        "Lost the challenge connection. Check Home if the game started."
     }
 }
 
@@ -3895,7 +3909,7 @@ mod challenge_list_tests {
 
 #[cfg(test)]
 mod challenge_decline_tests {
-    use super::{declined_message, ChallengeDeclines};
+    use super::{challenge_connection_lost_message, declined_message, read_challenge_result, ChallengeDeclines, ChallengeResolution};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -3943,8 +3957,29 @@ mod challenge_decline_tests {
         let started = tokio::time::Instant::now();
         assert_eq!(declines.wait_for("never001", Duration::from_secs(1)).await, None);
         assert_eq!(started.elapsed(), Duration::from_secs(1), "the wait is bounded");
-        assert_eq!(declined_message(None), "Challenge declined.");
-        assert_eq!(declined_message(Some("Later, please.".into())), "Challenge declined: Later, please.");
+        assert_eq!(declined_message("Friend", None), "Friend declined the challenge.");
+        assert_eq!(declined_message("Friend", Some("Later, please.".into())), "Declined: \u{201c}Later, please.\u{201d}");
+        assert!(challenge_connection_lost_message(true).contains("stays open"));
+        assert!(challenge_connection_lost_message(false).starts_with("Lost the challenge connection."));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sent_challenge_waits_out_lichess_keep_alive_gaps() {
+        use futures_util::StreamExt;
+        let timed = |lines: Vec<(u64, &'static str)>| -> super::LineStream {
+            Box::pin(futures_util::stream::iter(lines).then(|(after, line)| async move {
+                tokio::time::sleep(Duration::from_secs(after)).await;
+                line.to_owned()
+            }))
+        };
+        // Lichess's blank keep-alive at 50 s, then the friend's answer.
+        let answered = timed(vec![(0, r#"{"id":"c1","status":"created"}"#), (50, ""), (5, r#"{"done":"accepted"}"#)]);
+        assert!(matches!(read_challenge_result(answered).await, Some(ChallengeResolution::Accepted)));
+        // Longer silence than Lichess ever keeps is a lost connection.
+        let start = tokio::time::Instant::now();
+        let silent: super::LineStream = Box::pin(futures_util::stream::pending());
+        assert!(read_challenge_result(silent).await.is_none());
+        assert_eq!(start.elapsed(), Duration::from_secs(75));
     }
 }
 
@@ -5026,12 +5061,12 @@ async fn run_match_request(
                 let resolution = read_challenge_result(lines).await;
                 let error = match resolution {
                     Some(ChallengeResolution::Accepted) => None,
-                    Some(ChallengeResolution::Declined) => Some(declined_message(match &challenge_declines {
+                    Some(ChallengeResolution::Declined) => Some(declined_message(username, match &challenge_declines {
                         Some(declines) => declines.wait_for(&game_id, DECLINE_REASON_WAIT).await,
                         None => None,
                     })),
-                    Some(ChallengeResolution::Canceled) => Some("Challenge canceled.".into()),
-                    None => Some("Lost the challenge connection. Check Home if the game started.".into()),
+                    Some(ChallengeResolution::Canceled) => Some("The challenge was canceled on Lichess.".into()),
+                    None => Some(challenge_connection_lost_message(request.days.is_some()).into()),
                 };
                 Ok(BackendMessage::ChallengeResolved {
                     game_id, request_id, error, connection_lost: resolution.is_none().then_some(true),
@@ -5075,7 +5110,7 @@ async fn run_match_request(
 }
 
 async fn read_challenge_result(mut lines: LineStream) -> Option<ChallengeResolution> {
-    while let Ok(Some(line)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {
+    while let Ok(Some(line)) = next_stream_line(&mut lines, CHALLENGE_STREAM_IDLE_TIMEOUT).await {
         if let Some(result) = parse_ndjson_line::<ChallengeResult>(&line) {
             return Some(result.done);
         }

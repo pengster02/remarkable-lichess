@@ -3776,8 +3776,10 @@ fn challenges_to_a_friend_by_link_and_declined() {
         (created, replies.into_iter().find(|reply| reply["type"] == "ChallengeResolved").unwrap())
     };
     for (request_id, id, done, error) in [
-        (110, "fc1", "declined", json!("Challenge declined.")),
+        (110, "fc1", "declined", json!("friend declined the challenge.")),
         (111, "fc2", "accepted", Value::Null),
+        // Withdrawn on lichess.org, or replaced by a newer challenge to the friend.
+        (118, "fc6", "canceled", json!("The challenge was canceled on Lichess.")),
     ] {
         lichess.stream(FRIEND);
         frontend.send(challenge(request_id));
@@ -3815,7 +3817,7 @@ fn challenges_to_a_friend_by_link_and_declined() {
             lichess.push("/api/stream/event", declined);
         }
         let (_, ended) = resolved(&mut frontend, "the declined challenge", request_id);
-        assert_eq!(ended["error"], "Challenge declined: I'm not accepting challenges at the moment.", "{ended}");
+        assert_eq!(ended["error"], "Declined: \u{201c}I'm not accepting challenges at the moment.\u{201d}", "{ended}");
         lichess.close(FRIEND);
     }
 
@@ -3829,6 +3831,21 @@ fn challenges_to_a_friend_by_link_and_declined() {
     let (_, lost) = resolved(&mut frontend, "the lost challenge", 112);
     assert_eq!(lost["connection_lost"], true, "{lost}");
     assert_eq!(lost["error"], "Lost the challenge connection. Check Home if the game started.", "{lost}");
+
+    // Lichess keeps a correspondence challenge open without its stream.
+    lichess.stream(FRIEND);
+    let mut by_post = challenge(119);
+    by_post["days"] = json!(3);
+    by_post["minutes"] = json!(0);
+    frontend.send(by_post);
+    lichess.push(FRIEND, json!({"id": "fc7", "url": "https://lichess.org/fc7", "status": "created"}));
+    frontend.read_until("the correspondence challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "fc7")
+    });
+    lichess.close(FRIEND);
+    let (_, lost) = resolved(&mut frontend, "the lost correspondence challenge", 119);
+    assert_eq!((&lost["connection_lost"], &lost["error"]), (&json!(true),
+        &json!("Lost the connection, but the challenge stays open on Lichess. If accepted, the game appears on Home.")), "{lost}");
 
     let posted = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
     frontend.send(json!({
