@@ -1616,14 +1616,30 @@ TestCase {
         ]
     }
 
-    // Lichess ratings run from 400 to 4000; lila reads an end at either as
-    // no limit that way, so the range is clamped there and never inverts.
+    // Lichess ratings run from 400 to 4000, so the range is clamped there
+    // and never inverts.
     function test_rangeStaysWithinLichessRatings(data) {
         seek.speedRatings = [{speed: "rapid", rating: data.rating}]
         chooseRange(data.delta)
         compare(seek.seekRatingRange, data.range)
         seek.submitSeek()
         compare(lastSent().rating_range, data.range)
+    }
+
+    // lila reads a high end of 2900 or more as no upper limit, so the panel
+    // names only the low end rather than a ceiling Lichess does not apply.
+    function test_aRangeReachingLichessOpenCeilingNamesOnlyItsLowEnd() {
+        seek.speedRatings = [{speed: "rapid", rating: 2800}]
+        chooseRange(200)
+        seek.submitSeek()
+        compare(lastSent().rating_range, {min: 2600, max: 3000})
+        compare(findChild(findChild(seek, "matchStatusPanel"), "matchSummary").text,
+                "10+0 Rapid · Casual · Random color · Opponents\u00a02600+")
+        seek.cancelWaiting()
+        seek.speedRatings = [{speed: "rapid", rating: 2600}]
+        seek.submitSeek()
+        compare(findChild(findChild(seek, "matchStatusPanel"), "matchSummary").text,
+                "10+0 Rapid · Casual · Random color · Opponents\u00a02400–2800")
     }
 
     // The waiting panel says which opponents were asked for.

@@ -152,11 +152,13 @@ Rectangle {
     // seeks both take it (api-board-seek.yaml's shared `ratingRange`).
     property int ratingRangeDelta: 0
     readonly property var ratingRangeDeltas: [0, 200, 400]
-    // Lichess ratings run from 400 to 4000 (lila's Glicko bounds), and lila
-    // reads a range end at either bound as no limit that way, so clamping
-    // to them changes nothing Lichess does with the range.
+    // Lichess ratings run from 400 to 4000 (lila's Glicko bounds), so a
+    // range is clamped to them and never inverts. lila's seek range reads a
+    // low end of 400 or less as no lower limit and a high end of 2900 or
+    // more (RatingRange.min and .max) as no upper limit; the summary says so.
     readonly property int ratingRangeFloor: 400
     readonly property int ratingRangeCeiling: 4000
+    readonly property int ratingRangeOpenAbove: 2900
     // Like Lichess mobile, only an established rating at the chosen speed
     // centres a range: a provisional one still moves fast, and with none
     // there is nothing to centre on. Choosing stays remembered meanwhile.
@@ -223,7 +225,9 @@ Rectangle {
     }
 
     // A no-break space keeps the word with its numbers when the summary wraps.
+    // Lichess pairs a range reaching 2900 with anyone above its low end.
     function ratingRangeDescription(range) {
+        if (range.max >= ratingRangeOpenAbove) return "Opponents\u00a0" + range.min + "+"
         return "Opponents\u00a0" + range.min + "–" + range.max
     }
 
