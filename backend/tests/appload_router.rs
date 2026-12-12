@@ -77,7 +77,8 @@ fn main() {
         action_waits_reach_a_reloaded_screen();
         a_tablet_that_cannot_save_says_so();
         account_events_withdraw_invitations_finish_casually_and_wait_out_outages();
-        println!("appload_router: 40 scenarios passed in {:?}", started.elapsed());
+        the_emulator_signs_in_with_a_token_while_lichess_is_unreachable();
+        println!("appload_router: 41 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -99,7 +100,9 @@ fn run_backend() {
     let log = std::fs::File::create(config.join(BACKEND_LOG)).expect("backend log");
     log::set_logger(Box::leak(Box::new(FileLog(std::sync::Mutex::new(log))))).expect("one logger");
     log::set_max_level(log::LevelFilter::Info);
-    let backend = LichessBackend::new(config.join("token"));
+    // As main.rs reads it: the emulator signs in with a pasted token only.
+    let qr_sign_in_available = !matches!(std::env::var("REMARKABLE_LICHESS_SIGN_IN").as_deref(), Ok("token"));
+    let backend = LichessBackend::new(config.join("token")).with_qr_sign_in_available(qr_sign_in_available);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     runtime.block_on(async move {
         let mut app = appload_client::AppLoad::new(backend).expect("connect to the test frontend");
@@ -2524,6 +2527,44 @@ fn a_tablet_that_cannot_save_says_so() {
     // The settings are flattened into the reply.
     assert_eq!((&failed["dark_mode"], &failed["board_theme"]), (&json!(false), &json!("brown")), "the settings on disk, not the unsaved change: {failed}");
     drop((frontend, lichess));
+}
+
+/// The emulator offers only a pasted token, and here Lichess cannot be
+/// reached. The sign-in screen hears both at once; a QR request is refused
+/// with what to do instead, and a pasted token fails plainly without being
+/// saved.
+#[cfg(feature = "test-endpoint")]
+fn the_emulator_signs_in_with_a_token_while_lichess_is_unreachable() {
+    // A port nothing listens on.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let mut frontend = Frontend::start_with("token-only", |_| vec![
+        ("REMARKABLE_LICHESS_TEST_BASE_URL", format!("http://{closed}")),
+        ("REMARKABLE_LICHESS_SIGN_IN", "token".to_owned()),
+    ]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the sign-in screen", |replies| {
+        has_type(replies, "AuthenticationRequired") && has_type(replies, "SignInOptions") && has_type(replies, "ConnectivityState")
+    });
+    let options = replies.iter().find(|reply| reply["type"] == "SignInOptions").unwrap();
+    assert_eq!(options["qr_available"], false, "{options}");
+    let connectivity = replies.iter().find(|reply| reply["type"] == "ConnectivityState").unwrap();
+    assert_eq!(connectivity["online"], false, "{connectivity}");
+    let expected = if connectivity["wifi_connected"] == false { "Wi-Fi is disconnected" } else { "Can't reach Lichess" };
+    assert_eq!(connectivity["message"], expected, "{connectivity}");
+
+    frontend.send(json!({"type": "StartLogin", "request_id": 720}));
+    let replies = frontend.read_until("the refused QR", |replies| answered(replies, 720));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 720).unwrap();
+    assert_eq!((&refused["type"], &refused["reason"]),
+        (&json!("LoginFailed"), &json!("Use a personal access token to sign in with the emulator.")), "{refused}");
+    assert!(!has_type(&replies, "LoginChallenge"), "{replies:#?}");
+
+    frontend.send(json!({"type": "SaveToken", "token": "lip_good", "request_id": 721}));
+    let replies = frontend.read_until("the unreachable sign-in", |replies| answered(replies, 721));
+    let failed = replies.iter().find(|reply| reply["request_id"] == 721).unwrap();
+    assert_eq!(failed["type"], "LoginFailed", "{failed}");
+    assert_eq!(failed["reason"], "Could not verify your sign-in. Check your connection and try again.", "{failed}");
+    assert!(!frontend.config_dir().join("token").exists(), "nothing is saved");
 }
 
 /// AppLoad reopens the app while a game is on: the backend keeps the sign-in

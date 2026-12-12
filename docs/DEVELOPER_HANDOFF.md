@@ -135,7 +135,8 @@ lichess.org and its opening explorer:
 
 - Signing in: a QR sign-in from the phone, a pasted token, settings kept
   across a restart, an outage at start-up, a reload during the sign-in check, a
-  revoked token, storage that cannot be read or written.
+  revoked token, storage that cannot be read or written, the emulator's
+  token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate, castling, a correspondence promotion, a game
   against Stockfish, draw offers, takebacks, abort, time gifts, resigning, an
   arena berserk, a refused draw claim, chat and a claimed win, leaving a board,
