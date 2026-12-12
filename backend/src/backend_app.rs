@@ -48,6 +48,10 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const CHALLENGE_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 // lila's Rematches cache keeps an offer an hour after writing it.
 const REMATCH_OFFER_LIFETIME: Duration = Duration::from_secs(60 * 60);
+// Lichess answers a rematch accept before it creates the game (BotPlayer
+// creates it about 100 ms later), so the game's stream may not exist yet.
+const ACCEPTED_GAME_CREATION_WINDOW: Duration = Duration::from_secs(3);
+const ACCEPTED_GAME_RETRY_DELAY: Duration = Duration::from_millis(250);
 const MOVE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(2);
 const FINAL_POSITION_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const START_SNAPSHOT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -277,11 +281,25 @@ struct BoardStreamAccount {
 struct AccountGames {
     list: std::sync::Mutex<HomeGameList>,
     finish_observed: Notify,
+    // Challenges this sign-in accepted, by game id, when Lichess said so.
+    accepted_at: std::sync::Mutex<HashMap<String, Instant>>,
 }
 
 impl AccountGames {
     fn has_finished(&self, id: &str) -> bool {
         self.list.lock().expect("home game list lock poisoned").has_finished(id)
+    }
+
+    fn record_accept(&self, id: &str, now: Instant) {
+        let mut accepted = self.accepted_at.lock().expect("accepted game lock poisoned");
+        accepted.retain(|_, at| now.saturating_duration_since(*at) < ACCEPTED_GAME_CREATION_WINDOW);
+        accepted.insert(id.to_owned(), now);
+    }
+
+    // A game Lichess may still be creating after accepting its challenge.
+    fn may_be_starting(&self, id: &str, now: Instant) -> bool {
+        self.accepted_at.lock().expect("accepted game lock poisoned").get(id)
+            .is_some_and(|at| now.saturating_duration_since(*at) < ACCEPTED_GAME_CREATION_WINDOW)
     }
 }
 
@@ -3183,6 +3201,7 @@ impl LichessBackend {
         };
         let refresh = account.challenge_refresh.clone();
         let list = account.challenge_list.clone();
+        let games = account.home_games.clone();
         let credential_rejected = account.credential_rejected.clone();
         if let Some(pending) = self.pending_challenge_action.as_mut() {
             if pending.matches(request.request_id) {
@@ -3205,6 +3224,8 @@ impl LichessBackend {
         let details_cooldown = self.challenge_details_cooldown.clone();
         let (done, completion) = oneshot::channel();
         let task = tokio::spawn(async move {
+            let rematch = list.lock().expect("challenge list lock poisoned").rematch_offers.iter()
+                .any(|(offer, _, _)| offer.id == request.challenge_id);
             let result = match request.action {
                 ChallengeAction::Accept => {
                     accept_playable_challenge(&client, &list, &request.challenge_id, &details_cooldown).await
@@ -3229,6 +3250,7 @@ impl LichessBackend {
                 Err(ChallengeResponseError::Request(error)) => match cooldown.start_wait(&error) {
                     Some((remaining, reason)) => (Some(request.cooling_down(remaining, reason)), false),
                     // Lichess's refusal may mean the list is stale; a local one does not.
+                    None if gone && rematch => (Some(request.failure("This rematch offer is no longer available.".into())), true),
                     None => (Some(request.failure(challenge_response_reason(&error))), lichess_answered(&error)),
                 },
                 Err(ChallengeResponseError::DetailsCoolingDown(remaining)) => {
@@ -3255,7 +3277,10 @@ impl LichessBackend {
             list.lock().expect("challenge list lock poisoned").resolve(&challenge_id);
             drop(done);
             let reply = match request.action {
-                ChallengeAction::Accept => BackendMessage::ChallengeAccepted { game_id: challenge_id, request_id },
+                ChallengeAction::Accept => {
+                    games.record_accept(&challenge_id, Instant::now());
+                    BackendMessage::ChallengeAccepted { game_id: challenge_id, request_id }
+                }
                 ChallengeAction::Decline => BackendMessage::ChallengeDeclined { challenge_id, request_id },
             };
             send_locked(&replier, &write_lock, &reply);
@@ -3862,6 +3887,26 @@ fn challenge_read_denial() -> BackendMessage {
         message: "To see incoming challenges, sign in with a token that has Read challenges (challenge:read) permission.".into(),
         retryable: Some(false),
         retry_after_ms: None,
+    }
+}
+
+#[cfg(test)]
+mod accepted_game_tests {
+    use super::{AccountGames, ACCEPTED_GAME_CREATION_WINDOW};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_accepted_game_may_still_be_starting_for_a_few_seconds() {
+        let games = AccountGames::default();
+        let now = Instant::now();
+        assert!(!games.may_be_starting("next1234", now), "never accepted");
+        games.record_accept("next1234", now);
+        assert!(games.may_be_starting("next1234", now + ACCEPTED_GAME_CREATION_WINDOW - Duration::from_millis(1)));
+        assert!(!games.may_be_starting("next1234", now + ACCEPTED_GAME_CREATION_WINDOW));
+        assert!(!games.may_be_starting("other123", now));
+        // Old accepts are forgotten as new ones come.
+        games.record_accept("other123", now + ACCEPTED_GAME_CREATION_WINDOW);
+        assert_eq!(games.accepted_at.lock().unwrap().len(), 1);
     }
 }
 
@@ -5345,6 +5390,10 @@ fn spawn_game_stream(
                     return;
                 }
                 if cooldowns.stream.start_wait(error).is_some() {
+                    continue;
+                }
+                if challenge_gone(error) && account.home_games.may_be_starting(&game_id, Instant::now()) {
+                    tokio::time::sleep(ACCEPTED_GAME_RETRY_DELAY).await;
                     continue;
                 }
                 if let Some(message) = board_stream_rejection(error) {

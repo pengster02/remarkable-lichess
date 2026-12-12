@@ -2848,8 +2848,9 @@ fn a_review_left_for_the_board_keeps_its_export_when_asked() {
 /// challenge event (Lichess never lists it). The offer is listed, stays
 /// through list reads, leaves when withdrawn (or when a newer offer for the
 /// game replaces it, as Lichess may not say it was withdrawn), and is
-/// accepted with Lichess's own accept, its terms already known. An offer for
-/// someone else is not listed.
+/// accepted with Lichess's own accept, its terms already known; its game,
+/// created just after, opens once Lichess has it. An offer already gone says
+/// so, and an offer for someone else is not listed.
 #[cfg(feature = "test-endpoint")]
 fn an_opponents_rematch_offer_is_listed_and_accepted() {
     const EVENTS: &str = "/api/stream/event";
@@ -2910,6 +2911,38 @@ fn an_opponents_rematch_offer_is_listed_and_accepted() {
     assert_eq!((&accepted["type"], &accepted["game_id"]), (&json!("ChallengeAccepted"), &json!("next1234")), "{accepted}");
     let asked: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/api/challenge/next1234")).collect();
     assert_eq!(asked, ["POST /api/challenge/next1234/accept"], "no details lookup: {asked:#?}");
+
+    // Lichess creates the game just after answering the accept: its stream
+    // is not found at first, and the board waits for it rather than failing.
+    const NEXT: &str = "/api/board/game/stream/next1234";
+    lichess.route(&format!("GET {NEXT}"), 404, json!({"error": "No such game"}));
+    frontend.send(json!({"type": "ResumeGame", "game_id": "next1234"}));
+    lichess.wait_for_request(&format!("GET {NEXT}"));
+    std::thread::sleep(Duration::from_millis(300));
+    lichess.stream(NEXT);
+    let mut full = game_full(&[], human());
+    full["id"] = json!("next1234");
+    lichess.push(NEXT, full);
+    let replies = frontend.read_until("the rematch board", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["game_id"] == "next1234") || has_type(replies, "GameStreamFailed")
+    });
+    assert!(!has_type(&replies, "GameStreamFailed"), "{replies:#?}");
+    let tries = lichess.requests().iter().filter(|request| *request == &format!("GET {NEXT}")).count();
+    assert!(tries >= 2, "asked again: {:#?}", lichess.requests());
+
+    // An offer Lichess has already dropped says so in its own words.
+    lichess.push(EVENTS, offer("gone5678", "me"));
+    frontend.read_until("the dropped offer", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply) == ["gone5678"])
+    });
+    lichess.route("POST /api/challenge/gone5678/accept", 404, json!({"error": "Not found"}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": "gone5678", "request_id": 901}));
+    let replies = frontend.read_until("the refused rematch", |replies| {
+        answered(replies, 901) && replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply).is_empty())
+    });
+    let refused = replies.iter().find(|reply| reply["request_id"] == 901).unwrap();
+    assert_eq!((&refused["type"], &refused["message"]),
+        (&json!("ChallengeActionFailed"), &json!("This rematch offer is no longer available.")), "{refused}");
     drop((frontend, lichess));
 }
 
