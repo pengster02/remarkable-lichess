@@ -1960,9 +1960,10 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
 }
 
 /// Challenges made from the tablet: one to a friend is declined, the next is
-/// accepted, and a third loses its connection; a bad name is refused before
-/// anything is posted. An open challenge hands back its links, and an
-/// incoming challenge is declined.
+/// accepted, and a third loses its connection; a bad name, a rated game from
+/// a position and a broken position are refused before anything is posted.
+/// An open challenge hands back its links, and an incoming challenge is
+/// declined.
 #[cfg(feature = "test-endpoint")]
 fn challenges_to_a_friend_by_link_and_declined() {
     const FRIEND: &str = "POST /api/challenge/friend";
@@ -2016,8 +2017,23 @@ fn challenges_to_a_friend_by_link_and_declined() {
     });
     let refused = replies.iter().find(|reply| reply["type"] == "ChallengeCreateFailed").unwrap();
     assert!(refused["message"].as_str().unwrap().contains("Lichess username"), "{refused}");
+    // Lichess refuses a rated game from a position, and the board could not play a broken one.
+    for (request_id, rated, fen, message) in [
+        (114, true, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1", "A game from a position cannot be rated."),
+        (115, false, "8/8/8/8 w - - 0 1", "That starting position is not valid."),
+    ] {
+        frontend.send(json!({
+            "type": "CreateChallenge", "username": "friend", "minutes": 10, "increment": 0,
+            "rated": rated, "color": "random", "fen": fen, "request_id": request_id,
+        }));
+        let replies = frontend.read_until("the refused position", |replies| {
+            replies.iter().any(|reply| reply["type"] == "ChallengeCreateFailed" && reply["request_id"] == request_id)
+        });
+        let refused = replies.iter().find(|reply| reply["request_id"] == request_id).unwrap();
+        assert_eq!(refused["message"], message, "{refused}");
+    }
     let after = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
-    assert_eq!(after, posted, "a bad name is never posted: {:#?}", lichess.requests());
+    assert_eq!(after, posted, "a bad name or position is never posted: {:#?}", lichess.requests());
 
     lichess.route("POST /api/challenge/open", 200, json!({
         "id": "open1", "url": "https://lichess.org/open1", "status": "created",
