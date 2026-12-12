@@ -350,7 +350,8 @@ Minimum emulator smoke test:
   most recently, outside the game stream, so neither a reloaded frontend nor a
   return from another game (each visit is a new board) can send one twice;
   main.qml's `chatMemory` shows those presets sent on the new board. Start
-  presets sit in Actions until your second move (the strip slot holds the
+  presets sit in Actions while fewer than five plies have been played since
+  the game's start, lila's `steps.length < 6` (the strip slot holds the
   recent moves); end presets take the blank status band beside the result
   card, above the result dock and behind the same `TapGuard`, so the card is
   not changed.
@@ -590,8 +591,13 @@ Minimum emulator smoke test:
   icons), never the |< >| `first`/`last` glyphs, which mean first and last
   move on the board strip. Rebuild the icon font with
   `scripts/build-icon-font.py` after adding a glyph.
-- Review's overlay (badge plus best-move arrow, blue first cloud move) reuses
-  the live board's `BoardArrows.qml`. Every ink is opaque: alpha brushes dither
+- Review's overlay follows Lichess's analysis board (ui/analyse
+  `autoShape.ts`): the judged move's badge; an arrow for the better move
+  Lichess found instead of the move just played, whenever the analysis has
+  one, judged or not; and, in the second ink (`theme.reviewNextBestArrow`),
+  the best move from the shown position: a cloud evaluation's first move,
+  else, on the game line only, the analysis's better move for the game's
+  next move. It reuses the live board's `BoardArrows.qml`. Every ink is opaque: alpha brushes dither
   on the colour panel. Only a board step pulses the overlay squares; a cloud
   reply or the Show arrows toggle redraws without one. Judged-move jumps count
   only the mover's own moves, read from each position's side to move.

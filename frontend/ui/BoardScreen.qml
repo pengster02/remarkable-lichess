@@ -55,23 +55,34 @@ Rectangle {
         available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified
         onSendRequested: (message) => { if (boardScreen.backendSender) boardScreen.backendSender(message) }
     }
-    // lila's two preset groups (ui/lib/src/chat/preset.ts): the start group
-    // until your second move, the end group with a result. An aborted game,
-    // with no result to remark on, gets neither.
+    // lila's two preset groups (ui/lib/src/chat/preset.ts), chosen as
+    // ui/round's getPresetGroup does: the start group while fewer than five
+    // plies have been played since the game's start (steps.length < 6), the
+    // end group with a result. An aborted game, with no result to remark on,
+    // gets neither.
     readonly property string chatPresetGroup: !gameChat.available || boardScreen.awaitingBoard ? ""
         : boardScreen.gameOver ? (boardScreen.abortedGameId === boardScreen.gameId ? "" : "end")
         : boardScreen.awaitingFinalPosition ? ""
-        : boardScreen.movesMadeBy(boardScreen.liveFen, boardScreen.yourColor) < 2 ? "start" : ""
+        : boardScreen.pliesPlayed(boardScreen.liveFen) < 5 ? "start" : ""
     readonly property var chatPresets: boardScreen.chatPresetGroup === "start" ? gameChat.startPresets
         : boardScreen.chatPresetGroup === "end" ? gameChat.endPresets : []
 
-    // Moves `color` has made by `fen`, from its move number: the history
-    // arrays can start mid-game after a reconnect.
-    function movesMadeBy(fen, color) {
+    // The ply a position stands at, from its move number and side to move;
+    // -1 for one without.
+    function plyOf(fen) {
         var fields = (fen || "").split(" ")
         var fullmove = parseInt(fields[5], 10)
-        if (!(fullmove >= 1)) return 0
-        return color === "white" && fields[1] === "b" ? fullmove : fullmove - 1
+        if (!(fullmove >= 1)) return -1
+        return (fullmove - 1) * 2 + (fields[1] === "b" ? 1 : 0)
+    }
+
+    // Plies played by `fen` since the game's start, from the positions' move
+    // numbers: the history arrays can start mid-game after a reconnect. A
+    // start not known is taken as the standard one.
+    function pliesPlayed(fen) {
+        var ply = boardScreen.plyOf(fen)
+        if (ply < 0) return 0
+        return Math.max(0, ply - Math.max(0, boardScreen.plyOf(boardScreen.reviewInitialFen)))
     }
     readonly property string reviewSelectionId: boardScreen.requestedGameId || boardScreen.gameId
     onReviewSelectionIdChanged: {
@@ -230,6 +241,8 @@ Rectangle {
         if (boardScreen.gameActionCoolingDown) boardScreen.resetGameActionControls()
     }
     property bool showGameActions: false
+    // Opening Game actions again puts the result back in the status line.
+    onShowGameActionsChanged: if (showGameActions) boardScreen.clearRematchNotice(false)
     property bool showMoves: false
     // SAN per move, sent whole by the backend each BoardState (see
     // game::session::GameSession.move_history) -- only re-rendered when it
@@ -381,16 +394,27 @@ Rectangle {
     property var rematchOffers: []
     property var acceptRematchOffer: null
     property string acceptingInvitationId: ""
-    // Why Lichess refused the accept, shown on the card that asked.
+    // Why Lichess refused the accept, shown on the card that asked. A wait
+    // (Lichess holding challenge replies back) goes when the wait ends.
     property string rematchRefusal: ""
-    onGameIdChanged: rematchRefusal = ""
+    property bool rematchRefusalWaits: false
+    property bool challengeRepliesWaiting: false
+    onChallengeRepliesWaitingChanged: if (!challengeRepliesWaiting) boardScreen.clearRematchNotice(true)
+    onGameIdChanged: {
+        rematchRefusal = ""
+        rematchRefusalWaits = false
+    }
+    // The offer being accepted, if any, else the first for this game.
     readonly property var rematchOffer: {
         if (!boardScreen.finishedGameSelected) return null
         var offers = boardScreen.rematchOffers || []
+        var found = null
         for (var i = 0; i < offers.length; i++) {
-            if (offers[i].rematch_of === boardScreen.gameId && offers[i].board_supported !== false) return offers[i]
+            if (offers[i].rematch_of !== boardScreen.gameId || offers[i].board_supported === false) continue
+            if (offers[i].id === boardScreen.acceptingInvitationId) return offers[i]
+            if (found === null) found = offers[i]
         }
-        return null
+        return found
     }
     readonly property bool acceptingRematch: boardScreen.rematchOffer !== null &&
         boardScreen.acceptingInvitationId === boardScreen.rematchOffer.id
@@ -949,7 +973,6 @@ Rectangle {
         return confirmation ? line + " · " + boardScreen.statusText : line
     }
 
-    // The line for the game as it stands, when no notice takes it.
     // How the explored position ends the line, as Review's Explore names it.
     function exploreEndText() {
         var status = boardScreen.exploreStep ? boardScreen.exploreStep.status : ""
@@ -960,6 +983,7 @@ Rectangle {
         return ""
     }
 
+    // The line for the game as it stands, when no notice takes it.
     function liveStatusText() {
         if (boardScreen.awaitingBoard) return "Loading game…"
         if (boardScreen.gameOver) return "Game over"
@@ -3249,9 +3273,9 @@ Rectangle {
         var offer = boardScreen.rematchOffer
         if (offer !== null) {
             if (boardScreen.acceptingRematch || !boardScreen.acceptRematchOffer) return
-            boardScreen.rematchRefusal = ""
+            boardScreen.clearRematchNotice(false)
             var refusal = boardScreen.acceptRematchOffer(offer.id)
-            if (refusal) boardScreen.showRematchRefusal(refusal)
+            if (refusal) boardScreen.showRematchRefusal(refusal.message, refusal.waits)
             return
         }
         var terms = boardScreen.rematchTerms
@@ -3264,11 +3288,27 @@ Rectangle {
         })
     }
 
-    // On the result card when it is up, else in the status line.
-    function showRematchRefusal(message) {
+    // On the result card when it is up, else in the status line until the
+    // next accept or Game actions opens again; a wait, until it ends.
+    function showRematchRefusal(message, waits) {
         var text = message || "Lichess could not accept the rematch."
-        if (boardScreen.gameOver && boardScreen.showGameOverDialog) boardScreen.rematchRefusal = text
-        else boardScreen.boardNotice = {text: text, positionBound: false}
+        var bound = waits === true
+        if (boardScreen.gameOver && boardScreen.showGameOverDialog) {
+            boardScreen.rematchRefusal = text
+            boardScreen.rematchRefusalWaits = bound
+        } else {
+            boardScreen.boardNotice = {text: text, positionBound: false, rematch: true, waits: bound}
+        }
+    }
+
+    function clearRematchNotice(waitsOnly) {
+        if (!waitsOnly || boardScreen.rematchRefusalWaits) {
+            boardScreen.rematchRefusal = ""
+            boardScreen.rematchRefusalWaits = false
+        }
+        var notice = boardScreen.boardNotice
+        if (notice !== null && notice.rematch === true && (!waitsOnly || notice.waits === true))
+            boardScreen.boardNotice = null
     }
 
     function findNewOpponent() {

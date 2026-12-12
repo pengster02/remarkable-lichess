@@ -239,9 +239,18 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   other; Home lists it as "Rematch · …". An accepted rematch opens its
   game afresh, so the old card and its replays go at once, and a board
   stream that refuses the game in the moment before Lichess creates it
-  asks again when the game's start arrives; a refused accept, or one held
+  asks again when the game's start arrives, or once more when that
+  refusal reaches the app after the start; a refused accept, or one held
   back while Lichess limits challenge replies, says so on the card or the
-  status line of the board that asked, not later on Home. While Next game
+  status line of the board that asked, not later on Home. A wait's
+  message goes when the wait ends, and a refusal in the status line goes
+  at the next accept or when Game actions opens again. An accept not
+  sent because another invitation's answer is on its way says so. The
+  offer being accepted holds the board until Lichess answers, even when
+  the game's start drops it from the invitation list first, so the board
+  shows "Accepting…" and never turns back into a challenge; a newer offer
+  waits behind it, and after a refusal the list as Lichess sent it last
+  stands. While Next game
   loads another game into the board, the card left behind offers no
   replays. A replay's request survives a double tap: New game's Cancel,
   which opens where the tap landed, takes taps a moment later.

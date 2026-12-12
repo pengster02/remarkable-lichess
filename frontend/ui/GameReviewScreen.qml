@@ -322,28 +322,34 @@ Rectangle {
             ? {from: uci.slice(0, 2), to: uci.slice(2, 4)} : null
     }
 
-    // lila's placement: on the judged move, its glyph on the move's
-    // destination and an arrow for Lichess's best move from the position
-    // before it; for a cloud evaluation of the shown position, its first move.
-    // The cloud state is read by FEN, not through cloudFen, whose binding may
-    // not have caught up with a step yet.
+    // As Lichess's analysis board draws them (ui/analyse autoShape.ts): a
+    // judged move's glyph on its destination; in ink, the better move Lichess
+    // found instead of the move just played, from the position before it,
+    // judged or not; and in the second ink the best move from the shown
+    // position, which a cloud evaluation gives, or else Lichess's analysis of
+    // the game's next move. The cloud state is read by FEN, not through
+    // cloudFen, whose binding may not have caught up with a step yet.
     function buildOverlay(appearance) {
         var arrows = []
         var badge = null
-        var entry = gameReviewScreen.variationMoves.length === 0
-            ? gameReviewScreen.analysisAt(gameReviewScreen.currentIndex - 1) : null
+        var onGame = gameReviewScreen.variationMoves.length === 0
+        var entry = onGame ? gameReviewScreen.analysisAt(gameReviewScreen.currentIndex - 1) : null
         var glyph = entry ? chessDisplay.judgmentSuffix(entry.judgment) : ""
         var squares = appearance.moveSquares || []
         if (glyph && squares.length === 2) badge = {square: squares[1], glyph: glyph, judgment: entry.judgment}
         if (gameReviewScreen.showArrows) {
-            var best = glyph ? gameReviewScreen.uciArrow(entry.best) : null
+            var best = entry ? gameReviewScreen.uciArrow(entry.best) : null
             if (best) arrows.push(best)
             var cloudState = appearance.fen ? gameReviewScreen.cloudEvaluationByFen[appearance.fen] : null
-            var cloudMove = cloudState && cloudState.phase === "ready"
+            var nextBest = cloudState && cloudState.phase === "ready"
                 ? gameReviewScreen.uciArrow(cloudState.evaluation.best_move) : null
-            if (cloudMove) {
-                cloudMove.innerInk = String(theme.reviewCloudArrow)
-                arrows.push(cloudMove)
+            if (!nextBest && onGame) {
+                var next = gameReviewScreen.analysisAt(gameReviewScreen.currentIndex)
+                nextBest = next ? gameReviewScreen.uciArrow(next.best) : null
+            }
+            if (nextBest) {
+                nextBest.innerInk = String(theme.reviewNextBestArrow)
+                arrows.push(nextBest)
             }
         }
         return {arrows: arrows, badge: badge}

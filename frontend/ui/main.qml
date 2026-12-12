@@ -269,6 +269,11 @@ Rectangle {
     // The opponent's Rematch after a finished game, from the invitation
     // list (rematch_of names that game): its board offers to accept it.
     property var rematchOffers: []
+    // Those Lichess listed last; rematchOffers adds the one being accepted.
+    property var listedRematchOffers: []
+    // A rematch accepted on its board, until its stream is retried once
+    // after the game's start (see retryRefusedStream).
+    property string acceptedRematchId: ""
 
     function connectivityLabel(compact) {
         if (!root.connectivityKnown) return "Connecting…"
@@ -660,13 +665,15 @@ Rectangle {
         else root.stagedSeekPosting = {requestId: msg.request_id, days: msg.days}
     }
 
+    // Whether it sent the reply.
     function respondToChallenge(action, challengeId) {
-        if (!root.hasToken || root.pendingInvitation || challengeActionCooldown.running || !challengeId) return
+        if (!root.hasToken || root.pendingInvitation || challengeActionCooldown.running || !challengeId) return false
         var requestId = root.nextRequestId()
         root.pendingInvitation = {action: action, challengeId: challengeId,
                                   requestId: requestId, openOnSuccess: true}
         root.sendToBackend({type: action === "accept" ? "AcceptChallenge" : "DeclineChallenge",
                             id: challengeId, request_id: requestId})
+        return true
     }
 
     function handleChallengeResponse(msg) {
@@ -682,15 +689,22 @@ Rectangle {
         if (succeeded && root.resolvedChallengeIds.indexOf(id) === -1) {
             root.resolvedChallengeIds = root.resolvedChallengeIds.concat([id])
         }
-        if (succeeded) root.rematchOffers = root.rematchOffers.filter(function(offer) { return offer.id !== id })
+        // The answer ends the hold on its offer: what Lichess listed last
+        // stands, less one that is now resolved.
+        root.listedRematchOffers = root.listedRematchOffers.filter(function(offer) { return !succeeded || offer.id !== id })
+        root.rematchOffers = root.listedRematchOffers
         var home = screenLoader.item
         // A rematch accepted on its board opens there, afresh, so the old
         // result card goes with it; a refusal shows on that board. The
         // board is still the screen that asked: a screen change clears
         // openOnSuccess.
         if (request.openOnSuccess && home && home.hasOwnProperty("rematchOffers")) {
-            if (accepted) root.openGame(id, true)
-            else if (msg.type === "ChallengeActionFailed") home.showRematchRefusal(msg.message)
+            if (accepted) {
+                root.acceptedRematchId = id
+                root.openGame(id, true)
+            } else if (msg.type === "ChallengeActionFailed") {
+                home.showRematchRefusal(msg.message, msg.retry_after_ms > 0)
+            }
             return
         }
         if (!home || !home.acceptsHomeReply) {
@@ -1022,7 +1036,8 @@ Rectangle {
 
     // Lichess answers an accepted rematch before the game exists, and its
     // board stream refuses it until then ("No such game"). The game's
-    // start says it is live now: the board showing that refusal asks again.
+    // start says it is live now: the board showing that refusal asks again,
+    // and so does an accepted rematch's board refused after its start.
     function retryRefusedStream(gameId) {
         var board = screenLoader.item
         if (!gameId || root.selectedGameId !== gameId || !board || !board.hasOwnProperty("streamFailure") ||
@@ -1064,6 +1079,8 @@ Rectangle {
         root.pendingInvitation = null
         root.invitationFailure = ""
         root.rematchOffers = []
+        root.listedRematchOffers = []
+        root.acceptedRematchId = ""
         root.pendingReview = null
         root.reviewRetryCandidate = null
         root.reviewVariationDrafts = {}
@@ -1338,6 +1355,8 @@ Rectangle {
                     root.pendingInvitation = null
                     root.invitationFailure = ""
                     root.rematchOffers = []
+                    root.listedRematchOffers = []
+                    root.acceptedRematchId = ""
                     root.reviewVariationDrafts = {}
                     pgnExport.reset()
                     root.forgetSpeedRatings()
@@ -1553,9 +1572,19 @@ Rectangle {
                     })
                 }
                 if (root.hasToken && msg.type === "PendingChallenges") {
-                    root.rematchOffers = (msg.challenges || []).filter(function(challenge) {
+                    var listedOffers = (msg.challenges || []).filter(function(challenge) {
                         return typeof challenge.rematch_of === "string" && challenge.rematch_of.length > 0
                     })
+                    // An offer being accepted stays until Lichess answers: the
+                    // game's start can drop it from the list first, and its
+                    // board must not turn back into a challenge in between.
+                    var accepting = root.pendingInvitation && root.pendingInvitation.action === "accept"
+                        ? root.pendingInvitation.challengeId : ""
+                    var keptOffers = root.rematchOffers.filter(function(offer) {
+                        return offer.id === accepting && !listedOffers.some(function(listed) { return listed.id === offer.id })
+                    })
+                    root.listedRematchOffers = listedOffers
+                    root.rematchOffers = keptOffers.concat(listedOffers)
                 }
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
@@ -1765,6 +1794,12 @@ Rectangle {
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
                     if (gameOver) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
+                }
+                // Refused after its start was seen: no later start will retry it.
+                if (msg.type === "GameStreamFailed" && root.hasToken && msg.game_id === root.acceptedRematchId &&
+                        root.gameStartSeen(msg.game_id)) {
+                    root.acceptedRematchId = ""
+                    root.retryRefusedStream(msg.game_id)
                 }
             } else if (msg.type === "ErrorMsg") {
                 if (!root.settingsSavesScoped && root.pendingSettingsSaveId !== 0 &&
@@ -2098,15 +2133,18 @@ Rectangle {
                     return root.pendingInvitation && root.pendingInvitation.action === "accept"
                         ? root.pendingInvitation.challengeId : ""
                 })
-                // Returns why it was not sent, if it was not.
+                item.challengeRepliesWaiting = Qt.binding(function() { return challengeActionCooldown.running })
+                // Null once sent, else why not: {message, waits}, where a wait
+                // lasts as long as Lichess holds replies back.
                 item.acceptRematchOffer = function(id) {
                     if (challengeActionCooldown.running) {
-                        return challengeActionCooldown.unavailable
+                        return {waits: true, message: challengeActionCooldown.unavailable
                             ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
-                            : "Lichess is limiting challenge responses. Try again shortly."
+                            : "Lichess is limiting challenge responses. Try again shortly."}
                     }
-                    root.respondToChallenge("accept", id)
-                    return ""
+                    if (!root.respondToChallenge("accept", id))
+                        return {waits: false, message: "Lichess is still answering another invitation. Try again shortly."}
+                    return null
                 }
             }
             if (item.hasOwnProperty("respondToChallenge")) {
