@@ -139,11 +139,11 @@ refreshes, Stockfish, incoming and outgoing challenges, open challenge links, a
 challenge withdrawn while accepting, a rate-limited move, replies that overtake
 a slow move or resignation, seeks, history paging, PGN export, cancelled loads,
 review with cloud evaluations, the opening explorer and saved variations, chat
-and a claimed win, draw offers, abort, time gifts, takebacks, resigning,
-castling, the Chess960 refusal, a correspondence promotion, garbled stream
-lines and an unknown ending). It lets an environment variable redirect the
-router, so it never goes into a device build and refuses to compile with
-`production`:
+and a claimed win, draw offers, abort, time gifts, takebacks, resigning, an
+arena berserk, a refused draw claim, leaving a board, castling, the Chess960
+refusal, a correspondence promotion, garbled stream lines and an unknown
+ending). It lets an environment variable redirect the router, so it never goes
+into a device build and refuses to compile with `production`:
 
 ```bash
 cargo test --features transport,test-endpoint

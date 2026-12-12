@@ -68,7 +68,8 @@ fn main() {
         overlapping_home_refreshes_answer_the_newest();
         a_challenge_withdrawn_while_we_accept();
         a_reload_during_the_saved_sign_in_check();
-        println!("appload_router: 31 scenarios passed in {:?}", started.elapsed());
+        an_arena_game_berserks_claims_a_draw_and_is_left();
+        println!("appload_router: 32 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1434,6 +1435,68 @@ fn a_reload_during_the_saved_sign_in_check() {
     assert!(frontend.config_dir().join("token").exists());
     frontend.send(json!({"type": "RequestHome", "request_id": 310}));
     frontend.read_until("Home after the sign-in", |replies| answered(replies, 310));
+}
+
+/// An arena game: berserk is offered before the first move and gone once
+/// taken, abort is not offered, and Lichess's refusal of a draw claim is
+/// shown with its reason. Leaving another game changes nothing; leaving this
+/// one hangs up its stream and refuses moves until the game is resumed.
+#[cfg(feature = "test-endpoint")]
+fn an_arena_game_berserks_claims_a_draw_and_is_left() {
+    let (lichess, mut frontend) = signed_in("arena");
+    let settle = |frontend: &mut Frontend, what: &str| {
+        let until = Instant::now() + Duration::from_millis(300);
+        frontend.read_until(what, |_| Instant::now() >= until)
+    };
+    let mut full = game_full(&[], human());
+    full["tournamentId"] = json!("arena1");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full.clone());
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the arena board", 0);
+    assert_eq!((&board.last["can_berserk"], &board.last["can_abort"]), (&json!(true), &json!(false)), "{}", board.last);
+
+    lichess.route("POST /api/board/game/g1/berserk", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "Berserk", "request_id": 320, "expected_game_id": "g1"}));
+    let done = |reply: &Value| reply["type"] == "GameActionCompleted" && reply["request_id"] == 320;
+    let replies = frontend.read_until("the berserk", |replies| {
+        replies.iter().any(done) && replies.iter().any(|reply| reply["type"] == "BoardState" && reply["can_berserk"] == false)
+    });
+    assert_eq!(replies.iter().find(|reply| done(reply)).unwrap()["action"], "Berserk");
+
+    lichess.route("POST /api/board/game/g1/claim-draw", 400, json!({"error": "Cannot claim a draw"}));
+    frontend.send(json!({"type": "ClaimDraw", "request_id": 321, "expected_game_id": "g1"}));
+    let failed = |reply: &Value| reply["type"] == "GameActionFailed" && reply["request_id"] == 321;
+    let replies = frontend.read_until("the refused claim", |replies| replies.iter().any(failed));
+    let claim = replies.iter().find(|reply| failed(reply)).unwrap();
+    assert_eq!((&claim["action"], &claim["message"]), (&json!("ClaimDraw"), &json!("Cannot claim a draw")), "{claim}");
+
+    let hung_up = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {GAME}")).count();
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g9"}));
+    settle(&mut frontend, "leaving another game");
+    assert_eq!(hung_up(), 0, "{:#?}", lichess.requests());
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while hung_up() == 0 {
+        assert!(Instant::now() < deadline, "the stream was not hung up: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e2", "to": "e4", "request_id": 322,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let refused = |reply: &Value| reply["type"] == "MoveRejected" && reply["request_id"] == 322;
+    let replies = frontend.read_until("a move after leaving", |replies| replies.iter().any(refused));
+    assert_eq!(replies.iter().find(|reply| refused(reply)).unwrap()["reason"], "No active game");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/move/")), "{:#?}", lichess.requests());
+
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let mut again = BoardModel::default();
+    again.read(&mut frontend, "the board resumed", 0);
+    assert!(again.position_id > board.position_id, "a new position for the new attachment");
+    let streams = lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {GAME}"))).count();
+    assert_eq!(streams, 2, "{:#?}", lichess.requests());
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the
