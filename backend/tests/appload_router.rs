@@ -47,7 +47,8 @@ fn main() {
         a_computer_game_takes_back_but_offers_no_draw();
         an_incoming_challenge_is_accepted_and_starts_a_game();
         a_rate_limited_move_says_to_wait_and_is_not_retried();
-        println!("appload_router: 10 scenarios passed in {:?}", started.elapsed());
+        a_seek_is_matched_and_a_cancelled_seek_is_withdrawn();
+        println!("appload_router: 11 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -483,11 +484,14 @@ fn a_revoked_token_signs_the_board_out_once() {
     let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
     assert_eq!(invalid["reason"], "Lichess rejected the current sign-in. Sign in again.");
 
-    let after_sign_out = lichess.requests().len();
+    // Hang-ups of the old streams may still be logged; requests may not.
+    let calls = || lichess.requests().into_iter().filter(|request| !request.starts_with("CLOSED ")).collect::<Vec<_>>();
+    let after_sign_out = calls().len();
     let settle = Instant::now() + Duration::from_millis(1500);
     let later = frontend.read_until("the backend to settle", |_| Instant::now() >= settle);
     assert!(!has_type(&later, "TokenInvalid"), "one sign-out: {later:#?}");
-    assert_eq!(lichess.requests()[after_sign_out..], [] as [String; 0], "no calls after the sign-out");
+    assert_eq!(calls()[after_sign_out..], [] as [String; 0], "no calls after the sign-out");
+    assert!(lichess.requests().contains(&"CLOSED GET /api/stream/event".to_owned()), "the account stream is hung up");
 
     frontend.send(json!({
         "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 60, "expected_game_id": "g1",
@@ -618,6 +622,52 @@ fn a_rate_limited_move_says_to_wait_and_is_not_retried() {
     assert!(waits[1] <= waits[0] && waits[1] > 100_000, "the second try reports what is left: {waits:?}");
     let posted = lichess.requests().iter().filter(|request| request.contains("/move/")).count();
     assert_eq!(posted, 1, "the wait is kept on the tablet: {:#?}", lichess.requests());
+}
+
+/// A real-time seek stays open at Lichess while the tablet waits. One is
+/// matched: the game starts from the lobby and Lichess ends the seek. The next
+/// is cancelled: the router hangs up, which is how Lichess withdraws a seek.
+#[cfg(feature = "test-endpoint")]
+fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
+    const SEEK: &str = "POST /api/board/seek";
+    let (lichess, mut frontend) = signed_in("seek");
+    lichess.stream(SEEK);
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 100}));
+    frontend.read_until("the posted seek", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == 100)
+    });
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "s1", "gameId": "s1", "fullId": "s1abcd", "color": "black", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": false, "lastMove": "", "source": "lobby", "speed": "rapid", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let replies = frontend.read_until("the matched game", |replies| has_type(replies, "GameStarted"));
+    let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
+    assert_eq!(started["game_id"], "s1", "{started}");
+    assert_eq!(started["from_realtime_lobby"], true, "a lobby game opens without a Resume tap: {started}");
+    assert_eq!(started["color"], "black", "{started}");
+    lichess.close(SEEK);
+    frontend.read_until("the ended seek", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SeekEnded" && reply["request_id"] == 100)
+    });
+
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 101}));
+    frontend.read_until("the second seek", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == 101)
+    });
+    frontend.send(json!({"type": "CancelMatch", "request_id": 101}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lichess.requests().iter().filter(|request| *request == &format!("CLOSED {SEEK}")).count() < 1 {
+        assert!(Instant::now() < deadline, "the cancelled seek was never hung up: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let settle = Instant::now() + Duration::from_millis(300);
+    // SeekScreen clears its wait itself; the cancel needs no answer, and no failure follows.
+    let replies = frontend.read_until("the cancel to settle", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "SeekFailed") && !has_type(&replies, "ErrorMsg"), "{replies:#?}");
+    let seeks = lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count();
+    assert_eq!(seeks, 2, "each seek posted once: {:#?}", lichess.requests());
 }
 
 #[cfg(feature = "test-endpoint")]

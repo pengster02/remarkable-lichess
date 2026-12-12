@@ -4,7 +4,9 @@
 //! streams that stay open while the game goes on. This server keeps each
 //! stream open and writes a line only when the scenario pushes one, so a test
 //! can make a move, see the POST, and only then send the opponent's reply.
-//! Requests are logged in arrival order; unknown routes get a 404.
+//! Requests are logged in arrival order, as is a client hanging up a stream
+//! ("CLOSED METHOD /path"); unknown routes get a 404. Stream paths are GETs
+//! unless they start with a method ("POST /api/board/seek").
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -60,12 +62,12 @@ impl MockLichess {
     }
 
     pub fn stream(&self, path: &str) {
-        self.state.lock().unwrap().streams.insert(format!("GET {path}"), None);
+        self.state.lock().unwrap().streams.insert(stream_key(path), None);
     }
 
     /// Writes one NDJSON line to the open stream, waiting for the router to open it.
     pub fn push(&self, path: &str, line: serde_json::Value) {
-        let key = format!("GET {path}");
+        let key = stream_key(path);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let writer = self.state.lock().unwrap().streams.get(&key).cloned().flatten();
@@ -81,7 +83,7 @@ impl MockLichess {
 
     /// Ends the open stream, as Lichess does when a game is over.
     pub fn close(&self, path: &str) {
-        if let Some(slot) = self.state.lock().unwrap().streams.get_mut(&format!("GET {path}")) {
+        if let Some(slot) = self.state.lock().unwrap().streams.get_mut(&stream_key(path)) {
             *slot = None;
         }
     }
@@ -112,6 +114,10 @@ impl Drop for MockLichess {
         // Close the streams first so their tasks end with the runtime.
         self.state.lock().unwrap().streams.clear();
     }
+}
+
+fn stream_key(path: &str) -> String {
+    if path.contains(' ') { path.to_owned() } else { format!("GET {path}") }
 }
 
 async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
@@ -167,17 +173,30 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
     }
 }
 
-async fn stream(mut socket: TcpStream, key: &str, state: Arc<Mutex<State>>) {
+async fn stream(socket: TcpStream, key: &str, state: Arc<Mutex<State>>) {
     let (writer, mut lines) = mpsc::unbounded_channel();
     state.lock().unwrap().streams.insert(key.to_owned(), Some(writer));
+    let (mut incoming, mut socket) = socket.into_split();
     let head = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\n\r\n";
     if socket.write_all(head.as_bytes()).await.is_err() {
         return;
     }
-    while let Some(line) = lines.recv().await {
-        let chunk = format!("{:x}\r\n{line}\r\n", line.len());
-        if socket.write_all(chunk.as_bytes()).await.is_err() {
-            return;
+    let mut scratch = [0u8; 64];
+    loop {
+        tokio::select! {
+            line = lines.recv() => {
+                let Some(line) = line else { break };
+                let chunk = format!("{:x}\r\n{line}\r\n", line.len());
+                if socket.write_all(chunk.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+            read = incoming.read(&mut scratch) => {
+                if matches!(read, Ok(0) | Err(_)) {
+                    state.lock().unwrap().requests.push(format!("CLOSED {key}"));
+                    return;
+                }
+            }
         }
     }
     let _ = socket.write_all(b"0\r\n\r\n").await;
