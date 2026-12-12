@@ -149,6 +149,19 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   the takeback against Stockfish reads `Take back move`; and a chat preset
   stays sent across visits to other games. The audit still reports 50
   states, 0 findings.
+- **Later review rounds** (independent reviews of seek posting, Explore, the
+  live board, Settings and sign-in, Home and History, each fix with a
+  regression test): Home's "Seek not posted" note names Lichess's cause
+  without a countdown that froze; another account signing in forgets the
+  old account's seeks and chat; a clock set back no longer holds New game;
+  Next game's list trusts a replaced read's cache over older turns; Explore
+  shows where Next leads, muted, and tapping the outlined game move leaves
+  the line; a spent sign-in wait clears on the code page instead of
+  staying red; Home names each posted seek length once ("1 and 3 days per
+  move"); and a History filter change during a wait drops the old read.
+  In the backend, a saved token is revoked through the router's host, and
+  the board after a draw offer or Berserk goes through the board path. The
+  audit still reports 50 states, 0 findings.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
   file labels reach the 30 px floor like the live board's; the capture waits
