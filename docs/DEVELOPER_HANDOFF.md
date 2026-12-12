@@ -479,8 +479,8 @@ Minimum emulator smoke test:
   drops that message once the post is answered. An entry older than 45 s
   (the POST times out after 20 s) stops holding New game back but is kept
   (up to `SeekMemory.postingLimit`) to record a late answer, since the age
-  is wall-clock time; one dated after now (the clock went back) restarts
-  its 45 s. A sign-in as another account, with or without a sign-out, clears
+  is wall-clock time; one dated after now (the clock went back) stops
+  holding too, as its age is unknown, and an expired one never holds again. A sign-in as another account, with or without a sign-out, clears
   `SeekMemory` and the sent-preset log. Link or QR code mode stays real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,

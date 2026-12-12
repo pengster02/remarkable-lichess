@@ -8286,14 +8286,23 @@ TestCase {
         compare(app.chatMemory.sentIn("oldgame1"), [])
         endpoint.reply({type: "SeekFailed", request_id: request, message: "Too many seeks."})
         compare(SeekMemory.lastFailedPost(), null)
+        // A fresh Home reads the notes again.
+        app.navigateTo("SettingsScreen.qml")
         app.navigateTo("HomeScreen.qml")
         verify(!findChild(screen.item, "failedSeekNotice").visible)
         verify(!postedSeeksNotice().visible)
 
         // The same account verified again keeps what it has.
         app.chatMemory.remember("newgame1", "Hello")
+        SeekMemory.remember({mode: "correspondence", days: 5})
+        SeekMemory.rememberPostedSeek({id: "newseek1", days: 5})
         endpoint.reply({type: "TokenVerified", username: "other-account"})
         compare(app.chatMemory.sentIn("newgame1"), ["Hello"])
+        compare(SeekMemory.recall(), {mode: "correspondence", days: 5})
+        compare(SeekMemory.postedSeeks(), [{id: "newseek1", days: 5}])
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        verify(postedSeeksNotice().visible)
     }
 
     function test_correspondenceGameOpensOnceLichessStartsIt_data() {
