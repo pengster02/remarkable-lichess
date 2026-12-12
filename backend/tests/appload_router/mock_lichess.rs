@@ -127,10 +127,11 @@ impl MockLichess {
 
     /// Ends the open stream and answers the path as a plain route from now on.
     pub fn end_stream(&self, path: &str, status: u16, body: serde_json::Value) {
+        let key = stream_key(path);
         let mut state = self.state.lock().unwrap();
-        state.streams.remove(&format!("GET {path}"));
-        state.stream_types.remove(&format!("GET {path}"));
-        state.routes.insert(format!("GET {path}"), (status, body.to_string(), "content-type: application/json\r\n".to_owned()));
+        state.streams.remove(&key);
+        state.stream_types.remove(&key);
+        state.routes.insert(key, (status, body.to_string(), "content-type: application/json\r\n".to_owned()));
     }
 
     /// Holds back the answer to a route until `release`, as a slow Lichess would.

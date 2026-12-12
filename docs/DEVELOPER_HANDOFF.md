@@ -144,7 +144,7 @@ lichess.org and its opening explorer:
   resignation, garbled stream lines and an unknown ending.
 - Home and challenges: rating and challenge refreshes, overlapping Home
   refreshes, incoming and outgoing challenges, open challenge links, a
-  challenge withdrawn while accepting, seeks.
+  challenge withdrawn while accepting, real-time and correspondence seeks.
 - History and review: history paging, PGN export, cancelled loads, review with
   cloud evaluations, the opening explorer and saved variations.
 
