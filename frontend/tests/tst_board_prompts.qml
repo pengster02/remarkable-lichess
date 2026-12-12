@@ -77,9 +77,14 @@ TestCase {
         verify(!board.showGameActions && !board.showMoves)
     }
 
-    // A premove that fires into Confirm while Game actions is open: the dock
-    // confirms the board's move, so Actions closes over it.
-    function test_aPremoveParkedForConfirmationClosesGameActions() {
+    // A premove that fires into Confirm while a page is open: the dock
+    // confirms the board's move, so the page closes over it.
+    function test_aPremoveParkedForConfirmationClosesThePageOverTheBoard_data() {
+        return [{tag: "Game actions", page: "showGameActions", loader: "gameActionsLoader"},
+                {tag: "Moves", page: "showMoves", loader: "moveHistoryLoader"}]
+    }
+
+    function test_aPremoveParkedForConfirmationClosesThePageOverTheBoard(row) {
         var line = [start, afterE4, afterE5, afterNf3]
         var moves = ["e4", "e5", "Nf3"]
         endpoint.reply(state(line, moves, "black"))
@@ -88,13 +93,15 @@ TestCase {
         board.onSquareTapped("d2")
         board.onSquareTapped("d4")
         verify(board.pendingPremove !== null)
-        board.showGameActions = true
+        board[row.page] = true
+        verify(findChild(board, row.loader).active)
         var after = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
         after.legal_moves = [{from: "d2", to: "d4", promotion: null}]
         endpoint.reply(after)
         verify(board.pendingMoveConfirmation !== null)
-        verify(!board.showGameActions)
-        verify(!findChild(board, "gameActionsLoader").active)
+        verify(!board[row.page])
+        verify(!findChild(board, row.loader).active)
+        verify(!board.viewingHistory)
     }
 
     // One-tap Accept answers the offer its line names first, never a

@@ -491,12 +491,11 @@ Rectangle {
         if (boardScreen.moveConfirmation) {
             // A queued move may become legal during browsing. Confirming on the
             // old board hides its position, and dropping it loses the chosen move.
-            if (boardScreen.viewingHistory) {
-                boardScreen.returnToLive()
-                boardScreen.showMoves = false
-            }
-            // A premove firing under Actions: the dock confirms the board's
-            // move, which Actions would cover, under buttons still live.
+            if (boardScreen.viewingHistory) boardScreen.returnToLive()
+            // A premove firing under Moves or Game actions: the dock confirms
+            // the board's move, which either page would cover, and a tap
+            // there would drop the planned move or act under the dock.
+            boardScreen.showMoves = false
             boardScreen.showGameActions = false
             var parked = {from: from, to: to, promotion: promotion, previewRequestId: null}
             var canPreview = !!boardScreen.backendSender && !!boardScreen.nextRequestId &&
@@ -3165,7 +3164,8 @@ Rectangle {
         boardScreen.clearGameInput()
         boardScreen.returnToLive()
         // The result card docks over the board; Show board must show it.
-        boardScreen.showGameActions = false
+        // Game actions stays while its Review opens: closing it cancels that.
+        if (!boardScreen.openingReview) boardScreen.showGameActions = false
         boardScreen.showMoves = false
         boardScreen.clockPulse += 1
         boardScreen.liveClock = {

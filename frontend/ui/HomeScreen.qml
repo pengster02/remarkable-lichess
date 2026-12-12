@@ -252,7 +252,6 @@ Rectangle {
 
     function refresh() {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return
-        if (homeScreen.challengesRetryable && !homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
         homeScreen.actionError = ""
         // Restarting ratings wastes a profile read. Blocking Refresh all
         // would also delay games and invitations.
@@ -310,7 +309,6 @@ Rectangle {
 
     function refreshChallenges() {
         if (!homeScreen.challengesRetryable || homeScreen.challengeRefreshPaused || homeScreen.challengeRefreshInFlight) return
-        if (!homeScreen.showingLastLoadedChallenges) homeScreen.challengesError = ""
         homeScreen.backendSender({type: "RequestChallenges"})
     }
 
@@ -499,7 +497,11 @@ Rectangle {
                 title: homeScreen.challengeRefreshPaused ? "Challenge updates paused"
                     : homeScreen.challengeRefreshInFlight ? "Refreshing challenges"
                     : homeScreen.showingLastLoadedChallenges ? "Challenge refresh failed" : "Challenges unavailable"
-                visible: homeScreen.challengeRefreshPaused || homeScreen.challengeRefreshInFlight || homeScreen.challengesError.length > 0
+                // Not for an ordinary read: one runs on every Home visit and
+                // challenge event, and the card would push the rows down and
+                // back. A retry keeps the error until the list answers.
+                visible: homeScreen.challengeRefreshPaused || homeScreen.challengeRetryPending ||
+                    homeScreen.challengesError.length > 0
 
                 // Message and its one action share a line, so a notice costs one
                 // row of the page rather than three stacked blocks.

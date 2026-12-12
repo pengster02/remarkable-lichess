@@ -42,6 +42,8 @@ TestCase {
         home.loadError = ""
         home.challengesError = ""
         home.challengesRetryable = true
+        home.challengesLoading = false
+        home.challengeRetryPending = false
         home.actionError = ""
         home.pendingInvitation = null
         home.pendingChallenges = []
@@ -101,6 +103,51 @@ TestCase {
         var updated = [{id: "newinv01", challenger: "Other Owl"}]
         home.handleMessage({type: "PendingChallenges", challenges: updated})
         compare(home.pendingChallenges, updated)
+        verify(!status.visible)
+    }
+
+    // A challenge read runs on every Home visit and challenge event: with
+    // nothing wrong it shows no card, so the rows below never jump on e-ink.
+    // A retry the backend is making, or a failure, does show it.
+    function test_anOrdinaryChallengeReadLeavesTheRowsWhereTheyAre() {
+        home.loadedOnce = true
+        home.online = true
+        home.ongoingGames = [{game_id: "steady01", opponent_name: "Steady Owl", is_my_turn: true}]
+        var status = findChild(home, "challengeListStatusCard")
+        var resume = findChild(home, "homeResumeButton")
+        verify(waitForRendering(home))
+        var before = resume.mapToItem(home, 0, 0).y
+        home.challengesLoading = true
+        verify(!status.visible)
+        compare(resume.mapToItem(home, 0, 0).y, before)
+        home.challengesLoading = false
+        home.challengeRetryPending = true
+        verify(status.visible)
+        compare(status.title, "Refreshing challenges")
+        home.challengeRetryPending = false
+        verify(!status.visible)
+    }
+
+    // A retry with nothing cached keeps the failure's card through its read,
+    // so the rows do not jump up and back down while it runs.
+    function test_aRetryKeepsItsCardUntilTheListAnswers_data() {
+        return [{tag: "Retry", retry: true}, {tag: "Refresh all of Home", retry: false}]
+    }
+
+    function test_aRetryKeepsItsCardUntilTheListAnswers(data) {
+        home.loadedOnce = true
+        home.online = true
+        home.handleMessage({type: "ChallengesLoadFailed", message: "Couldn't load challenges."})
+        var status = findChild(home, "challengeListStatusCard")
+        verify(status.visible)
+        if (data.retry) findChild(status, "retryChallengesButton").clicked()
+        else home.refresh()
+        verify(sentMessages.some(function(message) { return message.type === "RequestChallenges" }))
+        verify(status.visible, "the card stays until the list answers")
+        home.challengesLoading = true
+        compare(status.title, "Refreshing challenges")
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        home.challengesLoading = false
         verify(!status.visible)
     }
 

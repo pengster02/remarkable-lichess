@@ -317,6 +317,9 @@ Rectangle {
     // The account is already gone while it signs out: Home would sit
     // loading under the old name until sign-in opens.
     readonly property string navigationBackLabel: logOutPending ? "" : "Home"
+    // Holds the player like a live board does, so the top bar's draft
+    // Reopen does not open History under the account being signed out.
+    readonly property bool canNavigateHome: !logOutPending
 
     function navigateBack() {
         settingsScreen.navigateTo("HomeScreen.qml")
