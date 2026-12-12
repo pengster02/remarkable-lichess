@@ -133,8 +133,21 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
 - **Waves 4 and 5** closed all ten gaps in [`ui-gap-research.md`](ui-gap-research.md)
   (correspondence play, Review marks and jumps, swipe paging, Rematch, chat
   presets, the confirmation preview, correspondence Explore, rating range).
-  The audit grew to 49 states to cover them and still reports 30 resolved,
+  The audit grew to 50 states to cover them and still reports 30 resolved,
   0 new.
+- **Backtest after the waves** (scenario reviews of every new feature, then
+  fixes with regression tests): Home invitation cards lay out without a
+  binding loop; Review's Explore chevrons walk back into a line, and
+  Lichess's long mate comments keep the judgment to one line; Next game's
+  list keeps finishes and turns newer than a late or cached games read; an
+  Explore failure leaves the status line with Explore; a Rematch tapped
+  during the game-creation cooldown waits in New game's form; the pager no
+  longer opens a page in the spacing above a block, nor hides rows of an
+  oversized card in a paged dialog; a correspondence seek finishes posting
+  when New game closes; a rating range reaching 2900 reads `Opponents N+`;
+  the takeback against Stockfish reads `Take back move`; and a chat preset
+  stays sent across visits to other games. The audit still reports 50
+  states, 0 findings.
 - **Latest audit run** (after wave 3, same baseline): 30 resolved, 0 new.
   The Settings board preview now spans the content width, so its rank and
   file labels reach the 30 px floor like the live board's; the capture waits
