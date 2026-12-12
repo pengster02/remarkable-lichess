@@ -24,6 +24,8 @@ struct State {
     routes: HashMap<String, (u16, String, String)>,
     /// Stream paths ("GET /path") to the writer of the open connection, if any.
     streams: HashMap<String, Option<mpsc::UnboundedSender<String>>>,
+    /// Stream paths whose head names a type other than NDJSON.
+    stream_types: HashMap<String, String>,
 }
 
 /// The newest mock's state, for a timed-out scenario to print its requests.
@@ -82,6 +84,13 @@ impl MockLichess {
         self.state.lock().unwrap().streams.insert(stream_key(path), None);
     }
 
+    /// A stream whose head names `content_type`: a slow answer of that type.
+    pub fn stream_as(&self, path: &str, content_type: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.streams.insert(stream_key(path), None);
+        state.stream_types.insert(stream_key(path), content_type.to_owned());
+    }
+
     /// Writes one NDJSON line to the open stream, waiting for the router to open it.
     pub fn push(&self, path: &str, line: serde_json::Value) {
         let key = stream_key(path);
@@ -109,6 +118,7 @@ impl MockLichess {
     pub fn end_stream(&self, path: &str, status: u16, body: serde_json::Value) {
         let mut state = self.state.lock().unwrap();
         state.streams.remove(&format!("GET {path}"));
+        state.stream_types.remove(&format!("GET {path}"));
         state.routes.insert(format!("GET {path}"), (status, body.to_string(), "content-type: application/json\r\n".to_owned()));
     }
 
@@ -194,9 +204,13 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
 
 async fn stream(socket: TcpStream, key: &str, state: Arc<Mutex<State>>) {
     let (writer, mut lines) = mpsc::unbounded_channel();
-    state.lock().unwrap().streams.insert(key.to_owned(), Some(writer));
+    let content_type = {
+        let mut state = state.lock().unwrap();
+        state.streams.insert(key.to_owned(), Some(writer));
+        state.stream_types.get(key).cloned().unwrap_or_else(|| "application/x-ndjson".to_owned())
+    };
     let (mut incoming, mut socket) = socket.into_split();
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\n\r\n";
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ntransfer-encoding: chunked\r\n\r\n");
     if socket.write_all(head.as_bytes()).await.is_err() {
         return;
     }

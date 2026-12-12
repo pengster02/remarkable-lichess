@@ -58,7 +58,9 @@ fn main() {
         garbled_stream_lines_leave_the_game_playable();
         challenges_to_a_friend_by_link_and_declined();
         a_pasted_token_signs_in_and_settings_survive_a_restart();
-        println!("appload_router: 21 scenarios passed in {:?}", started.elapsed());
+        a_reloaded_frontend_picks_the_game_up_again();
+        slow_history_and_exports_can_be_cancelled();
+        println!("appload_router: 23 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1113,6 +1115,121 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+}
+
+/// Lichess is slow to answer a history page and a PGN export, and the player
+/// backs out of each. The router hangs up, sends nothing late for the
+/// cancelled request and saves no partial file; asking again works.
+#[cfg(feature = "test-endpoint")]
+fn slow_history_and_exports_can_be_cancelled() {
+    const HISTORY: &str = "/api/games/user/me";
+    const EXPORT: &str = "/game/export/hist0001";
+    let (lichess, mut frontend) = signed_in("cancel");
+    let hung_up = |path: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {path}")) {
+            assert!(Instant::now() < deadline, "{path} was never hung up: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // A stream that sends nothing stands in for a slow answer.
+    lichess.stream(HISTORY);
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 190}));
+    lichess.wait_for_request(&format!("GET {HISTORY}"));
+    frontend.send(json!({"type": "CancelGameHistory", "request_id": 190}));
+    hung_up(HISTORY);
+    lichess.stream_as(EXPORT, "application/x-chess-pgn");
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "hist0001", "request_id": 191}));
+    lichess.wait_for_request(&format!("GET {EXPORT}"));
+    frontend.send(json!({"type": "CancelPgnExport", "request_id": 191}));
+    hung_up(EXPORT);
+    let settle = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the cancels to settle", |_| Instant::now() >= settle);
+    assert!(!replies.iter().any(|reply| reply["request_id"] == 190 || reply["request_id"] == 191),
+        "nothing answers a cancelled request: {replies:#?}");
+    assert!(!frontend.config_dir().join("exports").join("hist0001.pgn").exists(), "no partial export");
+
+    lichess.end_stream(HISTORY, 200, json!({}));
+    let game = json!({
+        "id": "hist0001", "rated": false, "variant": "standard", "speed": "rapid", "status": "resign",
+        "createdAt": 1_700_000_000_000u64, "lastMoveAt": 1_700_000_600_000u64, "winner": "black",
+        "players": {"white": {"user": {"id": "me", "name": "Me"}, "rating": 1500}, "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500}},
+        "clock": {"initial": 600, "increment": 0, "totalTime": 600},
+    });
+    lichess.route_raw(&format!("GET {HISTORY}"), 200, format!("{game}\n"), &[("content-type", "application/x-ndjson")]);
+    frontend.send(json!({"type": "RequestGameHistory", "request_id": 192}));
+    let replies = frontend.read_until("the history page", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameHistory" && reply["request_id"] == 192)
+    });
+    let page = replies.iter().find(|reply| reply["request_id"] == 192).unwrap();
+    assert_eq!(page["games"][0]["game_id"], "hist0001", "{page}");
+
+    lichess.end_stream(EXPORT, 200, json!({}));
+    let pgn = "[Event \"Casual rapid game\"]\n[Site \"https://lichess.org/hist0001\"]\n[Result \"0-1\"]\n\
+        [GameId \"hist0001\"]\n\n1. e4 e5 2. Qh5 Nc6 0-1\n\n\n";
+    lichess.route_raw(&format!("GET {EXPORT}"), 200, pgn.to_owned(), &[("content-type", "application/x-chess-pgn")]);
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "hist0001", "request_id": 193}));
+    let replies = frontend.read_until("the export", |replies| {
+        replies.iter().any(|reply| reply["request_id"] == 193 && reply["type"].as_str().is_some_and(|kind| kind.starts_with("PgnExport")))
+    });
+    let exported = replies.iter().find(|reply| reply["request_id"] == 193).unwrap();
+    assert_eq!(exported["type"], "PgnExported", "{exported}");
+    assert_eq!(std::fs::read(exported["path"].as_str().unwrap()).unwrap(), pgn.as_bytes());
+}
+
+/// AppLoad reopens the app while a game is on: the backend keeps the sign-in
+/// but drops the game stream and the board it fed. A move from the old screen
+/// is refused rather than posted against a board nobody sees; the new screen
+/// opens the game afresh, with the move the opponent made meanwhile, and play
+/// goes on from there.
+#[cfg(feature = "test-endpoint")]
+fn a_reloaded_frontend_picks_the_game_up_again() {
+    let (lichess, mut frontend, stale) = signed_in_board("reload", &["e2e4", "e7e5"], human());
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the sign-in again", |replies| has_type(replies, "TokenVerified"));
+    assert!(!has_type(&replies, "AuthenticationRequired"), "the reload keeps the sign-in: {replies:#?}");
+    let account_checks = lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+        assert!(Instant::now() < deadline, "the old game stream was kept: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 170,
+        "expected_game_id": "g1", "expected_position_id": stale.position_id,
+    }));
+    let replies = frontend.read_until("the stale move", |replies| {
+        replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == 170)
+    });
+    let refused = replies.iter().find(|reply| reply["request_id"] == 170).unwrap();
+    assert_eq!(refused["reason"], "No active game", "{refused}");
+
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    let board = resume(&lichess, &mut frontend, &moves, human());
+    assert_eq!(board.sans, ["e4", "e5", "Nf3", "Nc6"], "the whole game, as Lichess has it");
+    assert_eq!(board.last["turn"], "white", "{}", board.last);
+    // Position ids never repeat across attachments, so the old screen's id
+    // cannot pass for the new board's.
+    assert_ne!(board.position_id, stale.position_id);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "f1", "to": "c4", "request_id": 172,
+        "expected_game_id": "g1", "expected_position_id": stale.position_id,
+    }));
+    let replies = frontend.read_until("the stale id on the new board", |replies| {
+        replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == 172)
+    });
+    assert_eq!(replies.iter().find(|reply| reply["request_id"] == 172).unwrap()["reason"], "Board changed.");
+    lichess.route("POST /api/board/game/g1/move/f1c4", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "f1", "to": "c4", "request_id": 171,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    frontend.read_until("the next move", |replies| has_type(replies, "MoveSubmitted"));
+    let posted = lichess.requests().iter().filter(|request| request.contains("/move/")).cloned().collect::<Vec<_>>();
+    assert_eq!(posted, ["POST /api/board/game/g1/move/f1c4"], "only the new screen's move is posted");
+    let rechecks = lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
+    assert_eq!(rechecks, account_checks, "the reload asks Lichess nothing about the account");
 }
 
 /// Signing in by pasting a token: a blank one is refused on the tablet, one
