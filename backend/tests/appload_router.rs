@@ -80,7 +80,8 @@ fn main() {
         the_emulator_signs_in_with_a_token_while_lichess_is_unreachable();
         a_move_with_a_revoked_token_signs_out();
         game_creation_waits_out_maintenance_and_rate_limits();
-        println!("appload_router: 43 scenarios passed in {:?}", started.elapsed());
+        a_rate_limited_sign_in_is_waited_out_on_the_tablet();
+        println!("appload_router: 44 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -1825,6 +1826,17 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     assert!(cached.is_none(), "a cached copy is not offered as fresh during the wait: {cached:?}");
     assert!(ratings["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{ratings}");
     assert_eq!(account_reads(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    // A reload during the wait still signs in, and Home is told of the wait
+    // with the last ratings instead of reading the account again.
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded ratings wait", |replies| has_type(replies, "TokenVerified"));
+    let waits = replies.iter().find(|reply| reply["type"] == "HomeReadCooldowns")
+        .unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"));
+    assert_eq!(waits["ratings"]["message"], "Lichess is limiting rating requests. Trying again shortly.", "{waits}");
+    assert!(waits["ratings"]["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{waits}");
+    assert_eq!(waits["ratings"]["ratings"], played, "{waits}");
+    assert!(waits.get("games").is_none(), "only the ratings wait: {waits}");
+    assert_eq!(account_reads(), asked, "the reload keeps the wait: {:#?}", lichess.requests());
 
     let challenge_reads = || lichess.requests().iter().filter(|request| *request == "GET /api/challenge").count();
     let challenge = json!({
@@ -2196,6 +2208,19 @@ fn home_and_board_failures_read_plainly_and_wait_out_outages() {
     assert!(failed.to_string().contains(r#""game_id":"g1""#), "{failed}");
     assert!(!has_type(&replies, "HomeGamesCached"), "the wait replies with the list itself: {replies:#?}");
     assert_eq!(reads(), before, "the wait is kept without asking Lichess");
+    // A reloaded Home learns of the wait, with the list, before the sign-in
+    // that would make it read again.
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded Home", |replies| has_type(replies, "TokenVerified"));
+    let position = |kind: &str| replies.iter().position(|reply| reply["type"] == kind);
+    let waits = &replies[position("HomeReadCooldowns").unwrap_or_else(|| panic!("{replies:#?}"))];
+    assert!(position("HomeReadCooldowns") < position("TokenVerified"), "{replies:#?}");
+    assert_eq!(waits["username"], replies[position("TokenVerified").unwrap()]["username"], "{waits}");
+    assert_eq!(waits["games"]["message"], "Lichess game-list updates are temporarily unavailable. Retrying automatically.", "{waits}");
+    assert!(waits["games"]["retry_after_ms"].as_u64().is_some_and(|wait| wait <= 30_000), "{waits}");
+    assert!(waits["games"]["cached_games"].to_string().contains(r#""game_id":"g1""#), "{waits}");
+    assert!(waits.get("ratings").is_none(), "only the games wait: {waits}");
+    assert_eq!(reads(), before, "the reload keeps the wait: {:#?}", lichess.requests());
 
     lichess.route("GET /api/board/game/stream/g7", 404, json!({"error": "No such game"}));
     frontend.send(json!({"type": "ResumeGame", "game_id": "g7"}));
@@ -2346,6 +2371,24 @@ fn a_set_position_review_is_proven_by_the_board() {
         assert_eq!(failed["pgn_fallback"], pgn_fallback, "{failed}");
         assert!(failed.get("missing_initial_fen").is_none(), "{failed}");
     }
+
+    // Lichess limits exports: each later review, a kept-archive retry
+    // included, waits on the tablet instead of asking again.
+    lichess.route(EXPORT, 429, json!({"error": "Too many requests"}));
+    let limited = review(&mut frontend, proven(508));
+    assert_eq!((&limited["type"], &limited["message"]), (&json!("GameMovesFailed"), &json!("Lichess limited game export requests.")), "{limited}");
+    let wait = limited["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {limited}"));
+    assert!(wait >= 59_000, "{limited}");
+    let asked = exports();
+    let mut kept = proven(509);
+    kept["retry_from_request_id"] = json!(508);
+    kept["local_archive_only"] = json!(true);
+    for request in [proven(510), kept] {
+        let waiting = review(&mut frontend, request);
+        assert_eq!(waiting["message"], "Lichess limited game export requests.", "{waiting}");
+        assert!(waiting["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{waiting}");
+    }
+    assert_eq!(exports(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 
@@ -2600,30 +2643,31 @@ fn a_move_with_a_revoked_token_signs_out() {
 }
 
 /// Lichess turns away a seek while it is down for maintenance and names a
-/// short wait. A computer game asked for meanwhile is refused on the tablet,
-/// a reloaded screen still knows the wait, and once it is over a friend
-/// challenge is rate-limited: the next seek waits out the minute Lichess asks
-/// of clients without being posted.
+/// wait. A computer game asked for meanwhile is refused on the tablet, and a
+/// reloaded screen still knows the wait. On another tablet a friend challenge
+/// is rate-limited: the next seek waits out the minute Lichess asks of
+/// clients without being posted.
 #[cfg(feature = "test-endpoint")]
 fn game_creation_waits_out_maintenance_and_rate_limits() {
     const SEEK: &str = "POST /api/board/seek";
     const AI: &str = "POST /api/challenge/ai";
     const FRIEND: &str = "POST /api/challenge/friend";
-    let (lichess, mut frontend) = signed_in("creation-waits");
     let reply_to = |frontend: &mut Frontend, kind: &str, request_id: u32| {
         let matches = |reply: &Value| reply["type"] == kind && reply["request_id"] == request_id;
         let replies = frontend.read_until(kind, |replies| replies.iter().any(matches));
         replies.into_iter().find(|reply| matches(reply)).unwrap()
     };
-    let posted = |prefix: &str| lichess.requests().iter().filter(|request| request.starts_with(prefix)).count();
+    let posted = |lichess: &mock_lichess::MockLichess, prefix: &str| {
+        lichess.requests().iter().filter(|request| request.starts_with(prefix)).count()
+    };
 
-    lichess.route_with_headers(SEEK, 503, json!({"error": "Maintenance"}), &[("retry-after", "2")]);
+    let (lichess, mut frontend) = signed_in("creation-outage");
+    lichess.route_with_headers(SEEK, 503, json!({"error": "Maintenance"}), &[("retry-after", "30")]);
     frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 120}));
     let failed = reply_to(&mut frontend, "SeekFailed", 120);
-    let outage_started = Instant::now();
-    assert_eq!(failed["message"], "Lichess game creation is temporarily unavailable. Try again in 2s.", "{failed}");
+    assert_eq!(failed["message"], "Lichess game creation is temporarily unavailable. Try again in 30s.", "{failed}");
     assert_eq!(failed["wait_reason"], "unavailable", "{failed}");
-    assert!((1..=2000).contains(&failed["retry_after_ms"].as_u64().unwrap()), "{failed}");
+    assert!((25_000..=30_000).contains(&failed["retry_after_ms"].as_u64().unwrap()), "{failed}");
 
     frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 121}));
     let refused = reply_to(&mut frontend, "MatchCreationFailed", 121);
@@ -2635,10 +2679,11 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     });
     let wait = replies.iter().find(|reply| reply["type"] == "MatchCreationCooldown").unwrap();
     assert_eq!(wait["wait_reason"], "unavailable", "{wait}");
-    assert!(wait["retry_after_ms"].as_u64().unwrap() <= 2000, "{wait}");
-    assert_eq!(posted(AI), 0, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    assert!(wait["retry_after_ms"].as_u64().unwrap() <= 30_000, "{wait}");
+    assert_eq!(posted(&lichess, AI), 0, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    drop(frontend);
 
-    std::thread::sleep(Duration::from_millis(2100).saturating_sub(outage_started.elapsed()));
+    let (lichess, mut frontend) = signed_in("creation-limit");
     lichess.route(FRIEND, 429, json!({"error": "Too many requests"}));
     frontend.send(json!({
         "type": "CreateChallenge", "username": "friend", "minutes": 10, "increment": 0,
@@ -2649,13 +2694,12 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     assert!(limited["wait_reason"].is_null(), "a rate limit is not an outage: {limited}");
     assert!((55_000..=60_000).contains(&limited["retry_after_ms"].as_u64().unwrap()), "{limited}");
 
-    let seeks = posted(SEEK);
     frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 123}));
     let waiting = reply_to(&mut frontend, "SeekFailed", 123);
     assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
     assert!(waiting["retry_after_ms"].as_u64().unwrap() <= limited["retry_after_ms"].as_u64().unwrap(), "{waiting}");
-    assert_eq!(posted(SEEK), seeks, "the seek waits on the tablet: {:#?}", lichess.requests());
-    assert_eq!(posted(FRIEND), 1, "{:#?}", lichess.requests());
+    assert_eq!(posted(&lichess, SEEK), 0, "the seek waits on the tablet: {:#?}", lichess.requests());
+    assert_eq!(posted(&lichess, FRIEND), 1, "{:#?}", lichess.requests());
 }
 
 /// AppLoad reopens the app while a game is on: the backend keeps the sign-in
@@ -2711,6 +2755,49 @@ fn a_reloaded_frontend_picks_the_game_up_again() {
     assert_eq!(posted, ["POST /api/board/game/g1/move/f1c4"], "only the new screen's move is posted");
     let rechecks = lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
     assert_eq!(rechecks, account_checks, "the reload asks Lichess nothing about the account");
+}
+
+/// Lichess rate-limits checking a pasted token. The screen is told to wait
+/// at least Lichess's minute; pasting again during the wait is refused on the
+/// tablet without sending the token, as is an older screen's paste that names
+/// no request, which is told how long to wait. Nothing is saved.
+#[cfg(feature = "test-endpoint")]
+fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
+    const ACCOUNT: &str = "GET /api/account";
+    const TOKEN_TEST: &str = "POST /api/token/test";
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route(ACCOUNT, 429, json!({"error": "Too many requests"}));
+    lichess.route(TOKEN_TEST, 429, json!({"error": "Too many requests"}));
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("limited-sign-in", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    let refused = |frontend: &mut Frontend, request_id: u64| {
+        frontend.send(json!({"type": "SaveToken", "token": "lip_good", "request_id": request_id}));
+        let replies = frontend.read_until("the limited sign-in", |replies| answered(replies, request_id));
+        let failed = replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap();
+        assert_eq!((&failed["type"], &failed["reason"]), (&json!("LoginFailed"), &json!("Lichess limited sign-in requests.")), "{failed}");
+        failed["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {failed}"))
+    };
+    let wait = refused(&mut frontend, 730);
+    assert!(wait >= 59_000, "at least Lichess's minute: {wait}");
+    let sent = || lichess.requests().iter()
+        .filter(|request| request.starts_with(ACCOUNT) || request.starts_with(TOKEN_TEST)).count();
+    let asked = sent();
+    assert!(asked >= 1, "{:#?}", lichess.requests());
+    assert!(refused(&mut frontend, 731) <= wait);
+
+    frontend.send(json!({"type": "SaveToken", "token": "lip_good"}));
+    let replies = frontend.read_until("the older screen's refusal", |replies| has_type(replies, "TokenInvalid"));
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    let reason = invalid["reason"].as_str().unwrap();
+    let seconds = reason.strip_prefix("Lichess is limiting sign-in requests. Wait ")
+        .and_then(|rest| rest.strip_suffix("s before trying again."))
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("{invalid}"));
+    assert!((1..=60).contains(&seconds), "{invalid}");
+    assert_eq!(sent(), asked, "the wait is kept on the tablet: {:#?}", lichess.requests());
+    assert!(!frontend.config_dir().join("token").exists(), "nothing is saved");
 }
 
 /// Signing in by pasting a token: a blank one is refused on the tablet, one
