@@ -5334,6 +5334,39 @@ mod stream_watchdog_tests {
         }
     }
 
+    #[test]
+    fn the_longest_live_board_still_fits_once_its_history_is_left_out() {
+        // What stays once the history is left out is bounded: 6000 plies is
+        // far past any real game, Lichess names are at most 30 characters,
+        // and no position has more than 218 legal moves. So the board never
+        // reaches send_board_update_locked's oversized branch.
+        let long_name = "x".repeat(30);
+        let moves = ["g1f3 g8f6 f3g1 f6g8"; 1500].join(" ");
+        let full = serde_json::from_value(serde_json::json!({
+            "id": "longgame", "rated": true, "initialFen": "startpos",
+            "variant": {"key": "standard", "name": "Standard"}, "speed": "correspondence",
+            "white": {"id": "player", "name": long_name, "rating": 2999, "title": "GM"},
+            "black": {"id": "opponent", "name": long_name, "rating": 2999, "title": "GM"},
+            "state": {"moves": moves, "wtime": 0, "btime": 0, "winc": 0, "binc": 0, "status": "started"}
+        })).unwrap();
+        let (_, reply) = GameSession::from_game_full(&full, "player").unwrap();
+        assert!(super::encode_bounded_reply(&reply).is_none(), "the whole history does not fit");
+        let compact = encode_board_reply(reply).expect("the board still reaches the screen");
+        assert!(compact.len() < MAX_APPLOAD_REPLY_BYTES / 4, "{} bytes", compact.len());
+
+        // A position with the most legal moves known adds only a few kilobytes.
+        let busy = serde_json::from_value(serde_json::json!({
+            "id": "busy", "rated": false, "initialFen": "R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1",
+            "variant": {"key": "fromPosition", "name": "From Position"},
+            "white": {"id": "player", "name": long_name}, "black": {"id": "opponent", "name": long_name},
+            "state": {"moves": "", "wtime": 0, "btime": 0, "winc": 0, "binc": 0, "status": "started"}
+        })).unwrap();
+        let (_, reply) = GameSession::from_game_full(&busy, "player").unwrap();
+        let BackendMessage::BoardState { legal_moves, .. } = &reply else { panic!("expected a board") };
+        assert_eq!(legal_moves.len(), 218);
+        assert!(encode_board_reply(reply).is_some_and(|json| json.len() < MAX_APPLOAD_REPLY_BYTES / 8));
+    }
+
     #[tokio::test]
     async fn idle_stream_times_out_so_the_reconnect_loop_can_run() {
         let mut lines: LineStream = Box::pin(futures_util::stream::pending());
