@@ -3177,7 +3177,7 @@ impl LichessBackend {
                     let mut list = list.lock().expect("challenge list lock poisoned");
                     if list.resolve(&request.challenge_id) {
                         if let Some(challenges) = list.snapshot.clone() {
-                            send_locked(&replier, &write_lock, &BackendMessage::PendingChallenges { challenges });
+                            send_locked(&replier, &write_lock, &BackendMessage::PendingChallenges { challenges, cached: false });
                         }
                     }
                 }
@@ -3835,12 +3835,12 @@ mod challenge_list_tests {
             {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
         ])).map_err(anyhow::Error::from);
         assert!(matches!(challenge_list_reply(response(), &mut list, &games),
-            BackendMessage::PendingChallenges { challenges } if challenges.len() == 2));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 2));
         assert!(list.resolve("expired1"), "a listed invitation is taken off");
         assert!(!list.resolve("expired1"), "and is not listed twice");
         // A read that started before the refusal still lists it.
         assert!(matches!(challenge_list_reply(response(), &mut list, &games),
-            BackendMessage::PendingChallenges { challenges } if challenges.len() == 1 && challenges[0].id == "another1"));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 1 && challenges[0].id == "another1"));
         assert!(list.resolved.contains("expired1"));
         // Once Lichess's list leaves it out, nothing more is kept.
         let fresh = serde_json::from_value(serde_json::json!([
@@ -3867,7 +3867,7 @@ mod challenge_list_tests {
             {"id": "unknown1", "challenger": {"id": "e", "name": "E"}}
         ])).map_err(anyhow::Error::from);
         assert!(matches!(challenge_list_reply(response, &mut list, &AccountGames::default()),
-            BackendMessage::PendingChallenges { challenges } if challenges.len() == 5));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 5));
         for (id, reason) in [
             ("bullet01", Some(DeclineReason::TooFast)), ("atomic01", Some(DeclineReason::Variant)),
             ("fastatom", Some(DeclineReason::Variant)), ("rapid001", None), ("unknown1", None), ("missing1", None),

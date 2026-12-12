@@ -2831,6 +2831,8 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
     let mut replies = frontend.read_until("the refused accept", |replies| answered(replies, 760) && replies.iter().any(without));
     let refused = replies.iter().find(|reply| reply["request_id"] == 760).unwrap();
     assert_eq!((&refused["type"], &refused["message"]), (&json!("ChallengeActionFailed"), &json!("This challenge is no longer available.")), "{refused}");
+    let changed = replies.iter().find(|reply| without(reply)).unwrap();
+    assert!(changed.get("cached").is_none(), "a fresh change, not a replay: {changed}");
     lichess.release(LIST);
     // The held read, then the one the refusal asked for.
     wait_for_reads(&lichess, before + 2);
