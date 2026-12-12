@@ -433,7 +433,9 @@ lichess.org and its opening explorer:
   variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
-cleanly, whatever it still had open.
+cleanly, whatever it still had open. One scenario runs the built `backend`
+binary itself: it must create its settings folder, start signed out, and exit
+with status 1 when there is no AppLoad socket to reach.
 
 The feature lets an environment variable redirect the router, so it never goes
 into a device build and refuses to compile with `production`:

@@ -39,6 +39,7 @@ fn main() {
     malformed_and_unknown_messages_get_an_error_and_the_backend_keeps_running();
     settings_survive_a_frontend_reload();
     a_closed_frontend_stops_the_backend_cleanly();
+    the_installed_backend_starts_and_stops();
     #[cfg(feature = "test-endpoint")]
     {
         a_signed_in_game_is_played_to_the_end();
@@ -82,11 +83,11 @@ fn main() {
         game_creation_waits_out_maintenance_and_rate_limits();
         a_rate_limited_sign_in_is_waited_out_on_the_tablet();
         a_finish_heard_while_the_board_reconnects_is_carried_through();
-        println!("appload_router: 45 scenarios passed in {:?}", started.elapsed());
+        println!("appload_router: 46 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
-        "appload_router: 4 scenarios passed in {:?} (add --features test-endpoint for the signed-in games)",
+        "appload_router: 5 scenarios passed in {:?} (add --features test-endpoint for the signed-in games)",
         started.elapsed(),
     );
 }
@@ -154,13 +155,18 @@ impl Frontend {
 
     /// Starts a backend after `prepare` fills its config directory; it returns extra environment.
     fn start_with(name: &str, prepare: impl FnOnce(&Path) -> Vec<(&'static str, String)>) -> Self {
+        Self::start_program(name, &std::env::current_exe().unwrap(), prepare)
+    }
+
+    /// Like `start_with`, but runs `program`, such as the installed backend.
+    fn start_program(name: &str, program: &Path, prepare: impl FnOnce(&Path) -> Vec<(&'static str, String)>) -> Self {
         let dir = std::env::temp_dir().join(format!("appload-router-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s");
         let listener = seqpacket_listener(&path);
         let environment = prepare(&dir);
-        let child = Command::new(std::env::current_exe().unwrap())
+        let child = Command::new(program)
             .arg(&path)
             .env(CHILD_ENV, "1")
             .env("REMARKABLE_LICHESS_CONFIG_DIR", &dir)
@@ -371,6 +377,56 @@ fn settings_survive_a_frontend_reload() {
     assert_eq!(reloaded["dark_mode"], json!(flipped), "the saved choice survives a reload");
     assert_eq!(reloaded, settings, "every saved setting survives a reload");
     assert_ne!(reloaded, original);
+}
+
+/// The installed backend, not this test's copy of its start-up: it makes its
+/// settings folder, starts signed out, offers the emulator only a pasted
+/// token, and exits cleanly when the frontend closes. Without an AppLoad
+/// socket to reach it fails with a non-zero status instead of hanging.
+fn the_installed_backend_starts_and_stops() {
+    let program = Path::new(env!("CARGO_BIN_EXE_backend"));
+    let mut config = None;
+    let mut frontend = Frontend::start_program("installed", program, |dir| {
+        let nested = dir.join("not").join("yet").join("there");
+        config = Some(nested.clone());
+        vec![("REMARKABLE_LICHESS_CONFIG_DIR", nested.display().to_string())]
+    });
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the signed-out start", |replies| has_type(replies, "AuthenticationRequired"));
+    assert!(config.unwrap().is_dir(), "the backend makes its settings folder");
+    drop(frontend);
+
+    #[cfg(feature = "test-endpoint")]
+    {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let mut frontend = Frontend::start_program("installed-token-only", program, |_| vec![
+            ("REMARKABLE_LICHESS_TEST_BASE_URL", format!("http://{closed}")),
+            ("REMARKABLE_LICHESS_SIGN_IN", "token".to_owned()),
+        ]);
+        frontend.send_raw(NEW_COORDINATOR, "");
+        let replies = frontend.read_until("the token-only start", |replies| has_type(replies, "SignInOptions"));
+        let options = replies.iter().find(|reply| reply["type"] == "SignInOptions").unwrap();
+        assert_eq!(options["qr_available"], false, "{options}");
+    }
+
+    let dir = std::env::temp_dir().join(format!("appload-router-unreachable-{}", std::process::id()));
+    let mut child = Command::new(program)
+        .arg(dir.join("no-socket"))
+        .env("REMARKABLE_LICHESS_CONFIG_DIR", &dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start the installed backend");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the backend hung without a socket");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(status.code(), Some(1), "{status:?}");
 }
 
 fn a_closed_frontend_stops_the_backend_cleanly() {
