@@ -54,7 +54,8 @@ fn main() {
         draw_offers_are_declined_and_accepted_with_a_human();
         abort_add_time_takeback_and_resign_with_a_human();
         castling_posts_the_kings_move_and_chess960_is_refused();
-        println!("appload_router: 17 scenarios passed in {:?}", started.elapsed());
+        a_correspondence_promotion_from_a_set_position();
+        println!("appload_router: 18 scenarios passed in {:?}", started.elapsed());
     }
     #[cfg(not(feature = "test-endpoint"))]
     println!(
@@ -990,6 +991,51 @@ fn castling_posts_the_kings_move_and_chess960_is_refused() {
     let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
     assert_eq!(failed["message"], "Couldn't load this game: Chess960 games are not supported yet", "{failed}");
     assert!(!has_type(&replies, "BoardState"), "no half-supported board: {replies:#?}");
+}
+
+/// A one-day correspondence game from a set position: the board names the
+/// terms in the singular, offers every promotion, and posts the chosen piece.
+#[cfg(feature = "test-endpoint")]
+fn a_correspondence_promotion_from_a_set_position() {
+    let (lichess, mut frontend) = signed_in("correspondence");
+    let mut full = game_full(&[], human());
+    full["variant"] = json!({"key": "fromPosition", "name": "From Position"});
+    full["initialFen"] = json!("8/4P1k1/8/8/8/8/6K1/8 w - - 0 1");
+    full["speed"] = json!("correspondence");
+    full["perf"] = json!({"name": "Correspondence"});
+    full["clock"] = Value::Null;
+    full["daysPerTurn"] = json!(1);
+    // Correspondence clocks are the time left on the day to move.
+    full["state"]["wtime"] = json!(80_000_000);
+    full["state"]["btime"] = json!(86_400_000);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the correspondence board", 0);
+    assert_eq!(board.last["game_details"], "Correspondence • From Position • 1 day/move");
+    assert_eq!(board.last["correspondence_time_ms"], 80_000_000);
+    assert_eq!(board.last["review_requires_initial_fen"], true, "a set position needs its FEN in review");
+    let promotions: Vec<&str> = board.last["legal_moves"].as_array().unwrap().iter()
+        .filter(|m| m["from"] == "e7").map(|m| m["san"].as_str().unwrap()).collect();
+    assert_eq!(promotions, ["e8=Q", "e8=R", "e8=B", "e8=N+"]);
+
+    // An underpromotion to a knight, which checks.
+    lichess.route("POST /api/board/game/g1/move/e7e8n", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e7", "to": "e8", "promotion": "n", "request_id": 180,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request("POST /api/board/game/g1/move/e7e8n");
+    let mut state = game_state(&["e7e8n"], "started", None);
+    state["wtime"] = json!(80_000_000);
+    state["btime"] = json!(86_400_000);
+    lichess.push(GAME, state);
+    board.read(&mut frontend, "the promoted board", 1);
+    assert_eq!(board.sans, ["e8=N+"]);
+    assert_eq!(board.last["in_check"], true);
+    assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
+    let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
+    assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
 }
 
 #[cfg(feature = "test-endpoint")]
