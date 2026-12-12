@@ -360,6 +360,9 @@ Rectangle {
 
     function invitationDetails(challenge) {
         var details = [homeScreen.invitationTimeText(challenge)]
+        // The opponent's Rematch after a game reaches the account as an
+        // invitation to the next one.
+        if (typeof challenge.rematch_of === "string" && challenge.rematch_of.length > 0) details.unshift("Rematch")
         if (typeof challenge.rated === "boolean") details.push(challenge.rated ? "Rated" : "Casual")
         if (challenge.variant) details.push(chessDisplay.variantLabel(challenge.variant) || "Standard")
         return details.join(" · ")

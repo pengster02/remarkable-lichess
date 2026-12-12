@@ -3,9 +3,10 @@ import QtTest 1.2
 import "../ui"
 import "../ui/SeekMemory.js" as SeekMemory
 
-// Rematch and New opponent on the result card. Personal tokens have no
-// rematch offer, so each is an ordinary challenge or seek built from the
-// finished game's terms (BoardState.rematch) and sent by New game's own flow.
+// Rematch and New opponent on the result card. Personal tokens cannot
+// offer a rematch, so each is an ordinary challenge or seek built from the
+// finished game's terms (BoardState.rematch) and sent by New game's own flow;
+// the opponent's own offer, an invitation naming the game, is accepted.
 TestCase {
     id: testCase
     name: "Rematch"
@@ -449,6 +450,150 @@ TestCase {
         findChild(app, "screenLoader").item.cancelWaiting()
     }
 
+    function rematchOffer(extra) {
+        var offer = {id: "next1234", challenger: "Rival", limit_seconds: 300, increment_seconds: 3,
+                     time_control: "clock", rated: true, board_supported: true, rematch_of: "selected"}
+        if (extra) for (var key in extra) offer[key] = extra[key]
+        return offer
+    }
+
+    function test_anOpponentsRematchIsAcceptedFromTheBoard_data() {
+        return [
+            {tag: "with terms of our own", terms: true, menu: false},
+            {tag: "without terms", terms: false, menu: false},
+            {tag: "from Game actions", terms: true, menu: true}
+        ]
+    }
+
+    // The opponent pressed Rematch: Lichess sends it to the account as an
+    // invitation to the next game, naming the finished one. Rematch then
+    // accepts it rather than challenging back, and the new game opens.
+    function test_anOpponentsRematchIsAcceptedFromTheBoard(data) {
+        openApp()
+        endpoint.reply(finished(data.terms ? friendTerms : undefined))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        var button
+        if (data.menu) {
+            board.showGameOverDialog = false
+            board.showGameActions = true
+            button = findChild(board, "rematchActionButton")
+        } else {
+            tryVerify(function() { return board.resultActionsArmed }, 3000)
+            button = resultButton("rematchButton")
+        }
+        verify(button.visible)
+        compare(button.text, "Accept rematch")
+        if (data.menu) verify(waitForRendering(button))
+        mouseClick(button, button.width / 2, button.height / 2)
+        compare(sentOfType("AcceptChallenge").length, 1)
+        var accept = sentOfType("AcceptChallenge")[0]
+        compare(accept.id, "next1234")
+        compare(sentOfType("CreateChallenge").length, 0)
+        compare(button.text, "Accepting…")
+        // Sent once, however often it is tapped.
+        mouseClick(button, button.width / 2, button.height / 2)
+        compare(sentOfType("AcceptChallenge").length, 1)
+        verify(screenSource().indexOf("BoardScreen.qml") >= 0)
+        endpoint.reply({type: "ChallengeAccepted", game_id: "next1234", request_id: accept.request_id})
+        compare(app.selectedGameId, "next1234")
+        verify(sentOfType("ResumeGame").some(function(message) { return message.game_id === "next1234" }))
+        compare(app.rematchOffers, [])
+    }
+
+    function test_onlyThisGamesPlayableOfferChangesRematch_data() {
+        return [
+            {tag: "another game's", offer: {rematch_of: "earlier1"}},
+            {tag: "not playable here", offer: {board_supported: false}},
+            {tag: "an ordinary invitation", offer: {rematch_of: undefined}}
+        ]
+    }
+
+    function test_onlyThisGamesPlayableOfferChangesRematch(data) {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer(data.offer)]})
+        compare(app.rematchOffers.length, "rematch_of" in data.offer && data.offer.rematch_of === undefined ? 0 : 1)
+        compare(resultButton("rematchButton").text, "Rematch")
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(resultButton("rematchButton"))
+        tryVerify(function() { return sentOfType("CreateChallenge").length === 1 })
+        compare(sentOfType("AcceptChallenge").length, 0)
+        findChild(app, "screenLoader").item.cancelWaiting()
+    }
+
+    // Withdrawn on Lichess, the offer leaves the list and Rematch goes back
+    // to challenging; a refused accept leaves the board as it was.
+    function test_aWithdrawnOrRefusedOfferLeavesTheBoard() {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        var button = resultButton("rematchButton")
+        compare(button.text, "Accept rematch")
+        endpoint.reply({type: "PendingChallenges", challenges: [], cached: true})
+        compare(button.text, "Rematch")
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(button)
+        var accept = sentOfType("AcceptChallenge")[0]
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "next1234", request_id: accept.request_id,
+                        message: "This challenge is no longer available."})
+        verify(screenSource().indexOf("BoardScreen.qml") >= 0)
+        compare(app.selectedGameId, "selected")
+        compare(button.text, "Accept rematch")
+        endpoint.reply({type: "PendingChallenges", challenges: [], cached: true})
+        compare(button.text, "Rematch")
+    }
+
+    // Home lists the offer with the other invitations, named as a rematch;
+    // signing out forgets it.
+    function test_homeNamesARematchOfferAndSignOutForgetsIt() {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        app.navigateTo("HomeScreen.qml")
+        var home = findChild(app, "screenLoader").item
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        var details = findChild(home, "homeChallengeDetails")
+        verify(details && waitForRendering(home))
+        compare(details.text, "Rematch · 5+3 · Rated")
+        compare(app.rematchOffers.length, 1)
+        endpoint.reply({type: "TokenInvalid", message: "Signed out"})
+        compare(app.rematchOffers, [])
+    }
+
+    // Game actions sends at once, and New game's Cancel opens where the
+    // tap landed: a double tap's second tap must not cancel the request.
+    function test_aDoubleTapOnAReplayKeepsItsRequest_data() {
+        return [{tag: "New opponent", button: "newOpponentActionButton", type: "CreateSeek"},
+                {tag: "Rematch", button: "rematchActionButton", type: "CreateChallenge"}]
+    }
+
+    function test_aDoubleTapOnAReplayKeepsItsRequest(data) {
+        openApp()
+        endpoint.reply(finished({username: "Rival", minutes: 10, increment: 5, rated: false, color: "black",
+                                 new_opponent: true}))
+        board.showGameOverDialog = false
+        board.showGameActions = true
+        var button = findChild(board, data.button)
+        verify(button && button.visible)
+        verify(waitForRendering(button))
+        var point = button.mapToItem(app, button.width / 2, button.height / 2)
+        mouseClick(app, point.x, point.y)
+        verify(screenSource().indexOf("SeekScreen.qml") >= 0)
+        var seek = findChild(app, "screenLoader").item
+        tryVerify(function() { return sentOfType(data.type).length === 1 })
+        verify(seek.canCancelMatch)
+        mouseClick(app, point.x, point.y)
+        compare(sentOfType("CancelMatch").length, 0)
+        verify(seek.canCancelMatch)
+        // A moment later, Cancel cancels.
+        var cancel = findChild(seek, "cancelMatchButton")
+        tryVerify(function() { return !findChild(seek, "queuedSendGuard").running }, 3000)
+        mouseClick(cancel, cancel.width / 2, cancel.height / 2)
+        compare(sentOfType("CancelMatch").length, 1)
+        verify(!seek.canCancelMatch)
+    }
+
     function test_gameActionsOfferTheSameReplays() {
         openApp()
         endpoint.reply(finished({level: 4, minutes: 5, increment: 3, rated: false, color: "white",
@@ -460,6 +605,27 @@ TestCase {
         var sent = sentOfType("ChallengeAi")[0]
         compare(JSON.stringify(sent), JSON.stringify({type: "ChallengeAi", request_id: sent.request_id, level: 4,
                                                       minutes: 5, increment: 3, color: "white", fen: odds}))
+    }
+
+    // A finished game whose moves Lichess left out keeps its position, but
+    // a later finished snapshot still corrects its terms and rating.
+    function test_termsFollowALaterFinishWithoutItsMoves() {
+        openApp()
+        var first = finished(friendTerms)
+        delete first.position_history
+        delete first.move_history
+        first.omitted_history_initial_fen = start
+        endpoint.reply(first)
+        verify(board.gameOver && board.moveHistoryIncomplete)
+        compare(board.rematchTerms.rated, true)
+        compare(board.gameRatingChange, null)
+        endpoint.reply(Object.assign({}, first, {outcome: {result: "white", reason: "Resignation", rating_diff: 7}}))
+        compare(board.gameRatingChange, {gameId: "selected", diff: 7})
+        endpoint.reply(Object.assign({}, first, {rated: false,
+            rematch: Object.assign({}, friendTerms, {rated: false})}))
+        verify(board.moveHistoryIncomplete)
+        compare(board.rematchTerms.rated, false)
+        compare(board.gameRatingChange, null)
     }
 
     // A later finished snapshot can correct the terms (a Casual finish)

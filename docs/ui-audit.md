@@ -232,6 +232,13 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   challenge or a link to share); a match announced before Lichess
   acknowledged the seek opens on Cancel or Back. New game's "still being
   posted" message goes when that post's hold ends, not at the next tap.
+  The opponent's Rematch, which Lichess sends to the account as an
+  invitation to the next game naming the finished one (`rematch_of`),
+  turns the board's Rematch into "Accept rematch" and accepts it rather
+  than challenging back, which would leave each side waiting on the
+  other; Home lists it as "Rematch · …". A replay's request survives a
+  double tap: New game's Cancel, which opens where the tap landed, takes
+  taps a moment later.
   In the backend, a saved token is revoked through the router's
   host, the board after a draw offer or Berserk goes through the board
   path, a refused chat preset reads in words, not as a request error, and
