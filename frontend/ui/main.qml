@@ -700,6 +700,12 @@ Rectangle {
         if (succeeded && root.resolvedChallengeIds.indexOf(id) === -1) {
             root.resolvedChallengeIds = root.resolvedChallengeIds.concat([id])
         }
+        // An invitation a read left out during a failed answer was never
+        // answered: Home reads its list again for a while, whatever shows now.
+        if (homeReadState.leftWhileAnsweringId === id) {
+            homeReadState.leftWhileAnsweringId = ""
+            if (!succeeded) homeReadState.lingerChallengeSweep()
+        }
         // The answer ends the hold on its offer: what Lichess listed last
         // stands, less one that is now resolved.
         root.listedRematchOffers = root.listedRematchOffers.filter(function(offer) { return !succeeded || offer.id !== id })

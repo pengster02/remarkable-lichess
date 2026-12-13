@@ -20,6 +20,11 @@ QtObject {
     // left its list without an answer from here: its challenger can come
     // back to it. Kept here so a Home opened again goes on with it.
     property RequestCooldown challengeSweepLinger: RequestCooldown { objectName: "challengeSweepLinger" }
+    readonly property int challengeSweepLingerMs: 180000
+    // A real-time invitation that a read from Lichess left out while its
+    // answer was under way: if that answer fails, it was left unanswered.
+    // Kept here, and settled by main.qml, as the answer can end on any screen.
+    property string leftWhileAnsweringId: ""
     // A board's reread of the account games, due since the account stream
     // reconnected until a games read answers: made whenever a board shows
     // and no saved games wait runs.
@@ -35,8 +40,13 @@ QtObject {
         gamesHold.retryAt = 0
         ratingsHold.retryAt = 0
         challengeSweepLinger.retryAt = 0
+        leftWhileAnsweringId = ""
         boardRereadDue = false
         ratingsReadDue = false
+    }
+
+    function lingerChallengeSweep() {
+        challengeSweepLinger.extend(challengeSweepLingerMs)
     }
 
     function rememberRatingGame(gameId) {

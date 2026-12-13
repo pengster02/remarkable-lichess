@@ -482,7 +482,9 @@ Minimum emulator smoke test:
   event of an answer from here, which can come before its reply), and an
   invitation answered from here does not come back, so neither starts the
   linger. One a read leaves out while its answer is under way starts it if
-  that answer then fails (`leftWhileAnsweringId`). An opponent's rematch offer does not count: lila makes it
+  that answer then fails (`HomeReadState.leftWhileAnsweringId`, settled in
+  main.qml's `handleChallengeResponse` whichever screen shows by then) and
+  no read listed it again meanwhile. An opponent's rematch offer does not count: lila makes it
   up for the event stream from its rematch cache, so the list never has it.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
