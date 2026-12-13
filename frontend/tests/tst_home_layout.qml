@@ -71,6 +71,27 @@ TestCase {
         })
     }
 
+    // Lichess lists at most 50 ongoing games, so a full list may not be all.
+    function test_aFullGameListCountsAsFiftyPlus() {
+        function games(count) {
+            var list = []
+            for (var i = 0; i < count; ++i) list.push({game_id: "g" + i, opponent: "P" + i, is_my_turn: false, color: "white"})
+            return list
+        }
+        var section = findChild(home, "homeGamesSection")
+        loadGames(games(1))
+        compare(findChild(section, "homeSectionCount").text, "1")
+        loadGames(games(49))
+        compare(findChild(section, "homeSectionCount").text, "49")
+        loadGames(games(50))
+        compare(findChild(section, "homeSectionCount").text, "50+")
+        // A started game Lichess has not listed yet joins a full list.
+        loadGames(games(51))
+        compare(findChild(section, "homeSectionCount").text, "50+")
+        loadGames([])
+        verify(!findChild(section, "homeSectionCount").visible)
+    }
+
     function test_primaryActionLeadsTheHeaderRow() {
         var header = findChild(home, "homeHeader")
         var newGame = findChild(home, "homeNewGame")

@@ -108,6 +108,11 @@ Rectangle {
     // A failed read makes the remaining cards stale. A cooldown misses
     // ordinary outages, and a separate flag can outlive a successful refresh.
     readonly property bool showingLastLoadedGames: loadError.length > 0 && ongoingGames.length > 0
+    // Lichess lists at most 50 ongoing games (lila's apiNowPlaying caps "nb",
+    // and the backend asks for that many), so a full list counts as "50+".
+    readonly property int lichessPlayingLimit: 50
+    readonly property string gamesCount: ongoingGames.length >= lichessPlayingLimit ? lichessPlayingLimit + "+" :
+        ongoingGames.length > 0 ? String(ongoingGames.length) : ""
     property string challengesError: ""
     readonly property bool showingLastLoadedChallenges: challengesError.length > 0 && pendingChallenges.length > 0
     property bool challengesRetryable: true
@@ -697,7 +702,7 @@ Rectangle {
                 HomeSectionHeader {
                     darkMode: homeScreen.darkMode
                     title: "Your games"
-                    count: homeScreen.ongoingGames.length > 0 ? String(homeScreen.ongoingGames.length) : ""
+                    count: homeScreen.gamesCount
 
                     // Account events omit moves. Polling adds recurring HTTP reads and per-game
                     // streams keep sockets open, so refresh the visible list on demand.
