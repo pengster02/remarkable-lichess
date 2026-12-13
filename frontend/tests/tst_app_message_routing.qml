@@ -6976,6 +6976,45 @@ TestCase {
         }
     }
 
+    // The opponent's hour runs while the tablet sleeps, which Qt's timers do
+    // not count: the first look after waking finds it over by the clock and
+    // brings the gift back, and a look before the hour waits on.
+    function test_theGiftWaitCountsTheTabletsSleep_data() {
+        return [{tag: "slept past the hour", sleptMs: 3000001, shown: true},
+                {tag: "slept part of it", sleptMs: 1200000, shown: false}]
+    }
+
+    function test_theGiftWaitCountsTheTabletsSleep(data) {
+        var wall = 1800000000000
+        SteadyClock.reset(function() { return wall })
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: false,
+                                                     give_time_resets_days: 3, give_time_available_in_ms: 3000000}))
+        var board = screen.item
+        board.showGameActions = true
+        var gift = findChild(board, "giveTimeAction")
+        var giftWait = findChild(board, "giveTimeWait")
+        verify(giftWait.running && !gift.visible)
+        compare(giftWait.interval, 60000)
+        // Asleep: the wall clock moves on, and the minute's count runs out
+        // only after waking.
+        wall += data.sleptMs
+        giftWait.triggered()
+        compare(gift.visible, data.shown)
+        compare(giftWait.running, !data.shown)
+        if (!data.shown) {
+            compare(giftWait.interval, 60000)
+            wall += 3000000 - data.sleptMs - 30000
+            giftWait.triggered()
+            verify(!gift.visible)
+            compare(giftWait.interval, 30000)
+            wall += 30000
+            giftWait.triggered()
+            verify(gift.visible && !giftWait.running)
+        }
+        compare(gift.actionText, "Reset opponent's clock to 3 days")
+    }
+
     function test_pendingBoardActionSurvivesReopenAndRejectsOldReplies() {
         app.openGame("active")
         var snapshot = boardState("active")
