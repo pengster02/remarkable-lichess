@@ -318,6 +318,17 @@ pub struct TakebackDeclines {
     last: Option<Instant>,
 }
 
+/// See `GameSession::memory`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameMemory {
+    pub game_id: String,
+    start: String,
+    clock_started: bool,
+    own_draw_offer_plies: Vec<usize>,
+    takeback_declines: TakebackDeclines,
+    berserked: bool,
+}
+
 impl TakebackDeclines {
     fn decline(&mut self, at: Instant) {
         self.count += 1;
@@ -1237,6 +1248,40 @@ impl GameSession {
         Some(canceled)
     }
 
+    /// What Lichess keeps for this game but never streams, for a later board
+    /// of it: a snapshot after leaving the board or a reload starts afresh.
+    pub fn memory(&self) -> GameMemory {
+        GameMemory {
+            game_id: self.game_id.clone(),
+            start: self.position_history.first().cloned().unwrap_or_default(),
+            clock_started: self.clock_started,
+            own_draw_offer_plies: self.own_draw_offer_plies.clone(),
+            takeback_declines: self.takeback_declines,
+            berserked: self.berserked,
+        }
+    }
+
+    /// Takes up what an earlier board of this game learned, before the first
+    /// board is built; offers a takeback has since removed stay forgotten.
+    pub fn recall(&mut self, memory: &GameMemory) {
+        if memory.game_id != self.game_id || self.position_history.first() != Some(&memory.start) {
+            return;
+        }
+        self.takeback_declines = memory.takeback_declines;
+        if memory.berserked && !self.berserked {
+            self.mark_berserked();
+        }
+        self.clock_started |= memory.clock_started;
+        let plies = self.move_history.len();
+        self.own_draw_offer_plies.extend(memory.own_draw_offer_plies.iter().copied().filter(|&ply| ply <= plies));
+        self.own_draw_offer_plies.sort_unstable();
+        self.own_draw_offer_plies.dedup();
+    }
+
+    pub fn move_pending(&self) -> bool {
+        self.pending_move.is_some()
+    }
+
     pub fn cancel_game_action(&mut self) {
         self.pending_game_action = None;
     }
@@ -1299,6 +1344,11 @@ impl GameSession {
         if (self.your_color == "white") != self.position.turn().is_white() {
             return Err("It is not your turn.");
         }
+        // The move endpoint names no ply: posted beside a takeback, the move
+        // could be played on the position the takeback goes back to.
+        if self.pending_game_action.as_ref().is_some_and(|pending| pending.request.action == GameAction::Takeback) {
+            return Err("Wait for the takeback to be sent.");
+        }
         let found = self
             .legal
             .iter()
@@ -1336,6 +1386,17 @@ mod tests {
         assert_eq!(squares("e2e"), None, "too short");
         assert_eq!(squares("e2e4 eé24"), None, "a split character is not a square");
         assert_eq!(squares("e2e4 e2é4"), None, "nor is a whole one");
+    }
+
+    impl GameSession {
+        // This game's memory, as a board at `moves` (after a takeback) holds it.
+        fn clone_for_test(&self, moves: &str) -> GameSession {
+            let (mut session, _) = GameSession::from_game_full(&sample_full(moves), "my-id").unwrap();
+            let plies = session.move_history.len();
+            session.own_draw_offer_plies = self.own_draw_offer_plies.iter().copied().filter(|&ply| ply < plies).collect();
+            session.takeback_declines = self.takeback_declines;
+            session
+        }
     }
 
     fn sample_full(moves: &str) -> GameFull {
@@ -2629,6 +2690,42 @@ mod tests {
         assert_eq!(accepted, (600_000, 600_000, None, true));
         let past_deadline = session.state_received_at + Duration::from_millis(20_000);
         assert_eq!(clocks(session.board_state_at(past_deadline)), (600_000, 600_000, None, true));
+    }
+
+    #[test]
+    fn a_later_board_recalls_what_lichess_keeps_but_never_streams() {
+        // Offered a draw at ply 4 and declined a takeback, then a takeback
+        // back to ply 1, where the clock keeps running (Rewind).
+        let (mut first, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        first.mark_draw_offered();
+        first.takeback_declines.decline(boot_clock::now());
+        let memory = first.memory();
+
+        // A snapshot after leaving the board knows none of it.
+        let (mut back, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        assert!(back.own_draw_offer_plies.is_empty());
+        back.recall(&memory);
+        assert_eq!(back.own_draw_offer_plies, [4]);
+        assert_eq!(back.takeback_declines, first.takeback_declines);
+
+        let mut rewound_first = first.clone_for_test("e2e4");
+        rewound_first.clock_started = true;
+        let (mut rewound, _) = GameSession::from_game_full(&sample_full("e2e4"), "my-id").unwrap();
+        assert!(!rewound.clock_started);
+        rewound.recall(&rewound_first.memory());
+        assert!(rewound.clock_started, "the clock kept running");
+        assert!(rewound.own_draw_offer_plies.is_empty(), "the takeback removed the offer");
+
+        // Another game, or another start under the same id, recalls nothing.
+        let mut other = memory.clone();
+        other.game_id = "g2".into();
+        let (mut fresh, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        fresh.recall(&other);
+        let mut moved = memory.clone();
+        moved.start = "8/8/8/8/8/8/8/K6k w - - 0 1".into();
+        fresh.recall(&moved);
+        assert!(fresh.own_draw_offer_plies.is_empty());
+        assert_eq!(fresh.takeback_declines, TakebackDeclines::default());
     }
 
     #[test]

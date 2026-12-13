@@ -4,7 +4,7 @@ use crate::game::outcome::outcome;
 use crate::game::replay::{
     cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
 };
-use crate::game::session::{ChallengeRules, GameSession};
+use crate::game::session::{ChallengeRules, GameMemory, GameSession};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_give_time_denial, lichess_not_found,
@@ -356,6 +356,32 @@ struct BoardStreamAccount {
     player_id: String,
     home_games: Arc<AccountGames>,
     credential_rejected: Arc<AtomicBool>,
+    game_memory: GameMemories,
+}
+
+// What Lichess keeps for each recent game but never streams (see
+// GameSession::memory), per account: the board that learned it is dropped
+// when the player leaves the game or the screen reloads.
+#[derive(Clone, Default)]
+struct GameMemories(Arc<std::sync::Mutex<VecDeque<(String, GameMemory)>>>);
+
+const REMEMBERED_GAMES: usize = 16;
+
+impl GameMemories {
+    fn remember(&self, account_id: &str, memory: GameMemory) {
+        let mut games = self.0.lock().expect("game memory lock poisoned");
+        games.retain(|(account, kept)| !(account == account_id && kept.game_id == memory.game_id));
+        if games.len() == REMEMBERED_GAMES {
+            games.pop_front();
+        }
+        games.push_back((account_id.to_owned(), memory));
+    }
+
+    fn recall(&self, account_id: &str, game_id: &str) -> Option<GameMemory> {
+        self.0.lock().expect("game memory lock poisoned").iter()
+            .find(|(account, kept)| account == account_id && kept.game_id == game_id)
+            .map(|(_, kept)| kept.clone())
+    }
 }
 
 #[derive(Default)]
@@ -1818,6 +1844,7 @@ pub struct LichessBackend {
     // families could block a Board connection when only account events were limited.
     account_stream_cooldown: HeaderRetryCooldown,
     board_read_cooldowns: BoardReadCooldowns,
+    game_memory: GameMemories,
     pending_challenge_action: Option<GameRequest>,
     // Per-invitation deadlines let the next response bypass the wait. Sharing
     // this deadline with list reads would also prevent Home from refreshing.
@@ -1905,6 +1932,7 @@ impl LichessBackend {
             account_stream: None,
             account_stream_cooldown: HeaderRetryCooldown::default(),
             board_read_cooldowns: BoardReadCooldowns::default(),
+            game_memory: GameMemories::default(),
             pending_challenge_action: None,
             challenge_action_cooldown: HeaderRetryCooldown::default(),
             challenge_details_cooldown: HeaderRetryCooldown::default(),
@@ -2361,6 +2389,7 @@ impl LichessBackend {
             player_id,
             home_games: account.home_games.clone(),
             credential_rejected: account.credential_rejected.clone(),
+            game_memory: self.game_memory.clone(),
         };
         if self.send_cached_board(replier, &game_id).await { return; }
         if self.game_stream.as_ref().is_some_and(|stream| {
@@ -3197,7 +3226,10 @@ impl LichessBackend {
             abort_task(&mut stream.task).await;
             self.game_stream = None;
         }
-        *self.session.lock().await = None;
+        let left = self.session.lock().await.take();
+        if let (Some(session), Some(account_id)) = (left, self.my_id.as_deref()) {
+            self.game_memory.remember(account_id, session.memory());
+        }
     }
 
     // Chat runs beside board actions, not through their one-at-a-time gate:
@@ -3258,6 +3290,7 @@ impl LichessBackend {
         }
         // Lichess streams neither a declined draw nor when this player last offered one.
         let draw_answer = offer.filter(|_| request.action == GameAction::Draw).map(|offer| offer.accept);
+        let declines = offer.is_some_and(|offer| !offer.accept);
         let offer = offer.filter(|offer| offer.offer_intent.is_some() || offer.expected_position_id.is_some());
         let scoped = expected_game_id.is_some() || request.request_id.is_some();
         let (game_id, mut canceled) = {
@@ -3279,6 +3312,12 @@ impl LichessBackend {
             if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
                 self.send(replier, &GameActionFailure::CoolingDown(remaining, reason)
                     .reply(scoped.then_some(game.game_id.as_str()), request));
+                return;
+            }
+            // A takeback beside a move in flight could land first, and the
+            // move, which names no ply, would be played where it went back to.
+            if request.action == GameAction::Takeback && !declines && game.move_pending() {
+                fail("Wait for your move to be sent.");
                 return;
             }
             let Some(canceled) = game.begin_game_action(request) else {
@@ -6574,6 +6613,8 @@ fn spawn_game_stream(
                                                 if previous.berserked {
                                                     s.mark_berserked();
                                                 }
+                                            } else if let Some(memory) = account.game_memory.recall(&account.player_id, &s.game_id) {
+                                                s.recall(&memory);
                                             }
                                             s.opponent_departure = opponent_departure;
                                             if !is_over && awaiting_final_position {
