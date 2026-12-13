@@ -9083,6 +9083,29 @@ TestCase {
         }
     }
 
+    // The backend keeps a challenge's limit with the account that met it and
+    // sends it again right after that account's next sign-in: the wait that
+    // follows a TokenVerified is the account it named, so A, then B, then A
+    // again holds A's challenges and never B's.
+    function test_aReturningAccountGetsItsChallengeWaitBack() {
+        var challengeWait = findChild(app, "challengeCreationCooldown")
+        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 60000, challenges_only: true})
+        verify(challengeWait.running)
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(!challengeWait.running)
+        app.navigateTo("SeekScreen.qml")
+        verify(!screen.item.challengeCreationCoolingDown)
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 45000, challenges_only: true})
+        verify(challengeWait.running)
+        compare(challengeWait.account, "player")
+        app.navigateTo("SeekScreen.qml")
+        verify(screen.item.challengeCreationCoolingDown)
+        verify(!screen.item.matchCreationCoolingDown)
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(!challengeWait.running)
+    }
+
     function test_setupErrorKeepsRetryVisible_data() {
         return [
             {tag: "computer rejection after a share link", width: 954, height: 1696, share: true,

@@ -519,9 +519,11 @@ Minimum emulator smoke test:
   a player holds only that action, as Lichess limits those per account and
   seeks, computer games and open challenges per address
   (`challengeCreationCooldown`, from a rate-limited `ChallengeCreateFailed`
-  or a replayed `MatchCreationCooldown` with `challenges_only`). Like the
-  backend's, that wait is kept through a sign-out and dropped when another
-  account signs in.
+  or a replayed `MatchCreationCooldown` with `challenges_only`). The tablet
+  keeps that wait through a sign-out and drops it when another account signs
+  in. The backend keeps it with the account that met it, and sends it again
+  right after that account's next `TokenVerified`, so a wait that follows a
+  sign-in is the account that sign-in named.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after
