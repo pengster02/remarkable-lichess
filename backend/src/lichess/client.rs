@@ -523,6 +523,12 @@ impl LichessClient {
         }
     }
 
+    // Keys per-account waits. Not for display or logs.
+    #[cfg(feature = "transport")]
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+
     fn bearer(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         builder.bearer_auth(&self.token)
     }

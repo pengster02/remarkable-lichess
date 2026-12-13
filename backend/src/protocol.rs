@@ -1114,6 +1114,10 @@ pub enum BackendMessage {
         retry_after_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // Set when only challenges to a player wait: Lichess limits those per
+        // user, and seeks, computer games and open challenges per address.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        challenges_only: bool,
     },
     // Keep compatibility separate from origin. Filtering events would drop Home
     // refreshes, and reusing the lobby flag would hide why a link cannot open.
@@ -2610,10 +2614,16 @@ mod tests {
             "type": "MatchCreationFailed", "request_id": 9, "message": "Try again shortly", "retry_after_ms": 60000,
         }));
         let maintenance = BackendMessage::MatchCreationCooldown {
-            retry_after_ms: 4000, wait_reason: Some(ReadWaitReason::Unavailable),
+            retry_after_ms: 4000, wait_reason: Some(ReadWaitReason::Unavailable), challenges_only: false,
         };
         assert_eq!(serde_json::to_value(maintenance).unwrap(), serde_json::json!({
             "type": "MatchCreationCooldown", "retry_after_ms": 4000, "wait_reason": "unavailable",
+        }));
+        let challenges = BackendMessage::MatchCreationCooldown {
+            retry_after_ms: 60000, wait_reason: None, challenges_only: true,
+        };
+        assert_eq!(serde_json::to_value(challenges).unwrap(), serde_json::json!({
+            "type": "MatchCreationCooldown", "retry_after_ms": 60000, "challenges_only": true,
         }));
     }
 
