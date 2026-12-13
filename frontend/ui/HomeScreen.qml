@@ -154,17 +154,29 @@ Rectangle {
     }
     // Lichess marks a real-time invitation Offline once its challenger has
     // been away for 20 s (ChallengeApi.sweep) and leaves it out of its list
-    // until they are back (setSeenAgain), with nothing on the event stream;
-    // accepting it anyway starts a game they may never see. While one is
-    // listed Home reads the list again now and then, as Lichess's own page
-    // refreshes; an ordinary read shows nothing while it runs.
+    // until they are back (setSeenAgain, for up to 3 hours), with nothing on
+    // the event stream either way; accepting it anyway starts a game they
+    // may never see. While one is listed, and for a few minutes after the
+    // last goes, Home reads the list again now and then, as Lichess's own
+    // page refreshes; an ordinary read shows nothing while it runs. An
+    // opponent's rematch offer is left out: Lichess makes it up for the
+    // event stream from the finished game, so the list never has it.
+    readonly property bool realTimeInvitationListed: homeScreen.pendingChallenges.some(function(challenge) {
+        return challenge.time_control === "clock" && !challenge.rematch_of
+    })
+    onRealTimeInvitationListedChanged: if (!realTimeInvitationListed) challengeSweepLinger.restart()
+    Timer {
+        id: challengeSweepLinger
+        objectName: "challengeSweepLinger"
+        interval: 180000
+    }
     Timer {
         objectName: "challengeSweepTimer"
         interval: 25000
         repeat: true
         running: homeScreen.visible && !homeScreen.challengeRefreshPaused &&
             homeScreen.challengesError.length === 0 && !homeScreen.pendingInvitation &&
-            homeScreen.pendingChallenges.some(function(challenge) { return challenge.time_control === "clock" })
+            (homeScreen.realTimeInvitationListed || challengeSweepLinger.running)
         onTriggered: homeScreen.refreshChallenges()
     }
     RequestCooldown {

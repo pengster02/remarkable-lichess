@@ -163,16 +163,38 @@ QtObject {
     // A board's snapshot settles a listed game's turn, so the list saved for
     // a wait does not offer a move already made. The saved time left, and
     // whether you had moved, describe the turn before, so they go with it.
-    function applyBoardTurn(gameId, myTurn) {
+    // A board's position as a row's thumbnail ({fen: placement, last_move:
+    // "e2e4"}), or null when it gives none.
+    function boardThumbnail(msg) {
+        var placement = msg && typeof msg.fen === "string" ? msg.fen.split(" ")[0] : ""
+        if (placement.split("/").length !== 8) return null
+        var last = msg.last_move
+        return {fen: placement,
+                last_move: Array.isArray(last) && last.length === 2 ? String(last[0]) + String(last[1]) : ""}
+    }
+
+    // A listed row after a turn seen since its read: the side to move, and
+    // the position when known. The saved time left, and whether you had
+    // moved, describe a turn before, so they go with it.
+    function rowAfterTurn(row, myTurn, thumbnail) {
+        var next = Object.assign({}, row, {is_my_turn: myTurn})
+        ;["correspondence_seconds_left", "correspondence_age_ms", "clock_seconds_left", "clock_running",
+          "unstarted_seconds_left", "unmoved"].forEach(function(field) { delete next[field] })
+        if (thumbnail) {
+            next.fen = thumbnail.fen
+            if (thumbnail.last_move) next.last_move = thumbnail.last_move
+            else delete next.last_move
+        }
+        return next
+    }
+
+    function applyBoardTurn(gameId, myTurn, thumbnail) {
         var wait = gamesWait
         if (!wait) return
         var index = wait.games.findIndex(function(game) { return game.game_id === gameId })
         if (index === -1 || (wait.games[index].is_my_turn === true) === myTurn) return
         var games = wait.games.slice()
-        var row = Object.assign({}, games[index], {is_my_turn: myTurn})
-        ;["correspondence_seconds_left", "clock_seconds_left", "clock_running", "unstarted_seconds_left",
-          "unmoved"].forEach(function(field) { delete row[field] })
-        games[index] = row
+        games[index] = rowAfterTurn(games[index], myTurn, thumbnail)
         var clocks = Object.assign({}, wait.clocks)
         delete clocks[gameId]
         gamesWait = Object.assign({}, wait, {games: games, clocks: clocks})

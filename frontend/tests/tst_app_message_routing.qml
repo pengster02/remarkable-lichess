@@ -10298,6 +10298,66 @@ TestCase {
         verify(homeRowSummaries(screen.item)[0].indexOf("corrA: Your move") === 0, homeRowSummaries(screen.item)[0])
     }
 
+    // A cached row's time left belongs to the turn it was read on. A board
+    // that only shows that turn again keeps it; a move and the reply, back
+    // to the same side, take it and bring the newest position.
+    function test_aTurnThatComesBackDropsTheCachedTimeLeft() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 176400,
+                     fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA"))
+        endpoint.reply(correspondenceState("corrA"))
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 2d 0h left", "aged by the cache's second")
+        compare(screen.item.ongoingGames[0].fen, listA.fen)
+
+        app.openGame("corrA")
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: [],
+            last_move: ["e2", "e4"], position_history: [startFen, afterE4], move_history: ["e4"]}))
+        var replied = correspondenceState("corrA", {fen: afterE5, last_move: ["e7", "e5"],
+            position_history: [startFen, afterE4, afterE5], move_history: ["e4", "e5"]})
+        endpoint.reply(replied)
+        // Shown again after, the turn still counts as having moved on.
+        endpoint.reply(replied)
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move")
+        var row = screen.item.ongoingGames[0]
+        compare(row.correspondence_seconds_left, undefined)
+        compare(row.fen, "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR")
+        compare(row.last_move, "e7e5")
+        compare(row.color, "white")
+        // A read that answers puts the time back.
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 2d 1h left")
+    }
+
+    // A turn that went over to the opponent takes the cached time too.
+    function test_aTurnTheOpponentNowHasDropsTheCachedTimeLeft() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        endpoint.reply(correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: [],
+            last_move: ["e2", "e4"], position_history: [startFen, afterE4], move_history: ["e4"]}))
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is down",
+                        cached_games: {games: [listA], age_ms: 1000}})
+        var row = screen.item.ongoingGames[0]
+        compare(row.is_my_turn, false)
+        compare(row.correspondence_seconds_left, undefined)
+        compare(row.fen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")
+        compare(row.last_move, "e2e4")
+    }
+
     // A board's turn reaches the list saved for a wait while Home is closed.
     function test_aMoveOnTheBoardReachesTheListSavedForAWait() {
         app.navigateTo("HomeScreen.qml")

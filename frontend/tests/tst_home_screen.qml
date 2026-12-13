@@ -50,6 +50,7 @@ TestCase {
         home.ongoingGames = []
         home.ratings = []
         home.ratingsLoadPending = false
+        findChild(home, "challengeSweepLinger").stop()
     }
 
     function test_homeFailureStopsLoadingAndOffersRetry() {
@@ -154,6 +155,15 @@ TestCase {
         state.applyBoardTurn("deadline", false)
         compare(row("deadline").correspondence_seconds_left, undefined)
         compare(state.gamesWait.clocks.deadline, undefined)
+        // The board's position reaches the row's thumbnail.
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        state.applyBoardTurn("deadline", true, state.boardThumbnail({fen: afterE4, last_move: ["e2", "e4"]}))
+        compare(row("deadline").fen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")
+        compare(row("deadline").last_move, "e2e4")
+        state.applyBoardTurn("deadline", false, state.boardThumbnail({fen: afterE4}))
+        compare(row("deadline").last_move, undefined)
+        compare(state.boardThumbnail({fen: "startpos"}), null)
+        compare(state.boardThumbnail({}), null)
         // A turn that stands keeps its row as it was.
         var before = row("theirs01")
         state.applyBoardTurn("theirs01", false)
@@ -168,11 +178,16 @@ TestCase {
         var sweep = findChild(home, "challengeSweepTimer")
         verify(sweep.interval <= 30000)
         verify(sweep.repeat)
+        var linger = findChild(home, "challengeSweepLinger")
+        // A rematch offer is never in Lichess's list, so a read cannot drop it.
         home.handleMessage({type: "PendingChallenges", challenges: [
             {id: "corr0001", challenger: "Slow Owl", time_control: "correspondence", days_per_turn: 3},
-            {id: "untimed1", challenger: "Calm Owl", time_control: "unlimited"}
+            {id: "untimed1", challenger: "Calm Owl", time_control: "unlimited"},
+            {id: "rematch1", challenger: "Old Owl", time_control: "clock", limit_seconds: 600,
+             increment_seconds: 0, rematch_of: "game1234", board_supported: true}
         ]})
         verify(!sweep.running)
+        verify(!linger.running)
         var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
                      increment_seconds: 3, board_supported: true}
         home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
@@ -200,8 +215,31 @@ TestCase {
         home.challengeListCoolingDown = true
         verify(!sweep.running)
         home.challengeListCoolingDown = false
-        // Once Lichess leaves it out, the reads stop.
+        // Once Lichess leaves it out, the reads go on a few minutes, since
+        // its challenger can come back to it, and then stop.
         home.handleMessage({type: "PendingChallenges", challenges: []})
+        verify(linger.running)
+        verify(linger.interval >= 60000 && linger.interval <= 600000)
+        verify(sweep.running)
+        // Those reads hold off as the others do.
+        home.visible = false
+        verify(!sweep.running)
+        home.visible = true
+        home.challengeListCoolingDown = true
+        verify(!sweep.running)
+        home.challengeListCoolingDown = false
+        home.handleMessage({type: "ChallengesLoadFailed", message: "Couldn't load challenges."})
+        verify(!sweep.running)
+        home.challengesError = ""
+        verify(sweep.running)
+        sentMessages = []
+        sweep.triggered()
+        compare(sentMessages, [{type: "RequestChallenges"}])
+        home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
+        verify(sweep.running)
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        linger.triggered()
+        linger.stop()
         verify(!sweep.running)
     }
 
