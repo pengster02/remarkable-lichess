@@ -2944,8 +2944,9 @@ TestCase {
         endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 5000, message: maintenance,
                         cached_games: {games: [oldGame], age_ms: 21250}})
         endpoint.reply({type: "GameStarted", game_id: start.game_id, home_game: start})
-        // Where Lichess would list it: a new game leads its group.
-        compare(home.ongoingGames, [start, oldGame])
+        // Where Lichess would list it: both moved in, on your turn, so less
+        // time left first (lila Pov.priority).
+        compare(home.ongoingGames, [oldGame, start])
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
         compare(home.correspondenceTimeLeftMs(start.game_id), 62000)
         var previewClock = home.correspondenceClocks[start.game_id]
@@ -2961,7 +2962,7 @@ TestCase {
         app.navigateTo("HomeScreen.qml")
         home = screen.item
         compare(latestHomeRequest(), request)
-        compare(home.ongoingGames, [start, oldGame])
+        compare(home.ongoingGames, [oldGame, start])
         compare(findChild(home, "homeGamesLoadStatus").text, maintenance + "\nShowing the last loaded games.")
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
         compare(home.correspondenceTimeLeftMs(start.game_id), 62000)
@@ -5806,6 +5807,8 @@ TestCase {
             {tag: "swiss", event: "swiss", next: "swiss", follows: true},
             {tag: "another kind of event", event: "swiss", next: "arena", follows: false},
             {tag: "not an event game", event: "", next: "arena", follows: false},
+            // A start naming no event kind, after a game from none.
+            {tag: "neither an event game nor an event start", event: "", next: "", emptyKind: true, follows: false},
             {tag: "a start outside events", event: "arena", next: "", follows: false},
             {tag: "still playing", event: "arena", next: "arena", follows: false, playing: true},
             {tag: "a game the tablet cannot play", event: "arena", next: "arena", follows: false, unsupported: true},
@@ -5826,6 +5829,7 @@ TestCase {
         var start = {type: "GameStarted", game_id: data.sameGame ? "event1" : "event2", speed: "blitz",
                      board_supported: !data.unsupported}
         if (data.next) start.paired_event = data.next
+        if (data.emptyKind) start.paired_event = ""
         endpoint.reply(start)
         var resumed = endpoint.sentMessages.filter(function(message) {
             return message.type === "ResumeGame" && message.game_id === start.game_id
@@ -5841,6 +5845,56 @@ TestCase {
             endpoint.reply(start)
             compare(app.selectedGameId, "event1")
         }
+    }
+
+    // A pairing can come before the board shows its game over (the final
+    // position on its way, or the board's stream reconnecting): an arena or
+    // Swiss board follows it once the finish shows.
+    function test_aPairingBeforeTheFinishFollowsIt_data() {
+        return [
+            {tag: "arena", event: "arena", follows: true},
+            {tag: "swiss", event: "swiss", follows: true},
+            // A simul host's other boards started with this one.
+            {tag: "simul", event: "simul", follows: false},
+            {tag: "left for Home first", event: "arena", follows: false, leave: true},
+            {tag: "the board moved to another game", event: "arena", follows: false, otherGame: true},
+            {tag: "another kind of event", event: "arena", next: "swiss", follows: false}
+        ]
+    }
+
+    function test_aPairingBeforeTheFinishFollowsIt(data) {
+        app.openGame("event1")
+        var state = boardState("event1")
+        state.opponent_player = {id: "rival", name: "Rival"}
+        state.paired_event = data.event
+        endpoint.reply(state)
+        var board = screen.item
+        verify(!board.finishedGameSelected)
+        endpoint.reply({type: "GameStarted", game_id: "event2", speed: "blitz", board_supported: true,
+                        paired_event: data.next || data.event})
+        compare(app.selectedGameId, "event1")
+        verify(screen.item === board)
+        if (data.leave) {
+            app.navigateTo("HomeScreen.qml")
+            app.openGame("event1")
+            endpoint.reply(state)
+            board = screen.item
+        }
+        if (data.otherGame) {
+            // The same board, opened on another game of the event.
+            app.openGame("event3")
+            verify(screen.item === board)
+            var other = boardState("event3")
+            other.opponent_player = {id: "rival", name: "Rival"}
+            other.paired_event = data.event
+            endpoint.reply(other)
+        }
+        endpoint.reply({type: "GameOver", game_id: data.otherGame ? "event3" : "event1", result: "white",
+                        reason: "Checkmate"})
+        if (!data.follows) verify(board.finishedGameSelected)
+        compare(app.selectedGameId, data.follows ? "event2" : (data.otherGame ? "event3" : "event1"))
+        compare(screen.item === board, !data.follows)
+        compare(app.heldEventPairing, null)
     }
 
     // Next game moves between boards without passing Home, so a game that

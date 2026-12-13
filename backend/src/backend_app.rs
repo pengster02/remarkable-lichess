@@ -547,6 +547,10 @@ impl HomeGameList {
     }
 
     fn include_previews(&self, mut games: Vec<OngoingGameSummary>, now: Instant) -> Vec<OngoingGameSummary> {
+        // Listed rows' times date from the list; a preview's from its event.
+        let listed_age_ms = self.snapshot.as_ref()
+            .map_or(0, |snapshot| now.saturating_duration_since(snapshot.received_at).as_millis() as u64);
+        let time_left = |game: &OngoingGameSummary| home_time_left_ms(game, game.correspondence_age_ms.unwrap_or(listed_age_ms));
         for preview in &self.previews {
             let mut game = preview.game.clone();
             game.correspondence_age_ms = (game.correspondence_seconds_left.is_some() || game.clock_running)
@@ -555,8 +559,10 @@ impl HomeGameList {
                 fill_home_preview_details(&mut game, listed);
                 *listed = game;
             } else {
-                let rank = home_rank(&game);
-                let at = games.iter().position(|listed| home_rank(listed) >= rank).unwrap_or(games.len());
+                let left = time_left(&game);
+                let at = games.iter()
+                    .position(|listed| home_goes_before(&game, left, listed, time_left(listed)))
+                    .unwrap_or(games.len());
                 games.insert(at, game);
             }
         }
@@ -566,12 +572,49 @@ impl HomeGameList {
 
 // Where a game a start event adds goes among the listed ones, which keep
 // Lichess's order: lila's Pov.priority puts real-time games before the rest
-// and, within each, your turn first; a game that has just started is the
-// freshest and has not moved, so it leads its group. The finer keys
-// (time left, last move) are not in a summary.
+// and, within each, your turn first.
 fn home_rank(game: &OngoingGameSummary) -> u8 {
     let realtime = game.speed.as_deref().is_some_and(|speed| speed != "correspondence");
     u8::from(!realtime) * 2 + u8::from(!game.is_my_turn)
+}
+
+// The account's time left on its turn, aged to now; None where a summary
+// shows none, which on its turn means it has not moved (or has no clock).
+fn home_time_left_ms(game: &OngoingGameSummary, age_ms: u64) -> Option<i64> {
+    let ages = game.clock_running || game.correspondence_seconds_left.is_some();
+    let seconds = game.clock_seconds_left.or(game.correspondence_seconds_left)?;
+    Some(i64::from(seconds) * 1000 - if ages { i64::try_from(age_ms).unwrap_or(i64::MAX) } else { 0 })
+}
+
+// lila's Pov.priority between a started game and a listed one: whether the
+// started game goes first. On the opponent's turn the freshest leads, which
+// a game that has just started is. On yours, a game under 30 seconds comes
+// before one over, then one you have not moved in, then the one with less
+// time. An unmoved game's clock is not in a summary: UltraBullet starts
+// under 30 seconds, anything else over, and two unmoved games keep the new
+// one first, the order Lichess gives most of them.
+fn home_goes_before(game: &OngoingGameSummary, left: Option<i64>, listed: &OngoingGameSummary, listed_left: Option<i64>) -> bool {
+    let (rank, listed_rank) = (home_rank(game), home_rank(listed));
+    if rank != listed_rank {
+        return rank < listed_rank;
+    }
+    if !game.is_my_turn {
+        return true;
+    }
+    let ultra_bullet = |game: &OngoingGameSummary| game.speed.as_deref() == Some("ultraBullet");
+    let under = |game, left: Option<i64>| left.map_or_else(|| ultra_bullet(game), |ms| ms < 30_000);
+    let over = |game, left: Option<i64>| left.map_or_else(|| !ultra_bullet(game), |ms| ms > 30_000);
+    if under(game, left) && over(listed, listed_left) {
+        return true;
+    }
+    if under(listed, listed_left) && over(game, left) {
+        return false;
+    }
+    match (left, listed_left) {
+        (Some(ms), Some(listed_ms)) => ms < listed_ms,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
 }
 
 // Keep replay and acceptance on the same snapshot. A UI-only copy loses reloads,
@@ -5265,10 +5308,11 @@ mod game_board_support_tests {
 
         let received_at = now + Duration::from_millis(1350);
         let replay = list.replay(received_at).unwrap();
-        // The later start leads its group, as the fresher game.
-        assert_eq!(replay.games[0].game_id, "second");
-        assert_eq!(replay.games[0].correspondence_age_ms, Some(350));
-        assert_eq!(replay.games[1].correspondence_age_ms, Some(1350));
+        // Both moved in, on your turn: less time left first (lila
+        // Pov.priority), so the earlier start, aged longer, leads.
+        assert_eq!(replay.games[0].game_id, "first");
+        assert_eq!(replay.games[0].correspondence_age_ms, Some(1350));
+        assert_eq!(replay.games[1].correspondence_age_ms, Some(350));
         assert!(list.finish("first", None, false).first);
         assert!(list.record_preview(received_at, received_at, first.clone(), true).is_none());
         let rows = list.record(now + Duration::from_millis(500), received_at, vec![first]);
@@ -5476,20 +5520,21 @@ mod game_board_support_tests {
 
     #[test]
     fn a_started_game_joins_the_list_where_lichess_would_put_it() {
-        let game = |id: &str, speed: &str, my_turn: bool| ongoing_game_summary(serde_json::from_value(json!({
-            "gameId": id, "isMyTurn": my_turn, "speed": speed, "secondsLeft": 300, "hasMoved": true,
+        let game = |id: &str, speed: &str, my_turn: bool, moved: bool| ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": id, "isMyTurn": my_turn, "speed": speed, "secondsLeft": 300, "hasMoved": moved,
         })).unwrap());
         let ids = |games: Vec<OngoingGameSummary>| games.into_iter().map(|game| game.game_id).collect::<Vec<_>>();
         let listed = vec![
-            game("rtmine01", "rapid", true), game("rttheirs", "classical", false),
-            game("comine01", "correspondence", true), game("cotheirs", "correspondence", false),
+            game("rtmine01", "rapid", true, true), game("rttheirs", "classical", false, true),
+            game("comine01", "correspondence", true, true), game("cotheirs", "correspondence", false, true),
         ];
         for (preview, expected) in [
-            // lila Pov.priority: real-time first, then your turn; a new game leads its group.
-            (game("newrtmin", "blitz", true), ["newrtmin", "rtmine01", "rttheirs", "comine01", "cotheirs"]),
-            (game("newrtthr", "rapid", false), ["rtmine01", "newrtthr", "rttheirs", "comine01", "cotheirs"]),
-            (game("newcomin", "correspondence", true), ["rtmine01", "rttheirs", "newcomin", "comine01", "cotheirs"]),
-            (game("newcothr", "correspondence", false), ["rtmine01", "rttheirs", "comine01", "newcothr", "cotheirs"]),
+            // lila Pov.priority: real-time first, then your turn; a game that
+            // has just started (the freshest, not yet moved in) leads its group.
+            (game("newrtmin", "blitz", true, false), ["newrtmin", "rtmine01", "rttheirs", "comine01", "cotheirs"]),
+            (game("newrtthr", "rapid", false, false), ["rtmine01", "newrtthr", "rttheirs", "comine01", "cotheirs"]),
+            (game("newcomin", "correspondence", true, false), ["rtmine01", "rttheirs", "newcomin", "comine01", "cotheirs"]),
+            (game("newcothr", "correspondence", false, false), ["rtmine01", "rttheirs", "comine01", "newcothr", "cotheirs"]),
         ] {
             let mut list = HomeGameList::default();
             let now = Instant::now();
@@ -5501,8 +5546,83 @@ mod game_board_support_tests {
         // Listed games keep Lichess's order, whatever it is.
         let mut list = HomeGameList::default();
         let now = Instant::now();
-        let odd = vec![game("cotheirs", "correspondence", false), game("rtmine01", "rapid", true)];
+        let odd = vec![game("cotheirs", "correspondence", false, true), game("rtmine01", "rapid", true, true)];
         assert_eq!(ids(list.record(now, now, odd)), ["cotheirs", "rtmine01"]);
+    }
+
+    #[test]
+    fn a_started_game_waits_behind_your_games_under_30_seconds() {
+        // Your turn; seconds only once you have moved, as /api/account/playing's
+        // rows reach Home.
+        let game = |id: &str, speed: &str, seconds: Option<u32>| ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": id, "isMyTurn": true, "speed": speed, "secondsLeft": seconds.unwrap_or(300),
+            "hasMoved": seconds.is_some(),
+        })).unwrap());
+        let theirs = ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": "rttheirs", "isMyTurn": false, "speed": "blitz", "secondsLeft": 300, "hasMoved": true,
+        })).unwrap());
+        let ids = |games: Vec<OngoingGameSummary>| games.into_iter().map(|game| game.game_id).collect::<Vec<_>>();
+        let listed = vec![
+            game("lowclock", "blitz", Some(20)), game("unmoved1", "blitz", None),
+            game("highclck", "rapid", Some(200)), theirs.clone(),
+            game("colow001", "correspondence", Some(20)), game("counmovd", "correspondence", None),
+        ];
+        let place = |preview: OngoingGameSummary, listed: Vec<OngoingGameSummary>, wait: Duration| {
+            let mut list = HomeGameList::default();
+            let now = Instant::now();
+            list.record(now, now, listed);
+            let later = now + wait;
+            list.record_preview(later, later, preview, false);
+            ids(list.replay(later).unwrap().games)
+        };
+        let no_wait = Duration::from_millis(0);
+        for (preview, expected) in [
+            // Under 30 seconds comes before over; then an unmoved game first.
+            (game("newblitz", "blitz", None),
+             ["lowclock", "newblitz", "unmoved1", "highclck", "rttheirs", "colow001", "counmovd"]),
+            // UltraBullet starts under 30 seconds, ahead of a game you have moved in.
+            (game("newultra", "ultraBullet", None),
+             ["newultra", "lowclock", "unmoved1", "highclck", "rttheirs", "colow001", "counmovd"]),
+            // Two moved games under 30 seconds: less time first.
+            (game("moved025", "rapid", Some(25)),
+             ["lowclock", "moved025", "unmoved1", "highclck", "rttheirs", "colow001", "counmovd"]),
+            (game("moved010", "rapid", Some(10)),
+             ["moved010", "lowclock", "unmoved1", "highclck", "rttheirs", "colow001", "counmovd"]),
+            // A moved game over 30 seconds follows the unmoved ones, by time;
+            // the listed one first at equal time.
+            (game("moved100", "rapid", Some(100)),
+             ["lowclock", "unmoved1", "moved100", "highclck", "rttheirs", "colow001", "counmovd"]),
+            (game("moved200", "rapid", Some(200)),
+             ["lowclock", "unmoved1", "highclck", "moved200", "rttheirs", "colow001", "counmovd"]),
+            // Correspondence deadlines follow the same rule within their group.
+            (game("newcorr1", "correspondence", None),
+             ["lowclock", "unmoved1", "highclck", "rttheirs", "colow001", "newcorr1", "counmovd"]),
+        ] {
+            assert_eq!(place(preview, listed.clone(), no_wait), expected);
+        }
+        // An unmoved UltraBullet game starts under 30 seconds.
+        let ultra = vec![game("ultraunm", "ultraBullet", None)];
+        assert_eq!(place(game("newblitz", "blitz", None), ultra, no_wait), ["ultraunm", "newblitz"]);
+        // Exactly 30 seconds is not under: the unmoved game goes first.
+        let edge = vec![game("edge0030", "blitz", Some(30)), theirs.clone()];
+        assert_eq!(place(game("newblitz", "blitz", None), edge.clone(), no_wait), ["newblitz", "edge0030", "rttheirs"]);
+        // A listed clock keeps running: 35 seconds read 10 seconds ago is under 30 now.
+        let aging = vec![game("aging035", "blitz", Some(35)), theirs];
+        assert_eq!(place(game("newblitz", "blitz", None), aging.clone(), no_wait), ["newblitz", "aging035", "rttheirs"]);
+        assert_eq!(place(game("newblitz", "blitz", None), aging.clone(), Duration::from_secs(10)), ["aging035", "newblitz", "rttheirs"]);
+        // The started game's own time dates from its event, not the list.
+        assert_eq!(place(game("moved028", "blitz", Some(28)), aging, Duration::from_secs(10)), ["aging035", "moved028", "rttheirs"]);
+        // Deadlines run too.
+        let deadline = vec![game("codead35", "correspondence", Some(35))];
+        assert_eq!(place(game("newcorr1", "correspondence", None), deadline.clone(), no_wait), ["newcorr1", "codead35"]);
+        assert_eq!(place(game("newcorr1", "correspondence", None), deadline, Duration::from_secs(10)), ["codead35", "newcorr1"]);
+        // On the opponent's turn the started game is the freshest, whatever the speed.
+        let ultra_theirs = ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": "ultrathr", "isMyTurn": false, "speed": "ultraBullet", "secondsLeft": 15, "hasMoved": true,
+        })).unwrap());
+        let mut new_theirs = game("newthrbl", "blitz", None);
+        new_theirs.is_my_turn = false;
+        assert_eq!(place(new_theirs, vec![ultra_theirs], no_wait), ["newthrbl", "ultrathr"]);
     }
 
     #[test]

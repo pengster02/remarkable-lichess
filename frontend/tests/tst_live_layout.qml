@@ -532,6 +532,32 @@ TestCase {
         compare(rectIn(drawOffer, board).y, drawTop)
     }
 
+    // A challenge's noAbort rule: Lichess takes neither abort nor resign
+    // until both players have moved, so the card offers neither and says why.
+    function test_aNoAbortChallengeOffersNeitherAbortNorResign() {
+        var unmoved = {game_stream_connected: true, fen: start, position_history: [start], move_history: [],
+                       last_move: null, can_abort: false, resign_unavailable: true}
+        open(unmoved)
+        board.showGameActions = true
+        verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+        var resign = findChild(board, "resignAction")
+        var notice = findChild(board, "resignUnavailableNotice")
+        verify(!resign.visible)
+        verify(!findChild(board, "resignDivider").visible)
+        verify(notice.visible)
+        compare(notice.text, "This challenge allows no abort: Resign opens once both players have moved.")
+        verify(notice.width > 0 && notice.height > 0)
+        // Once both have moved, Resign returns.
+        open({game_stream_connected: true})
+        verify(resign.visible)
+        verify(!notice.visible)
+        // A game Lichess still lets you abort shows Abort, not the notice.
+        unmoved.can_abort = true
+        unmoved.resign_unavailable = false
+        open(unmoved)
+        verify(!resign.visible && !notice.visible)
+    }
+
     // Each card lists what its side is ahead by on the board, role by role,
     // as on Lichess: a trade drops out of both trays, a promoted queen
     // counts as a queen, and a piece a custom start left out counts as

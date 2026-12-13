@@ -56,27 +56,52 @@ QtObject {
         }
     }
 
-    // Where the backend puts a game a start event adds (home_rank): lila
-    // lists real-time games first and, within each, your turn first; a game
-    // that has just started leads its group. Listed rows keep their order.
+    // Where the backend puts a game a start event adds (home_rank and
+    // home_goes_before): lila lists real-time games first and, within each,
+    // your turn first. Listed rows keep their order.
     function homeRank(game) {
         var realtime = typeof game.speed === "string" && game.speed.length > 0 && game.speed !== "correspondence"
         return (realtime ? 0 : 2) + (game.is_my_turn === true ? 0 : 1)
     }
 
+    // lila's Pov.priority between a started game and a listed one, given
+    // each one's time left on your turn (null where Home has none, which
+    // means not moved yet): whether the started game goes first. On the
+    // opponent's turn the freshest leads; on yours, under 30 seconds before
+    // over, then an unmoved game, then less time. UltraBullet starts under
+    // 30 seconds, anything else over; two unmoved games keep the new one first.
+    function goesBefore(game, leftMs, row, rowLeftMs) {
+        var rank = homeRank(game)
+        var rowRank = homeRank(row)
+        if (rank !== rowRank) return rank < rowRank
+        if (game.is_my_turn !== true) return true
+        function under(item, left) { return left === null ? item.speed === "ultraBullet" : left < 30000 }
+        function over(item, left) { return left === null ? item.speed !== "ultraBullet" : left > 30000 }
+        if (under(game, leftMs) && over(row, rowLeftMs)) return true
+        if (under(row, rowLeftMs) && over(game, leftMs)) return false
+        if (leftMs === null) return true
+        return rowLeftMs !== null && leftMs < rowLeftMs
+    }
+
     function mergePreview(games, clocks, game, receivedAt) {
         var next = games.slice()
+        var nextClocks = Object.assign({}, clocks)
+        delete nextClocks[game.game_id]
+        recordGameClock(nextClocks, game, 0, receivedAt)
         var index = next.findIndex(function(row) { return row.game_id === game.game_id })
         if (index === -1) {
-            var rank = homeRank(game)
-            var at = next.findIndex(function(row) { return homeRank(row) >= rank })
+            // Time left now, whether or not Home's clocks show it ticking.
+            var timeLeft = function(row) {
+                var clock = nextClocks[row.game_id]
+                if (!clock) return null
+                return clock.remainingMs - (clock.running !== false ? Math.max(0, receivedAt - clock.receivedAtMs) : 0)
+            }
+            var left = timeLeft(game)
+            var at = next.findIndex(function(row) { return goesBefore(game, left, row, timeLeft(row)) })
             next.splice(at === -1 ? next.length : at, 0, game)
         } else {
             next[index] = game
         }
-        var nextClocks = Object.assign({}, clocks)
-        delete nextClocks[game.game_id]
-        recordGameClock(nextClocks, game, 0, receivedAt)
         return {games: next, clocks: nextClocks}
     }
 

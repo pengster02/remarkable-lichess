@@ -409,8 +409,13 @@ Minimum emulator smoke test:
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`
-  would put it: real-time before correspondence, your turn first, leading its
-  group (`home_rank` in `backend_app.rs`, `HomeReadState.homeRank` in QML).
+  would put it: real-time before correspondence, your turn first. Among your
+  turns a game with under 30 seconds left (aged to now) stays ahead of it,
+  then it leads the games you have not moved in, then moved ones by time
+  left; on the opponent's turn it is the freshest and leads
+  (`home_goes_before` in `backend_app.rs`, `HomeReadState.goesBefore` in
+  QML). A summary has no clock before your first move, so an unmoved
+  UltraBullet game counts as under 30 seconds and any other as over.
   A real-time row shows your clock only on your turn after your first move,
   as lila's lobby does; before it, "Your turn". An invitation from someone
   not signed in is from "Anonymous", and a list row that does not parse is
@@ -640,7 +645,19 @@ Minimum emulator smoke test:
   `RoundGame.hasChat`; the backend refuses them too), and a board showing a
   finished event game opens a new start of the same kind of event
   (`main.qml` `followEventPairing`), as Lichess redirects its players: the
-  next pairing is lost if not moved in time (`Game.timeForFirstMove`).
+  next pairing is lost if not moved in time (`Game.timeForFirstMove`). An
+  arena or Swiss pairing that arrives before the board shows its game over
+  (`heldEventPairing`) is followed once it does, unless the board moved to
+  another game or screen first; a simul host's other boards are not held.
+- A challenge's rules reach the board from the backend: `can_abort` is false
+  under noAbort, and `resign_unavailable` hides Resign too until both
+  players have moved (Lichess refuses both then); the actions card says why.
+- A draw offer needs the game drawable, which lila's Board API checks: past
+  absolute ply 2 (so a later set position passes at once) and, outside
+  events, two plies played, while the game is still abortable.
+- A set position's FEN with castling rights its king and rooks cannot have,
+  or an en passant square no pawn passed, is repaired as scalachess does
+  (`rules::starting_position`), not refused.
   BoardScreen queues the request in `SeekMemory.js` and opens New game, which
   takes it once (after `main.qml` connects the screen) and submits it through
   its own form; during Lichess's game-creation cooldown it only fills the

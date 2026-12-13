@@ -852,11 +852,11 @@ impl GameSession {
         let started = state.status == "started" && !self.awaiting_final_position;
         // Lichess ignores draw offers to Stockfish, and in a Swiss before ply
         // 60 (playerCanOfferDraw). Its ply count starts from the position's
-        // move number, so a custom start allows one from the first move.
+        // move number, so a custom start passes that from the first move;
+        // but the Board API takes an offer only once the game is drawable,
+        // which an abortable game (two plies played, outside events) is not.
         let swiss_prevents_draw = self.paired_event == Some(PairedEvent::Swiss) && plies < SWISS_DRAW_MIN_PLIES;
         let rule_prevents_draw = self.rules.no_early_draw && plies < SWISS_DRAW_MIN_PLIES;
-        // And BotPlayer.offerDraw needs Game.drawable, which an abortable game
-        // is not: until both have moved in it, unless it is mandatory.
         let abortable = plies < 2 && !self.is_mandatory();
         let eligible = started && self.start_ply + plies >= 2 && !abortable && self.opponent_is_human
             && !swiss_prevents_draw && !rule_prevents_draw;
@@ -2838,16 +2838,23 @@ mod tests {
                 full.variant.key = "fromPosition".into();
                 full.initial_fen = fen.into();
             }
-            full.tournament_id = arena.then(|| "arena-id".into());
+            if arena {
+                full.tournament_id = Some("arena-id".into());
+            }
             actions(&GameSession::from_game_full(&full, "my-id").unwrap().0).1
         };
         assert!(!draw(None, "e2e4", false));
         assert!(draw(None, "e2e4 e7e5", false));
-        assert!(!draw(None, "e2e4", true), "a standard start counts from ply 0");
+        // An arena game is never abortable (lila nonMandatory), so a later
+        // position allows a draw from its first move.
         let later = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
         assert!(draw(Some(later), "", true));
         assert!(draw(Some(later), "f1c4", true));
-        assert!(!draw(Some(later), "f1c4", false), "a friend game is still abortable");
+        assert!(!draw(None, "e2e4", true));
+        // Elsewhere the first two plies leave the game abortable, which lila's
+        // Board API takes no draw offer in (Game.drawable needs !abortable).
+        assert!(!draw(Some(later), "", false));
+        assert!(!draw(Some(later), "f1c4", false));
         assert!(draw(Some(later), "f1c4 g8f6", false));
     }
 
