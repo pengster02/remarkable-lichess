@@ -490,7 +490,7 @@ impl LichessClient {
         Self {
             http,
             // Token metadata carries the credential in the body. Header stripping
-            // cannot protect that body, and rated explorer reads need authentication.
+            // cannot protect that body, and explorer reads need authentication.
             no_redirect_http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
@@ -916,13 +916,16 @@ impl LichessClient {
             OpeningDatabase::Masters => "masters",
             OpeningDatabase::Lichess => "lichess",
         };
-        let mut request = self.no_redirect_http.get(format!("{base_url}/{route}"))
+        // Since March 2026 the explorer answers only signed-in requests, the
+        // masters database as well as the rated one (Lichess's API spec, after
+        // "The opening explorer now requires authentication").
+        let mut request = self.bearer(self.no_redirect_http.get(format!("{base_url}/{route}")))
             .query(&[("fen", root_fen), ("moves", "12"), ("topGames", "0")]);
         if !play.is_empty() {
             request = request.query(&[("play", play.join(","))]);
         }
         if database == OpeningDatabase::Lichess {
-            request = self.bearer(request.query(&[("recentGames", "0")]));
+            request = request.query(&[("recentGames", "0")]);
         }
         let response = self.send_logged("opening explorer", request).await?;
         if !response.status().is_success() {
@@ -2872,13 +2875,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opening_explorer_only_authenticates_the_rated_database_and_refuses_redirects() {
+    async fn opening_explorer_authenticates_both_databases_and_refuses_redirects() {
         use wiremock::matchers::query_param;
 
         let server = MockServer::start().await;
         let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
         Mock::given(method("GET")).and(path("/masters"))
-            .and(query_param("fen", fen)).and(query_param("play", "e2e4,e7e5"))
+            .and(header("Authorization", "Bearer test-token")).and(query_param("fen", fen)).and(query_param("play", "e2e4,e7e5"))
             .and(query_param("moves", "12")).and(query_param("topGames", "0"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "white": 5, "draws": 3, "black": 4,
@@ -2899,7 +2902,6 @@ mod tests {
         assert!(client.get_opening_explorer_at(&server.uri(), OpeningDatabase::Lichess, fen, &[]).await.is_err());
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[0].headers.get("authorization").is_none());
         assert_eq!(requests[1].url.path(), "/lichess");
     }
 
