@@ -811,6 +811,18 @@ where
 #[cfg(any(feature = "transport", test))]
 impl HistoryGame {
     pub(crate) fn history_outcome(&self, player_color: Option<Color>) -> (String, String) {
+        let (result, termination) = self.archive_outcome(player_color);
+        // A variant's own ending is named after it, as lila's GameUi.gameEndStatus does.
+        let ended_by_variant = matches!(&self.status, ArchiveStatus::Name(status) if status == "variantEnd");
+        match self.variant.as_deref().filter(|_| ended_by_variant && !termination.is_empty()) {
+            Some("kingOfTheHill") => (result, "King in the center".into()),
+            Some("threeCheck") => (result, "Three checks".into()),
+            Some("racingKings") => (result, "Race finished".into()),
+            _ => (result, termination),
+        }
+    }
+
+    fn archive_outcome(&self, player_color: Option<Color>) -> (String, String) {
         let status = match &self.status {
             ArchiveStatus::Name(status) => status.as_str(),
             ArchiveStatus::Missing => "unknown",
@@ -2235,6 +2247,34 @@ mod tests {
         assert_eq!(game.id.as_deref(), Some("abcd1234"));
         assert_eq!(game.status, ArchiveStatus::Invalid);
         assert_eq!(game.history_outcome(Some(Color::White)), ("unknown".into(), String::new()));
+    }
+
+    #[test]
+    fn history_names_a_variant_ending_after_its_variant() {
+        for (variant, winner, expected) in [
+            ("kingOfTheHill", Some("white"), ("win", "King in the center")),
+            ("threeCheck", Some("black"), ("loss", "Three checks")),
+            ("racingKings", Some("white"), ("win", "Race finished")),
+            ("racingKings", None, ("variantEnd", "Race finished")),
+            ("atomic", Some("white"), ("win", "Variant ending")),
+            ("horde", Some("black"), ("loss", "Variant ending")),
+        ] {
+            let mut row = serde_json::json!({
+                "id": "abcd1234", "status": "variantEnd", "variant": variant,
+                "players": {"white": {"user": {"id": "player"}}, "black": {}},
+            });
+            if let Some(winner) = winner {
+                row["winner"] = winner.into();
+            }
+            let game: HistoryGame = serde_json::from_value(row).unwrap();
+            assert_eq!(game.history_outcome(Some(Color::White)), (expected.0.into(), expected.1.into()), "{variant} {winner:?}");
+        }
+        // Another status keeps its own label whatever the variant.
+        let game: HistoryGame = serde_json::from_value(serde_json::json!({
+            "id": "abcd1234", "status": "mate", "variant": "kingOfTheHill", "winner": "white",
+            "players": {"white": {"user": {"id": "player"}}, "black": {}},
+        })).unwrap();
+        assert_eq!(game.history_outcome(Some(Color::White)), ("win".into(), "Checkmate".into()));
     }
 
     #[test]
