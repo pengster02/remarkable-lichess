@@ -1401,10 +1401,11 @@ TestCase {
         compare(board.topStatusText(), row.ai ? "Your move" : "Waiting for opponent")
     }
 
-    // A takeback answered as the game stream drops: the reconnect's snapshot
-    // may show it gone back, so the wait outlasts its timer until the stream
-    // is back, and a premove queued on the old board never fires on it.
-    function test_aTakebackWaitOutlastsAStreamReconnect() {
+    // A takeback answered as the game stream drops: its snapshot may yet show
+    // the move gone back, so when the wait ends a premove planned on the old
+    // board is dropped, not played on it. Your own moves go free, as they do
+    // through a reconnect.
+    function test_aTakebackWaitDropsAPremoveThroughAReconnect() {
         var before = state([start, afterE4], ["e4"], "black")
         before.position_id = 90
         before.can_offer_takeback = true
@@ -1423,22 +1424,61 @@ TestCase {
         answerTakeback(false)
         endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
         verify(board.streamReconnecting)
-        var wait = findChild(board, "takebackLandingWait")
-        wait.triggered()
-        verify(board.takebackAwaitingBoard, "a reconnecting stream holds the wait")
-        verify(wait.running)
-        compare(sentMoves().length, 0)
-
-        var snapshot = state([start], [], "white")
-        snapshot.position_id = 92
-        snapshot.game_stream_connected = true
-        snapshot.opponent_player = {name: "Stockfish level 3", ai_level: 3}
-        snapshot.legal_moves = [{from: "d2", to: "d4", promotion: null}]
-        endpoint.reply(snapshot)
-        verify(!board.streamReconnecting)
-        verify(!board.takebackAwaitingBoard)
+        verify(board.takebackAwaitingBoard)
+        findChild(board, "takebackLandingWait").triggered()
+        verify(!board.takebackAwaitingBoard, "the wait ends with its timer")
         compare(board.pendingPremove, null)
+        compare(board.boardNotice.text, "Premove canceled while the board reconnects.")
         compare(sentMoves().length, 0)
+        board.onBoardGesture("d2", "d4")
+        compare(sentMoves().length, 1, "a move made by hand goes, as through any reconnect")
+    }
+
+    // When the wait ends with no board showing the takeback, the controls it
+    // held come back.
+    function test_takebackControlsComeBackWhenTheWaitEnds() {
+        var before = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        before.position_id = 90
+        before.can_offer_takeback = true
+        before.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(before)
+        board.requestOfferAction("Takeback", "offer")
+        answerTakeback(false)
+        verify(board.takebackAwaitingBoard)
+        board.showGameActions = true
+        var offer = findChild(board, "offerTakebackButton")
+        tryVerify(function() { return offer !== null && offer.visible })
+        verify(!offer.enabled)
+        findChild(board, "takebackLandingWait").triggered()
+        verify(!board.takebackAwaitingBoard)
+        verify(offer.enabled)
+        compare(board.topStatusText(), "Your move")
+    }
+
+    // A resumed request names no intent: a cancel is watched as an offer would
+    // be, its controls wait with it, and the status line names no takeback.
+    function test_aResumedCancelWaitsWithoutNamingATakeback() {
+        var resumed = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        resumed.position_id = 97
+        resumed.takeback_offered_by_you = true
+        resumed.pending_game_action = {action: "Takeback", request_id: 4}
+        resumed.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(resumed)
+        compare(board.topStatusText(), "Waiting for Lichess…")
+        endpoint.reply({type: "GameActionCompleted", game_id: "selected", action: "Takeback", request_id: 4})
+        verify(board.takebackAwaitingBoard)
+        compare(board.topStatusText(), "Waiting for Lichess…")
+        board.showGameActions = true
+        var cancel = findChild(board, "cancelTakebackButton")
+        tryVerify(function() { return cancel !== null && cancel.visible })
+        verify(!cancel.enabled)
+        var count = sentTakebacks().length
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, count)
+        board.showGameActions = false
+        findChild(board, "takebackLandingWait").triggered()
+        verify(!board.takebackAwaitingBoard)
+        compare(board.topStatusText(), "Your move")
     }
 
     // A refusal that names a wait leaves a notice the request's own answer
