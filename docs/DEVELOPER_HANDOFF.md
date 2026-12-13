@@ -692,7 +692,11 @@ Minimum emulator smoke test:
   accept waits (`takebackAwaitingBoard`), the takeback's own controls wait
   too (Offer, Accept, Decline and Cancel, in Game actions and on the status
   line): a second request would take the first one's board for its own, and
-  a decline would end the hold with the move not yet back. The status line
+  a decline would end the hold with the move not yet back. An accept answered
+  while the board still shows the opponent's offer holds that offer's Accept
+  and Decline past the hold, until a board without it (or a game change):
+  the offer is gone at Lichess, and a second accept would propose a takeback
+  of your own (lila `takebackYes` with none standing). The status line
   reads "Waiting for the takeback…" from the ask until the hold ends (a
   reconnect or a standing offer's line takes it). A refusal that names a
   wait leaves a notice raised meanwhile (a premove canceled as it came due).
