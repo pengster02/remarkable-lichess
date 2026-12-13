@@ -13475,6 +13475,67 @@ TestCase {
     // backend drops it at AppLoad's size limit). Coming from another game's
     // board, nothing of that game's opponent stays: not its title, mark or
     // status, nor its id, which would open a chat for this game.
+    // The app opens another game on a new board, but a board handed another
+    // game anyway opens it as that new board would: Game actions and Moves
+    // close, as a Resign armed there was the old game's; drawing stops, as
+    // the first taps are meant as moves; and your side is at the bottom. In
+    // the same game, a flip stays.
+    function test_aGameThatReplacesAnotherOpensAsNew_data() {
+        return [
+            {tag: "game actions open", state: "actions"},
+            {tag: "moves open", state: "moves"},
+            {tag: "drawing", state: "drawing"},
+            {tag: "flipped", state: "flip"},
+            {tag: "flipped, then an unavailable final position", state: "flip", unavailable: true},
+            {tag: "drawing, then an unavailable final position", state: "drawing", unavailable: true},
+            {tag: "flipped, same game", state: "flip", sameGame: true}
+        ]
+    }
+
+    function test_aGameThatReplacesAnotherOpensAsNew(data) {
+        app.openGame("first001")
+        var first = boardState("first001")
+        first.legal_moves = [{from: "e2", to: "e4", uci: "e2e4", san: "e4"}]
+        endpoint.reply(first)
+        var board = screen.item
+        if (data.state === "actions") {
+            findChild(board, "boardGameActionsButton").clicked()
+            verify(findChild(board, "gameActionsLoader").active)
+        } else if (data.state === "moves") {
+            findChild(board, "boardMovesButton").clicked()
+            verify(findChild(board, "moveHistoryLoader").active)
+        } else if (data.state === "drawing") {
+            board.setAnnotationMode(true)
+            board.toggleAnnotation("e2", "e4")
+            compare(board.boardAnnotations.length, 1)
+        } else {
+            board.manualFlip = true
+            compare(board.bottomColor, "black")
+        }
+        var next = data.sameGame ? "first001" : "second01"
+        if (!data.sameGame) app.openGame(next)
+        if (data.unavailable) {
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: next, review_supported: true,
+                            your_color: "white", opponent: {name: "Owl", rating: 1750},
+                            outcome: {result: "white", reason: "Resignation"}})
+        } else {
+            var later = boardState(next)
+            later.position_id = 2
+            later.legal_moves = [{from: "d2", to: "d4", uci: "d2d4", san: "d4"}]
+            endpoint.reply(later)
+        }
+        compare(screen.item, board)
+        compare(board.gameId, next)
+        verify(!findChild(board, "gameActionsLoader").active)
+        verify(!findChild(board, "moveHistoryLoader").active)
+        verify(!board.annotationMode)
+        compare(board.boardAnnotations.length, 0)
+        compare(board.manualFlip, data.sameGame === true)
+        compare(board.bottomColor, data.sameGame ? "black" : "white")
+        if (data.state === "drawing" && !data.unavailable)
+            compare(findChild(findChild(board, "topPlayerBar"), "playerStatusText").text, "Your move")
+    }
+
     function test_anUnavailableFinalPositionCarriesTheOpponentsIdentity_data() {
         return [
             {tag: "provisional and titled", before: false, provisional: true, title: "FM", text: "(1750?)"},

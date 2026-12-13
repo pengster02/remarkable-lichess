@@ -3254,6 +3254,20 @@ Rectangle {
         darkMode: boardScreen.darkMode
     }
 
+    // How you were looking at the game you leave. The app opens another game
+    // on a new board (openGame(id, true)); a board handed another game anyway
+    // opens it as that new board would: Game actions and Moves were the old
+    // game's, and a Resign armed there must not resign the new one; drawing
+    // would take the first taps meant as moves; and your side is at the
+    // bottom.
+    function leaveGameView() {
+        boardScreen.showGameActions = false
+        boardScreen.showMoves = false
+        boardScreen.annotationMode = false
+        boardScreen.clearAnnotations()
+        boardScreen.manualFlip = false
+    }
+
     function resetPlayerStatuses() {
         boardScreen.yourStatusTitle = ""
         boardScreen.yourStatusKnown = false
@@ -3446,6 +3460,7 @@ Rectangle {
             // Another game's opponent: its statuses are not this one's, and
             // its id would open a chat this message cannot vouch for (it
             // names no event, whose chat the players do not have).
+            boardScreen.leaveGameView()
             boardScreen.resetPlayerStatuses()
             boardScreen.opponentId = ""
             boardScreen.rematchTerms = null
@@ -3668,6 +3683,7 @@ Rectangle {
                                          boardScreen.positionHistory.slice(0, viewedPly + 1))))
             if (gameChanged) {
                 boardScreen.stopExploring(true)
+                boardScreen.leaveGameView()
                 boardScreen.resetPlayerStatuses()
                 if (boardScreen.gameRatingChange !== null &&
                         boardScreen.gameRatingChange.gameId !== nextGameId) {
