@@ -676,10 +676,10 @@ Minimum emulator smoke test:
   `MatchCreationFailed`, so main.qml notes each request's group as it is
   sent (`creationRoutesByRequest`); a replayed `MatchCreationCooldown`
   names its group in `held_routes`, or holds every route without it. A
-  failure refused for a group's wait may name it the same way, which a
-  `ChallengeCreateFailed` needs: without it a challenge's rate limit is the
-  account's own (asked of the backend; until it is sent, a challenge
-  refused for the challenges-and-links wait is filed as the account's). Each
+  failure refused for a group's wait names it the same way (`SeekFailed`,
+  `MatchCreationFailed` and `ChallengeCreateFailed` carry `held_routes`),
+  which a `ChallengeCreateFailed` needs: without it a challenge's rate
+  limit is the account's own. Each
   button and its notice go by its own group (`canSubmitSeek`,
   `canSubmitOpen`, `canSubmitChallenge`), and a queued game by its kind.
   A rate limit on a challenge to a player holds only that action, as
