@@ -254,6 +254,15 @@ docker exec remarkable-lichess-local sh -lc \
    -input frontend/tests -import frontend/ui -import frontend/tests/imports'
 ```
 
+`tst_real_game_replay.qml` replays seven real Lichess games from
+`frontend/tests/RealGames.js` through the live board, its history view and
+Review, and compares each position's marks with python-chess's reading of it.
+Four games Lichess analysed check that Review counts each player's
+inaccuracies, mistakes and blunders as Lichess did, and jumps to each one.
+The expected values are stored in the file, so running it needs no
+python-chess. If it is ever regenerated, take the values from python-chess,
+never from the app's own output.
+
 Always also run:
 
 ```bash
@@ -686,7 +695,9 @@ Minimum emulator smoke test:
   (up to `SeekMemory.postingLimit`) to record a late answer, since the age
   is wall-clock time; one dated after now (the clock went back) stops
   holding too, as its age is unknown, and an expired one never holds again. A sign-in as another account, with or without a sign-out, clears
-  `SeekMemory` and the sent-preset log. Link or QR code mode stays real-time.
+  `SeekMemory` and the sent-preset log, and rebuilds an open Home, so the
+  old account's invitations are neither shown nor counted as having left a
+  read. Link or QR code mode stays real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch

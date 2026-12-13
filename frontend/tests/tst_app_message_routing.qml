@@ -10596,6 +10596,55 @@ TestCase {
         verify(sweep.running)
     }
 
+    // Signing out forgets the answer an invitation left a read during: a
+    // late failure starts no linger, nor does the next account's failed answer.
+    function test_signingOutForgetsTheInvitationThatLeftDuringItsAnswer() {
+        app.navigateTo("HomeScreen.qml")
+        var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        verify(app.respondToChallenge("decline", "blitz001"))
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        var readState = screen.item.readState
+        compare(readState.leftWhileAnsweringId, "blitz001")
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        compare(readState.leftWhileAnsweringId, "")
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "blitz001", request_id: request.request_id,
+                        message: "Couldn't reach Lichess."})
+        verify(!readState.challengeSweepLinger.running)
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        verify(app.respondToChallenge("decline", "blitz001"))
+        request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "blitz001", request_id: request.request_id,
+                        message: "Couldn't reach Lichess."})
+        verify(!readState.challengeSweepLinger.running)
+    }
+
+    // Another account signing in while Home is open gets a Home of its own:
+    // the old account's invitations are neither shown nor taken as left.
+    function test_anotherAccountsHomeStartsAfresh() {
+        app.navigateTo("HomeScreen.qml")
+        var oldHome = screen.item
+        var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        compare(oldHome.realTimeInvitationIds, ["blitz001"])
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        var home = screen.item
+        verify(home !== oldHome)
+        compare(home.pendingChallenges.length, 0)
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(!home.readState.challengeSweepLinger.running)
+        verify(!findChild(home, "challengeSweepTimer").running)
+        // The same account verified again keeps its open Home.
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(screen.item === home)
+        compare(home.realTimeInvitationIds, ["blitz001"])
+    }
+
     // A correspondence board after 1.e4 (Black to move) and after 1...e5.
     function afterE4State() {
         var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
