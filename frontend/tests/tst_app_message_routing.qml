@@ -8249,6 +8249,42 @@ TestCase {
         verify(!back.visible)
     }
 
+    // A Board API opponent who comes back streams no "gone: false"; Lichess
+    // refusing the claim is how the backend learns it. In its order (the
+    // departure ends, the claim fails, the board follows unchanged), the
+    // claims go and Lichess's refusal stays on the board.
+    function test_aRefusedClaimEndsTheDepartureAndKeepsLichessRefusal_data() {
+        return [{tag: "victory", action: "ClaimVictory", message: "You cannot claim victory in this game"},
+                {tag: "draw", action: "ClaimDraw", message: "You cannot claim draw in this game"}]
+    }
+
+    function test_aRefusedClaimEndsTheDepartureAndKeepsLichessRefusal(data) {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("selected")
+        var snapshot = boardState("selected")
+        snapshot.game_stream_connected = true
+        snapshot.position_id = 7
+        snapshot.opponent_departure = {claim_win_in_seconds: 0}
+        endpoint.reply(snapshot)
+        var board = screen.item
+        verify(board.opponentGone)
+        board.requestGameAction({type: data.action}, data.action)
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, data.action)
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: false})
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", request_id: request.request_id,
+                        action: data.action, message: data.message})
+        snapshot.opponent_departure = null
+        endpoint.reply(snapshot)
+        verify(!board.opponentGone)
+        board.showGameActions = true
+        verify(!findChild(board, "claimVictoryButton").visible)
+        verify(!findChild(board, "claimDrawAction").visible)
+        verify(board.boardNotice !== null)
+        compare(board.boardNotice.text, data.message)
+        verify(board.pendingActionRequest === null)
+    }
+
     function test_cachedOpponentDepartureRestoresClaimsAndRespectsTheServerCountdown() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("selected")
