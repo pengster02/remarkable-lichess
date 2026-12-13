@@ -1793,6 +1793,7 @@ TestCase {
             {tag: "through a reconnect, its snapshot shows it not played", reconnect: true, board: "same", told: true},
             {tag: "the stream fails", fails: true},
             {tag: "a board showed it played before its answer was lost", shownFirst: true},
+            {tag: "a board from a game action is not Lichess showing the game", actionBoardFirst: true, board: "played"},
             {tag: "a plain refusal holds nothing", plain: true}
         ]
     }
@@ -1816,6 +1817,7 @@ TestCase {
         var played = state([start, afterE4], ["e4"], "black")
         played.position_id = 2
         played.game_stream_connected = true
+        played.from_game_stream = true
         if (row.shownFirst) {
             endpoint.reply(played)
             endpoint.reply(failure)
@@ -1840,6 +1842,19 @@ TestCase {
         board.onSquareTapped("f3")
         compare(sentMoves().length, 1, "the next move waits")
         var wait = findChild(board, "moveOutcomeWait")
+        if (row.actionBoardFirst) {
+            // The backend's own board (a game action's result, a resume)
+            // ends neither its wait nor this one.
+            var own = state([start], [], "white")
+            own.position_id = 1
+            own.game_stream_connected = true
+            own.legal_moves = before.legal_moves
+            endpoint.reply(own)
+            verify(wait.running)
+            compare(board.topStatusText(), "Checking whether e4 was played…")
+            board.onBoardGesture("g1", "f3")
+            compare(sentMoves().length, 1)
+        }
         if (row.reconnect) {
             endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
             compare(board.topStatusText(), "Reconnecting · Checking whether e4 was played…")
@@ -1861,6 +1876,7 @@ TestCase {
             var same = state([start], [], "white")
             same.position_id = 1
             same.game_stream_connected = true
+            same.from_game_stream = true
             same.white_time_ms = 290000
             same.legal_moves = before.legal_moves
             endpoint.reply(same)

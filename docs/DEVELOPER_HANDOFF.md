@@ -766,9 +766,12 @@ Minimum emulator smoke test:
   A move whose answer was lost (`MoveRejected.outcome_unknown`) may have
   been played: it is rolled back, as the backend rolls it back, and your
   moves wait (`lostMoveWatch`, part of `ownMovesHeld` with the takeback
-  hold) until a board of this game comes, or the connected stream stays
-  silent for `moveOutcomeWait` (5 s, restarted while it reconnects), as the
-  backend waits before it takes a move again. The status line reads
+  hold) until a board of this game from Lichess's game stream comes
+  (`from_game_stream`: a frame, or a reconnect's snapshot), or the connected
+  stream stays silent for `moveOutcomeWait` (5 s, restarted while it
+  reconnects), as the backend waits before it takes a move again. The
+  boards the backend sends for other reasons (a game action's result, a
+  resume, a pairing update) end neither wait. The status line reads
   "Checking whether e4 was played…" (after "Reconnecting ·" through a
   reconnect); a board with a later ply showed the move, and one without it,
   or the silent wait's end, tells "e4 wasn't played." with the reason. A

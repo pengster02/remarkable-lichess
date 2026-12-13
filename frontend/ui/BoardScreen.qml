@@ -358,10 +358,13 @@ Rectangle {
     // timed out, or lost its connection once sent) may have been played. It
     // is rolled back, as the backend rolls it back, but the next move names
     // no ply and could land after a reply not yet shown, so your moves wait
-    // until a board of this game comes (a stream frame, or a reconnect's
-    // snapshot) or, the stream up, moveOutcomeWait passes with none: Lichess
-    // streams a move it played at once. The backend refuses a move meanwhile
-    // too. {label, ply, reason} while waiting, else null.
+    // until Lichess shows the game (a board from a stream frame, or a
+    // reconnect's snapshot: from_game_stream) or, the stream up,
+    // moveOutcomeWait passes with none: Lichess streams a move it played at
+    // once. The backend refuses a move meanwhile too, and the boards it
+    // sends for other reasons (a game action's result, a resume) end its
+    // wait no more than this one. {label, ply, reason} while waiting, else
+    // null.
     property var lostMoveWatch: null
     // What your own moves wait on: a takeback request or a lost move's answer.
     readonly property bool ownMovesHeld: boardScreen.takebackPosting || boardScreen.lostMoveWatch !== null
@@ -401,10 +404,11 @@ Rectangle {
         }
     }
 
-    // Called with each board of this game, before it is applied. It is your
-    // turn on the board the move was rolled back to, so a later ply is it.
+    // Called with each board of this game, before it is applied; one from
+    // Lichess's game stream settles the wait. It is your turn on the board
+    // the move was rolled back to, so a later ply is the move.
     function noteLostMoveBoard(msg) {
-        if (boardScreen.lostMoveWatch !== null)
+        if (boardScreen.lostMoveWatch !== null && msg.from_game_stream === true)
             boardScreen.settleLostMove(boardScreen.fenPly(msg.fen) > boardScreen.lostMoveWatch.ply)
     }
 
