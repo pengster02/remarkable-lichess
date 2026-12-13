@@ -227,6 +227,17 @@ pub(crate) fn is_give_time_denial(error: &anyhow::Error) -> bool {
     })
 }
 
+/// lila's answer to a claim once the opponent is back: the forced finish did
+/// not happen (BotPlayer.claimVictory, claimDraw). Earlier refusals say "This
+/// is not the time to claim ..." instead.
+#[cfg(feature = "transport")]
+pub(crate) fn is_departure_claim_refusal(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<HttpResponseError>().is_some_and(|error| {
+        error.status == reqwest::StatusCode::BAD_REQUEST && matches!(error.reason.as_deref(),
+            Some("You cannot claim victory in this game" | "You cannot claim draw in this game"))
+    })
+}
+
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn board_stream_rejection(error: &anyhow::Error) -> Option<&str> {
     let error = error.downcast_ref::<HttpResponseError>()?;

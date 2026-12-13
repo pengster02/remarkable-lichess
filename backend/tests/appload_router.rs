@@ -1339,6 +1339,23 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     let back = |reply: &Value| reply["type"] == "OpponentGone" && reply["gone"] == false;
     frontend.read_until("the lapsed departure", |replies| replies.iter().any(back));
 
+    // They come back on the Board API, which streams no return: Lichess's
+    // refusal of the claim ends the departure at once, not when it lapses.
+    lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
+    frontend.read_until("a departure to claim", |replies| replies.iter().any(is_gone));
+    lichess.route("POST /api/board/game/g1/claim-victory", 400, json!({"error": "You cannot claim victory in this game"}));
+    let asked = Instant::now();
+    frontend.send(json!({"type": "ClaimVictory", "request_id": 139, "expected_game_id": "g1"}));
+    let replies = frontend.read_until("the refused claim", |replies| {
+        answered(replies, 139) && replies.iter().any(back) && has_type(replies, "BoardState")
+    });
+    assert!(asked.elapsed() < Duration::from_secs(6), "ended by the refusal, not the lapse");
+    let refusal = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 139)).unwrap();
+    assert_eq!(refusal["type"], "GameActionFailed", "{refusal}");
+    assert_eq!(refusal["message"], "You cannot claim victory in this game", "{refusal}");
+    let board_after = replies.iter().rfind(|reply| reply["type"] == "BoardState").unwrap();
+    assert!(board_after.get("opponent_departure").is_none_or(Value::is_null), "{board_after}");
+
     // The opponent leaves on their move; Lichess opens the claim at once.
     lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
     let replies = frontend.read_until("the opponent gone", |replies| replies.iter().any(is_gone));
@@ -1353,7 +1370,8 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     let last = replies.iter().find(|reply| finished(reply)).unwrap();
     assert_eq!(last["outcome"]["result"], "white", "{last}");
     assert_eq!(last["outcome"]["reason"], "Black left the game", "{last}");
-    assert!(!board.others.iter().chain(&replies).any(|reply| reply["type"] == "GameActionFailed"), "the claim went through");
+    assert!(!board.others.iter().chain(&replies).any(|reply| reply["type"] == "GameActionFailed" && reply["request_id"] == 140),
+        "the claim went through");
 }
 
 /// Draw offers with a human: the opponent's offer shows on the board and is
