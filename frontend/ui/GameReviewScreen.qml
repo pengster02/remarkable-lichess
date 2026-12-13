@@ -1246,7 +1246,8 @@ Rectangle {
                             objectName: "reviewOpponentRating"
                             visible: text.length > 0
                             text: gameReviewScreen.game && gameReviewScreen.game.opponent_rating
-                                ? "(" + gameReviewScreen.game.opponent_rating + ")" : ""
+                                ? "(" + gameReviewScreen.game.opponent_rating +
+                                  (gameReviewScreen.game.opponent_provisional === true ? "?" : "") + ")" : ""
                             font.family: theme.fontFamily
                             font.pixelSize: theme.fontLabel
                             color: theme.textMuted

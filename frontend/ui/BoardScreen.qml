@@ -3503,6 +3503,7 @@ Rectangle {
             review_terminal_line_hash: finished ? boardScreen.reviewTerminalLineHash : "",
             opponent_name: side ? boardScreen.opponentName : null,
             opponent_rating: side ? boardScreen.opponentRating : null,
+            opponent_provisional: side ? boardScreen.opponentProvisional : null,
             result: aborted ? "aborted" : finished ? boardScreen.gameResult : "",
             termination: aborted ? "Aborted" : finished ? boardScreen.gameReason : "",
             your_color: side,

@@ -395,6 +395,10 @@ Minimum emulator smoke test:
   card, above the result dock and behind the same `TapGuard`, so the card is
   not changed.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
+  History rows and Review mark a provisional opponent rating "(1555?)" from
+  `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
+  and a finished board hands its own mark to Review; an absent flag shows the
+  plain rating. Home's game rows have none: `account/playing` omits it.
   Presence, streaming, patron, and flair use one asynchronous `/api/users/status`
   request after that snapshot; never block or poll the authoritative game stream.
   `opponentGone` remains the live source for disconnect and claim state.

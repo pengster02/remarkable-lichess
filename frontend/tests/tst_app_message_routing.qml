@@ -13174,6 +13174,66 @@ TestCase {
         compare(findChild(review, "reviewOpponentName").text, data.archiveSide ? "vs Opponent" : "Side unavailable")
     }
 
+    function test_reviewKeepsTheOpponentsProvisionalMark_data() {
+        return [
+            {tag: "from the History row", rowProvisional: true, archiveOpponent: null, text: "(1555?)"},
+            {tag: "the archive marks it", rowProvisional: false,
+             archiveOpponent: {name: "Owl", rating: 1555, provisional: true}, text: "(1555?)"},
+            {tag: "an established archive rating clears it", rowProvisional: true,
+             archiveOpponent: {name: "Owl", rating: 1600}, text: "(1600)"}
+        ]
+    }
+
+    // Lichess writes a provisional rating "1555?" in its game list and on the
+    // analysis board; Review and the History row it returns to keep the mark.
+    function test_reviewKeepsTheOpponentsProvisionalMark(data) {
+        var historyRequest = applyHistoryFilters("rapid")
+        var history = screen.item
+        var game = {game_id: "provis01", opponent_name: "Owl", opponent_rating: 1555, your_color: "black",
+                    result: "win", termination: "Checkmate", rating_diff: 6, rated: true, pgn_fallback: true,
+                    opponent_provisional: data.rowProvisional}
+        endpoint.reply({type: "GameHistory", request_id: historyRequest, games: [game], next_cursor: null})
+        var card = archiveRows(history)[0]
+        compare(findChild(card, "historyOpponentRating").text, data.rowProvisional ? "(1555?)" : "(1555)")
+        var retry = findChild(card, "historyRetryReview")
+        verify(retry.visible && waitForRendering(history))
+        mouseClick(retry)
+        var request = gameMoveRequests().slice(-1)[0]
+        var packet = {type: "GameMoves", request_id: request.request_id, game_id: game.game_id,
+                      moves: [], fens: [startFen], your_color: "black"}
+        if (data.archiveOpponent) packet.archive_opponent = data.archiveOpponent
+        endpoint.reply(packet)
+        var review = screen.item
+        compare(review.pgnGameId, game.game_id)
+        compare(findChild(review, "reviewOpponentRating").text, data.text)
+        findChild(app, "topBarBackButton").clicked()
+        var returned = screen.item
+        compare(findChild(archiveRows(returned)[0], "historyOpponentRating").text, data.text)
+    }
+
+    function test_aFinishedBoardsReviewKeepsTheProvisionalMark_data() {
+        return [
+            {tag: "provisional", provisional: true, text: "(1555?)"},
+            {tag: "established", provisional: false, text: "(1555)"}
+        ]
+    }
+
+    function test_aFinishedBoardsReviewKeepsTheProvisionalMark(data) {
+        app.openGame("provis02")
+        var snapshot = boardState("provis02")
+        snapshot.rated = true
+        snapshot.opponent_player = {name: "Owl", rating: 1555, provisional: data.provisional}
+        snapshot.outcome = {result: "white", reason: "Resignation", rating_diff: 6}
+        endpoint.reply(snapshot)
+        findChild(screen.item, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "provis02",
+                        moves: [], fens: [startFen], your_color: "white"})
+        var review = screen.item
+        compare(review.pgnGameId, "provis02")
+        compare(findChild(review, "reviewOpponentRating").text, data.text)
+    }
+
     function test_archiveOutcomeEnrichesOnlyTheRequestedReview() {
         app.openGameReview("archive1", null)
         var first = gameMoveRequests().slice(-1)[0]
