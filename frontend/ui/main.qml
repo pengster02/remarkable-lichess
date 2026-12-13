@@ -524,7 +524,7 @@ Rectangle {
                 if (prior && (prior.your_color === "white" || prior.your_color === "black") &&
                         prior.your_color !== side) {
                     // These fields were taken from the seats in the earlier summary.
-                    Object.assign(archiveFields, {opponent_name: null, opponent_rating: null,
+                    Object.assign(archiveFields, {opponent_name: null, opponent_rating: null, opponent_provisional: null,
                         your_analysis: null, opponent_analysis: null, rating_diff: null})
                     if (prior.result === "win" || prior.result === "loss") archiveFields.result = "unknown"
                 }
@@ -538,8 +538,11 @@ Rectangle {
                             (opponent.name_is_fallback !== true || typeof priorName !== "string" || !priorName.trim())) {
                         archiveFields.opponent_name = opponent.name
                     }
-                    if (typeof opponent.rating === "number")
+                    if (typeof opponent.rating === "number") {
                         archiveFields.opponent_rating = opponent.rating
+                        // The export marks a provisional rating; without the mark it is established.
+                        archiveFields.opponent_provisional = opponent.provisional === true
+                    }
                 }
                 var analysis = chessDisplay.mergePlayerAnalysis(
                     prior && prior.your_color === side ? prior.your_analysis : null, msg.archive_analysis)
@@ -640,6 +643,7 @@ Rectangle {
         if (opponent || fullBoard || !side) {
             prior.opponent_name = side ? (opponent && opponent.name || "") : null
             prior.opponent_rating = opponent && typeof opponent.rating === "number" ? opponent.rating : null
+            prior.opponent_provisional = !!opponent && typeof opponent.rating === "number" && opponent.provisional === true
         }
         // The archive can settle a different result. Reusing the merge preserves
         // its priority, while keeping the current rating avoids replaying a stale delta.

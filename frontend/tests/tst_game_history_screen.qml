@@ -325,6 +325,23 @@ TestCase {
         verify(!findChild(row, "historyOpponentRating").visible)
     }
 
+    function test_aProvisionalOpponentRatingIsMarked_data() {
+        return [
+            {tag: "provisional", provisional: true, text: "(1555?)"},
+            {tag: "established", provisional: false, text: "(1555)"},
+            {tag: "older backend", provisional: undefined, text: "(1555)"}
+        ]
+    }
+
+    // As Lichess's game list writes a provisional rating: "1555?".
+    function test_aProvisionalOpponentRatingIsMarked(data) {
+        var fields = {opponent_rating: 1555}
+        if (data.provisional !== undefined) fields.opponent_provisional = data.provisional
+        var rating = findChild(showGame(fields), "historyOpponentRating")
+        verify(rating.visible)
+        compare(rating.text, data.text)
+    }
+
     function test_variantLabelAndReviewAvailability_data() {
         return [
             {tag: "standard", fields: {variant: "standard", review_supported: true},

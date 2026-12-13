@@ -238,7 +238,9 @@ Item {
                 y: gameCard.ratingOnFirstLine
                     ? opponentName.y + opponentName.baselineOffset - baselineOffset : gameHeading.firstLineHeight
                 width: Math.ceil(implicitWidth)
-                text: gameCard.modelData.opponent_rating ? "(" + gameCard.modelData.opponent_rating + ")" : ""
+                // "?" marks a provisional rating, as Lichess's game list writes it.
+                text: gameCard.modelData.opponent_rating ? "(" + gameCard.modelData.opponent_rating +
+                    (gameCard.modelData.opponent_provisional === true ? "?" : "") + ")" : ""
                 visible: text.length > 0
                 textFormat: Text.PlainText
                 font.family: theme.fontFamily

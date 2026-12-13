@@ -398,6 +398,17 @@ Item {
             border.color: theme.text
         }
 
+        // The status's own one-line width at full size. Its implicitWidth
+        // follows the Fit size, which follows its width, which the details
+        // beside it take from what the status needs: a binding loop.
+        TextMetrics {
+            id: playStatusMetrics
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontLabel
+            font.bold: playerBar.statusEmphasized
+            text: playerBar.statusText
+        }
+
         Text {
             id: playStatus
             objectName: "playerStatusText"
@@ -406,7 +417,7 @@ Item {
             anchors.leftMargin: theme.spacingXs
             anchors.verticalCenter: parent.verticalCenter
             // The status gets the line first; it elides only if it alone overflows.
-            width: Math.max(0, Math.min(Math.ceil(implicitWidth),
+            width: Math.max(0, Math.min(Math.ceil(playStatusMetrics.advanceWidth),
                 accessorySlot.x - x - (accessorySlot.width > 0 ? theme.spacingSmall : 0)))
             height: parent.height
             verticalAlignment: Text.AlignVCenter
@@ -449,7 +460,7 @@ Item {
             readonly property real wanted: accessory && accessory.visible ? Math.ceil(accessory.implicitWidth) : 0
             readonly property real statusNeeds: playStatus.visible
                 ? theme.spacingSmall + statusMarker.width + theme.spacingXs +
-                    Math.ceil(playStatus.implicitWidth) + theme.spacingSmall
+                    Math.ceil(playStatusMetrics.advanceWidth) + theme.spacingSmall
                 : theme.spacingSmall
             readonly property real room: Math.max(0, statusLine.width - theme.spacingXs - statusNeeds)
             anchors.right: actionsSlot.shown ? actionsSlot.left : parent.right

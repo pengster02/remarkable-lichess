@@ -289,8 +289,11 @@ Minimum emulator smoke test:
    game awaiting your move.
 6. Verify abort is shown only through the first ply; after both players move,
    verify draw/takeback availability and that resign replaces abort.
-7. In a casual human clock game, verify Give opponent 15s; confirm it is absent
-   for rated, AI, tournament, and untimed games.
+7. In a human clock game, rated or casual, verify Give opponent 15s; confirm it
+   is absent for AI, tournament, and unlimited games and once the opponent has
+   two hours. In a correspondence game, once the opponent has used an hour of
+   their turn, verify it reads Reset opponent's clock to N days and ends with
+   Opponent's clock reset to N days.
 8. Verify incoming draw/takeback accept and decline, outgoing takeback cancel,
    and opponent-left claim actions. Against Stockfish, verify Take back move
    appears after two plies, rewinds the board without a pending offer, and that
@@ -392,6 +395,10 @@ Minimum emulator smoke test:
   card, above the result dock and behind the same `TapGuard`, so the card is
   not changed.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
+  History rows and Review mark a provisional opponent rating "(1555?)" from
+  `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
+  and a finished board hands its own mark to Review; an absent flag shows the
+  plain rating. Home's game rows have none: `account/playing` omits it.
   Presence, streaming, patron, and flair use one asynchronous `/api/users/status`
   request after that snapshot; never block or poll the authoritative game stream.
   `opponentGone` remains the live source for disconnect and claim state.
@@ -651,10 +658,15 @@ Minimum emulator smoke test:
   an accidental drag.
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer
   abort, Berserk, draw, takeback, or time-gift eligibility independently in QML.
-  The one timed exception: after a declined takeback, `can_offer_takeback` is
+  The timed exceptions: after a declined takeback, `can_offer_takeback` is
   false for `takeback_available_in_ms` (lila `TakebackState`) and no board
   comes when that lapses, so `BoardScreen`'s `takebackWait` turns the action
-  back on then, unless a newer board or the game's end came first.
+  back on then, unless a newer board or the game's end came first. The
+  correspondence gift works the same way with `give_time_available_in_ms`
+  (the opponent's first hour, lila Moretimer) and `giveTimeWait`; that board
+  also carries `give_time_resets_days` for the label. A gift completing on a
+  board reopened after the opponent moved has no days left to name, so its
+  notice reads "Opponent's clock reset", never seconds.
 - Cached `GameSession::board_state` advances the active clock from the last
   stream snapshot. As on Lichess, main clocks start with the second ply. Keep that correction when changing Resume behavior; stream
   clocks update on game events, not once per second.

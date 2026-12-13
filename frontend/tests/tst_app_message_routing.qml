@@ -6896,6 +6896,86 @@ TestCase {
         compare(endpoint.sentMessages.length, sent)
     }
 
+    // In correspondence, Lichess's Give time restarts the opponent's turn with
+    // the game's full days per move (lila Moretimer); the action and its
+    // result say so instead of 15 seconds, also for a gift still posting when
+    // the board reopens. Reopened after the opponent has moved, the board no
+    // longer knows the days but still never speaks of seconds. A clock game
+    // keeps the 15 s gift.
+    function test_aCorrespondenceGiftResetsTheOpponentsDays_data() {
+        return [{tag: "three days", days: 3, label: "3 days", notice: "Opponent's clock reset to 3 days"},
+                {tag: "one day", days: 1, label: "1 day", notice: "Opponent's clock reset to 1 day"},
+                {tag: "posting when the board reopens", days: 3, label: "3 days", reopen: true,
+                 notice: "Opponent's clock reset to 3 days"},
+                {tag: "reopened after the opponent moved", days: 3, label: "3 days", reopen: true,
+                 opponentMoved: true, notice: "Opponent's clock reset"},
+                {tag: "a clock game", days: 0, notice: "15 seconds added to opponent"}]
+    }
+
+    function test_aCorrespondenceGiftResetsTheOpponentsDays(data) {
+        app.openGame("corrA")
+        var state = data.days ? correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: true,
+                                                              give_time_resets_days: data.days})
+                              : Object.assign(boardState("corrA"), {can_give_time: true, game_stream_connected: true})
+        endpoint.reply(state)
+        var board = screen.item
+        board.showGameActions = true
+        var gift = findChild(board, "giveTimeAction")
+        verify(gift && gift.visible)
+        compare(gift.actionText, data.days ? "Reset opponent's clock to " + data.label : "Give opponent 15s")
+        compare(gift.confirmText, data.days ? "Confirm reset to " + data.label : "Confirm 15s gift")
+        gift.confirmed()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "AddTime")
+        compare(request.seconds, 15)
+        if (data.reopen) {
+            app.navigateTo("HomeScreen.qml")
+            app.openGame("corrA")
+            // Once the opponent has moved it is our turn: no gift, no days.
+            if (data.opponentMoved) state = correspondenceState("corrA", {turn: "white", can_give_time: false})
+            state.pending_game_action = {action: "AddTime", request_id: request.request_id, seconds: 15}
+            endpoint.reply(state)
+            board = screen.item
+            compare(board.pendingGameAction, "AddTime")
+        }
+        endpoint.reply({type: "GameActionCompleted", game_id: "corrA", action: "AddTime",
+                        request_id: request.request_id, seconds: 15})
+        compare(board.boardNotice.text, data.notice)
+    }
+
+    // Lichess gives nothing until the opponent has used an hour of their turn,
+    // and no board marks the hour: the gift comes back when the backend's
+    // give_time_available_in_ms lapses. A newer board restarts or ends the wait.
+    function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour_data() {
+        return [{tag: "the wait lapses", next: null, shown: true},
+                {tag: "a newer board restarts it", shown: false,
+                 next: {turn: "black", legal_moves: [], can_give_time: false, give_time_resets_days: 3,
+                        give_time_available_in_ms: 600000}},
+                {tag: "a newer board without the wait", shown: false,
+                 next: {turn: "black", legal_moves: [], can_give_time: false, give_time_resets_days: 3}},
+                {tag: "the opponent moves first", shown: false, next: {turn: "white", can_give_time: false}},
+                {tag: "the game ends first", shown: false,
+                 next: {turn: "black", legal_moves: [], can_give_time: false, outcome: {result: "black", reason: "Resignation"}}}]
+    }
+
+    function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour(data) {
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: false,
+                                                     give_time_resets_days: 3, give_time_available_in_ms: 200}))
+        var board = screen.item
+        board.showGameActions = true
+        var gift = findChild(board, "giveTimeAction")
+        verify(gift && !gift.visible)
+        if (data.next) endpoint.reply(correspondenceState("corrA", data.next))
+        if (data.shown) {
+            tryCompare(gift, "visible", true)
+            compare(gift.actionText, "Reset opponent's clock to 3 days")
+        } else {
+            wait(400)
+            verify(!gift.visible)
+        }
+    }
+
     function test_pendingBoardActionSurvivesReopenAndRejectsOldReplies() {
         app.openGame("active")
         var snapshot = boardState("active")
@@ -13131,6 +13211,99 @@ TestCase {
         compare(review.game.opponent_rating, null)
         compare(review.game.rating_diff, null)
         compare(findChild(review, "reviewOpponentName").text, data.archiveSide ? "vs Opponent" : "Side unavailable")
+    }
+
+    function test_reviewKeepsTheOpponentsProvisionalMark_data() {
+        return [
+            {tag: "from the History row", rowProvisional: true, archiveOpponent: null, text: "(1555?)"},
+            {tag: "the archive marks it", rowProvisional: false,
+             archiveOpponent: {name: "Owl", rating: 1555, provisional: true}, text: "(1555?)"},
+            {tag: "an established archive rating clears it", rowProvisional: true,
+             archiveOpponent: {name: "Owl", rating: 1600}, text: "(1600)"}
+        ]
+    }
+
+    // Lichess writes a provisional rating "1555?" in its game list and on the
+    // analysis board; Review and the History row it returns to keep the mark.
+    function test_reviewKeepsTheOpponentsProvisionalMark(data) {
+        var historyRequest = applyHistoryFilters("rapid")
+        var history = screen.item
+        var game = {game_id: "provis01", opponent_name: "Owl", opponent_rating: 1555, your_color: "black",
+                    result: "win", termination: "Checkmate", rating_diff: 6, rated: true, pgn_fallback: true,
+                    opponent_provisional: data.rowProvisional}
+        endpoint.reply({type: "GameHistory", request_id: historyRequest, games: [game], next_cursor: null})
+        var card = archiveRows(history)[0]
+        compare(findChild(card, "historyOpponentRating").text, data.rowProvisional ? "(1555?)" : "(1555)")
+        var retry = findChild(card, "historyRetryReview")
+        verify(retry.visible && waitForRendering(history))
+        mouseClick(retry)
+        var request = gameMoveRequests().slice(-1)[0]
+        var packet = {type: "GameMoves", request_id: request.request_id, game_id: game.game_id,
+                      moves: [], fens: [startFen], your_color: "black"}
+        if (data.archiveOpponent) packet.archive_opponent = data.archiveOpponent
+        endpoint.reply(packet)
+        var review = screen.item
+        compare(review.pgnGameId, game.game_id)
+        compare(findChild(review, "reviewOpponentRating").text, data.text)
+        findChild(app, "topBarBackButton").clicked()
+        var returned = screen.item
+        compare(findChild(archiveRows(returned)[0], "historyOpponentRating").text, data.text)
+    }
+
+    // Found by a random-input run: a finish without its final position on a
+    // second board, after the same on a first, cleared the status while the
+    // notice filled the details beside it. The status width followed its own
+    // Fit-sized implicitWidth, which the details' room followed in turn, and
+    // Qt reported a binding loop on PlayerBar's status text.
+    function test_aSecondUnavailableFinishLaysOutTheStatusInOnePass() {
+        failOnWarning(/Binding loop/)
+        app.openGame("first01")
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "first01",
+                        outcome: {result: "black", reason: "Checkmate"}})
+        app.openGame("second1")
+        endpoint.reply({type: "BoardState", game_id: "second1",
+                        fen: "r3k2r/1ppppppp/p7/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 2", your_color: "white",
+                        turn: "white", white_time_ms: 300000, black_time_ms: 300000,
+                        legal_moves: [{from: "e1", to: "g1", promotion: null}, {from: "e1", to: "c1", promotion: null}],
+                        position_history: ["r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1",
+                                           "r3k2r/1ppppppp/p7/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 2"],
+                        move_history: ["a6"]})
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "second1", your_color: "white",
+                        outcome: {result: "black", reason: "Checkmate", rating_diff: -5},
+                        opponent: {name: "Owl", rating: 1750}})
+        var board = screen.item
+        verify(waitForRendering(board))
+        compare(board.gameResult, "loss")
+        var notice = findChild(board, "finalPositionNoticeText")
+        compare(notice.text, "Final position unavailable · showing last loaded position")
+        // The status keeps the line first, and the details never overlap it.
+        var status = findChild(board, "playerStatusText")
+        var detail = findChild(board, "statusDetail")
+        if (status.visible && detail.width > 0)
+            verify(status.mapToItem(board, status.width, 0).x <= detail.mapToItem(board, 0, 0).x + 0.5)
+    }
+
+    function test_aFinishedBoardsReviewKeepsTheProvisionalMark_data() {
+        return [
+            {tag: "provisional", provisional: true, text: "(1555?)"},
+            {tag: "established", provisional: false, text: "(1555)"}
+        ]
+    }
+
+    function test_aFinishedBoardsReviewKeepsTheProvisionalMark(data) {
+        app.openGame("provis02")
+        var snapshot = boardState("provis02")
+        snapshot.rated = true
+        snapshot.opponent_player = {name: "Owl", rating: 1555, provisional: data.provisional}
+        snapshot.outcome = {result: "white", reason: "Resignation", rating_diff: 6}
+        endpoint.reply(snapshot)
+        findChild(screen.item, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "provis02",
+                        moves: [], fens: [startFen], your_color: "white"})
+        var review = screen.item
+        compare(review.pgnGameId, "provis02")
+        compare(findChild(review, "reviewOpponentRating").text, data.text)
     }
 
     function test_archiveOutcomeEnrichesOnlyTheRequestedReview() {
