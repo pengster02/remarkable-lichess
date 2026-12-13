@@ -325,10 +325,11 @@ Rectangle {
     property string takebackLostMessage: ""
     // The opponent's takeback offer an accept or a decline went to, by the
     // live position's ply then, until a board shows it gone: no offer, fewer
-    // plies or a reconnect's snapshot (an offer there is a new one). Once answered that offer is
-    // gone at Lichess, so its Accept and Decline wait for that board (or a
-    // game change), however long it takes: a second accept would propose a
-    // takeback of your own (lila takebackYes with none standing).
+    // plies or a reconnect's snapshot (an offer there is a new one). Once
+    // answered that offer is gone at Lichess, so its Accept and Decline wait
+    // for that board (or a game change), however long it takes: a second
+    // accept would propose a takeback of your own (lila takebackYes with none
+    // standing).
     property var answeredOfferWatch: null
     readonly property bool takebackOfferStale: boardScreen.answeredOfferWatch !== null &&
         boardScreen.answeredOfferWatch.answered === true
