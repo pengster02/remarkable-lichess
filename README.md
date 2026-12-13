@@ -203,7 +203,9 @@ resign/abort guard. Two settings are choices, as on Lichess:
   Moves against the computer, and premoves, are sent at once, as on Lichess.
 
 A settings file from before a choice keeps its old switch: on becomes Always,
-off becomes Never.
+off becomes Never. A choice saved in a form this version cannot read (a hand
+edit, or a later version's file) takes its default alone; the other choices
+are kept.
 
 The first sign-in on a tablet where nothing has been chosen yet starts from
 your Lichess preferences (the `preference:read` scope): auto-queen, premoves,

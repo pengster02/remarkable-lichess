@@ -687,21 +687,28 @@ Minimum emulator smoke test:
   hold lasts until a board shows the takeback: fewer plies than when it was
   sent (`takebackWatchPly`, from the FEN: a computer's takeback, an accept) or
   the offer standing. An offer Lichess drops shows nothing, so
-  `takebackLandingWait` ends the hold after 2.5 s. If the game stream is
-  reconnecting then, its snapshot may yet show the takeback, so a premove
-  planned on the old board is dropped with a notice rather than played; your
-  own moves go free, as through any reconnect. While an answered offer or
+  `takebackLandingWait` ends the hold after 2.5 s, unless the game stream is
+  reconnecting: the board shown may already be gone at Lichess (a computer's
+  takeback leaves your turn two plies back), so the hold lasts until the
+  reconnect's snapshot, and the reconnect's line adds "Waiting for the
+  takeback…". The snapshot decides: a takeback in it drops a queued premove
+  and its piece picker, as any takeback does; a standing offer or the same
+  board lets the premove play on its line. While an answered offer or
   accept waits (`takebackAwaitingBoard`), the takeback's own controls wait
   too (Offer, Accept, Decline and Cancel, in Game actions and on the status
   line): a second request would take the first one's board for its own, and
-  a decline would end the hold with the move not yet back. An accept answered
-  while the board still shows the opponent's offer holds that offer's Accept
-  and Decline past the hold, until a board without it (or a game change):
-  the offer is gone at Lichess, and a second accept would propose a takeback
-  of your own (lila `takebackYes` with none standing). The status line
-  reads "Waiting for the takeback…" from the ask until the hold ends (a
-  reconnect or a standing offer's line takes it). A refusal that names a
-  wait leaves a notice raised meanwhile (a premove canceled as it came due).
+  a decline would end the hold with the move not yet back. An accept or a
+  decline answered while the board still shows the opponent's offer holds
+  that offer's Accept and Decline past the hold (`answeredOfferWatch`, with
+  the ply it was answered at), until a board without it, a board with fewer
+  plies (an offer there is a new one), or a game change: the offer is gone
+  at Lichess, and a second accept would propose a takeback of your own (lila
+  `takebackYes` with none standing). A resumed request over the opponent's
+  offer is held the same way, as it can only answer it. A refused answer
+  holds nothing. The status line reads "Waiting for the takeback…" from the
+  ask until the hold ends (a standing offer's line takes it). A refusal that
+  names a wait leaves a notice raised meanwhile (a premove canceled as it
+  came due).
   A resumed request names no intent and is watched as an offer would be; its
   line reads "Waiting for Lichess…", as it may be a decline or a cancel.
   While your move is sent
