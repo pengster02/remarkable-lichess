@@ -316,9 +316,9 @@ Rectangle {
     property int takebackWatchPly: -1
     property bool takebackLanded: false
     property bool takebackAwaitingBoard: false
-    // A request resumed from the backend names no intent: a decline or a
-    // cancel is watched as an ask would be, so the status line names no
-    // takeback for it.
+    // A request resumed from a backend that names no intent (no `accept`):
+    // a decline or a cancel is watched as an ask would be, so the status line
+    // names no takeback for it.
     property bool takebackWatchResumed: false
     // The opponent's takeback offer an accept or a decline went to, by the
     // live position's ply then, until a board shows it gone: no offer, fewer
@@ -385,14 +385,18 @@ Rectangle {
 
     // A takeback request answered. A refusal, a decline or a cancel moves
     // nothing, so a premove that came due meanwhile goes now; an answered
-    // offer or accept (or one resumed, whose intent is unknown) holds moves
-    // until a board shows it.
+    // offer or accept (or one resumed with no intent told) holds moves until
+    // a board shows it, and so does one whose answer was lost
+    // (outcome_unknown: it may have reached Lichess). An offer its answer
+    // was lost to may still stand, so its answers are not held past that.
     function settleTakebackRequest(msg, pending) {
-        var asks = pending.intent === undefined || boardScreen.asksTakeback("Takeback", pending.intent)
+        var asks = pending.intent !== undefined ? boardScreen.asksTakeback("Takeback", pending.intent)
+                                                : pending.accept !== false
+        var completed = msg.type === "GameActionCompleted"
         var offer = boardScreen.answeredOfferWatch
         if (offer !== null)
-            boardScreen.answeredOfferWatch = msg.type === "GameActionCompleted" ? {ply: offer.ply, answered: true} : null
-        if (msg.type === "GameActionCompleted" && asks && !boardScreen.takebackLanded) {
+            boardScreen.answeredOfferWatch = completed ? {ply: offer.ply, answered: true} : null
+        if ((completed || msg.outcome_unknown === true) && asks && !boardScreen.takebackLanded) {
             boardScreen.takebackAwaitingBoard = true
             takebackLandingWait.restart()
             return
@@ -4186,9 +4190,11 @@ Rectangle {
                         boardScreen.giveTimeResetsDays > 0
                     ? Object.assign({}, msg.pending_game_action, {resetsDays: boardScreen.giveTimeResetsDays})
                     : msg.pending_game_action
-                // Its intent is not told, so it is watched as an offer would be.
+                // An offer or accept is watched for its board, as is one whose
+                // intent is not told (no `accept`).
                 if (msg.pending_game_action.action === "Takeback") {
-                    boardScreen.watchTakeback(msg.fen, true)
+                    if (msg.pending_game_action.accept !== false)
+                        boardScreen.watchTakeback(msg.fen, msg.pending_game_action.accept !== true)
                     // Over the opponent's offer, it can only be an answer to it.
                     if (msg.takeback_offered_by_opponent === true) boardScreen.watchAnsweredOffer(msg.fen)
                 }

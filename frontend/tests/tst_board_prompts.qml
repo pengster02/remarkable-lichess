@@ -1688,6 +1688,73 @@ TestCase {
         compare(board.topStatusText(), "Your move")
     }
 
+    // A takeback whose answer was lost (outcome_unknown: it may have reached
+    // Lichess) holds moves as an answered one does, its message still shown.
+    // The offer an accept or a decline was lost to may still stand, so its
+    // answers come back with the board; a plain failure holds nothing.
+    function test_aLostTakebackAnswerHoldsLikeAnAnswer_data() {
+        return [
+            {tag: "an offer", intent: "offer", holds: true},
+            {tag: "an accept, its offer answerable again", intent: "accept", holds: true},
+            {tag: "a decline", intent: "decline"},
+            {tag: "an offer's plain failure", intent: "offer", plain: true}
+        ]
+    }
+
+    function test_aLostTakebackAnswerHoldsLikeAnAnswer(row) {
+        var answers = row.intent !== "offer"
+        var before = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        before.position_id = 90
+        before.can_offer_takeback = !answers
+        before.takeback_offered_by_opponent = answers
+        before.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(before)
+        board.requestOfferAction("Takeback", row.intent)
+        compare(sentTakebacks().length, 1)
+        var failure = {type: "GameActionFailed", game_id: "selected", action: "Takeback",
+                       request_id: sentTakebacks()[0].request_id,
+                       message: "Lichess didn't answer in time. Try again."}
+        if (!row.plain) failure.outcome_unknown = true
+        endpoint.reply(failure)
+        compare(board.boardNotice.text, "Lichess didn't answer in time. Try again.")
+        compare(board.takebackAwaitingBoard, row.holds === true)
+        board.onBoardGesture("g1", "f3")
+        compare(sentMoves().length, row.holds ? 0 : 1)
+        if (!row.holds) {
+            verify(!board.takebackOfferStale)
+            return
+        }
+        findChild(board, "takebackLandingWait").triggered()
+        verify(!board.takebackAwaitingBoard)
+        verify(!board.takebackOfferStale, "nothing says the offer is gone")
+        if (answers) verify(findChild(board, "offerAcceptButton").enabled)
+        board.onBoardGesture("g1", "f3")
+        compare(sentMoves().length, 1)
+    }
+
+    // A resumed takeback says whether it asks (`accept`): an offer or accept
+    // is watched and named; a decline or a cancel holds nothing past its
+    // answer.
+    function test_aResumedTakebackSaysWhetherItAsks_data() {
+        return [{tag: "an offer or accept", accept: true}, {tag: "a decline or a cancel", accept: false}]
+    }
+
+    function test_aResumedTakebackSaysWhetherItAsks(row) {
+        var resumed = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        resumed.position_id = 97
+        resumed.takeback_offered_by_you = !row.accept
+        resumed.can_offer_takeback = row.accept
+        resumed.pending_game_action = {action: "Takeback", request_id: 4, accept: row.accept}
+        resumed.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(resumed)
+        if (row.accept) compare(board.topStatusText(), "Waiting for the takeback…")
+        else verify(board.topStatusText().indexOf("Waiting for") < 0, board.topStatusText())
+        endpoint.reply({type: "GameActionCompleted", game_id: "selected", action: "Takeback", request_id: 4})
+        compare(board.takebackAwaitingBoard, row.accept)
+        board.onBoardGesture("g1", "f3")
+        compare(sentMoves().length, row.accept ? 0 : 1)
+    }
+
     // A refusal that names a wait leaves a notice the request's own answer
     // raised: a premove canceled as it came due.
     function test_aRefusalWithAWaitKeepsAPremoveNotice() {

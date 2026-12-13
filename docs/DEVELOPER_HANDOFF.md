@@ -711,11 +711,15 @@ Minimum emulator smoke test:
   ask until the hold ends (a standing offer's line takes it). A refusal that
   names a wait leaves a notice raised meanwhile (a premove canceled as it
   came due).
-  A resumed request names no intent and is watched as an offer would be; its
-  line reads "Waiting for Lichess…", as it may be a decline or a cancel. So a
-  resumed decline or cancel answered as the stream drops holds moves until
-  the reconnect's snapshot, though the backend would take them (it holds
-  only after an offer or accept).
+  A request whose answer was lost (`GameActionFailed.outcome_unknown`: a
+  timeout or a connection lost once sent, so it may have reached Lichess)
+  holds as an answered one does, with its message shown; the offer an
+  accept or decline was lost to keeps its answers, as it may still stand.
+  A resumed request says whether it asks (`pending_game_action.accept`): an
+  offer or accept is watched and named, a decline or a cancel holds nothing
+  past its answer. One from a backend that names no intent is watched as an
+  offer would be, and its line reads "Waiting for Lichess…", as it may be a
+  decline or a cancel.
   While your move is sent
   (`moveSending`), Offer takeback and Accept takeback are off, in Game actions
   and on the status line; Decline, Cancel and a draw's answer are not held.
