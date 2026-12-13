@@ -806,7 +806,11 @@ Minimum emulator smoke test:
   sent for arena, Swiss or simul games (`paired_event`), unlimited or
   part-minute clocks, or an unverified side.
 - `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`
-  marks an event game. The board offers no chat presets there (lila
+  marks an event game. `gameFull` names an arena (`tournamentId`) but never a
+  Swiss, so the backend takes the event from the playing list and `gameStart`;
+  a board opened before either (from Home's cache just after start-up) takes
+  it from the `gameStart` that Lichess sends for every ongoing game when the
+  account stream connects. The board offers no chat presets there (lila
   `RoundGame.hasChat`; the backend refuses them too), and a board showing a
   finished event game opens a new start of the same kind of event
   (`main.qml` `followEventPairing`), as Lichess redirects its players: the

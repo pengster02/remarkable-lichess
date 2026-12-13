@@ -51,6 +51,7 @@ fn main() {
             a_revoked_token_signs_the_board_out_once,
             a_computer_game_takes_back_but_offers_no_draw,
             an_incoming_challenge_is_accepted_and_starts_a_game,
+            a_late_swiss_announcement_reaches_the_open_board,
             a_rate_limited_move_says_to_wait_and_is_not_retried,
             a_seek_is_matched_and_a_cancelled_seek_is_withdrawn,
             history_pages_without_repeats_and_exports_pgn_unchanged,
@@ -887,6 +888,33 @@ fn an_incoming_challenge_is_accepted_and_starts_a_game() {
     let board = board_after(&mut frontend, "the board both sides moved on", 2);
     assert!(board.get("resign_unavailable").is_none(), "resign once both have moved: {board}");
     assert_eq!(board["can_offer_draw"], false, "no draw before ply 60: {board}");
+}
+
+/// A game's own stream names an arena but never a Swiss (BotJsonView.gameFull
+/// has tournamentId only), so a board opened before the account stream
+/// announces the game, as from Home's cache just after start-up, takes the
+/// Swiss from that announcement: no abort, and Swiss rules from then on.
+#[cfg(feature = "test-endpoint")]
+fn a_late_swiss_announcement_reaches_the_open_board() {
+    let (lichess, mut frontend, board) = signed_in_board("late-swiss", &[], human());
+    assert!(board.last.get("paired_event").is_none(), "{}", board.last);
+    assert_eq!(board.last["can_abort"], true, "{}", board.last);
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "", "source": "swiss", "swissId": "s1", "speed": "rapid", "rated": true,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let is_swiss = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "g1" && reply["paired_event"] == "swiss";
+    let replies = frontend.read_until("the board's Swiss", |replies| replies.iter().any(is_swiss));
+    let swiss = replies.iter().rfind(|reply| is_swiss(reply)).unwrap();
+    assert_eq!(swiss["can_abort"], false, "a Swiss allows no abort: {swiss}");
+    lichess.push(GAME, game_state(&["e2e4"], "started", None));
+    let replies = frontend.read_until("the next board", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["fen"].as_str().is_some_and(|fen| fen.contains(" b ")))
+    });
+    let next = replies.iter().rfind(|reply| reply["type"] == "BoardState").unwrap();
+    assert_eq!(next["paired_event"], "swiss", "the session keeps it: {next}");
 }
 
 /// Lichess rate-limits a move. The player is told to wait, for at least the
