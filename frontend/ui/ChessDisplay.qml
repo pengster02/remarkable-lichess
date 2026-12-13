@@ -330,6 +330,9 @@ QtObject {
         if (typeof fits !== "function") return result
         for (var n = moves.length - 1; n >= 1 && !fits(result); --n)
             result = prefix + moves.slice(0, n).join(" ") + " \u2026"
+        // Where only the mark is too wide, the first move alone beats
+        // eliding through it.
+        if (moves.length > 1 && !fits(result) && fits(prefix + moves[0])) result = prefix + moves[0]
         return result
     }
 

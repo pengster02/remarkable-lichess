@@ -128,6 +128,39 @@ TestCase {
         verify(!status.visible)
     }
 
+    // A board's snapshot settles a listed game's turn in the list saved for
+    // a wait. The row's time and whether you had moved describe the turn
+    // before, so they go with it: back on your turn after moving, the game
+    // reads as moved, with no stale clock.
+    function test_aBoardTurnDropsWhatTheRowSaidAboutTheTurnBefore() {
+        var state = home.readState
+        state.gamesWait = {message: "", finished: [], games: [
+            {game_id: "turned01", is_my_turn: true, speed: "blitz", unstarted_seconds_left: 180, unmoved: true},
+            {game_id: "running1", is_my_turn: true, speed: "rapid", clock_seconds_left: 300, clock_running: true},
+            {game_id: "deadline", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 3600},
+            {game_id: "theirs01", is_my_turn: false, speed: "blitz"}
+        ], clocks: {running1: {remainingMs: 300000, receivedAtMs: 0, running: true, realtime: true},
+                    deadline: {remainingMs: 3600000, receivedAtMs: 0}}}
+        function row(id) { return state.gamesWait.games.find(function(game) { return game.game_id === id }) }
+        var fields = ["correspondence_seconds_left", "clock_seconds_left", "clock_running", "unstarted_seconds_left", "unmoved"]
+        state.applyBoardTurn("turned01", false)
+        state.applyBoardTurn("turned01", true)
+        compare(row("turned01").is_my_turn, true)
+        fields.forEach(function(field) { compare(row("turned01")[field], undefined, field) })
+        compare(state.turnTime(row("turned01"), state.gamesWait.clocks, 0).moved, true)
+        state.applyBoardTurn("running1", false)
+        fields.forEach(function(field) { compare(row("running1")[field], undefined, field) })
+        compare(state.gamesWait.clocks.running1, undefined)
+        state.applyBoardTurn("deadline", false)
+        compare(row("deadline").correspondence_seconds_left, undefined)
+        compare(state.gamesWait.clocks.deadline, undefined)
+        // A turn that stands keeps its row as it was.
+        var before = row("theirs01")
+        state.applyBoardTurn("theirs01", false)
+        compare(row("theirs01"), before)
+        state.gamesWait = null
+    }
+
     // Lichess drops a real-time invitation from its list, with no event,
     // once the challenger has been away 20 s, so Home reads the list again
     // while one is listed. Correspondence and untimed ones are never swept.

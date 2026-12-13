@@ -179,9 +179,8 @@ Rectangle {
     // Holds the control's place when no range can be offered, saying why.
     readonly property string ratingRangeNote: {
         if (ratingRangeAvailable) return ""
-        var lead = correspondenceActive ? "Any: " : "Near your rating: "
-        if (selectedSpeedRating && selectedSpeedRating.provisional === true)
-            return correspondenceActive ? "Any: your rating is provisional." : "Near your rating, still provisional."
+        var lead = openRangeLabel + ": "
+        if (selectedSpeedRating && selectedSpeedRating.provisional === true) return lead + "your rating is provisional."
         var speed = correspondenceActive ? "correspondence" : speedKey(clockMinutes, clockIncrement)
         return lead + (speed ? "no " + chessDisplay.speedLabel(speed) + " rating yet." : "no clock chosen yet.")
     }
@@ -1225,15 +1224,16 @@ Rectangle {
             }
         }
 
-        // lila pairs a real-time seek that chose a side only with one that
-        // chose the other (TriColor.compatibleWith), and keeps it out of the
-        // quick pools (Hook.seemsCompatibleWithPools), so it often waits.
+        // lila matches a real-time seek that chose a side only with one that
+        // chose the other (TriColor.compatibleWith) or with a player who
+        // picks it from its lobby list (Biter.canJoin ignores the side), and
+        // keeps it out of the quick pools (Hook.seemsCompatibleWithPools).
         Text {
             objectName: "seekChosenColorNote"
             width: parent.width
             visible: seekScreen.showingSetup && seekScreen.mode === "seek" && !seekScreen.correspondenceActive
                 && seekScreen.selectedColor !== "random"
-            text: "A chosen side pairs only with someone who chose the other, so the wait is often longer."
+            text: "Lichess matches a chosen side only with the opposite choice or from its lobby, so the wait is often longer."
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             font.family: theme.fontFamily

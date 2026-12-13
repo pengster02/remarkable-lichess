@@ -1301,8 +1301,9 @@ TestCase {
         compare(seek.selectedColor, "black")
     }
 
-    // lila pairs a real-time seek that chose a side only with one that chose
-    // the other, and keeps it out of the quick pools, so the form says so.
+    // lila matches a real-time seek that chose a side only with the opposite
+    // choice or a lobby pick, and keeps it out of the quick pools, so the
+    // form says so.
     function test_aChosenSideSaysItCanWaitLonger() {
         var note = findChild(seek, "seekChosenColorNote")
         tap(findChild(seek, "timeControl_10+0"))
@@ -1312,7 +1313,7 @@ TestCase {
         verify(note.visible)
         verify(waitForRendering(seek))
         verify(inPage(note))
-        compare(note.text, "A chosen side pairs only with someone who chose the other, so the wait is often longer.")
+        compare(note.text, "Lichess matches a chosen side only with the opposite choice or from its lobby, so the wait is often longer.")
         verify(!note.truncated)
         verify(note.font.pixelSize >= 30)
         compare(note.font.family, theme.fontFamily)
@@ -1824,10 +1825,10 @@ TestCase {
     function test_onlyAnEstablishedRatingCentresARange_data() {
         return [
             {tag: "provisional rating", ratings: "sample", clock: "30+0",
-             note: "Near your rating, still provisional."},
+             note: "Near: your rating is provisional."},
             {tag: "no rating at this speed", ratings: [{speed: "rapid", rating: 1520}], clock: "30+0",
-             note: "Near your rating: no Classical rating yet."},
-            {tag: "ratings not known", ratings: [], clock: "10+0", note: "Near your rating: no Rapid rating yet."},
+             note: "Near: no Classical rating yet."},
+            {tag: "ratings not known", ratings: [], clock: "10+0", note: "Near: no Rapid rating yet."},
             {tag: "provisional correspondence", days: true,
              ratings: [{speed: "rapid", rating: 1520}, {speed: "correspondence", rating: 1500, provisional: true}],
              note: "Any: your rating is provisional."},

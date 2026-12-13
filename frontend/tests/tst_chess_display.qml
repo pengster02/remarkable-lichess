@@ -65,6 +65,13 @@ TestCase {
         compare(display.judgmentText(blunder, 35, start, within(full.length)), full)
         compare(display.judgmentText(blunder, 35, start, within(full.length - 1)), "Blunder. Best: 18. Nxg6 hxg6 19. Qf3 …")
         compare(display.judgmentText(blunder, 35, start, within(34)), "Blunder. Best: 18. Nxg6 hxg6 …")
+        // Where only the mark is too wide, the first move alone, unmarked.
+        compare(display.judgmentText(blunder, 35, start, within("Blunder. Best: 18. Nxg6".length)),
+                "Blunder. Best: 18. Nxg6")
+        compare(display.judgmentText(blunder, 35, start, within("Blunder. Best: 18. Nxg6 …".length - 1)),
+                "Blunder. Best: 18. Nxg6")
+        compare(display.judgmentText(blunder, 35, start, within("Blunder. Best: 18. Nxg6 …".length)),
+                "Blunder. Best: 18. Nxg6 …")
         // The first move stays, even when nothing fits; the row's own elide
         // is left to cut it.
         compare(display.judgmentText(blunder, 35, start, within(0)), "Blunder. Best: 18. Nxg6 …")

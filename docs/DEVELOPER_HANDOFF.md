@@ -686,9 +686,11 @@ Minimum emulator smoke test:
   place. Without a range lila still pairs a real-time seek near your rating
   (`RatingRange.defaultFor`, the fifth of players around it, or a pool's own
   gap), hence "Near"; a correspondence seek is open to anyone, so Days says
-  "Any". A real-time seek that chose a side pairs only with one that chose
-  the other (`TriColor.compatibleWith`) and skips the pools, so a muted note
-  under the side says the wait is often longer. The backend sends `ratingRange=min-max` for real-time and
+  "Any". A real-time seek that chose a side skips the pools, and lila's
+  automatic matching pairs it only with the opposite choice
+  (`TriColor.compatibleWith`), though a lobby player can still pick it
+  (`Biter.canJoin` ignores the side); a muted note under the side says
+  the wait is often longer. The backend sends `ratingRange=min-max` for real-time and
   correspondence seeks alike (the spec puts it in their shared part) and
   answers min ≥ max or a bound outside 400–4000 with `SeekFailed`, never
   posting it. lila reads a high end of 2900 or more (`RatingRange.max`) as no
@@ -726,8 +728,9 @@ Minimum emulator smoke test:
   at most 20 plies replayed legal by `review_best_line`), numbered as the
   score sheet numbers it (`ChessDisplay.judgmentText`); the row stays one
   line, dropping whole moves from the line's tail, marked " …", until it
-  fits its width (a `FontMetrics` measure), and elides only if the first
-  move alone is too wide. Review options lists the opponent's accuracy
+  fits its width (a `FontMetrics` measure). Where only the mark is too
+  wide, the first move stands alone unmarked, and the row elides only if
+  that move alone is too wide. Review options lists the opponent's accuracy
   and counts under your own (`opponent_analysis`, a caption), as Lichess's
   summary lists both players; a seat correction drops it with yours.
 
