@@ -156,19 +156,34 @@ Rectangle {
     // been away for 20 s (ChallengeApi.sweep) and leaves it out of its list
     // until they are back (setSeenAgain, for up to 3 hours), with nothing on
     // the event stream either way; accepting it anyway starts a game they
-    // may never see. While one is listed, and for a few minutes after the
-    // last goes, Home reads the list again now and then, as Lichess's own
-    // page refreshes; an ordinary read shows nothing while it runs. An
+    // may never see. While one is listed, and for a few minutes after one
+    // leaves without an answer from here (readState.challengeSweepLinger),
+    // Home reads the list again now and then, as Lichess's own page
+    // refreshes; an ordinary read shows nothing while it runs. An
     // opponent's rematch offer is left out: Lichess makes it up for the
     // event stream from the finished game, so the list never has it.
-    readonly property bool realTimeInvitationListed: homeScreen.pendingChallenges.some(function(challenge) {
+    readonly property var realTimeInvitationIds: homeScreen.pendingChallenges.filter(function(challenge) {
         return challenge.time_control === "clock" && !challenge.rematch_of
-    })
-    onRealTimeInvitationListedChanged: if (!realTimeInvitationListed) challengeSweepLinger.restart()
-    Timer {
-        id: challengeSweepLinger
-        objectName: "challengeSweepLinger"
-        interval: 180000
+    }).map(function(challenge) { return challenge.id })
+    readonly property bool realTimeInvitationListed: homeScreen.realTimeInvitationIds.length > 0
+    // The real-time invitations listed before the last change, and the
+    // invitations Lichess confirmed answering from here (the backend says so
+    // before it reads the list again), which do not come back.
+    property var listedRealTimeInvitationIds: []
+    property var answeredInvitationIds: []
+    readonly property int challengeSweepLingerMs: 180000
+    onRealTimeInvitationIdsChanged: {
+        var listed = homeScreen.realTimeInvitationIds
+        var answered = homeScreen.answeredInvitationIds
+        var left = homeScreen.listedRealTimeInvitationIds.some(function(id) {
+            return listed.indexOf(id) === -1 && answered.indexOf(id) === -1
+        })
+        homeScreen.listedRealTimeInvitationIds = listed
+        if (left) homeScreen.readState.challengeSweepLinger.extend(homeScreen.challengeSweepLingerMs)
+    }
+    function noteAnsweredInvitation(id) {
+        if (typeof id !== "string" || !id || answeredInvitationIds.indexOf(id) !== -1) return
+        answeredInvitationIds = answeredInvitationIds.concat([id]).slice(-32)
     }
     Timer {
         objectName: "challengeSweepTimer"
@@ -176,7 +191,7 @@ Rectangle {
         repeat: true
         running: homeScreen.visible && !homeScreen.challengeRefreshPaused &&
             homeScreen.challengesError.length === 0 && !homeScreen.pendingInvitation &&
-            (homeScreen.realTimeInvitationListed || challengeSweepLinger.running)
+            (homeScreen.realTimeInvitationListed || homeScreen.readState.challengeSweepLinger.running)
         onTriggered: homeScreen.refreshChallenges()
     }
     RequestCooldown {
@@ -1044,6 +1059,7 @@ Rectangle {
             homeScreen.pendingChallenges = msg.challenges || []
         } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined") {
             var id = msg.game_id || msg.challenge_id
+            homeScreen.noteAnsweredInvitation(id)
             homeScreen.pendingChallenges = homeScreen.pendingChallenges.filter(function(challenge) {
                 return challenge.id !== id
             })

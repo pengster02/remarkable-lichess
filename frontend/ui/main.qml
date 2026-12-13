@@ -890,15 +890,18 @@ Rectangle {
     // A cached list is the backend's last games read: turns seen on a board
     // or in an account event since that read was requested outrank it, as
     // for the account list, so Home does not offer a move already made. A
-    // turn that changed since, even back again, also takes the row's time
-    // left and gives it the newest position seen.
+    // game seen to move on since, by its turn changing (even back again) or
+    // by a newer position, also loses the row's time left and takes the
+    // newest position seen.
     function cachedGamesWithTurns(cached) {
         if (!cached || !Array.isArray(cached.games)) return cached
         var games = cached.games.map(function(game) {
             var seen = game && root.accountTurnsSinceRead[game.game_id]
-            if (seen === undefined || seen.request < root.accountGamesCachedThrough ||
-                    ((game.is_my_turn === true) === seen.myTurn && seen.changed !== true)) return game
-            return homeReadState.rowAfterTurn(game, seen.myTurn, seen.thumbnail)
+            if (seen === undefined || seen.request < root.accountGamesCachedThrough) return game
+            var movedOn = (game.is_my_turn === true) !== seen.myTurn ||
+                (seen.changedAt >= 0 && seen.changedAt >= root.accountGamesCachedThrough) ||
+                (!!seen.thumbnail && typeof game.fen === "string" && !!game.fen && seen.thumbnail.fen !== game.fen)
+            return movedOn ? homeReadState.rowAfterTurn(game, seen.myTurn, seen.thumbnail) : game
         })
         return Object.assign({}, cached, {games: games})
     }
@@ -967,10 +970,14 @@ Rectangle {
             var before = seen[gameId]
             var thumbnail = msg.type === "BoardState" ? homeReadState.boardThumbnail(msg)
                 : summary.fen ? {fen: summary.fen, last_move: summary.last_move || ""} : null
-            // A turn that changed between these events moved the game on,
-            // even when it is back where the last read had it.
-            seen[gameId] = {myTurn: myTurn, request: root.accountGamesRequestId,
-                            changed: before !== undefined && (before.changed === true || before.myTurn !== myTurn),
+            // The read out when a board last showed the turn change: a
+            // cached list from a read sent no later may not have it, even
+            // once the turn is back where that read had it. An account
+            // event's whole row joins the backend's cached list, so it
+            // starts over.
+            var changedAt = msg.type !== "BoardState" || before === undefined ? -1
+                : before.myTurn !== myTurn ? root.accountGamesRequestId : before.changedAt
+            seen[gameId] = {myTurn: myTurn, request: root.accountGamesRequestId, changedAt: changedAt,
                             thumbnail: thumbnail || (before !== undefined && before.myTurn === myTurn ? before.thumbnail : null)}
             root.accountTurnsSinceRead = seen
             // Home's saved list too, restored while a games wait runs.

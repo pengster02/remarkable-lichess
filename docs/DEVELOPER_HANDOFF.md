@@ -405,11 +405,14 @@ Minimum emulator smoke test:
   seen after that read was sent, and a cached list only if seen after the
   newest read the backend answered was sent (`accountGamesCachedThrough`),
   since the backend caches a read's list even when Home had replaced it.
-  When such a turn differs from the cached row, or changed between events
-  even if it came back (`changed`), the cached row also loses its time left
-  and takes the newest position seen as its thumbnail
-  (`HomeReadState.rowAfterTurn`), as Home's list saved for a games wait does
-  on a board turn.
+  When such a turn differs from the cached row, or a board showed it change
+  after that read was sent even if it came back (`changedAt`, the read out
+  then; an account event starts it over, since its row joins the backend's
+  cached list), or a board shows a newer position than the row's (moves
+  made elsewhere), the cached row also loses its time left and takes the
+  newest position seen as its thumbnail if it draws one
+  (`HomeReadState.rowAfterTurn`). Home's list saved for a games wait does
+  the same on a board turn or a newer board position.
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
@@ -447,10 +450,11 @@ Minimum emulator smoke test:
   until they are back (`setSeenAgain`, for up to 3 hours), with nothing on
   the event stream either way; its `accept` still takes it, into a game
   they may never see. So while a real-time invitation is listed, and for
-  3 minutes after the last goes (`challengeSweepLinger`, to catch a
-  challenger who comes back), Home reads the list again every 25 s
-  (`challengeSweepTimer`) unless something is wrong; a read shows nothing
-  while it runs. An opponent's rematch offer does not count: lila makes it
+  3 minutes after one leaves without an answer Lichess confirmed from here
+  (`HomeReadState.challengeSweepLinger`, kept for a Home opened again and
+  cleared on sign-out, to catch a challenger who comes back), Home reads
+  the list again every 25 s (`challengeSweepTimer`) unless something is
+  wrong; a read shows nothing while it runs. An opponent's rematch offer does not count: lila makes it
   up for the event stream from its rematch cache, so the list never has it.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and

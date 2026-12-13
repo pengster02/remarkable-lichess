@@ -14,8 +14,8 @@ TestCase {
         compare(display.terminationLabel("outoftime"), "Time forfeit")
         compare(display.terminationLabel("noStart"), "First move deadline missed")
         compare(display.terminationLabel("timeout"), "Disconnection")
-        compare(display.terminationLabel("unknownFinish"), "Unknown finish")
-        compare(display.terminationLabel("insufficientMaterialClaim"), "Insufficient material")
+        compare(display.terminationLabel("unknownFinish"), "Finished")
+        compare(display.terminationLabel("insufficientMaterialClaim"), "Draw claimed: insufficient material")
     }
 
     function test_mateJudgmentCommentsAreShortenedAndOthersKept() {
