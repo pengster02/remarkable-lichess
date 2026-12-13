@@ -447,13 +447,15 @@ lichess.org and its opening explorer:
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once
-  that wait passes offers it), a game against Stockfish, draw offers,
-  takebacks that follow the account's preference, abort, time gifts (one
-  refused for want of the token's challenge:write scope) and a second action
-  while one posts, resigning, an arena berserk and an arena without one, a
-  Swiss game's mandatory rules, a challenge's own rules, a refused draw claim,
-  chat and a claimed win (and a claim refused once the opponent is back),
-  leaving a board, switching between two games, the Chess960 refusal and a
+  that wait passes offers it), a game against Stockfish (a move and a takeback
+  never post together), draw offers, takebacks that follow the account's
+  preference, abort, time gifts (one refused for want of the token's
+  challenge:write scope) and a second action while one posts, resigning, an
+  arena berserk and an arena without one, a Swiss game's mandatory rules and
+  the clock Lichess starts at its missed first-move deadline, a challenge's
+  own rules, a refused draw claim, chat and a claimed win (and a claim refused
+  once the opponent is back), leaving a board (a rested draw offer stays
+  rested on return), switching between two games, the Chess960 refusal and a
   starting position the board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move,
@@ -526,6 +528,15 @@ and every best move and suggested line survives the legality checks:
 
 ```bash
 REAL_GAMES=/path/to/games.ndjson cargo test --release --features transport --lib real_analysed -- --ignored
+```
+
+The same exports check robustness too: every field of a game, of its
+`gameFull` and of a mid-game `gameState` is replaced in turn by a value of
+another shape or out of range, and nothing that still parses may panic the
+session, History or Review (`MANGLE_GAMES` caps the games, 300 by default):
+
+```bash
+REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games_survive -- --ignored
 ```
 
 Check the lockfile against the RustSec advisory database before a release

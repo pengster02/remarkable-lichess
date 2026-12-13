@@ -706,3 +706,124 @@ fn real_games_replay_as_lichess_streamed_them() {
         eprintln!("{count:5}  {reason}");
     }
 }
+
+/// Every field of a real export, gameFull and gameState, replaced in turn by
+/// a value of another shape or out of range: whatever parses must neither
+/// panic the session, History nor Review. Point `REAL_GAMES` at an export
+/// as for the replay above; `MANGLE_GAMES` caps the games (300 by default).
+#[test]
+#[ignore]
+fn real_games_survive_mangled_fields() {
+    use serde_json::{json, Value};
+    let Ok(path) = std::env::var("REAL_GAMES") else { return };
+    let limit = std::env::var("MANGLE_GAMES").ok().and_then(|limit| limit.parse().ok()).unwrap_or(300);
+    let odd = [
+        json!(null), json!(-1), json!(0), json!(i64::MAX), json!(u64::MAX), json!(1e300), json!(""), json!("zz"),
+        json!("e2e4 e2e4 e9e9"), json!("8/8/8/8/8/8/8/8 w - - 0 1"), json!([]), json!({}), json!(true),
+    ];
+    fn leaves(value: &Value, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        if let Value::Object(map) = value {
+            for (key, child) in map {
+                path.push(key.clone());
+                out.push(path.clone());
+                leaves(child, path, out);
+                path.pop();
+            }
+        }
+    }
+    fn with(value: &Value, path: &[String], replacement: &Value) -> Value {
+        let mut value = value.clone();
+        let mut slot = &mut value;
+        for key in path {
+            slot = &mut slot[key.as_str()];
+        }
+        *slot = replacement.clone();
+        value
+    }
+    let paths_of = |value: &Value| {
+        let mut out = Vec::new();
+        leaves(value, &mut Vec::new(), &mut out);
+        out
+    };
+    let mut panics = Vec::<String>::new();
+    let mut tried = 0usize;
+    let mut probe = |what: String, run: &mut dyn FnMut()| {
+        tried += 1;
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+            panics.push(what);
+        }
+    };
+    let quiet = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    for line in std::fs::read_to_string(&path).unwrap().lines().filter(|line| !line.trim().is_empty()).take(limit) {
+        let game: Value = serde_json::from_str(line).unwrap();
+        let id = game["id"].as_str().unwrap_or("?").to_owned();
+        // History's row and Review's replay of the export.
+        for path in paths_of(&game) {
+            for value in &odd {
+                let row = with(&game, &path, value);
+                probe(format!("{id} history {path:?} = {value}"), &mut || {
+                    if let Ok(row) = serde_json::from_value::<crate::lichess::models::HistoryGame>(row.clone()) {
+                        let _ = row.history_outcome(Some(Color::White));
+                    }
+                    let moves: Vec<&str> = row["moves"].as_str().unwrap_or("").split_whitespace().collect();
+                    let _ = crate::game::replay::replay_export(row["variant"].as_str(), row["initialFen"].as_str(), &moves);
+                });
+            }
+        }
+        // The stream: the game's start, then its moves one frame each.
+        let fen = game["initialFen"].as_str().unwrap_or("startpos").to_owned();
+        let variant = game["variant"].as_str().unwrap_or("standard").to_owned();
+        let Ok(mut position) = starting_position(&fen) else { continue };
+        let mut uci = Vec::new();
+        for san in game["moves"].as_str().unwrap_or("").split_whitespace() {
+            let Ok(chosen) = san.parse::<shakmaty::san::San>().map_err(|_| ()).and_then(|san| san.to_move(&position).map_err(|_| ())) else { break };
+            uci.push(wire_uci(&variant, chosen));
+            position.play_unchecked(chosen);
+        }
+        let frame = |plies: usize| json!({
+            "type": "gameState", "moves": uci[..plies].join(" "), "wtime": 60_000, "btime": 60_000,
+            "winc": 0, "binc": 0, "status": "started",
+        });
+        let full = json!({
+            "type": "gameFull", "id": id, "variant": {"key": variant, "name": variant}, "speed": game["speed"],
+            "rated": game["rated"], "initialFen": fen, "clock": game["clock"], "daysPerTurn": game["daysPerTurn"],
+            "white": {"id": "me", "name": "Me", "rating": 1500}, "black": {"id": "opp", "name": "Opp", "rating": 1500},
+            "state": frame(0),
+        });
+        let play = |full: Value, frames: Vec<Value>| {
+            let Ok(full) = serde_json::from_value::<GameFull>(full) else { return };
+            let Ok((mut session, _)) = GameSession::from_game_full(&full, "me") else { return };
+            for frame in frames {
+                if let Ok(state) = serde_json::from_value::<GameState>(frame) {
+                    let _ = session.apply_stream_update(state);
+                    let _ = session.board_state();
+                }
+            }
+        };
+        let frames: Vec<Value> = (1..=uci.len()).map(frame).collect();
+        for path in paths_of(&full) {
+            for value in &odd {
+                let mangled = with(&full, &path, value);
+                probe(format!("{id} gameFull {path:?} = {value}"), &mut || play(mangled.clone(), frames.clone()));
+            }
+        }
+        // One mid-game frame mangled, then the rest as sent.
+        let middle = uci.len() / 2;
+        for path in paths_of(&frame(middle)) {
+            for value in &odd {
+                let mut mangled = frames.clone();
+                if let Some(slot) = mangled.get_mut(middle.saturating_sub(1)) {
+                    *slot = with(slot, &path, value);
+                }
+                probe(format!("{id} gameState {path:?} = {value}"), &mut || play(full.clone(), mangled.clone()));
+            }
+        }
+    }
+    std::panic::set_hook(quiet);
+    eprintln!("{tried} mangled inputs, {} panics", panics.len());
+    for panic in panics.iter().take(20) {
+        eprintln!("  {panic}");
+    }
+    assert!(panics.is_empty());
+}

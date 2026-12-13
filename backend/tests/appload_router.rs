@@ -802,16 +802,49 @@ fn a_computer_game_takes_back_but_offers_no_draw() {
     assert_eq!(board.last["can_offer_takeback"], true, "{}", board.last);
     assert_eq!(board.last["can_offer_draw"], false, "{}", board.last);
 
-    lichess.route("POST /api/board/game/g1/takeback/true", 200, json!({"ok": true}));
+    // The move endpoint names no ply, so a takeback waits for a move being
+    // sent, and a move for a takeback, rather than land on the other's board.
+    const MOVE: &str = "POST /api/board/game/g1/move/g1f3";
+    lichess.route(MOVE, 200, json!({"ok": true}));
+    lichess.hold(MOVE);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 66,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(MOVE);
+    frontend.send(json!({
+        "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 67,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the takeback during the move", |replies| answered(replies, 67));
+    let refusal = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 67)).unwrap();
+    assert_eq!((&refusal["type"], &refusal["message"]), (&json!("GameActionFailed"), &json!("Wait for your move to be sent.")), "{refusal}");
+    lichess.release(MOVE);
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "started", None));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3", "b8c6"], "started", None));
+    board.read(&mut frontend, "the computer's reply", 4);
+
+    const TAKEBACK: &str = "POST /api/board/game/g1/takeback/true";
+    lichess.route(TAKEBACK, 200, json!({"ok": true}));
+    lichess.hold(TAKEBACK);
     frontend.send(json!({
         "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 70,
         "expected_game_id": "g1", "expected_position_id": board.position_id,
     }));
-    lichess.wait_for_request("POST /api/board/game/g1/takeback/true");
+    lichess.wait_for_request(TAKEBACK);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "f1", "to": "c4", "request_id": 68,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the move during the takeback", |replies| answered(replies, 68));
+    let refusal = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 68)).unwrap();
+    assert_eq!((&refusal["type"], &refusal["reason"]), (&json!("MoveRejected"), &json!("Wait for the takeback to be sent.")), "{refusal}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/move/f1c4")), "{:#?}", lichess.requests());
+    lichess.release(TAKEBACK);
     // Lichess rewinds both moves, since it is our turn.
-    lichess.push(GAME, game_state(&[], "started", None));
-    board.read(&mut frontend, "the board after the takeback", 0);
-    assert_eq!(board.last["legal_moves"].as_array().unwrap().len(), 20);
+    lichess.push(GAME, game_state(&["e2e4", "e7e5"], "started", None));
+    board.read(&mut frontend, "the board after the takeback", 2);
+    assert_eq!(board.last["legal_moves"].as_array().unwrap().len(), 29);
 
     frontend.send(json!({
         "type": "DrawAction", "accept": true, "offer_intent": "offer", "request_id": 71,
@@ -1543,6 +1576,16 @@ fn draw_offers_are_declined_and_accepted_with_a_human() {
     lichess.push(GAME, state(json!({})));
     let declined = board_where(&mut frontend, "our declined offer", &|reply| reply["draw_offered_by_you"] == false);
     assert_eq!(declined["can_offer_draw"], false, "{declined}");
+    // Lichess keeps when this player last offered, but no snapshot says so:
+    // leaving the board and coming back keeps the offer rested.
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+        assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let back = resume(&lichess, &mut frontend, &moves, human());
+    assert_eq!(back.last["can_offer_draw"], false, "{}", back.last);
     lichess.push(GAME, state(json!({"wdraw": true})));
     board_where(&mut frontend, "our offer again", &|reply| reply["draw_offered_by_you"] == true);
     lichess.push(GAME, game_state(&moves, "draw", None));
@@ -3328,6 +3371,8 @@ fn a_swiss_game_keeps_lichess_mandatory_rules() {
     let mut full = game_full(&[], human());
     full["id"] = json!("sw000001");
     full["rated"] = json!(true);
+    // 1.5 s left to make the first move.
+    full["state"]["expiration"] = json!({"idleMillis": 13_500, "millisToMove": 15_000});
     lichess.push(SWISS, full);
     let board = |frontend: &mut Frontend, what: &str, plies: usize| {
         let at = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "sw000001" &&
@@ -3338,6 +3383,18 @@ fn a_swiss_game_keeps_lichess_mandatory_rules() {
     let opened = board(&mut frontend, "the Swiss board", 0);
     assert_eq!((&opened["can_abort"], &opened["can_give_time"]), (&json!(false), &json!(false)), "{opened}");
     assert_eq!(opened["paired_event"], "swiss", "{opened}");
+    assert_eq!(opened["main_clock_paused"], true, "{opened}");
+    assert!(opened["first_move_time_ms"].as_u64().is_some_and(|left| left <= 1_500), "{opened}");
+    // At the deadline Lichess starts a Swiss game's clock rather than abort
+    // it, and streams nothing: a board asked for then shows it running.
+    std::thread::sleep(Duration::from_millis(1_800));
+    frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "sw000001"}));
+    let running = board(&mut frontend, "the board after the deadline", 0);
+    assert_eq!(running["main_clock_paused"], false, "{running}");
+    assert!(running.get("first_move_time_ms").is_none_or(Value::is_null), "{running}");
+    let charged = opened["white_time_ms"].as_u64().unwrap() - running["white_time_ms"].as_u64().unwrap();
+    assert!((1..=1_000).contains(&charged), "the mover pays from the deadline: {running}");
+    assert_eq!(running["black_time_ms"], opened["black_time_ms"], "{running}");
     // The Swiss has its own chat (RoundGame.hasChat): a preset is not posted.
     frontend.send(json!({"type": "SendChat", "game_id": "sw000001", "text": "Good luck"}));
     let replies = frontend.read_until("the refused preset", |replies| has_type(replies, "ChatFailed"));
