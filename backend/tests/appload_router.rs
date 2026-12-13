@@ -844,6 +844,20 @@ fn a_computer_game_takes_back_but_offers_no_draw() {
     assert_eq!((&refusal["type"], &refusal["reason"]), (&json!("MoveRejected"), &json!("Wait for the takeback to be sent.")), "{refusal}");
     assert!(!lichess.requests().iter().any(|request| request.contains("/move/f1c4")), "{:#?}", lichess.requests());
     lichess.release(TAKEBACK);
+    // Lichess answers before its round goes back (BotPlayer.setTakeback), so
+    // until the board shows the takeback a move still waits.
+    let replies = frontend.read_until("the answered takeback", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameActionCompleted" && reply["request_id"] == 70)
+    });
+    board.others.extend(replies);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "f1", "to": "c4", "request_id": 72,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the move before the takeback shows", |replies| answered(replies, 72));
+    let refusal = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 72)).unwrap();
+    assert_eq!((&refusal["type"], &refusal["reason"]), (&json!("MoveRejected"), &json!("Wait for the takeback to reach the board.")), "{refusal}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/move/f1c4")), "{:#?}", lichess.requests());
     // Lichess rewinds both moves, since it is our turn.
     lichess.push(GAME, game_state(&["e2e4", "e7e5"], "started", None));
     board.read(&mut frontend, "the board after the takeback", 2);

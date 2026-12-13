@@ -3317,6 +3317,8 @@ impl LichessBackend {
         }
         // Lichess streams neither a declined draw nor when this player last offered one.
         let draw_answer = offer.filter(|_| request.action == GameAction::Draw).map(|offer| offer.accept);
+        // A takeback offered or accepted, as opposed to declined or withdrawn.
+        let takeback_yes = request.action == GameAction::Takeback && !offer.is_some_and(|offer| !offer.accept);
         let declines = offer.is_some_and(|offer| !offer.accept);
         let offer = offer.filter(|offer| offer.offer_intent.is_some() || offer.expected_position_id.is_some());
         let scoped = expected_game_id.is_some() || request.request_id.is_some();
@@ -3405,6 +3407,7 @@ impl LichessBackend {
                         (GameAction::Berserk, _) => { game.mark_berserked(); true }
                         (GameAction::AddTime, _) => game.mark_time_given(),
                         (GameAction::Draw, Some(false)) => { game.mark_draw_declined(); true }
+                        (GameAction::Takeback, _) if takeback_yes => { game.mark_takeback_sent(); false }
                         _ => false,
                     };
                     (BackendMessage::GameActionCompleted { game_id, request }, marked.then(|| game.board_update()))

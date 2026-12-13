@@ -43,6 +43,10 @@ pub struct GameSession {
     prior_moves_before_prediction: Option<String>,
     pending_move: Option<PendingMove>,
     pending_game_action: Option<PendingGameAction>,
+    // A takeback offered or accepted, and answered, at this many plies:
+    // Lichess answers before its round goes back (BotPlayer.setTakeback tells
+    // the round and returns), so moves wait until a board shows it.
+    takeback_sent: Option<(usize, Instant)>,
     pub initial_fen: String,
     review_requires_initial_fen: bool,
     initial_in_check: bool,
@@ -144,6 +148,10 @@ const SWISS_DRAW_MIN_PLIES: usize = 60;
 // Pov.remainingSeconds rounds to whole seconds: a reading this far under the
 // initial time is a running clock, not rounding.
 const SILENT_CLOCK_START_MARGIN_MS: u64 = 2000;
+
+// How long moves wait for an answered takeback to show before Lichess is
+// taken to have dropped it, as it does an offer it cannot take, silently.
+const TAKEBACK_ECHO_WAIT: Duration = Duration::from_millis(2500);
 
 // scalachess Clock.moretimeable: a player at 2 hours gets no more.
 const MORETIME_LIMIT_MS: u64 = 2 * 60 * 60 * 1000;
@@ -635,6 +643,7 @@ impl GameSession {
             prior_moves_before_prediction: None,
             pending_move: None,
             pending_game_action: None,
+            takeback_sent: None,
             initial_fen: full.initial_fen.clone(),
             review_requires_initial_fen: full.variant.key == "fromPosition",
             initial_in_check: replay.initial_in_check,
@@ -1179,6 +1188,7 @@ impl GameSession {
         state.moves = moves.unwrap_or_else(|| std::mem::take(&mut self.state.moves));
         self.wire_moves = wire_moves;
         self.state = state;
+        self.release_seen_takeback();
         self.note_own_draw_offer();
         self.state_received_at = boot_clock::now();
         self.game_stream_connected = game_stream_connected;
@@ -1240,6 +1250,10 @@ impl GameSession {
     }
 
     pub fn inherit_pending_requests(&mut self, previous: &mut Self, board: &mut BackendMessage) {
+        if self.position_history.first() == previous.position_history.first() {
+            self.takeback_sent = previous.takeback_sent.take();
+            self.release_seen_takeback();
+        }
         if self.position_history.first() == previous.position_history.first() {
             // A snapshot cannot show that the clock kept running after a takeback
             // into the opening, nor when this player last offered a draw.
@@ -1317,6 +1331,24 @@ impl GameSession {
         self.own_draw_offer_plies.dedup();
     }
 
+    /// A takeback offer or acceptance Lichess has answered: moves wait until
+    /// a board shows it (fewer plies, or this player's offer standing) or
+    /// TAKEBACK_ECHO_WAIT passes.
+    pub fn mark_takeback_sent(&mut self) {
+        self.takeback_sent = Some((self.move_history.len(), boot_clock::now()));
+    }
+
+    fn release_seen_takeback(&mut self) {
+        let proposing = if self.your_color == "black" { self.state.btakeback } else { self.state.wtakeback };
+        if self.takeback_sent.is_some_and(|(plies, _)| self.move_history.len() < plies || proposing) {
+            self.takeback_sent = None;
+        }
+    }
+
+    fn takeback_unseen(&self, now: Instant) -> bool {
+        self.takeback_sent.is_some_and(|(_, sent_at)| now.saturating_duration_since(sent_at) < TAKEBACK_ECHO_WAIT)
+    }
+
     pub fn move_pending(&self) -> bool {
         self.pending_move.is_some()
     }
@@ -1387,6 +1419,10 @@ impl GameSession {
         // could be played on the position the takeback goes back to.
         if self.pending_game_action.as_ref().is_some_and(|pending| pending.request.action == GameAction::Takeback) {
             return Err("Wait for the takeback to be sent.");
+        }
+        // Lichess has answered a takeback its round may not have made yet.
+        if self.takeback_unseen(boot_clock::now()) {
+            return Err("Wait for the takeback to reach the board.");
         }
         let found = self
             .legal
@@ -3177,6 +3213,52 @@ mod tests {
 
     // lila TakebackState: a declined proposal makes the proposer wait
     // min(n, 10)² × 10 s; an accepted takeback starts afresh.
+    #[test]
+    fn moves_wait_for_an_answered_takeback_to_reach_the_board() {
+        let frame = |moves: &str, wtakeback: bool| serde_json::from_value::<GameState>(serde_json::json!({
+            "moves": moves, "wtime": 590000, "btime": 590000, "winc": 0, "binc": 0, "status": "started",
+            "wtakeback": wtakeback,
+        })).unwrap();
+        let wait = Err("Wait for the takeback to reach the board.");
+        // Lichess answers "Take back" against the computer before its round
+        // goes back; the computer's reply can land first. Neither move is
+        // posted until the board shows the takeback.
+        let mut full = sample_full("e2e4");
+        full.rated = false;
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.mark_takeback_sent();
+        session.apply_state_update(frame("e2e4 e7e5", false)).unwrap();
+        assert_eq!(session.try_move("d2", "d4", None), wait, "the reply does not show the takeback");
+        session.apply_state_update(frame("", false)).unwrap();
+        assert_eq!(session.try_move("d2", "d4", None), Ok("d2d4".into()));
+        // A later move by the opponent does not bring the wait back.
+        session.apply_state_update(frame("d2d4 d7d5", false)).unwrap();
+        assert!(session.try_move("c2", "c4", None).is_ok());
+
+        // An offer to a person shows as this player's standing proposal.
+        let mut full = sample_full("e2e4 e7e5");
+        full.rated = false;
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.mark_takeback_sent();
+        assert_eq!(session.try_move("g1", "f3", None), wait);
+        session.apply_state_update(frame("e2e4 e7e5", true)).unwrap();
+        assert!(session.try_move("g1", "f3", None).is_ok());
+
+        // A reconnect's snapshot before the takeback keeps the wait.
+        let (mut sent, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        sent.mark_takeback_sent();
+        let (mut reconnected, mut board) = GameSession::from_game_full(&full, "my-id").unwrap();
+        reconnected.inherit_pending_requests(&mut sent, &mut board);
+        assert_eq!(reconnected.try_move("g1", "f3", None), wait);
+
+        // One Lichess dropped never shows: the wait ends on its own.
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.mark_takeback_sent();
+        assert_eq!(session.try_move("g1", "f3", None), wait);
+        session.takeback_sent = session.takeback_sent.map(|(plies, at)| (plies, at - TAKEBACK_ECHO_WAIT));
+        assert!(session.try_move("g1", "f3", None).is_ok());
+    }
+
     #[test]
     fn a_declined_takeback_waits_as_lichess_does() {
         let mut full = sample_full("e2e4 e7e5 g1f3 b8c6");
