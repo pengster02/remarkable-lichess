@@ -669,12 +669,17 @@ Minimum emulator smoke test:
   Challenge a friend. A kept position start shows as a note, and another mode
   or Rated drops it. The card's two rows go three-up at `fontSmall` instead of
   gaining a third row, which would push the card over the board.
-- Quick pairing's Opponents row (Any, ±200, ±400) sits under the rating line
+- Quick pairing's Opponents row (Near, ±200, ±400) sits under the rating line
   and sends `CreateSeek.rating_range: {min, max}`: your rating at the chosen
   speed (correspondence for Days) ± the choice, clamped to lila's Glicko
-  bounds 400–4000. "Any" leaves the field out, and so does a provisional or
+  bounds 400–4000. "Near" leaves the field out, and so does a provisional or
   missing rating, as in Lichess mobile; a muted note then holds the row's
-  place. The backend sends `ratingRange=min-max` for real-time and
+  place. Without a range lila still pairs a real-time seek near your rating
+  (`RatingRange.defaultFor`, the fifth of players around it, or a pool's own
+  gap), hence "Near"; a correspondence seek is open to anyone, so Days says
+  "Any". A real-time seek that chose a side pairs only with one that chose
+  the other (`TriColor.compatibleWith`) and skips the pools, so a muted note
+  under the side says the wait is often longer. The backend sends `ratingRange=min-max` for real-time and
   correspondence seeks alike (the spec puts it in their shared part) and
   answers min ≥ max or a bound outside 400–4000 with `SeekFailed`, never
   posting it. lila reads a high end of 2900 or more (`RatingRange.max`) as no

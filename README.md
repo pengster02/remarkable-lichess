@@ -70,8 +70,9 @@ For an open challenge, scan the QR code with your phone or share the link.
 Choose White or Black if you want the link to claim a specific side. New game
 shows your rating for the chosen speed and remembers your last setup for the
 rest of the session. Quick pairing can keep to **Opponents** within ±200 or
-±400 of that rating, by clock or by days; with a provisional rating, or none
-yet at that speed, it pairs with anyone and says why.
+±400 of that rating, by clock or by days. Otherwise Lichess pairs a real-time
+seek near your rating ("Near") and a correspondence seek with anyone ("Any");
+the form says why when a provisional rating, or none yet, leaves no choice.
 
 | Home | New game | Challenges and computer |
 | --- | --- | --- |

@@ -147,10 +147,15 @@ Rectangle {
           selectedSpeedRating.rating + (selectedSpeedRating.provisional === true ? "?" : "")
         : ""
     // Quick pairing can keep to opponents near your rating at the chosen
-    // speed, as Lichess mobile's rating filter does: 0 is any opponent,
+    // speed, as Lichess mobile's rating filter does: 0 sends no range,
     // otherwise this many points either side. Real-time and correspondence
     // seeks both take it (api-board-seek.yaml's shared `ratingRange`).
     property int ratingRangeDelta: 0
+    // With no range a correspondence seek is open to anyone (lila
+    // Seek.realRatingRange), but a real-time one still pairs near your
+    // rating: lila's default band, the fifth of players around it
+    // (RatingRange.defaultFor), or a pool's own rating gap.
+    readonly property string openRangeLabel: correspondenceActive ? "Any" : "Near"
     readonly property var ratingRangeDeltas: [0, 200, 400]
     // Lichess ratings run from 400 to 4000 (lila's Glicko bounds), so a
     // range is clamped to them and never inverts. lila's seek range reads a
@@ -168,15 +173,17 @@ Rectangle {
             entry.rating === Math.floor(entry.rating) &&
             entry.rating >= ratingRangeFloor && entry.rating <= ratingRangeCeiling
     }
-    // What a seek sends: {min, max}, or null for any opponent.
+    // What a seek sends: {min, max}, or null to leave the range to Lichess.
     readonly property var seekRatingRange: ratingRangeAvailable && ratingRangeDelta > 0
         ? ratingRangeAround(selectedSpeedRating.rating, ratingRangeDelta) : null
     // Holds the control's place when no range can be offered, saying why.
     readonly property string ratingRangeNote: {
         if (ratingRangeAvailable) return ""
-        if (selectedSpeedRating && selectedSpeedRating.provisional === true) return "Any: your rating is provisional."
+        var lead = correspondenceActive ? "Any: " : "Near your rating: "
+        if (selectedSpeedRating && selectedSpeedRating.provisional === true)
+            return correspondenceActive ? "Any: your rating is provisional." : "Near your rating, still provisional."
         var speed = correspondenceActive ? "correspondence" : speedKey(clockMinutes, clockIncrement)
-        return speed ? "Any: no " + chessDisplay.speedLabel(speed) + " rating yet." : "Any: no clock chosen yet."
+        return lead + (speed ? "no " + chessDisplay.speedLabel(speed) + " rating yet." : "no clock chosen yet.")
     }
 
     // A result card's Rematch or New opponent: the finished game's terms
@@ -455,7 +462,7 @@ Rectangle {
         }, range))
     }
 
-    // Any opponent leaves the range out, as the API advises.
+    // No range leaves the field out, as the API advises.
     function withRatingRange(message, range) {
         if (range) message.rating_range = {min: range.min, max: range.max}
         return message
@@ -1137,7 +1144,7 @@ Rectangle {
                 width: (parent.width - parent.spacing) * 3 / 5
                 darkMode: seekScreen.darkMode
                 options: seekScreen.ratingRangeDeltas.map(function(delta) {
-                    return {id: String(delta), label: delta > 0 ? "±" + delta : "Any"}
+                    return {id: String(delta), label: delta > 0 ? "±" + delta : seekScreen.openRangeLabel}
                 })
                 value: String(seekScreen.ratingRangeDelta)
                 onSelected: (value) => seekScreen.ratingRangeDelta = Number(value)
@@ -1216,6 +1223,22 @@ Rectangle {
                 font.pixelSize: theme.fontSmall
                 color: theme.textMuted
             }
+        }
+
+        // lila pairs a real-time seek that chose a side only with one that
+        // chose the other (TriColor.compatibleWith), and keeps it out of the
+        // quick pools (Hook.seemsCompatibleWithPools), so it often waits.
+        Text {
+            objectName: "seekChosenColorNote"
+            width: parent.width
+            visible: seekScreen.showingSetup && seekScreen.mode === "seek" && !seekScreen.correspondenceActive
+                && seekScreen.selectedColor !== "random"
+            text: "A chosen side pairs only with someone who chose the other, so the wait is often longer."
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
         }
 
         // A Rematch's position stays with the form after a decline, so a
