@@ -167,16 +167,20 @@ Rectangle {
     }).map(function(challenge) { return challenge.id })
     readonly property bool realTimeInvitationListed: homeScreen.realTimeInvitationIds.length > 0
     // The real-time invitations listed before the last change, and the
-    // invitations Lichess confirmed answering from here (the backend says so
-    // before it reads the list again), which do not come back.
+    // invitations Lichess confirmed answering from here, which do not come
+    // back. Only a list read from Lichess can show it leaving one out: a
+    // cached list replays the backend's own removal after an event (a
+    // cancel, a start, an answer from here arriving first).
     property var listedRealTimeInvitationIds: []
     property var answeredInvitationIds: []
+    property bool applyingReadChallengeList: false
     readonly property int challengeSweepLingerMs: 180000
     onRealTimeInvitationIdsChanged: {
         var listed = homeScreen.realTimeInvitationIds
         var answered = homeScreen.answeredInvitationIds
-        var left = homeScreen.listedRealTimeInvitationIds.some(function(id) {
-            return listed.indexOf(id) === -1 && answered.indexOf(id) === -1
+        var answering = homeScreen.pendingChallengeId
+        var left = homeScreen.applyingReadChallengeList && homeScreen.listedRealTimeInvitationIds.some(function(id) {
+            return listed.indexOf(id) === -1 && answered.indexOf(id) === -1 && id !== answering
         })
         homeScreen.listedRealTimeInvitationIds = listed
         if (left) homeScreen.readState.challengeSweepLinger.extend(homeScreen.challengeSweepLingerMs)
@@ -1056,7 +1060,9 @@ Rectangle {
             // A list kept from an earlier read, replayed before a read or a
             // failure, proves nothing: the failure's card stays through it.
             if (msg.cached !== true) homeScreen.challengesError = ""
+            homeScreen.applyingReadChallengeList = msg.cached !== true
             homeScreen.pendingChallenges = msg.challenges || []
+            homeScreen.applyingReadChallengeList = false
         } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined") {
             var id = msg.game_id || msg.challenge_id
             homeScreen.noteAnsweredInvitation(id)

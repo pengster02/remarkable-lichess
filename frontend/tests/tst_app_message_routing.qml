@@ -10345,7 +10345,7 @@ TestCase {
 
     // A turn that went over to the opponent brings the board's position to
     // the cached row.
-    function test_aTurnTheOpponentNowHasDropsTheCachedTimeLeft() {
+    function test_aTurnTheOpponentNowHasBringsTheBoardPosition() {
         app.navigateTo("HomeScreen.qml")
         var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800,
                      fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
@@ -10362,6 +10362,77 @@ TestCase {
         compare(homeRowSummaries(screen.item)[0], "corrA: Their move")
         compare(row.fen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")
         compare(row.last_move, "e2e4")
+    }
+
+    // A move and the reply seen with no read sent since the last answered
+    // one: that read's cache cannot have them.
+    function test_aTurnBackWithNoReadSinceDropsTheCachedTimeLeft() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 176400}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        var answered = latestHomeRequest()
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA"))
+        endpoint.reply(afterE4State())
+        endpoint.reply(afterE5State())
+        compare(latestHomeRequest(), answered, "no read sent from the board")
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move")
+    }
+
+    // Lichess sends a blindfold player's games with a blank board: it is
+    // nothing to compare a board with, and it stays blank.
+    function test_aBlindfoldRowKeepsItsBlankBoardAndTimeLeft() {
+        app.navigateTo("HomeScreen.qml")
+        var blank = "8/8/8/8/8/8/8/8"
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 176400,
+                     fen: blank, color: "white"}
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is limiting requests.",
+                        retry_after_ms: 600000, cached_games: {games: [listA], age_ms: 1000}})
+        var readState = screen.item.readState
+        compare(readState.gamesWait.games[0].correspondence_seconds_left, 176400)
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA"))
+        compare(readState.gamesWait.games[0].correspondence_seconds_left, 176400, "the list saved for the wait")
+        compare(readState.gamesWait.games[0].fen, blank)
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 2d 0h left")
+        compare(screen.item.ongoingGames[0].fen, blank)
+        // A turn that moved on takes the time, and the board stays blank.
+        app.openGame("corrA")
+        endpoint.reply(afterE4State())
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Their move")
+        compare(screen.item.ongoingGames[0].fen, blank)
+    }
+
+    // An answer from here whose event the backend's cached list brings
+    // before the reply starts no challenge reads.
+    function test_anAnswerFromHereWhoseEventComesFirstStartsNoReads_data() {
+        return [{tag: "decline", action: "decline"}, {tag: "accept", action: "accept"}]
+    }
+
+    function test_anAnswerFromHereWhoseEventComesFirstStartsNoReads(data) {
+        app.navigateTo("HomeScreen.qml")
+        var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        verify(app.respondToChallenge(data.action, "blitz001"))
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var readState = screen.item.readState
+        endpoint.reply({type: "PendingChallenges", challenges: [], cached: true})
+        verify(!readState.challengeSweepLinger.running)
+        if (data.action === "decline") {
+            endpoint.reply({type: "ChallengeDeclined", challenge_id: "blitz001", request_id: request.request_id})
+            endpoint.reply({type: "PendingChallenges", challenges: []})
+            verify(!readState.challengeSweepLinger.running)
+        }
     }
 
     // A correspondence board after 1.e4 (Black to move) and after 1...e5.

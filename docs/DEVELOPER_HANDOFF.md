@@ -411,9 +411,11 @@ Minimum emulator smoke test:
   then; an account event starts it over, since its row joins the backend's
   cached list), or a board shows a newer position than the row's (moves
   made elsewhere), the cached row also loses its time left and takes the
-  newest position seen as its thumbnail if it draws one
+  newest position seen as its thumbnail if it shows one
   (`HomeReadState.rowAfterTurn`). Home's list saved for a games wait does
-  the same on a board turn or a newer board position.
+  the same on a board turn or a newer board position. A blindfold player's
+  rows come with a blank board (lila `JsonView.maybeFen`), which
+  `showsPosition` keeps out of both the comparison and the update.
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
@@ -451,11 +453,15 @@ Minimum emulator smoke test:
   until they are back (`setSeenAgain`, for up to 3 hours), with nothing on
   the event stream either way; its `accept` still takes it, into a game
   they may never see. So while a real-time invitation is listed, and for
-  3 minutes after one leaves without an answer Lichess confirmed from here
+  3 minutes after a list read from Lichess leaves one out unanswered
   (`HomeReadState.challengeSweepLinger`, kept for a Home opened again and
   cleared on sign-out, to catch a challenger who comes back), Home reads
   the list again every 25 s (`challengeSweepTimer`) unless something is
-  wrong; a read shows nothing while it runs. An opponent's rematch offer does not count: lila makes it
+  wrong; a read shows nothing while it runs. A cached list leaving one out
+  replays the backend's own removal after an event (a cancel, a start, the
+  event of an answer from here, which can come before its reply), and an
+  invitation answered or being answered from here does not come back, so
+  neither starts the linger. An opponent's rematch offer does not count: lila makes it
   up for the event stream from its rematch cache, so the list never has it.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
