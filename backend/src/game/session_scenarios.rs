@@ -669,14 +669,14 @@ fn real_games_replay_as_lichess_streamed_them() {
             _ => {}
         }
         *reasons.entry(format!("{variant} {status}: {}", result.reason)).or_default() += 1;
-        // History's row, which has the final position but not the moves, ends
-        // the same way, short of what only the moves show.
+        // History's row, with the final position and the moves, ends the same
+        // way, short of an agreement, which the export does not name.
         let mut row = game.clone();
         row["lastFen"] = Fen::from_position(&session.position, EnPassantMode::Legal).to_string().into();
         let row: crate::lichess::models::HistoryGame = serde_json::from_value(row).unwrap();
         let (_, termination) = row.history_outcome(Some(Color::White));
-        let moves_only = matches!(result.reason.as_str(), "Threefold repetition" | "Draw by agreement");
-        assert_eq!(termination, if moves_only { "Draw" } else { result.reason.as_str() }, "{context}: History's row");
+        let agreed = result.reason == "Draw by agreement";
+        assert_eq!(termination, if agreed { "Draw" } else { result.reason.as_str() }, "{context}: History's row");
         // Review of the export reaches the line the finished board announced.
         let archive_fen = (variant == "fromPosition").then_some(fen.as_str());
         let replay = crate::game::replay::replay_export(Some(&variant), archive_fen, &client.moves)

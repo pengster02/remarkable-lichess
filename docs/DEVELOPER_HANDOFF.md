@@ -173,9 +173,9 @@ lichess.org and its opening explorer:
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload (a challenge's limit is its account's own).
 - History and review: history paging and filters, a game drawn on time named
-  from its final position, a provisional opponent rating, a game Lichess no
-  longer has, a page or a game too large to send, PGN export, failed and
-  rate-limited loads, cancelled loads, review with Lichess's suggested lines
+  from its final position and one drawn by repetition from its moves, a
+  provisional opponent rating, a game Lichess no longer has, a page or a game
+  too large to send, PGN export, failed and rate-limited loads, cancelled loads, review with Lichess's suggested lines
   and both players' summaries, cloud evaluations and a full evaluation queue,
   a set-position review proven by the board or kept for it, the opening
   explorer and saved variations.
@@ -212,9 +212,11 @@ SCENARIO_CASES=5000 cargo test --release --lib scenarios
 
 The same checks also run on real games. Point `REAL_GAMES` at an NDJSON
 export with moves and clocks, such as a finished arena's
-`https://lichess.org/api/tournament/{id}/games?moves=true&clocks=true`. Each
-standard or From Position game is streamed to the session with its real
-clocks and end, and Review must reach the same line:
+`https://lichess.org/api/tournament/{id}/games?moves=true&clocks=true` or a
+Swiss's `https://lichess.org/api/swiss/{id}/games?clocks=true`; both answer
+without a token. Each standard or From Position game is streamed to the
+session with its real clocks and end, its History row must name the same
+ending, and Review must reach the same line:
 
 ```bash
 REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games -- --ignored
