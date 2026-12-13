@@ -229,7 +229,12 @@ def run(binary, online):
                 "lichess.org's refusal of a made-up token",
                 lambda reply: reply["type"] in ("LoginFailed", "TokenInvalid", "TokenVerified"), timeout=90)
             check(refusal["type"] != "TokenVerified", "a made-up token was accepted")
-            passed.append(f"asks lichess.org over TLS and is refused: {refusal.get('reason', refusal['type'])!r}")
+            reason = refusal.get("reason", "")
+            # Only Lichess's own answer shows that TLS worked: a failed connection
+            # is a LoginFailed too ("Could not verify your sign-in...").
+            answered = "rejected" in reason or refusal.get("retry_after_ms") is not None
+            check(answered, f"lichess.org did not answer the sign-in: {reason!r}")
+            passed.append(f"asks lichess.org over TLS and is refused: {reason!r}")
 
         status = backend.close()
         check(status == 0, f"the backend exits 0 when the frontend closes, not {status}")

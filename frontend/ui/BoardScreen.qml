@@ -597,6 +597,7 @@ Rectangle {
     onDisplayedClockChanged: {
         // A fresh snapshot shifts the tick phase even when the interval stays equal.
         if (clockTimer.running) clockTimer.rearm()
+        if (swissDeadlineTimer.running) swissDeadlineTimer.restart()
     }
     ClockTickTimer {
         id: clockTimer
@@ -1013,8 +1014,22 @@ Rectangle {
     readonly property bool swissFirstMoveLapsed: boardScreen.pairedEvent === "swiss" &&
         boardScreen.gameplayAvailable && boardScreen.displayFirstMoveTimeMs() === 0
     onSwissFirstMoveLapsedChanged: {
-        if (boardScreen.swissFirstMoveLapsed && boardScreen.backendSender)
+        if (boardScreen.swissFirstMoveLapsed) boardScreen.askForSwissClock()
+    }
+    function askForSwissClock() {
+        if (boardScreen.backendSender)
             boardScreen.backendSender({type: "RequestBoardSnapshot", game_id: boardScreen.gameId})
+    }
+    // With the live clock off nothing counts the deadline down, so a timer set
+    // from each board asks at the deadline. An answer that comes too early
+    // still names the deadline, and sets the timer again.
+    Timer {
+        id: swissDeadlineTimer
+        objectName: "swissDeadlineTimer"
+        running: boardScreen.pairedEvent === "swiss" && boardScreen.gameplayAvailable &&
+            !boardScreen.liveClockEnabled && boardScreen.displayedClock.firstMoveMs > 0
+        interval: Math.max(1, boardScreen.displayedClock.firstMoveMs || 0)
+        onTriggered: boardScreen.askForSwissClock()
     }
 
     function displayFirstMoveTimeMs() {
