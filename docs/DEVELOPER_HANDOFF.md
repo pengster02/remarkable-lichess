@@ -374,6 +374,10 @@ Minimum emulator smoke test:
   opponent's offer, or a past position shown. It opens through
   `openGame(gameId, true)`, which leaves this game and starts a new board, as
   Back to Home and Resume would, instead of switching the board in place.
+  Rematches and event pairings open a new board the same way. A board handed
+  another game in place anyway opens it as a new board would: its game-change
+  path closes Game actions and Moves, stops drawing and drops a flip
+  (`leaveGameView`), besides the game's own state.
 - Turn, submission, check, premove, and connection status share one compact
   Fast-refresh line in the top player bar. A real-time game cannot navigate
   Home while playable; GameOver reveals the top bar's Back and the result
