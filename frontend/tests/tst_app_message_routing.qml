@@ -6944,18 +6944,24 @@ TestCase {
     }
 
     // Lichess gives nothing until the opponent has used an hour of their turn,
-    // and no board marks the hour: the gift comes back when the backend's
-    // give_time_available_in_ms lapses. A newer board restarts or ends the wait.
+    // and no board marks the hour: when the backend's give_time_available_in_ms
+    // lapses the board asks for the backend's own board, which brings the gift
+    // back. A newer board restarts or ends the wait.
     function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour_data() {
         return [{tag: "the wait lapses", next: null, shown: true},
-                {tag: "a newer board restarts it", shown: false,
+                {tag: "a newer board restarts it", shown: false, waiting: true,
                  next: {turn: "black", legal_moves: [], can_give_time: false, give_time_resets_days: 3,
                         give_time_available_in_ms: 600000}},
                 {tag: "a newer board without the wait", shown: false,
                  next: {turn: "black", legal_moves: [], can_give_time: false, give_time_resets_days: 3}},
                 {tag: "the opponent moves first", shown: false, next: {turn: "white", can_give_time: false}},
                 {tag: "the game ends first", shown: false,
-                 next: {turn: "black", legal_moves: [], can_give_time: false, outcome: {result: "black", reason: "Resignation"}}}]
+                 next: {turn: "black", legal_moves: [], can_give_time: false, outcome: {result: "black", reason: "Resignation"}}},
+                {tag: "a game-over message ends it", shown: false,
+                 finish: {type: "GameOver", game_id: "corrA", result: "white", reason: "Resignation"}},
+                {tag: "an unavailable final position ends it", shown: false,
+                 finish: {type: "FinalPositionUnavailable", game_id: "corrA", review_supported: true,
+                          your_color: "white", outcome: {result: "white", reason: "Resignation"}}}]
     }
 
     function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour(data) {
@@ -6966,22 +6972,40 @@ TestCase {
         board.showGameActions = true
         var gift = findChild(board, "giveTimeAction")
         verify(gift && !gift.visible)
+        function snapshotRequests() {
+            return Array.prototype.filter.call(endpoint.sentMessages, function(message) {
+                return message.type === "RequestBoardSnapshot" && message.game_id === "corrA"
+            }).length
+        }
         if (data.next) endpoint.reply(correspondenceState("corrA", data.next))
+        if (data.finish) {
+            endpoint.reply(data.finish)
+            verify(board.gameOver && !findChild(board, "giveTimeWait").running)
+        }
         if (data.shown) {
-            tryCompare(gift, "visible", true)
+            tryVerify(function() { return snapshotRequests() === 1 })
+            verify(!gift.visible)
+            endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: true,
+                                                         give_time_resets_days: 3}))
+            verify(gift.visible)
             compare(gift.actionText, "Reset opponent's clock to 3 days")
         } else {
             wait(400)
             verify(!gift.visible)
+            compare(snapshotRequests(), 0)
+            compare(findChild(board, "giveTimeWait").running, data.waiting === true)
         }
     }
 
     // The opponent's hour runs while the tablet sleeps, which Qt's timers do
     // not count: the first look after waking finds it over by the clock and
-    // brings the gift back, and a look before the hour waits on.
+    // asks for the backend's board, and a look before the hour waits on. A
+    // clock set forward looks the same here; the backend's board, on a clock
+    // that counts sleep and no setting, gives the rest of the wait.
     function test_theGiftWaitCountsTheTabletsSleep_data() {
-        return [{tag: "slept past the hour", sleptMs: 3000001, shown: true},
-                {tag: "slept part of it", sleptMs: 1200000, shown: false}]
+        return [{tag: "slept past the hour", sleptMs: 3000001, lapsed: true, leftMs: 0},
+                {tag: "slept part of it", sleptMs: 1200000, lapsed: false, leftMs: 0},
+                {tag: "the clock was set forward", sleptMs: 7200000, lapsed: true, leftMs: 2940000}]
     }
 
     function test_theGiftWaitCountsTheTabletsSleep(data) {
@@ -6996,23 +7020,42 @@ TestCase {
         var giftWait = findChild(board, "giveTimeWait")
         verify(giftWait.running && !gift.visible)
         compare(giftWait.interval, 60000)
+        function snapshotRequests() {
+            return Array.prototype.filter.call(endpoint.sentMessages, function(message) {
+                return message.type === "RequestBoardSnapshot" && message.game_id === "corrA"
+            }).length
+        }
         // Asleep: the wall clock moves on, and the minute's count runs out
         // only after waking.
         wall += data.sleptMs
         giftWait.triggered()
-        compare(gift.visible, data.shown)
-        compare(giftWait.running, !data.shown)
-        if (!data.shown) {
+        verify(!gift.visible)
+        compare(snapshotRequests(), data.lapsed ? 1 : 0)
+        compare(giftWait.running, !data.lapsed)
+        if (!data.lapsed) {
             compare(giftWait.interval, 60000)
             wall += 3000000 - data.sleptMs - 30000
             giftWait.triggered()
-            verify(!gift.visible)
+            compare(snapshotRequests(), 0)
             compare(giftWait.interval, 30000)
             wall += 30000
             giftWait.triggered()
-            verify(gift.visible && !giftWait.running)
+            compare(snapshotRequests(), 1)
+            verify(!giftWait.running)
         }
-        compare(gift.actionText, "Reset opponent's clock to 3 days")
+        var reply = {turn: "black", legal_moves: [], can_give_time: data.leftMs === 0, give_time_resets_days: 3}
+        if (data.leftMs > 0) reply.give_time_available_in_ms = data.leftMs
+        endpoint.reply(correspondenceState("corrA", reply))
+        compare(gift.visible, data.leftMs === 0)
+        compare(giftWait.running, data.leftMs > 0)
+        if (data.leftMs > 0) {
+            compare(giftWait.interval, 60000)
+            wall += data.leftMs
+            giftWait.triggered()
+            compare(snapshotRequests(), 2)
+        } else {
+            compare(gift.actionText, "Reset opponent's clock to 3 days")
+        }
     }
 
     function test_pendingBoardActionSurvivesReopenAndRejectsOldReplies() {
@@ -9526,9 +9569,10 @@ TestCase {
     // Heard before sign-in, which clears what New game remembers, the post
     // is recorded once signed in; a sign-out before it forgets it.
     function test_aSeekPostingHeardBeforeSignInIsKeptForIt() {
+        var testCase = this
         var fresh = function() {
             SeekMemory.reset()
-            app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+            app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), testCase)
             endpoint = findChild(app, "testAppLoadEndpoint")
             screen = findChild(app, "screenLoader")
         }
@@ -13649,6 +13693,80 @@ TestCase {
                         moves: [], fens: [startFen], your_color: "white"})
         compare(screen.item.pgnGameId, "fpu00001")
         compare(findChild(screen.item, "reviewOpponentRating").text, data.text)
+    }
+
+    // A board handed another game's unavailable finish keeps nothing the old
+    // game said of itself: an arena game's event no longer takes the casual
+    // game's result to the next arena pairing, as a new board's would not.
+    function test_anUnavailableFinishOfAnotherGameForgetsTheOldGame() {
+        app.openGame("event001")
+        var state = boardState("event001")
+        state.your_player = {id: "player", name: "player", rating: 1500, title: "CM", provisional: true}
+        state.opponent_player = {id: "rival", name: "Rival", ai_level: 0}
+        state.paired_event = "arena"
+        state.initial_clock_ms = 180000
+        state.speed = "blitz"
+        state.position_id = 3
+        state.fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        state.turn = "black"
+        state.position_history = [startFen, state.fen]
+        state.move_history = ["e4"]
+        state.last_move = "e2e4"
+        endpoint.reply(state)
+        var board = screen.item
+        compare(board.pairedEvent, "arena")
+        compare(board.initialClockMs, 180000)
+        compare(board.gameSpeed, "blitz")
+        compare(board.yourName, "player")
+        verify(board.lastMove !== null)
+        compare(board.livePositionId, 3)
+        app.openGame("casual01")
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "casual01", review_supported: true,
+                        your_color: "white", opponent: {id: "owl", name: "Owl", rating: 1750},
+                        outcome: {result: "white", reason: "Resignation"}})
+        compare(screen.item, board)
+        verify(board.finishedGameSelected)
+        compare(board.pairedEvent, "")
+        compare(board.yourName, "")
+        compare(board.yourRating, null)
+        compare(board.yourTitle, "")
+        verify(!board.yourProvisional)
+        compare(board.initialClockMs, null)
+        compare(board.gameSpeed, "")
+        compare(board.lastMove, null)
+        verify(!board.inCheck)
+        verify(!Number.isInteger(board.livePositionId))
+        compare(board.captureHistory, null)
+        endpoint.reply({type: "GameStarted", game_id: "event002", speed: "blitz", board_supported: true,
+                        paired_event: "arena"})
+        compare(app.selectedGameId, "casual01")
+    }
+
+    // An unavailable finish of the same game that cannot name a side clears
+    // the opponent's name, and with it what Lichess said of their account:
+    // no title, patron wings or flair stand on an unnamed player.
+    function test_aSidelessUnavailableFinishClearsTheWholeOpponent() {
+        app.openGame("same0001")
+        var state = boardState("same0001")
+        state.opponent_player = {id: "gm1", name: "Magnus", title: "GM", rating: 2800, provisional: true}
+        endpoint.reply(state)
+        endpoint.reply({type: "PlayerStatuses", game_id: "same0001",
+                        players: [{id: "gm1", title: "GM", online: true, patron: true, flair: "activity.lichess"}]})
+        var board = screen.item
+        var top = findChild(board, "topPlayerBar")
+        verify(top.patron && top.playerTitle === "GM")
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "same0001", review_supported: true,
+                        outcome: {result: "white", reason: "Resignation"}})
+        verify(board.gameOver && board.finalPositionUnavailable && top.visible)
+        compare(top.playerName, "Opponent")
+        compare(top.playerTitle, "")
+        verify(!top.patron)
+        compare(top.flair, "")
+        compare(board.opponentId, "")
+        verify(!board.opponentStatusKnown)
+        endpoint.reply({type: "PlayerStatuses", game_id: "same0001",
+                        players: [{id: "gm1", title: "GM", online: true, patron: true}]})
+        verify(!top.patron)
     }
 
     function test_archiveOutcomeEnrichesOnlyTheRequestedReview() {
