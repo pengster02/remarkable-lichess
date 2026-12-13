@@ -102,6 +102,9 @@ fn main() {
             a_removed_aborted_game_opens_as_aborted,
             a_boards_rules_are_read_from_the_game_stream,
             a_move_whose_answer_is_lost_holds_the_next,
+            a_sign_out_during_a_slow_revocation_still_signs_out,
+            a_replaced_qr_token_is_revoked_but_not_a_pasted_one,
+            closing_the_app_waits_for_a_sign_outs_revocation,
             a_clock_started_without_a_frame_runs_on_the_board,
             an_account_stream_wait_holds_only_that_account,
             a_limited_challenge_details_read_leaves_declining_open,
@@ -2029,6 +2032,131 @@ fn a_boards_rules_are_read_from_the_game_stream() {
 /// A move whose answer is lost may have been played. The board rolls it
 /// back, but the next move, which names no ply, waits for Lichess to show
 /// the board: posted now it could land after an opponent's reply not seen.
+/// Lichess is slow to revoke a signed-out token. Meanwhile the app reloads
+/// and another account signs in and out: that sign-out still forgets and
+/// revokes its token, and one SignedOut answers once both are revoked.
+#[cfg(feature = "test-endpoint")]
+fn a_sign_out_during_a_slow_revocation_still_signs_out() {
+    const REVOKE: &str = "DELETE /api/token";
+    let (lichess, mut frontend) = signed_in("slow-revoke");
+    let revokes = || lichess.requests().iter().filter(|request| *request == REVOKE).count();
+    lichess.route(REVOKE, 204, json!({}));
+    lichess.hold(REVOKE);
+    frontend.send(json!({"type": "LogOut"}));
+    lichess.wait_for_request(REVOKE);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the reloaded sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "other", "scopes": "board:play"}}));
+    lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": 760}));
+    frontend.read_until("the other account's token", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 760}));
+    frontend.read_until("the other account", |replies| has_type(replies, "TokenVerified"));
+    assert!(frontend.config_dir().join("token").exists());
+
+    frontend.send(json!({"type": "LogOut"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while revokes() < 2 {
+        assert!(Instant::now() < deadline, "the second token is revoked too: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!frontend.config_dir().join("token").exists(), "the second token is forgotten");
+    let settle = Instant::now() + Duration::from_millis(300);
+    let early = frontend.read_until("the held revocations", |_| Instant::now() >= settle);
+    assert!(!has_type(&early, "SignedOut"), "the reply waits for both revocations: {early:#?}");
+    lichess.release(REVOKE);
+    let mut replies = frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+    let settle = Instant::now() + Duration::from_millis(300);
+    replies.extend(frontend.read_until("the sign-out to settle", |_| Instant::now() >= settle));
+    let signed_out = replies.iter().filter(|reply| reply["type"] == "SignedOut").collect::<Vec<_>>();
+    assert_eq!(signed_out.len(), 1, "{replies:#?}");
+    assert_eq!(signed_out[0]["token_revoked"], true, "{replies:#?}");
+}
+
+/// A QR sign-in's token lives a year at Lichess and only the tablet holds
+/// it. Starting up keeps it as the app's own; when its check fails and the
+/// player signs in again with another token, it is revoked. A pasted token
+/// replaced that way is left alone: it may serve the player's other tools.
+#[cfg(feature = "test-endpoint")]
+fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
+    const REVOKE: &str = "DELETE /api/token";
+    let start = |name: &str, minted: bool, account: u16| {
+        let lichess = mock_lichess::MockLichess::start();
+        lichess.route("GET /api/account", account, json!({"id": "me", "username": "Me", "perfs": {}}));
+        lichess.route("POST /api/token/test", 200, json!({
+            "lio_old": {"userId": "me", "scopes": "board:play"}, "lip_new": {"userId": "me", "scopes": "board:play"},
+        }));
+        lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": []}));
+        lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+        lichess.route(REVOKE, 204, json!({}));
+        lichess.stream("/api/stream/event");
+        let url = lichess.url();
+        let frontend = Frontend::start_with(name, |dir| {
+            std::fs::write(dir.join("token"), "lio_old").unwrap();
+            if minted {
+                std::fs::write(dir.join("token-minted"), "").unwrap();
+            }
+            vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+        });
+        frontend.send_raw(NEW_COORDINATOR, "");
+        (lichess, frontend)
+    };
+    let sign_in_again = |lichess: &mock_lichess::MockLichess, frontend: &mut Frontend| {
+        frontend.read_until("the failed check", |replies| has_type(replies, "AuthenticationCheckFailed"));
+        lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+        frontend.send(json!({"type": "SaveToken", "token": "lip_new", "request_id": 770}));
+        frontend.read_until("the new token", |replies| has_type(replies, "SignInReady"));
+        frontend.send(json!({"type": "CompleteSignIn", "request_id": 770}));
+        frontend.read_until("the new sign-in", |replies| has_type(replies, "TokenVerified"));
+        assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap(), "lip_new");
+        assert!(!frontend.config_dir().join("token-minted").exists(), "a pasted token is not the app's own");
+    };
+    let revokes = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| *request == REVOKE).count();
+
+    let (lichess, mut frontend) = start("minted-kept", true, 200);
+    frontend.read_until("the saved sign-in", |replies| has_type(replies, "TokenVerified"));
+    assert!(frontend.config_dir().join("token-minted").exists(), "starting up keeps the token the app's own");
+    drop((frontend, lichess));
+
+    let (lichess, mut frontend) = start("minted-replaced", true, 500);
+    sign_in_again(&lichess, &mut frontend);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while revokes(&lichess) == 0 {
+        assert!(Instant::now() < deadline, "the replaced QR token is revoked: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop((frontend, lichess));
+
+    let (lichess, mut frontend) = start("pasted-replaced", false, 500);
+    sign_in_again(&lichess, &mut frontend);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(revokes(&lichess), 0, "a pasted token is left alone: {:#?}", lichess.requests());
+}
+
+/// The player signs out and closes the app at once, while Lichess is still
+/// revoking the token: the backend stays until the revocation is answered,
+/// rather than leave a token live at Lichess that the tablet has forgotten.
+#[cfg(feature = "test-endpoint")]
+fn closing_the_app_waits_for_a_sign_outs_revocation() {
+    const REVOKE: &str = "DELETE /api/token";
+    let (lichess, frontend) = signed_in("revoke-on-exit");
+    lichess.route(REVOKE, 204, json!({}));
+    lichess.hold(REVOKE);
+    frontend.send(json!({"type": "LogOut"}));
+    lichess.wait_for_request(REVOKE);
+    let answer_after = Duration::from_millis(800);
+    let closed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(answer_after);
+            lichess.release(REVOKE);
+        });
+        let started = Instant::now();
+        drop(frontend);
+        started.elapsed()
+    });
+    assert!(closed >= answer_after - Duration::from_millis(100), "the backend left after {closed:?}");
+}
+
 #[cfg(feature = "test-endpoint")]
 fn a_move_whose_answer_is_lost_holds_the_next() {
     const LOST: &str = "POST /api/board/game/g1/move/e2e4";
@@ -2838,8 +2966,13 @@ fn a_qr_sign_in_from_the_phone() {
     let replies = frontend.read_until("the sign-in", |replies| has_type(replies, "TokenVerified"));
     assert_eq!(replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap()["username"], "Me");
     assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap().trim(), "lio_qr");
+    assert!(frontend.config_dir().join("token-minted").exists(), "the token is marked as the app's own");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(revokes(), 3, "the installed token is kept: {:#?}", lichess.requests());
+    // Signing out forgets the mark with the token.
+    frontend.send(json!({"type": "LogOut"}));
+    frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+    assert!(!frontend.config_dir().join("token-minted").exists());
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the
@@ -4373,6 +4506,7 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     let failed = reply_to(&mut frontend, "SeekFailed", 120);
     assert_eq!(failed["message"], "Lichess game creation is temporarily unavailable. Try again in 30s.", "{failed}");
     assert_eq!(failed["wait_reason"], "unavailable", "{failed}");
+    assert!(failed.get("held_routes").is_none(), "an outage holds every route: {failed}");
     assert!((25_000..=30_000).contains(&failed["retry_after_ms"].as_u64().unwrap()), "{failed}");
 
     frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 121}));
@@ -4398,6 +4532,7 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     let limited = reply_to(&mut frontend, "ChallengeCreateFailed", 122);
     assert_eq!(limited["message"], "Lichess is limiting game creation. Try again in 60s.", "{limited}");
     assert!(limited["wait_reason"].is_null(), "a rate limit is not an outage: {limited}");
+    assert!(limited.get("held_routes").is_none(), "the account's own limit: {limited}");
     assert!((55_000..=60_000).contains(&limited["retry_after_ms"].as_u64().unwrap()), "{limited}");
 
     lichess.route(AI, 201, json!({"id": "g2", "variant": {"key": "standard"}}));
@@ -4503,9 +4638,11 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 135}));
     let limited = reply_to(&mut frontend, "SeekFailed", 135);
     assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{limited}");
+    assert_eq!(limited["held_routes"], "seeks_and_computer", "{limited}");
     frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 136}));
     let waiting = reply_to(&mut frontend, "MatchCreationFailed", 136);
     assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
+    assert_eq!(waiting["held_routes"], "seeks_and_computer", "{waiting}");
     assert_eq!(posted(&lichess, AI), 0, "a computer game shares the seek's limit: {:#?}", lichess.requests());
     lichess.route(OPEN, 200, json!({
         "id": "open1", "url": "https://lichess.org/open1", "status": "created",
@@ -4519,8 +4656,10 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     frontend.send(json!({"type": "CreateOpenChallenge", "minutes": 5, "increment": 3, "rated": false, "request_id": 138}));
     let limited = reply_to(&mut frontend, "MatchCreationFailed", 138);
     assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{limited}");
+    assert_eq!(limited["held_routes"], "challenges_and_links", "{limited}");
     let waiting = challenge(&mut frontend, 139);
     assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
+    assert_eq!(waiting["held_routes"], "challenges_and_links", "not the account's own limit: {waiting}");
     assert_eq!(posted(&lichess, FRIEND), 0, "a challenge shares the link's limit: {:#?}", lichess.requests());
     assert_eq!(reloaded_waits(&mut frontend), ["challenges_and_links", "seeks_and_computer"]);
 }

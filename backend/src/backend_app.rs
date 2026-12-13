@@ -1165,29 +1165,32 @@ impl MatchRequest {
     }
 
     fn failure(&self, message: String) -> BackendMessage {
-        self.failed_reply(message, None, None)
+        self.failed_reply(message, None, None, None)
     }
 
-    fn cooling_down(&self, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
+    fn cooling_down(
+        &self, remaining: Duration, reason: ReadWaitReason, held_routes: Option<CreationRoutes>,
+    ) -> BackendMessage {
         let retry_after_ms = retry_wait_ms(remaining);
         self.failed_reply(
             game_creation_wait_message(reason, Some(retry_after_ms)), Some(retry_after_ms),
-            reason.explicit_unavailability(),
+            reason.explicit_unavailability(), held_routes,
         )
     }
 
     fn failed_reply(
         &self, message: String, retry_after_ms: Option<u64>, wait_reason: Option<ReadWaitReason>,
+        held_routes: Option<CreationRoutes>,
     ) -> BackendMessage {
         match (self.request_id, &self.kind) {
             (Some(request_id), MatchKind::Seek { .. }) => {
-                BackendMessage::SeekFailed { request_id, message, retry_after_ms, wait_reason }
+                BackendMessage::SeekFailed { request_id, message, retry_after_ms, wait_reason, held_routes }
             }
             (Some(request_id), MatchKind::Direct { .. }) => {
-                BackendMessage::ChallengeCreateFailed { request_id, message, retry_after_ms, wait_reason }
+                BackendMessage::ChallengeCreateFailed { request_id, message, retry_after_ms, wait_reason, held_routes }
             }
             (Some(request_id), _) => {
-                BackendMessage::MatchCreationFailed { request_id, message, retry_after_ms, wait_reason }
+                BackendMessage::MatchCreationFailed { request_id, message, retry_after_ms, wait_reason, held_routes }
             }
             (None, _) => BackendMessage::ErrorMsg { message },
         }
@@ -1442,12 +1445,35 @@ struct VerifiedSignIn {
 /// A token the QR sign-in minted. Lichess keeps it 12 months, past any cap
 /// on the tablet's ever-changing redirect origin (lila AccessTokenApi.create),
 /// and only the tablet holds it: one never installed is revoked, not dropped.
-/// A pasted token is the player's own and is never revoked here.
-struct MintedToken(Option<String>);
+/// A pasted token is the player's own and is never revoked here. It holds
+/// its revocation's place among those the backend's exit waits for.
+struct MintedToken(Option<String>, Option<RevocationOut>);
 
 impl MintedToken {
+    fn new(token: Option<String>) -> Self {
+        Self(token, revocation_out())
+    }
+
     fn keep(mut self) {
         self.0 = None;
+    }
+}
+
+type RevocationOut = tokio::sync::OwnedRwLockReadGuard<()>;
+
+// Revocations still out at Lichess each hold a read guard; the backend's exit
+// takes the write side, so an app closed right after a sign-out or a dropped
+// QR sign-in still revokes the token, for as long as a revocation may take.
+static REVOCATIONS_OUT: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> = std::sync::LazyLock::new(Default::default);
+const REVOCATION_EXIT_WAIT: Duration = Duration::from_secs(11);
+
+fn revocation_out() -> Option<RevocationOut> {
+    REVOCATIONS_OUT.clone().try_read_owned().ok()
+}
+
+async fn wait_for_revocations() {
+    if tokio::time::timeout(REVOCATION_EXIT_WAIT, REVOCATIONS_OUT.write()).await.is_err() {
+        log::warn!("exiting before a token revocation finished");
     }
 }
 
@@ -1455,10 +1481,12 @@ impl Drop for MintedToken {
     fn drop(&mut self) {
         let Some(token) = self.0.take() else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let out = self.1.take();
         runtime.spawn(async move {
             if let Err(error) = LichessClient::for_router(token).revoke_token().await {
                 log::warn!("could not revoke an unused sign-in token: {error}");
             }
+            drop(out);
         });
     }
 }
@@ -1583,11 +1611,12 @@ fn game_creation_wait_message(reason: ReadWaitReason, left_ms: Option<u64>) -> S
 /// (`explicit_unavailability`), so a timed refusal without one is a rate limit.
 fn aged_outcome(outcome: &BackendMessage, elapsed: Duration) -> BackendMessage {
     let mut outcome = outcome.clone();
-    if let BackendMessage::SeekFailed { retry_after_ms, wait_reason, message, .. } = &mut outcome {
+    if let BackendMessage::SeekFailed { retry_after_ms, wait_reason, message, held_routes, .. } = &mut outcome {
         if let Some(wait) = *retry_after_ms {
             let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
             *retry_after_ms = Some(wait.saturating_sub(elapsed_ms)).filter(|&left| left > 0);
             *message = game_creation_wait_message(wait_reason.unwrap_or(ReadWaitReason::RateLimited), *retry_after_ms);
+            *held_routes = held_routes.filter(|_| retry_after_ms.is_some());
         }
     }
     outcome
@@ -1927,7 +1956,10 @@ pub struct LichessBackend {
     pending_sign_in: Option<SignInAttempt>,
     // Revokes a signed-out token at Lichess. The local sign-in is already gone,
     // so this never holds the backend lock during network I/O.
-    sign_out: Option<tokio::task::JoinHandle<()>>,
+    // The sign-out under way, which reports whether its revocations worked,
+    // and its number: a later one takes over its reply.
+    sign_out: Option<tokio::task::JoinHandle<bool>>,
+    sign_out_generation: u64,
     move_submission: Option<tokio::task::JoinHandle<()>>,
     // Per-game waits let a Board change repeat the limit. Sharing this wait
     // with streams or other actions would block updates or leaving the game.
@@ -1998,6 +2030,7 @@ impl LichessBackend {
             sign_in_retry_after: Arc::new(std::sync::Mutex::new(None)),
             pending_sign_in: None,
             sign_out: None,
+            sign_out_generation: 0,
             move_submission: None,
             move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
@@ -2073,11 +2106,22 @@ impl LichessBackend {
 
     async fn install_sign_in(&mut self, replier: &BackendReplier<Self>, request: SignInRequest, verified: VerifiedSignIn) {
         let VerifiedSignIn { token, client, my_id, username, ratings, minted } = verified;
-        // A token this replaces is not revoked: unlike at sign-out, nothing
-        // has told the player, and a pasted personal token may serve their
-        // other tools too.
-        if let Err(error) = credentials::save(&self.token_path, &token) {
+        // A pasted token this replaces is not revoked: unlike at sign-out,
+        // nothing has told the player, and a personal token may serve their
+        // other tools too. One this app minted only the tablet holds, so it is
+        // revoked once the new one is saved rather than left live unseen.
+        let replacing = std::fs::read_to_string(&self.token_path).ok().is_none_or(|saved| saved.trim() != token);
+        let unmarked = replacing && minted.is_none() && credentials::is_marked_minted(&self.token_path);
+        let replaced = credentials::saved_minted(&self.token_path).filter(|_| replacing);
+        if unmarked {
+            credentials::mark_minted(&self.token_path, false);
+        }
+        let saved = credentials::save(&self.token_path, &token);
+        if let Err(error) = &saved {
             log::warn!("could not persist verified sign-in: {error}");
+            if unmarked {
+                credentials::mark_minted(&self.token_path, true);
+            }
             if request.request_id.is_some() {
                 self.send(replier, &BackendMessage::LoginFailed {
                     request_id: request.request_id,
@@ -2089,7 +2133,11 @@ impl LichessBackend {
         }
         if let Some(minted) = minted {
             minted.keep();
+            if saved.is_ok() {
+                credentials::mark_minted(&self.token_path, true);
+            }
         }
+        drop(MintedToken::new(replaced.filter(|_| saved.is_ok())));
         self.stop_account_activity().await;
         // The account's own log: a reply still on its way for another
         // account settles that account's log, not this one.
@@ -2288,8 +2336,9 @@ impl LichessBackend {
             let exchange = pending.exchange(&base_url, code);
             drop(pending);
             let (issued, minted) = oneshot::channel();
+            let out = revocation_out();
             tokio::spawn(async move {
-                let _ = issued.send(exchange.await.map(|token| MintedToken(Some(token))));
+                let _ = issued.send(exchange.await.map(|token| MintedToken(Some(token), out)));
             });
             let minted = match minted.await {
                 Ok(Ok(minted)) => minted,
@@ -3067,11 +3116,12 @@ impl LichessBackend {
         }
         stop_game_request(&mut self.pending_match).await;
         let challenge_wait = matches!(request.kind, MatchKind::Direct { .. })
-            .then(|| self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref())).flatten();
+            .then(|| self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref())).flatten()
+            .map(|(remaining, reason)| (remaining, reason, None));
         let wait = self.match_creation_waits.remaining_for(&request.kind).into_iter().chain(challenge_wait)
-            .max_by_key(|(remaining, _)| *remaining);
-        if let Some((remaining, reason)) = wait {
-            self.send(replier, &request.cooling_down(remaining, reason));
+            .max_by_key(|(remaining, ..)| *remaining);
+        if let Some((remaining, reason, held_routes)) = wait {
+            self.send(replier, &request.cooling_down(remaining, reason, held_routes));
             return;
         }
         let request_id = request.request_id;
@@ -3209,26 +3259,42 @@ impl LichessBackend {
     async fn handle_log_out(&mut self, replier: &BackendReplier<Self>) {
         // The first request already holds the token to revoke; a repeat would
         // find none and report a clean sign-out before that revocation ends.
-        if self.sign_out.as_ref().is_some_and(|task| !task.is_finished()) {
+        // An account signed in since (after a frontend reload) is signed out
+        // in turn, and its reply waits for the first revocation too.
+        let earlier = self.sign_out.take_if(|task| !task.is_finished());
+        if earlier.is_some() && self.client.is_none() {
+            self.sign_out = earlier;
             return;
         }
         let revocation = match self.remove_sign_in().await {
             Ok(revocation) => revocation,
             Err(message) => {
+                self.sign_out = earlier;
                 self.send(replier, &BackendMessage::LogoutFailed { message });
                 return;
             }
         };
+        self.sign_out_generation += 1;
+        let generation = self.sign_out_generation;
         let replier = replier.clone();
+        let out = revocation.as_ref().and_then(|_| revocation_out());
         self.sign_out = Some(tokio::spawn(async move {
-            let reply = sign_out_reply(revocation).await;
+            let mut token_revoked = revoke_signed_out_token(revocation).await;
+            drop(out);
+            if let Some(earlier) = earlier {
+                token_revoked &= earlier.await.unwrap_or(false);
+            }
             let mut backend = replier.backend.lock().await;
+            if backend.sign_out_generation != generation {
+                return token_revoked;
+            }
             backend.sign_out = None;
             // A sign-in that completed meanwhile (after a frontend reload) owns
             // the screen; returning to sign-in would discard it.
             if backend.client.is_none() {
-                backend.send(&replier, &reply);
+                backend.send(&replier, &BackendMessage::SignedOut { token_revoked });
             }
+            token_revoked
         }));
     }
 
@@ -3249,6 +3315,7 @@ impl LichessBackend {
                 return Err(sign_in_removal_failure(error.kind()).into());
             }
         }
+        credentials::mark_minted(&self.token_path, false);
         self.clear_authenticated_account().await;
         Ok(revocation)
     }
@@ -4079,8 +4146,8 @@ async fn verify_sign_in(
 /// Revokes the signed-out token at Lichess. Without a token there is nothing
 /// left to revoke. A failure is only a note for the sign-in screen: the saved
 /// sign-in is already gone, and retrying would need the credential kept.
-async fn sign_out_reply(revocation: Option<LichessClient>) -> BackendMessage {
-    let token_revoked = match revocation {
+async fn revoke_signed_out_token(revocation: Option<LichessClient>) -> bool {
+    match revocation {
         None => true,
         Some(client) => match client.revoke_token().await {
             Ok(()) => true,
@@ -4089,8 +4156,7 @@ async fn sign_out_reply(revocation: Option<LichessClient>) -> BackendMessage {
                 false
             }
         },
-    };
-    BackendMessage::SignedOut { token_revoked }
+    }
 }
 
 struct AccountEventScope<'a> {
@@ -6364,16 +6430,26 @@ struct MatchWaits {
 }
 
 impl MatchWaits {
-    fn route(&self, kind: &MatchKind) -> &HeaderRetryCooldown {
+    fn routes_of(kind: &MatchKind) -> CreationRoutes {
         match kind {
-            MatchKind::Seek { .. } | MatchKind::Computer { .. } => &self.setups,
-            MatchKind::Direct { .. } | MatchKind::Open { .. } => &self.links,
+            MatchKind::Seek { .. } | MatchKind::Computer { .. } => CreationRoutes::SeeksAndComputer,
+            MatchKind::Direct { .. } | MatchKind::Open { .. } => CreationRoutes::ChallengesAndLinks,
         }
     }
 
-    fn remaining_for(&self, kind: &MatchKind) -> Option<(Duration, ReadWaitReason)> {
-        [&self.all, self.route(kind)].into_iter().filter_map(HeaderRetryCooldown::remaining_with_reason)
-            .max_by_key(|(remaining, _)| *remaining)
+    fn route(&self, kind: &MatchKind) -> &HeaderRetryCooldown {
+        match Self::routes_of(kind) {
+            CreationRoutes::SeeksAndComputer => &self.setups,
+            CreationRoutes::ChallengesAndLinks => &self.links,
+        }
+    }
+
+    // The longest wait that holds this kind, with the routes it holds when it
+    // is a group's rather than an outage's.
+    fn remaining_for(&self, kind: &MatchKind) -> Option<(Duration, ReadWaitReason, Option<CreationRoutes>)> {
+        [(&self.all, None), (self.route(kind), Some(Self::routes_of(kind)))].into_iter()
+            .filter_map(|(wait, routes)| wait.remaining_with_reason().map(|(remaining, reason)| (remaining, reason, routes)))
+            .max_by_key(|(remaining, ..)| *remaining)
     }
 
     // Each wait with the routes it holds, None for all of them.
@@ -6396,14 +6472,25 @@ struct MatchCooldowns {
 
 impl MatchCooldowns {
     // A challenge's rate limit is the challenger's own.
-    fn start_wait(&self, kind: &MatchKind, error: &anyhow::Error) -> Option<(Duration, ReadWaitReason)> {
+    fn start_wait(
+        &self, kind: &MatchKind, error: &anyhow::Error,
+    ) -> Option<(Duration, ReadWaitReason, Option<CreationRoutes>)> {
         let wait = RetryWait::after_error(error)?;
-        match (wait.reason, kind, self.account_id.clone()) {
-            (ReadWaitReason::Unavailable, ..) => self.waits.all.set(wait),
-            (ReadWaitReason::RateLimited, MatchKind::Direct { .. }, Some(account_id)) => self.challenges.set(wait, account_id),
-            (ReadWaitReason::RateLimited, ..) => self.waits.route(kind).set(wait),
-        }
-        Some((wait.duration, wait.reason))
+        let held_routes = match (wait.reason, kind, self.account_id.clone()) {
+            (ReadWaitReason::Unavailable, ..) => {
+                self.waits.all.set(wait);
+                None
+            }
+            (ReadWaitReason::RateLimited, MatchKind::Direct { .. }, Some(account_id)) => {
+                self.challenges.set(wait, account_id);
+                None
+            }
+            (ReadWaitReason::RateLimited, ..) => {
+                self.waits.route(kind).set(wait);
+                Some(MatchWaits::routes_of(kind))
+            }
+        };
+        Some((wait.duration, wait.reason, held_routes))
     }
 }
 
@@ -6517,7 +6604,7 @@ async fn run_match_request(
             return;
         }
         Err((error, wait)) => match wait {
-            Some((remaining, reason)) => request.cooling_down(remaining, reason),
+            Some((remaining, reason, held_routes)) => request.cooling_down(remaining, reason, held_routes),
             None => request.failure(user_facing_reason(&error)),
         },
     };
@@ -7241,6 +7328,7 @@ impl AppLoadBackend for LichessBackend {
         if message.msg_type == MSG_SYSTEM_TERMINATE {
             self.stop_sign_in(None).await;
             self.stop_account_activity().await;
+            wait_for_revocations().await;
             return;
         }
         if message.msg_type == MSG_SYSTEM_NEW_COORDINATOR {
@@ -8819,24 +8907,27 @@ mod correspondence_post_replay_tests {
             kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
             minutes: 0, increment: 0, days: Some(5), request_id: Some(104),
         };
-        let refused = |message: &str, retry_after_ms, wait_reason| BackendMessage::SeekFailed {
-            request_id: 104, message: message.into(), retry_after_ms, wait_reason,
+        let refused = |message: &str, retry_after_ms, wait_reason, held_routes| BackendMessage::SeekFailed {
+            request_id: 104, message: message.into(), retry_after_ms, wait_reason, held_routes,
         };
-        let limited = seek.cooling_down(Duration::from_secs(60), ReadWaitReason::RateLimited);
-        assert_eq!(limited, refused("Lichess is limiting game creation. Try again in 60s.", Some(60_000), None));
+        let setups = Some(CreationRoutes::SeeksAndComputer);
+        let limited = seek.cooling_down(Duration::from_secs(60), ReadWaitReason::RateLimited, setups);
+        assert_eq!(limited, refused("Lichess is limiting game creation. Try again in 60s.", Some(60_000), None, setups));
         let aged = |outcome: &BackendMessage, elapsed| aged_outcome(outcome, Duration::from_millis(elapsed));
-        assert_eq!(aged(&limited, 20_500), refused("Lichess is limiting game creation. Try again in 40s.", Some(39_500), None));
+        assert_eq!(aged(&limited, 20_500),
+            refused("Lichess is limiting game creation. Try again in 40s.", Some(39_500), None, setups));
         for elapsed in [60_000, 90_000] {
-            assert_eq!(aged(&limited, elapsed), refused("Lichess was limiting game creation.", None, None),
+            assert_eq!(aged(&limited, elapsed), refused("Lichess was limiting game creation.", None, None, None),
                 "a wait that has run out is dropped, and the message no longer counts down");
         }
-        let unavailable = seek.cooling_down(Duration::from_secs(30), ReadWaitReason::Unavailable);
+        let unavailable = seek.cooling_down(Duration::from_secs(30), ReadWaitReason::Unavailable, None);
         let reason = Some(ReadWaitReason::Unavailable);
         assert_eq!(aged(&unavailable, 10_000),
-            refused("Lichess game creation is temporarily unavailable. Try again in 20s.", Some(20_000), reason));
-        assert_eq!(aged(&unavailable, 30_000), refused("Lichess game creation was temporarily unavailable.", None, reason));
+            refused("Lichess game creation is temporarily unavailable. Try again in 20s.", Some(20_000), reason, None));
+        assert_eq!(aged(&unavailable, 30_000),
+            refused("Lichess game creation was temporarily unavailable.", None, reason, None));
         // A refusal with no wait, and a posted seek, are repeated as they were.
-        let plain = refused("Lichess refused this seek.", None, None);
+        let plain = refused("Lichess refused this seek.", None, None, None);
         assert_eq!(aged(&plain, 5_000), plain);
         assert_eq!(aged_outcome(&posted(), Duration::from_secs(5)), posted());
 
@@ -8851,7 +8942,7 @@ mod correspondence_post_replay_tests {
 
 #[cfg(test)]
 mod sign_out_tests {
-    use super::{sign_out_reply, BackendMessage, LichessBackend, LichessClient};
+    use super::{revoke_signed_out_token, LichessBackend, LichessClient};
     use std::path::{Path, PathBuf};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -8895,7 +8986,7 @@ mod sign_out_tests {
         // Nothing reaches Lichess until the sign-in is gone from the tablet.
         assert!(server.received_requests().await.unwrap().is_empty());
 
-        assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: true });
+        assert!(revoke_signed_out_token(revocation).await);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8910,7 +9001,7 @@ mod sign_out_tests {
             let revocation = backend.remove_sign_in().await.unwrap();
             assert!(!dir.join("token").exists());
             assert!(backend.client.is_none());
-            assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: false },
+            assert!(!revoke_signed_out_token(revocation).await,
                 "HTTP {status}");
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -8927,7 +9018,7 @@ mod sign_out_tests {
         let revocation = backend.remove_sign_in().await.unwrap();
         assert!(!dir.join("token").exists());
         assert!(backend.client.is_none());
-        assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: false });
+        assert!(!revoke_signed_out_token(revocation).await);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -8965,7 +9056,7 @@ mod sign_out_tests {
         assert!(backend.remove_sign_in().await.unwrap().is_none());
         std::fs::write(dir.join("token"), " \n").unwrap();
         assert!(backend.remove_sign_in().await.unwrap().is_none());
-        assert_eq!(sign_out_reply(None).await, BackendMessage::SignedOut { token_revoked: true });
+        assert!(revoke_signed_out_token(None).await);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
