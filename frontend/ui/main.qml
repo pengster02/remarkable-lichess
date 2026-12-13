@@ -1047,6 +1047,20 @@ Rectangle {
         if (SeekMemory.takeClosedSeekMatch(msg)) root.openGame(msg.game_id, true)
     }
 
+    // An arena, Swiss or simul pairs the next game while the last result
+    // shows, and a player who does not move in time loses it (lila
+    // Game.timeForFirstMove). Lichess takes its players from the finished
+    // game to the next (the round's redirect); so does a board showing a
+    // finished game of the same kind of event.
+    function followEventPairing(msg) {
+        if (typeof msg.paired_event !== "string" || msg.paired_event.length === 0 || msg.board_supported === false)
+            return
+        var board = screenLoader.item
+        if (!board || !board.hasOwnProperty("pairedEvent") || board.pairedEvent !== msg.paired_event) return
+        if (!board.finishedGameSelected || board.gameId === msg.game_id) return
+        root.openGame(msg.game_id, true)
+    }
+
     // Lichess answers an accepted rematch before the game exists, and its
     // board stream refuses it until then ("No such game"). The game's
     // start says it is live now: the board showing that refusal asks again,
@@ -1544,7 +1558,10 @@ Rectangle {
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
                     accountScreen.handleMessage(msg, receivedAtMs)
                 }
-                if (newStart) root.openClosedSeekMatch(msg)
+                if (newStart) {
+                    root.openClosedSeekMatch(msg)
+                    root.followEventPairing(msg)
+                }
                 // An accepted rematch retried on its start has had its one retry.
                 if (msg.type === "GameStarted" && root.retryRefusedStream(msg.game_id) &&
                         msg.game_id === root.acceptedRematchId)

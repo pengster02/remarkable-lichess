@@ -52,7 +52,10 @@ Rectangle {
         objectName: "gameChat"
         memory: boardScreen.chatMemory
         gameId: boardScreen.gameId
-        available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified
+        // An arena, Swiss or simul game has the event's chat, not the
+        // players' (lila RoundGame.hasChat), and the backend refuses lines.
+        available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified &&
+            boardScreen.pairedEvent.length === 0
         onSendRequested: (message) => { if (boardScreen.backendSender) boardScreen.backendSender(message) }
     }
     // lila's two preset groups (ui/lib/src/chat/preset.ts), chosen as
@@ -205,6 +208,9 @@ Rectangle {
     property bool takebackOfferedByYou: false
     property bool canAbort: false
     property bool canBerserk: false
+    // "arena", "swiss" or "simul" for a game an event paired (BoardState's
+    // paired_event); main.qml follows such an event's next pairing.
+    property string pairedEvent: ""
     property bool canOfferDraw: false
     // "threefold" while the draw action claims instead of offering (backend draw_claim).
     property string drawClaim: ""
@@ -3745,6 +3751,7 @@ Rectangle {
             boardScreen.takebackOfferedByYou = msg.takeback_offered_by_you || false
             boardScreen.canAbort = msg.can_abort || false
             boardScreen.canBerserk = msg.can_berserk || false
+            boardScreen.pairedEvent = typeof msg.paired_event === "string" ? msg.paired_event : ""
             boardScreen.canOfferDraw = msg.can_offer_draw || false
             boardScreen.drawClaim = msg.draw_claim || ""
             boardScreen.canOfferTakeback = msg.can_offer_takeback || false

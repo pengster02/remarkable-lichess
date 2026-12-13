@@ -619,7 +619,14 @@ Minimum emulator smoke test:
   swapped. New opponent is a `CreateSeek` with the same clock and mode, only for
   `lobby`/`pool` games at Rapid or slower; `gameFull` has no `source`, so
   `HomeGameList` records it from the playing list and `gameStart`. No terms are
-  sent for arena games, unlimited or part-minute clocks, or an unverified side.
+  sent for arena, Swiss or simul games (`paired_event`), unlimited or
+  part-minute clocks, or an unverified side.
+- `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`
+  marks an event game. The board offers no chat presets there (lila
+  `RoundGame.hasChat`; the backend refuses them too), and a board showing a
+  finished event game opens a new start of the same kind of event
+  (`main.qml` `followEventPairing`), as Lichess redirects its players: the
+  next pairing is lost if not moved in time (`Game.timeForFirstMove`).
   BoardScreen queues the request in `SeekMemory.js` and opens New game, which
   takes it once (after `main.qml` connects the screen) and submits it through
   its own form; during Lichess's game-creation cooldown it only fills the
