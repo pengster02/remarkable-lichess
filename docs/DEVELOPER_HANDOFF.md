@@ -554,15 +554,23 @@ Minimum emulator smoke test:
     Review;
   - Review: the header, navigation, position panel and score sheet.
   Docked prompts take the panel under the cards (`dockX`, `dockWidth`), or
-  your card's place as well when they need more room, never part of a card
-  (`sideDockTop`). Beside the board the stopped-updates notice goes to a
+  your card's place as well when they need more room, or both cards' on a
+  short surface, never part of a card (`sideDockTop`). Beside the board the stopped-updates notice goes to a
   dialog only when it overflows the panel (`panelRoomBelowToolbar`), and
   the board keeps its size. In Review the board is a sibling of the panel
-  column, with `boardSlot` holding its place in the portrait stack. Both
-  boards set `BoardSquare.coordinateMinimumSize` to Theme.fontSmall, so
-  their labels stay at 30 px on the side layout's smaller squares. Portrait
-  layouts are unchanged: the portrait audit's captures are pixel-identical
-  before and after.
+  column, with `boardSlot` holding its place in the portrait stack. Beside
+  the panel both boards set `BoardSquare.coordinateMinimumSize` to
+  Theme.fontSmall, so their labels stay at 30 px on the smaller squares; the
+  stack keeps 22 px. Portrait layouts are unchanged: the portrait audit's
+  captures are pixel-identical before and after.
+  `panelX` comes from the rooms (`sideBoardSize`), never from `grid.width`:
+  the stacked grid follows the column the panel places (Review's
+  `boardArea`, the live toolbar), so reading it left the panel over the board
+  after a portrait-to-landscape turn (a dropped binding-loop update). For
+  the same reason `panelRoomBelowToolbar` adds up margins and heights
+  instead of reading `boardToolbar.y`. The stacked room counts the
+  opponent's card with its full status band, so a stopped-updates notice,
+  which narrows that band, never turns the layout.
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`

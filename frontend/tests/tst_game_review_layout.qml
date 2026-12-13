@@ -367,6 +367,54 @@ TestCase {
         var pager = findChild(review, "reviewMoveList")
         verify(pager.mapToItem(review, 0, 0).y > a8.y + findChild(review, "boardSquare-a8").width * 8)
         compare(pager.mapToItem(review, 0, 0).x, reviewTheme.pageSideMargin)
+        // The stack keeps the 22 px label floor its small squares can hold.
+        var square = findChild(review, "boardSquare-a8")
+        compare(square.coordinateFontSize, Math.max(22, Math.round(square.width * 0.28)))
+    }
+
+    // Turning the tablet with Review open moves the panel beside the board
+    // and back, whichever side changes first. The panel's place once read
+    // the stacked board's width, which follows the panel, and stayed over
+    // the board after the turn.
+    function test_turningAnOpenReviewMovesThePanelBesideTheBoard_data() {
+        var rows = []
+        var devices = [{name: "Paper Pro Move", w: 954, h: 1696}, {name: "reMarkable 2", w: 1404, h: 1872},
+                       {name: "Paper Pro", w: 1620, h: 2160}]
+        for (var d of devices) for (var toLandscape of [true, false]) for (var widthFirst of [true, false])
+            rows.push({tag: d.name + (toLandscape ? " to landscape" : " to portrait") + (widthFirst ? ", width first" : ", height first"),
+                       w: d.w, h: d.h, toLandscape: toLandscape, widthFirst: widthFirst})
+        return rows
+    }
+
+    function test_turningAnOpenReviewMovesThePanelBesideTheBoard(data) {
+        width = data.toLandscape ? data.w : data.h
+        height = data.toLandscape ? data.h : data.w
+        var review = openReview({game_id: "turning", opponent_name: "Owl"}, longGame(40))
+        verify(review.sideLayout !== data.toLandscape)
+        if (data.widthFirst) {
+            width = data.toLandscape ? data.h : data.w
+            height = data.toLandscape ? data.w : data.h
+        } else {
+            height = data.toLandscape ? data.w : data.h
+            width = data.toLandscape ? data.h : data.w
+        }
+        compare(review.sideLayout, data.toLandscape)
+        // The panel's column and the grid's squares are placed at the next
+        // polish.
+        verify(waitForRendering(review))
+        var theme = reviewTheme
+        var grid = findChild(review, "boardSquare-a8").parent
+        var gridRect = grid.mapToItem(review, 0, 0)
+        var panelLeft = data.toLandscape ? gridRect.x + grid.width + theme.pageSideMargin : theme.pageSideMargin
+        for (var name of ["reviewResult", "reviewMenuButton", "reviewPositionPanel", "reviewMoveList"]) {
+            var x = findChild(review, name).mapToItem(review, 0, 0).x
+            verify(Math.abs(x - panelLeft) < 0.5, name + " at " + x + ", panel at " + panelLeft)
+        }
+        if (!data.toLandscape) {
+            var pager = findChild(review, "reviewMoveList")
+            verify(pager.mapToItem(review, 0, 0).y >= gridRect.y + grid.height - 0.5,
+                   "score sheet at " + pager.mapToItem(review, 0, 0).y + ", board to " + (gridRect.y + grid.height))
+        }
     }
 
     function test_headerSummarizesWithoutWrapping() {

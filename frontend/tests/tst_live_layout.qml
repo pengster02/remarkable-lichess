@@ -1436,6 +1436,113 @@ TestCase {
         var a8 = rectIn(findChild(board, "boardSquare-a8"), board)
         fuzzyCompare(top.x, theme.pageSideMargin, 0.5)
         fuzzyCompare(a8.y, top.y + top.h, 0.5)
+        // The stack keeps the 22 px label floor its small squares can hold.
+        compare(findChild(board, "boardSquare-a8").coordinateFontSize, Math.max(22, Math.round(a8.w * 0.28)))
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // Turning the tablet with the board open moves the cards beside the
+    // board and back, whichever side changes first, with no binding left on
+    // the stacked board's width.
+    function test_turningTheBoardMovesThePanelBesideIt_data() {
+        var rows = []
+        var devices = [{name: "Paper Pro Move", w: 954, h: 1696}, {name: "reMarkable 2", w: 1404, h: 1872},
+                       {name: "Paper Pro", w: 1620, h: 2160}]
+        for (var d of devices) for (var toLandscape of [true, false]) for (var widthFirst of [true, false])
+            rows.push({tag: d.name + (toLandscape ? " to landscape" : " to portrait") + (widthFirst ? ", width first" : ", height first"),
+                       w: d.w, h: d.h, toLandscape: toLandscape, widthFirst: widthFirst})
+        return rows
+    }
+
+    function test_turningTheBoardMovesThePanelBesideIt(data) {
+        testCase.width = data.toLandscape ? data.w : data.h
+        testCase.height = data.toLandscape ? data.h : data.w
+        open()
+        verify(board.sideLayout !== data.toLandscape)
+        if (data.widthFirst) {
+            testCase.width = data.toLandscape ? data.h : data.w
+            testCase.height = data.toLandscape ? data.w : data.h
+        } else {
+            testCase.height = data.toLandscape ? data.w : data.h
+            testCase.width = data.toLandscape ? data.h : data.w
+        }
+        verify(waitForRendering(board))
+        compare(board.sideLayout, data.toLandscape)
+        var h1 = rectIn(findChild(board, "boardSquare-h1"), board)
+        var top = rectIn(findChild(board, "topPlayerBar"), board)
+        var toolbar = rectIn(findChild(board, "boardToolbar"), board)
+        if (data.toLandscape) {
+            fuzzyCompare(top.x, h1.x + h1.w + theme.pageSideMargin, 0.5)
+            fuzzyCompare(top.x + top.w, board.width - theme.pageSideMargin, 0.5)
+        } else {
+            fuzzyCompare(top.x, theme.pageSideMargin, 0.5)
+            verify(rectIn(findChild(board, "boardSquare-a8"), board).y >= top.y + top.h - 0.5)
+        }
+        compare(toolbar.x, top.x)
+        compare(toolbar.w, top.w)
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // A stopped-updates notice never turns the layout or resizes the board
+    // beside the panel, near the width where the side layout starts too.
+    function test_aStreamFailureKeepsTheLayoutAndTheBoard() {
+        testCase.height = 1000
+        testCase.width = 1200
+        open({game_stream_connected: true})
+        var before = []
+        for (var w = 1200; w <= 1300; w += 4) {
+            testCase.width = w
+            before.push({w: w, side: board.sideLayout, size: findChild(board, "boardSquare-a8").width * 8})
+        }
+        verify(before[0].side !== before[before.length - 1].side, "the sweep crosses the switch")
+        endpoint.reply({type: "GameStreamFailed", game_id: "layout",
+                        message: "Updates stopped. Return to Home and reopen this game."})
+        verify(board.loadedStreamNotice.length > 0)
+        for (var i = 0; i < before.length; i++) {
+            testCase.width = before[i].w
+            compare(board.sideLayout, before[i].side, "at " + before[i].w)
+            if (before[i].side) {
+                compare(findChild(board, "boardSquare-a8").width * 8, before[i].size, "at " + before[i].w)
+                // The grid itself: its squares are placed at the next polish.
+                var grid = rectIn(findChild(board, "boardSquare-a8").parent, board)
+                fuzzyCompare(rectIn(findChild(board, "topPlayerBar"), board).x, grid.x + grid.w + theme.pageSideMargin, 0.5)
+                // The notice shows in the panel when it fits there.
+                var notice = findChild(board, "boardStreamFailureNotice")
+                compare(board.streamFailureNeedsDetails, notice.implicitHeight > board.panelRoomBelowToolbar)
+            }
+        }
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // On a short landscape surface a docked prompt that fits neither under
+    // the cards nor over your card takes both cards' place: never part of one.
+    function test_aShortSurfaceDockTakesWholeCards_data() {
+        return [{tag: "Move", height: 954}, {tag: "shorter", height: 800}, {tag: "short", height: 700},
+                {tag: "shortest", height: 620}]
+    }
+
+    function test_aShortSurfaceDockTakesWholeCards(data) {
+        testCase.width = 1696
+        testCase.height = data.height
+        var promotion = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        var legal = [{from: "e1", to: "e2", promotion: null}]
+        for (var piece of ["q", "r", "b", "n"])
+            legal.push({from: "a7", to: "a8", promotion: piece, san: "a8=" + piece.toUpperCase()})
+        open({fen: promotion, position_history: [promotion], move_history: [], last_move: null, legal_moves: legal})
+        verify(board.sideLayout)
+        var top = rectIn(findChild(board, "topPlayerBar"), board)
+        var bottom = rectIn(findChild(board, "bottomPlayerBar"), board)
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        var picker = findChild(board, "promotionLoader")
+        verify(picker.item !== null)
+        var y = picker.y
+        verify(y >= bottom.y + bottom.h - 0.5 || Math.abs(y - bottom.y) < 0.5 || Math.abs(y - top.y) < 0.5,
+               "dock at " + y + ": cards " + top.y + "-" + (top.y + top.h) + ", " + bottom.y + "-" + (bottom.y + bottom.h))
+        picker.item.dismissed()
         testCase.width = 954
         testCase.height = 1696
     }
