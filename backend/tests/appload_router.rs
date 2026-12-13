@@ -1010,7 +1010,9 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
     assert_eq!((&started["game_id"], &started["speed"]), (&json!("cs2game1"), &json!("correspondence")), "{started}");
     assert_eq!((&started["from_lobby"], &started["from_realtime_lobby"]), (&json!(true), &json!(false)), "{started}");
-    assert_eq!(started["home_game"]["correspondence_seconds_left"], 432_000, "{started}");
+    // Before the account's first move Home reads "Your turn", as lila's
+    // lobby does; the start still names the seek's days.
+    assert_eq!(started["home_game"]["correspondence_seconds_left"], Value::Null, "{started}");
     assert_eq!(started["seconds_left"], 432_000, "{started}");
 
     // When the poster gets Black, the joiner moves first: the Home row shows
@@ -3899,7 +3901,8 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
     });
     let saved = settings(replies.into_iter().find(|reply| reply["request_id"] == 123).unwrap());
     for (key, value) in [
-        ("dark_mode", json!(true)), ("auto_queen_promotion", json!(true)), ("confirm_moves", json!("always")),
+        // The old switch reads as its choice.
+        ("dark_mode", json!(true)), ("auto_queen", json!("always")), ("confirm_moves", json!("always")),
         ("board_theme", json!("blue")), ("show_coordinates", json!(false)), ("piece_set", defaults["piece_set"].clone()),
     ] {
         assert_eq!(saved[key], value, "{key} in {saved}");

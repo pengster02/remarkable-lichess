@@ -310,11 +310,16 @@ QtObject {
     // brushes dither on the colour panel.
     // Arrow halo, as the board marks' paper keyline.
     readonly property color reviewArrowHalo: "#fffdf7"
-    // The judged move's best alternative: board ink, as the live board draws.
+    // The better move than the one just played: board ink, as the live
+    // board draws.
     readonly property color reviewBestArrow: "#191817"
-    // The cloud line's first move: Lichess's engine blue, deepened to L* ~38
-    // so it stays apart from the ink core and reads on both square shades.
-    readonly property color reviewCloudArrow: "#315f7c"
+    // The best move from the shown position (the cloud line's first move, or
+    // the analysis of the game's next move): Lichess's engine blue, deepened
+    // to L* ~38 so it stays apart from the ink core and reads on both shades.
+    readonly property color reviewNextBestArrow: "#315f7c"
+    // Each way on from a position with more than one (lila's variation
+    // arrows): a mid grey, L* ~46, under the others and apart from both.
+    readonly property color reviewVariationArrow: "#6f6c66"
     // Badge: a paper disc with an ink ring, its glyph in the paper mode's
     // judgment hue (each over 6:1 on the disc). The glyph carries the meaning.
     readonly property color reviewBadgePaper: "#fffdf7"

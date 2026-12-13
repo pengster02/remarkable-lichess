@@ -124,7 +124,7 @@ too while the game is over.
 
 Chat needs no keyboard. The opponent's newest line shows on the status line,
 for example `MagnusFan: Good luck!`, until your next move; spectator chat is
-never shown. Until your second move, **Actions** offers Lichess's start
+never shown. As on Lichess, until the game's fifth half-move **Actions** offers the start
 presets (Hello, Good luck, Have fun!, You too!); when the game ends, the end
 presets (Good game, Well played, Thank you) sit above the board beside the
 result card. Each preset is sent once per game, and games against Stockfish
@@ -136,8 +136,11 @@ Finished standard games and games started from a custom position are replayable.
 Tap the score sheet to jump to a move. The board and move list stay in sync, and
 network analysis runs on request. On an analysed game, each of your
 inaccuracies, mistakes and blunders gets a `?!`, `?` or `??` badge on its
-square and an arrow for Lichess's best move; **Menu → Next mistake** (and the
-**Next ›** button under the board) jumps straight to the next one.
+square; as on Lichess, an arrow shows the better move wherever the analysis
+found one, a blue arrow the best move from the position shown, grey arrows
+each way on where your saved lines part from the game, and a promotion its
+piece; **Menu → Next mistake** (and the **Next ›** button under the board)
+jumps straight to the next one.
 
 | History | Replay | Review options |
 | --- | --- | --- |
@@ -188,10 +191,17 @@ same renderer as gameplay, so what you see in Settings is exactly what you get.
 Four board palettes (brown, blue, green, mono), three piece sets (cburnett,
 merida, chessnut), a dark-first high-contrast theme, and per-user toggles for
 coordinates, captured pieces, last-move highlighting, minimal highlights,
-auto-queen promotion, premoves, the live clock, and an extra resign/abort guard.
-**Confirm moves** is a choice, as on Lichess: **Never**, **Correspondence
-only** (the default) or **Always**. A settings file from before the choice
-keeps its old switch: on becomes Always, off becomes Never.
+premoves (on by default, as on Lichess), the live clock, and an extra
+resign/abort guard. Two settings are choices, as on Lichess:
+
+- **Auto-queen**: **Never**, **When premoving** (the default: a premove
+  promotes to a queen, a move on your turn asks) or **Always**.
+- **Confirm moves**: **Never**, **Correspondence only** (the default),
+  **Correspondence and unlimited** or **Always** (every game but bullet).
+  Moves against the computer, and premoves, are sent at once, as on Lichess.
+
+A settings file from before a choice keeps its old switch: on becomes Always,
+off becomes Never.
 
 ---
 
@@ -205,8 +215,8 @@ keeps its old switch: on becomes Always, off becomes Never.
   and go to the next game awaiting your move
 - Games against Stockfish, levels 1–8
 - Tap or drag input, legal-target display, premoves, promotion picker
-- Move confirmation (never, correspondence only, or always) with the move
-  shown on the board before it is sent
+- Move confirmation (never, correspondence, correspondence and unlimited,
+  or always but bullet) with the move shown on the board before it is sent
 - Engine-free Explore of the position in a correspondence or untimed game
 - Clocks with first-move deadlines
 - Player titles, provisional ratings, and one-shot presence/profile metadata

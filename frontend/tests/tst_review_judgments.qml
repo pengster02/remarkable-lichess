@@ -3,9 +3,10 @@ import QtTest 1.2
 import "../ui/ReviewMemory.js" as ReviewMemory
 
 // Review's judged moves: Review options' jump rows and the panel's "Next ›"
-// (lila's roundTraining/nodeFinder), and the board overlay that marks a
-// judged move (lila's autoShape): its badge, Lichess's best-move arrow and
-// the cloud line's first move. Driven through main.qml like
+// (lila's roundTraining/nodeFinder), and the board overlay (lila's
+// autoShape): a judged move's badge, the better move than the one played,
+// and the best move from the shown position (the cloud line's first move,
+// or the analysis of the game's next move). Driven through main.qml like
 // tst_game_review_layout.qml.
 TestCase {
     id: testCase
@@ -357,9 +358,9 @@ TestCase {
             {tag: "9… Nb8? (Black's mistake)", index: 18, square: "b8", glyph: "?",
              arrow: {from: "c8", to: "b7"}, ink: "#8f5200"},
             {tag: "9. h3?! (White's inaccuracy)", index: 17, square: "h3", glyph: "?!",
-             arrow: {from: "d2", to: "d4"}, ink: "#2a6487"},
+             arrow: {from: "d2", to: "d4"}, ink: "#2a6487", next: {from: "c8", to: "b7"}},
             {tag: "8… O-O?! (castling lands on g8)", index: 16, square: "g8", glyph: "?!",
-             arrow: {from: "d6", to: "d5"}, ink: "#2a6487"}
+             arrow: {from: "d6", to: "d5"}, ink: "#2a6487", next: {from: "d2", to: "d4"}}
         ]
     }
 
@@ -369,8 +370,11 @@ TestCase {
         var badge = findChild(review, "reviewJudgmentBadge")
         review.currentIndex = data.index
         verify(waitForRendering(review))
-        compare(review.overlayArrows, [data.arrow])
-        compare(arrows.arrows, [data.arrow])
+        // After a judged move whose reply was judged too, the reply's better
+        // move shows as the best from here, in the second ink.
+        var expected = [data.arrow].concat(data.next ? [Object.assign({innerInk: "#315f7c"}, data.next)] : [])
+        compare(review.overlayArrows, expected)
+        compare(arrows.arrows, expected)
         verify(badge.visible)
         compare(badge.square, data.square)
         var glyph = findChild(badge, "reviewJudgmentBadgeGlyph")
@@ -399,14 +403,35 @@ TestCase {
         verify(near(end.x, to.x + to.width / 2) && near(end.y, to.y + to.height / 2))
     }
 
+    // Positions with no better move on either side have no overlay.
     function test_unjudgedMovesAndTheStartHaveNoOverlay() {
         var review = openSample("white")
         var badge = findChild(review, "reviewJudgmentBadge")
-        for (var index of [0, 1, 4, 15]) {
+        for (var index of [0, 1, 4, 14]) {
             review.currentIndex = index
             compare(review.overlayArrows, [])
             verify(!badge.visible)
         }
+    }
+
+    // As on Lichess, a better move shows whether or not Lichess judged the
+    // move: after it, in ink, and before it, as the best from that position.
+    function test_aBetterMoveShowsWithoutAJudgment() {
+        var analysis = sampleAnalysis()
+        analysis[4] = {eval_cp: 24, best: "f1c4"}
+        var review = openReview({game_id: "judged", opponent_name: "Owl", result: "win", your_color: "white"},
+                                {moves: sans, fens: fens, analysis: analysis})
+        var badge = findChild(review, "reviewJudgmentBadge")
+        review.currentIndex = 5
+        compare(review.overlayArrows, [{from: "f1", to: "c4"}])
+        verify(!badge.visible)
+        review.currentIndex = 4
+        compare(review.overlayArrows, [{from: "f1", to: "c4", innerInk: "#315f7c"}])
+        verify(!badge.visible)
+        // Before 8… O-O?!, its better move is the best from that position.
+        review.currentIndex = 15
+        compare(review.overlayArrows, [{from: "d6", to: "d5", innerInk: "#315f7c"}])
+        verify(!badge.visible)
     }
 
     // The window as shown, sampled at a point on the board overlay. The
@@ -474,8 +499,13 @@ TestCase {
         verify(review.flashSquares.indexOf("b7") >= 0)
         verify(review.flashSquares.indexOf("b8") >= 0)
         tryVerify(function() { return review.flashSquares.length === 0 })
+        // The d6–d5 arrow (the best from 8… O-O's position) leaves d5 too.
         review.currentIndex = 14
-        compare(review.flashSquares.slice().sort(), ["c2", "c3", "d6", "d7"])
+        compare(review.flashSquares.slice().sort(), ["c2", "c3", "d5", "d6", "d7"])
+        tryVerify(function() { return review.flashSquares.length === 0 })
+        // Neither position has an overlay: only the two moves' marks pulse.
+        review.currentIndex = 13
+        compare(review.flashSquares.slice().sort(), ["a4", "b3", "d6", "d7"])
     }
 
     function test_overlayStaysOffACandidateLine() {
@@ -495,6 +525,151 @@ TestCase {
         compare(review.variationMoves, ["d4"])
         verify(!badge.visible)
         compare(review.overlayArrows, [])
+    }
+
+    // The analysis's better move for the game's next move belongs to the
+    // game's position, not to a candidate line from it.
+    function test_theNextMoveArrowStaysOffACandidateLine() {
+        var review = openSample("white")
+        review.currentIndex = 17
+        review.beginExploration()
+        compare(review.overlayArrows.length, 2)
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: fens[17], fen: fens[17], legal_moves: [{from: "h7", to: "h6"}]})
+        verify(review.requestExplorationMove("h7", "h6"))
+        var afterH6 = "r1bq1rk1/2p1bpp1/p1np1n1p/1p2p3/4P3/1BP2N1P/PP1P1PP1/RNBQR1K1 w - - 0 10"
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId,
+                        from_fen: fens[17], fen: afterH6, san: "h6", legal_moves: []})
+        compare(review.variationMoves, ["h6"])
+        compare(review.overlayArrows, [])
+    }
+
+    // --- Ways on (lila's variation arrows) ------------------------------------
+
+    readonly property string grey: "#6f6c66"
+    readonly property string afterD6: "rnbqkbnr/ppp2ppp/3p4/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3"
+    readonly property string afterD6D4: "rnbqkbnr/ppp2ppp/3p4/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq - 0 3"
+    readonly property string afterD6Bc4: "rnbqkbnr/ppp2ppp/3p4/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 1 3"
+    readonly property string afterNc3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR b KQkq - 1 2"
+
+    // The sample game with these lines saved, as a load delivers them.
+    function openSampleWithLines(positions) {
+        screen.item.selectGameForReview({game_id: "judged", opponent_name: "Owl", result: "win", your_color: "white"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, moves: sans, fens: fens,
+                        analysis: sampleAnalysis(), variation_storage: true})
+        var review = screen.item
+        verify(waitForRendering(review))
+        review.currentIndex = 3
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "RequestReviewVariations")
+        // Before the load, 2… Nc6 is the one way on: no grey arrows.
+        compare(review.overlayArrows, [{from: "b1", to: "c3"}])
+        endpoint.reply({type: "ReviewVariations", review_id: request.review_id, variations: {positions: positions}})
+        compare(review.variationStoreState, "ready")
+        return review
+    }
+
+    // Where the game's move and a saved line part, each has a grey arrow,
+    // under the move's analysis; a lone way on has none.
+    function test_eachWayOnFromAPositionHasAnArrow() {
+        var review = openSampleWithLines([{ply: 3, fen: fens[3], nodes: [
+            {parent: null, san: "d6", fen: afterD6},
+            {parent: 0, san: "d4", fen: afterD6D4},
+            {parent: 0, san: "Bc4", fen: afterD6Bc4},
+            // An older save's copy of the game's move draws no second arrow.
+            {parent: null, san: "Nc6", fen: fens[4]}]}])
+        compare(review.overlayArrows, [{from: "b8", to: "c6", innerInk: grey}, {from: "d7", to: "d6", innerInk: grey},
+                                       {from: "b1", to: "c3"}])
+        review.currentIndex = 4
+        compare(review.overlayArrows, [])
+        // In the line, its two continuations.
+        review.currentIndex = 3
+        review.beginExploration()
+        review.selectVariationNode(0)
+        compare(review.currentFen(), afterD6)
+        compare(review.overlayArrows, [{from: "d2", to: "d4", innerInk: grey}, {from: "f1", to: "c4", innerInk: grey}])
+        review.selectVariationNode(1)
+        compare(review.overlayArrows, [])
+        // Show arrows off takes them too.
+        review.selectVariationNode(0)
+        review.showArrows = false
+        compare(review.overlayArrows, [])
+    }
+
+    // A way on that an analysis arrow already draws is not drawn twice.
+    function test_aWayOnTheAnalysisDrawsIsNotDrawnAgain() {
+        var review = openSampleWithLines([{ply: 2, fen: fens[2], nodes: [{parent: null, san: "Nc3", fen: afterNc3}]}])
+        review.currentIndex = 2
+        compare(review.overlayArrows, [{from: "g1", to: "f3", innerInk: grey},
+                                       {from: "b1", to: "c3", innerInk: "#315f7c"}])
+    }
+
+    // A promotion shows its piece on the destination, as lila draws it.
+    readonly property var promotionFens: ["4k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "4k3/1P6/8/8/8/8/3K4/8 b - - 1 1",
+                                          "8/1P1k4/8/8/8/8/3K4/8 w - - 2 2"]
+
+    function test_aPromotionShowsItsPiece() {
+        var review = openReview({game_id: "promo", opponent_name: "Owl", result: "win", your_color: "white"},
+                                {moves: ["Kd2", "Kd7"], fens: promotionFens,
+                                 analysis: [{eval_cp: 900, judgment: "Mistake", judgment_comment: "Mistake. b8=Q was best.",
+                                             best: "b7b8q"}, {eval_cp: 900}]})
+        review.currentIndex = 1
+        compare(review.overlayArrows, [{from: "b7", to: "b8", promotion: "q"}])
+        var arrows = findChild(review, "reviewBoardArrows")
+        var square = arrows.squareCenter("b8")
+        var unit = arrows.width / 8
+        // Inside the disc, clear of the letter and the arrowhead: paper.
+        verifyPainted(review, {x: square.x - unit * 0.16, y: square.y}, "#fffdf7", "promotion disc")
+        // The letter in core ink somewhere near the middle.
+        var inked = false
+        var image = grabImage(testCase)
+        for (var dx = -0.08; dx <= 0.08 && !inked; dx += 0.02) {
+            for (var dy = -0.08; dy <= 0.08 && !inked; dy += 0.02) {
+                var scene = arrows.mapToItem(null, square.x + dx * unit, square.y + dy * unit)
+                inked = Qt.colorEqual(image.pixel(Math.round(scene.x), Math.round(scene.y)), "#191817")
+            }
+        }
+        verify(inked, "the piece letter")
+        // Without a promotion, that point keeps the square's shade.
+        review.currentIndex = 2
+        var bare = findChild(review, "boardSquare-b8").color
+        verifyPainted(review, {x: square.x - unit * 0.16, y: square.y}, bare, "b8 without the disc")
+    }
+
+    // A line's promotion shows its piece too.
+    function test_aLinesPromotionShowsItsPiece() {
+        screen.item.selectGameForReview({game_id: "promo", opponent_name: "Owl", result: "win", your_color: "white"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, moves: ["Kd2", "Kd7"], fens: promotionFens,
+                        variation_storage: true})
+        var review = screen.item
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "ReviewVariations", review_id: request.review_id, variations: {positions: [
+            {ply: 0, fen: promotionFens[0], nodes: [{parent: null, san: "b8=N", fen: "1N2k3/8/8/8/8/8/8/4K3 b - - 0 1"}]}]}})
+        review.currentIndex = 0
+        compare(review.overlayArrows, [{from: "e1", to: "d2", innerInk: grey},
+                                       {from: "b7", to: "b8", innerInk: grey, promotion: "n"}])
+    }
+
+    // An underpromotion beside a queen arrow on the same squares is another
+    // move (lila matches the whole UCI), so it keeps its own mark.
+    function test_anUnderpromotionBesideAQueenArrowKeepsItsMark() {
+        var pf = ["4k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "1Q2k3/8/8/8/8/8/8/4K3 b - - 0 1",
+                  "1Q6/3k4/8/8/8/8/8/4K3 w - - 1 2"]
+        screen.item.selectGameForReview({game_id: "underpromotion", opponent_name: "Owl", result: "win",
+                                         your_color: "white"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, moves: ["b8=Q+", "Kd7"], fens: pf,
+                        variation_storage: true,
+                        analysis: [{eval_cp: 900, judgment: "Inaccuracy", best: "b7b8q"}, {eval_cp: 900}]})
+        var review = screen.item
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "ReviewVariations", review_id: request.review_id, variations: {positions: [
+            {ply: 0, fen: pf[0], nodes: [{parent: null, san: "b8=N", fen: "1N2k3/8/8/8/8/8/8/4K3 b - - 0 1"}]}]}})
+        review.currentIndex = 0
+        compare(review.overlayArrows, [{from: "b7", to: "b8", innerInk: grey, promotion: "n"},
+                                       {from: "b7", to: "b8", promotion: "q", innerInk: "#315f7c"}])
     }
 
     // --- Cloud line ----------------------------------------------------------
@@ -517,9 +692,10 @@ TestCase {
         compare(review.overlayArrows, [{from: "c8", to: "b7"}, cloud])
         compare(arrows.arrows, review.overlayArrows)
         verifyPainted(review, shaftMiddle(review, "d2", "d4"), "#315f7c", "cloud arrow core")
-        // Each position keeps its own cloud state, and its arrow.
+        // Each position keeps its own cloud state, and its arrow; without
+        // one, the game's next move's analysis gives the best from here.
         review.currentIndex = 15
-        compare(review.overlayArrows, [])
+        compare(review.overlayArrows, [{from: "d6", to: "d5", innerInk: "#315f7c"}])
         review.currentIndex = 18
         compare(review.overlayArrows, [{from: "c8", to: "b7"}, cloud])
     }

@@ -235,9 +235,11 @@ TestCase {
         compare(sentMoves()[0].to, "g1")
     }
 
-    // With move confirmation on, a firing premove still waits for Confirm, as
-    // the Board's own premove tests require.
-    function test_premoveFiresIntoMoveConfirmation() {
+    // With move confirmation on, a firing premove is still sent at once, as
+    // lila's round ctrl sends a premove without asking (sendMove's
+    // !meta.premove) and lichess mobile does: waiting for Confirm on your own
+    // clock would defeat it. A move tapped on your turn still waits.
+    function test_aFiredPremoveIsSentWithoutConfirmation() {
         var line = [start, afterE4, afterE5, afterNf3]
         var moves = ["e4", "e5", "Nf3"]
         endpoint.reply(state(line, moves, "black"))
@@ -247,16 +249,19 @@ TestCase {
         board.onSquareTapped("d4")
         compare(board.pendingMoveConfirmation, null)
         var after = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
-        after.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        after.legal_moves = [{from: "d2", to: "d4", promotion: null}, {from: "g1", to: "f3", promotion: null}]
         endpoint.reply(after)
-        compare(board.pendingMoveConfirmation.from, "d2")
-        compare(board.pendingMoveConfirmation.to, "d4")
-        compare(sentMoves().length, 0)
+        compare(board.pendingMoveConfirmation, null)
+        compare(sentMoves().length, 1)
+        compare([sentMoves()[0].from, sentMoves()[0].to], ["d2", "d4"])
     }
 
+    // As chessground's press: anything but one of your pieces drops the
+    // queued premove, with or without a piece selected.
     function test_tapCancelsThePremove_data() {
         return [{tag: "empty square", square: "c5"}, {tag: "opponent piece", square: "g8"},
-                {tag: "premove origin", square: "d2"}]
+                {tag: "empty square with a piece selected", select: "g1", square: "c5"},
+                {tag: "opponent piece with a piece selected", select: "g1", square: "g8"}]
     }
 
     function test_tapCancelsThePremove(row) {
@@ -266,9 +271,33 @@ TestCase {
         board.onSquareTapped("d4")
         verify(board.pendingPremove !== null)
         compare(board.selectedSquare, "")
+        if (row.select) {
+            board.onSquareTapped(row.select)
+            compare(board.selectedSquare, row.select)
+            verify(board.pendingPremove !== null)
+        }
         board.onSquareTapped(row.square)
         compare(board.pendingPremove, null)
         compare(board.selectedSquare, "")
+    }
+
+    // The premove's own piece is one of yours: a tap selects it and keeps the
+    // premove, and a move from it replaces the premove, as in chessground.
+    function test_tappingThePremovesPieceSelectsIt() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("d2")
+        board.onSquareTapped("d4")
+        var queued = board.pendingPremove
+        board.onSquareTapped("d2")
+        compare(board.selectedSquare, "d2")
+        verify(board.pendingPremove === queued)
+        board.onSquareTapped("d2")
+        compare(board.selectedSquare, "")
+        verify(board.pendingPremove === queued)
+        board.onSquareTapped("d2")
+        board.onSquareTapped("d3")
+        compare([board.pendingPremove.from, board.pendingPremove.to], ["d2", "d3"])
     }
 
     function test_dragOffYourPiecesCancelsThePremove() {
@@ -356,11 +385,8 @@ TestCase {
             endpoint.reply(combined)
             compare(board.fen, combined.fen)
             compare(board.pendingPremove, null)
-            if (row.confirm) {
-                compare(sentMoves().length, 1)
-                verify(board.pendingMoveConfirmation)
-                board.confirmPendingMove()
-            }
+            // A firing premove is sent unconfirmed, as lila sends it.
+            if (row.confirm) compare(board.pendingMoveConfirmation, null)
             if (row.illegal) verify(board.boardNotice.text.indexOf("no longer legal") >= 0)
             endpoint.reply(combined)
             compare(sentMoves().length, row.send ? 2 : 1)

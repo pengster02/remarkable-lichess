@@ -82,14 +82,19 @@ Rectangle {
     property string settingsSaveError: ""
     property bool darkMode: false
     // Persisted server-side (see backend/src/settings.rs) -- pushed into any
-    // loaded screen that declares it, same pattern as darkMode below.
-    property bool autoQueenPromotion: false
-    // When a move waits for Confirm: "never", "correspondence" (games
-    // without a real-time clock, the default) or "always" -- lichess's
-    // submitMove preference. settings.rs migrates the old on/off switch.
+    // loaded screen that declares it, same pattern as darkMode below. When a
+    // promotion becomes a queen without the picker: "never", "premove" (the
+    // default) or "always" -- lichess's autoQueen preference. settings.rs
+    // migrates the old on/off switch.
+    property string autoQueen: "premove"
+    // When a move waits for Confirm: "never", "correspondence" (days per
+    // move, the default), "correspondence_unlimited" (no real-time clock) or
+    // "always" -- lichess's submitMove preference. settings.rs migrates the
+    // old on/off switch.
     property string confirmMoves: "correspondence"
     property bool minimalHighlights: false
-    property bool premovesEnabled: false
+    // On by default, as lichess's premove preference is.
+    property bool premovesEnabled: true
     property bool liveClockEnabled: true
     property string boardTheme: "brown"
     property string pieceSet: "cburnett"
@@ -98,7 +103,7 @@ Rectangle {
     property bool highlightLastMove: true
     property bool confirmResign: false
     // Set from GameMoves right before navigating to GameReviewScreen -- same
-    // hand-off pattern as darkMode/autoQueenPromotion above, since a freshly
+    // hand-off pattern as darkMode/autoQueen above, since a freshly
     // Loader-created screen has no other way to receive this reply's payload.
     property var reviewMoves: []
     property var reviewFens: []
@@ -248,6 +253,8 @@ Rectangle {
     property string selectedGameId: ""
     onSelectedGameIdChanged: {
         if (pgnExport.visible && pgnExport.gameId !== selectedGameId) pgnExport.reset()
+        // An accepted rematch's one retry is for its board alone.
+        if (selectedGameId !== root.acceptedRematchId) root.acceptedRematchId = ""
         var review = root.pendingReview || root.reviewRetryCandidate
         if (selectedGameId && review && review.gameId !== selectedGameId)
             root.cancelPendingReview()
@@ -269,6 +276,12 @@ Rectangle {
     // The opponent's Rematch after a finished game, from the invitation
     // list (rematch_of names that game): its board offers to accept it.
     property var rematchOffers: []
+    // Those Lichess listed last; rematchOffers adds the one being accepted.
+    property var listedRematchOffers: []
+    // A rematch accepted on its board, until its stream is retried once
+    // after the game's start (see retryRefusedStream), its stream answers,
+    // or another game is selected.
+    property string acceptedRematchId: ""
 
     function connectivityLabel(compact) {
         if (!root.connectivityKnown) return "Connecting…"
@@ -660,13 +673,15 @@ Rectangle {
         else root.stagedSeekPosting = {requestId: msg.request_id, days: msg.days}
     }
 
+    // Whether it sent the reply.
     function respondToChallenge(action, challengeId) {
-        if (!root.hasToken || root.pendingInvitation || challengeActionCooldown.running || !challengeId) return
+        if (!root.hasToken || root.pendingInvitation || challengeActionCooldown.running || !challengeId) return false
         var requestId = root.nextRequestId()
         root.pendingInvitation = {action: action, challengeId: challengeId,
                                   requestId: requestId, openOnSuccess: true}
         root.sendToBackend({type: action === "accept" ? "AcceptChallenge" : "DeclineChallenge",
                             id: challengeId, request_id: requestId})
+        return true
     }
 
     function handleChallengeResponse(msg) {
@@ -682,15 +697,27 @@ Rectangle {
         if (succeeded && root.resolvedChallengeIds.indexOf(id) === -1) {
             root.resolvedChallengeIds = root.resolvedChallengeIds.concat([id])
         }
-        if (succeeded) root.rematchOffers = root.rematchOffers.filter(function(offer) { return offer.id !== id })
+        // The answer ends the hold on its offer: what Lichess listed last
+        // stands, less one that is now resolved.
+        root.listedRematchOffers = root.listedRematchOffers.filter(function(offer) { return !succeeded || offer.id !== id })
+        root.rematchOffers = root.listedRematchOffers
         var home = screenLoader.item
         // A rematch accepted on its board opens there, afresh, so the old
         // result card goes with it; a refusal shows on that board. The
         // board is still the screen that asked: a screen change clears
         // openOnSuccess.
         if (request.openOnSuccess && home && home.hasOwnProperty("rematchOffers")) {
-            if (accepted) root.openGame(id, true)
-            else if (msg.type === "ChallengeActionFailed") home.showRematchRefusal(msg.message)
+            if (accepted) {
+                // After the open: the old board's going clears the selection.
+                root.openGame(id, true)
+                root.acceptedRematchId = id
+            } else if (msg.type === "ChallengeActionFailed") {
+                // A wait's "Try again in Ns" would stand still on the board,
+                // so it names the cause, and goes when the wait ends.
+                var waits = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
+                home.showRematchRefusal(waits && root.challengeReplyWait() ? root.challengeReplyWait() : msg.message,
+                                        waits, id)
+            }
             return
         }
         if (!home || !home.acceptsHomeReply) {
@@ -1022,13 +1049,30 @@ Rectangle {
 
     // Lichess answers an accepted rematch before the game exists, and its
     // board stream refuses it until then ("No such game"). The game's
-    // start says it is live now: the board showing that refusal asks again.
+    // start says it is live now: the board showing that refusal asks again,
+    // and so does an accepted rematch's board refused after its start.
+    // Whether it asked again.
     function retryRefusedStream(gameId) {
         var board = screenLoader.item
         if (!gameId || root.selectedGameId !== gameId || !board || !board.hasOwnProperty("streamFailure") ||
-                !board.streamError) return
+                !board.streamError) return false
         board.streamFailure = null
         root.sendToBackend({type: "ResumeGame", game_id: gameId})
+        return true
+    }
+
+    // Why an invitation's answer cannot go now, while it cannot: Lichess
+    // holding replies back, its challenge details on hold, or another
+    // answer on its way. Without the countdown, which would stand still.
+    function challengeReplyWait() {
+        if (challengeActionCooldown.running) {
+            return challengeActionCooldown.unavailable
+                ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
+                : "Lichess is limiting challenge responses. Try again shortly."
+        }
+        if (challengeDetailsCooldown.running) return "Lichess challenge details are temporarily unavailable. Try again shortly."
+        if (root.pendingInvitation) return "Lichess is still answering another invitation. Try again shortly."
+        return ""
     }
 
     function forgetAccountGames() {
@@ -1064,6 +1108,8 @@ Rectangle {
         root.pendingInvitation = null
         root.invitationFailure = ""
         root.rematchOffers = []
+        root.listedRematchOffers = []
+        root.acceptedRematchId = ""
         root.pendingReview = null
         root.reviewRetryCandidate = null
         root.reviewVariationDrafts = {}
@@ -1083,7 +1129,7 @@ Rectangle {
             type: "SaveSettings",
             request_id: root.pendingSettingsSaveId,
             dark_mode: root.darkMode,
-            auto_queen_promotion: root.autoQueenPromotion,
+            auto_queen: root.autoQueen,
             confirm_moves: root.confirmMoves,
             minimal_highlights: root.minimalHighlights,
             premoves_enabled: root.premovesEnabled,
@@ -1120,10 +1166,10 @@ Rectangle {
     function applySettings(msg) {
         root.settingsReceived = true
         if (typeof msg.dark_mode === "boolean") root.darkMode = msg.dark_mode
-        root.autoQueenPromotion = msg.auto_queen_promotion || false
+        root.autoQueen = root.autoQueenChoice(msg.auto_queen, msg.auto_queen_promotion)
         root.confirmMoves = root.confirmMovesChoice(msg.confirm_moves, msg.move_confirmation)
         root.minimalHighlights = msg.minimal_highlights !== undefined ? msg.minimal_highlights : false
-        root.premovesEnabled = msg.premoves_enabled || false
+        root.premovesEnabled = typeof msg.premoves_enabled === "boolean" ? msg.premoves_enabled : true
         root.liveClockEnabled = msg.live_clock_enabled !== undefined ? msg.live_clock_enabled : true
         root.boardTheme = msg.board_theme || "brown"
         root.pieceSet = msg.piece_set || "cburnett"
@@ -1133,15 +1179,24 @@ Rectangle {
         root.confirmResign = msg.confirm_resign || false
     }
 
-    function setAutoQueenPromotion(value) {
-        root.autoQueenPromotion = value
+    // A saved choice, else an older backend's switch (on: always, off:
+    // never), else the default -- the same reading as settings.rs.
+    function autoQueenChoice(choice, legacySwitch) {
+        if (choice === "never" || choice === "premove" || choice === "always") return choice
+        if (typeof legacySwitch === "boolean") return legacySwitch ? "always" : "never"
+        return "premove"
+    }
+
+    function setAutoQueen(value) {
+        root.autoQueen = root.autoQueenChoice(value)
         root.persistSettings()
     }
 
     // A saved choice, else an older backend's switch (on: always, off:
     // never), else the default -- the same reading as settings.rs.
     function confirmMovesChoice(choice, legacySwitch) {
-        if (choice === "never" || choice === "correspondence" || choice === "always") return choice
+        if (choice === "never" || choice === "correspondence" || choice === "correspondence_unlimited" ||
+                choice === "always") return choice
         if (typeof legacySwitch === "boolean") return legacySwitch ? "always" : "never"
         return "correspondence"
     }
@@ -1210,9 +1265,9 @@ Rectangle {
     // Same re-sync-the-already-loaded-screen reasoning as onDarkModeChanged --
     // SettingsScreen toggles this from inside itself, so its own local copy
     // needs to be pushed back in by hand, same as dark mode.
-    onAutoQueenPromotionChanged: {
-        if (screenLoader.item && screenLoader.item.hasOwnProperty("autoQueenPromotion")) {
-            screenLoader.item.autoQueenPromotion = root.autoQueenPromotion
+    onAutoQueenChanged: {
+        if (screenLoader.item && screenLoader.item.hasOwnProperty("autoQueen")) {
+            screenLoader.item.autoQueen = root.autoQueen
         }
     }
 
@@ -1338,6 +1393,8 @@ Rectangle {
                     root.pendingInvitation = null
                     root.invitationFailure = ""
                     root.rematchOffers = []
+                    root.listedRematchOffers = []
+                    root.acceptedRematchId = ""
                     root.reviewVariationDrafts = {}
                     pgnExport.reset()
                     root.forgetSpeedRatings()
@@ -1488,7 +1545,10 @@ Rectangle {
                     accountScreen.handleMessage(msg, receivedAtMs)
                 }
                 if (newStart) root.openClosedSeekMatch(msg)
-                if (msg.type === "GameStarted") root.retryRefusedStream(msg.game_id)
+                // An accepted rematch retried on its start has had its one retry.
+                if (msg.type === "GameStarted" && root.retryRefusedStream(msg.game_id) &&
+                        msg.game_id === root.acceptedRematchId)
+                    root.acceptedRematchId = ""
             } else if (msg.type === "MatchCreationCooldown") {
                 if (matchCreationCooldown.extend(msg.retry_after_ms)) {
                     matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
@@ -1553,9 +1613,19 @@ Rectangle {
                     })
                 }
                 if (root.hasToken && msg.type === "PendingChallenges") {
-                    root.rematchOffers = (msg.challenges || []).filter(function(challenge) {
+                    var listedOffers = (msg.challenges || []).filter(function(challenge) {
                         return typeof challenge.rematch_of === "string" && challenge.rematch_of.length > 0
                     })
+                    // An offer being accepted stays until Lichess answers: the
+                    // game's start can drop it from the list first, and its
+                    // board must not turn back into a challenge in between.
+                    var accepting = root.pendingInvitation && root.pendingInvitation.action === "accept"
+                        ? root.pendingInvitation.challengeId : ""
+                    var keptOffers = root.rematchOffers.filter(function(offer) {
+                        return offer.id === accepting && !listedOffers.some(function(listed) { return listed.id === offer.id })
+                    })
+                    root.listedRematchOffers = listedOffers
+                    root.rematchOffers = keptOffers.concat(listedOffers)
                 }
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
@@ -1699,6 +1769,9 @@ Rectangle {
                 if (hasBoardOutcome || msg.type === "FinalPositionUnavailable")
                     root.releaseReviewBoard(msg.game_id)
                 if (!root.selectedGameId || msg.game_id !== root.selectedGameId) return
+                // Its stream answered: a later refusal is a real one.
+                if (msg.type === "BoardState" && msg.from_game_stream === true && msg.game_id === root.acceptedRematchId)
+                    root.acceptedRematchId = ""
                 if (msg.type === "BoardState" && msg.from_game_stream === true &&
                         (!root.connectivityKnown || !root.online)) {
                     root.applyConnectivity({type: "ConnectivityState", online: true})
@@ -1765,6 +1838,12 @@ Rectangle {
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
                     if (gameOver) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
+                }
+                // Refused after its start was seen: no later start will retry it.
+                if (msg.type === "GameStreamFailed" && root.hasToken && msg.game_id === root.acceptedRematchId &&
+                        root.gameStartSeen(msg.game_id)) {
+                    root.acceptedRematchId = ""
+                    root.retryRefusedStream(msg.game_id)
                 }
             } else if (msg.type === "ErrorMsg") {
                 if (!root.settingsSavesScoped && root.pendingSettingsSaveId !== 0 &&
@@ -1961,11 +2040,11 @@ Rectangle {
                 item.saveError = Qt.binding(function() { return root.settingsSaveError })
                 item.dismissSaveError = function() { root.settingsSaveError = "" }
             }
-            if (item.hasOwnProperty("autoQueenPromotion")) {
-                item.autoQueenPromotion = root.autoQueenPromotion
+            if (item.hasOwnProperty("autoQueen")) {
+                item.autoQueen = root.autoQueen
             }
-            if (item.hasOwnProperty("setAutoQueenPromotion")) {
-                item.setAutoQueenPromotion = root.setAutoQueenPromotion
+            if (item.hasOwnProperty("setAutoQueen")) {
+                item.setAutoQueen = root.setAutoQueen
             }
             if (item.hasOwnProperty("confirmMoves")) {
                 item.confirmMoves = root.confirmMoves
@@ -2098,15 +2177,16 @@ Rectangle {
                     return root.pendingInvitation && root.pendingInvitation.action === "accept"
                         ? root.pendingInvitation.challengeId : ""
                 })
-                // Returns why it was not sent, if it was not.
+                item.challengeRepliesWaiting = Qt.binding(function() { return root.challengeReplyWait().length > 0 })
+                item.challengeReplyWaitText = Qt.binding(function() { return root.challengeReplyWait() })
+                // Null once sent, else why not: {message, waits}, where a wait
+                // lasts as long as challengeReplyWait names one.
                 item.acceptRematchOffer = function(id) {
-                    if (challengeActionCooldown.running) {
-                        return challengeActionCooldown.unavailable
-                            ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
-                            : "Lichess is limiting challenge responses. Try again shortly."
-                    }
-                    root.respondToChallenge("accept", id)
-                    return ""
+                    if (challengeActionCooldown.running || root.pendingInvitation)
+                        return {waits: true, message: root.challengeReplyWait()}
+                    if (!root.respondToChallenge("accept", id))
+                        return {waits: false, message: "Lichess could not accept the rematch."}
+                    return null
                 }
             }
             if (item.hasOwnProperty("respondToChallenge")) {

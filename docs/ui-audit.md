@@ -176,8 +176,8 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   when a real-time game starts under it; an opponent's offer is named
   ahead of any notice beside its one-tap Accept ("Draw offered · Premove
   canceled…"); a game that ends under Game actions or Moves closes them, so
-  the result card's Show board shows the board, and a premove parked for
-  Confirm closes Game actions and Moves, while a Review asked from Game
+  the result card's Show board shows the board, and a premove that fires
+  (sent at once, as on Lichess) closes Game actions and Moves, while a Review asked from Game
   actions survives the final position arriving; Home shows no "Refreshing
   challenges" card for an ordinary invitation read, so its rows no longer
   jump on every visit, and a retry keeps its card until the list answers;
@@ -239,9 +239,23 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   other; Home lists it as "Rematch · …". An accepted rematch opens its
   game afresh, so the old card and its replays go at once, and a board
   stream that refuses the game in the moment before Lichess creates it
-  asks again when the game's start arrives; a refused accept, or one held
-  back while Lichess limits challenge replies, says so on the card or the
-  status line of the board that asked, not later on Home. While Next game
+  asks again when the game's start arrives, or once more when that
+  refusal reaches the app after the start; that one retry is spent once
+  used, once the stream answers, or once another game is opened, so a
+  later refusal shows. A refused accept, or one held back while Lichess
+  limits challenge replies or its challenge details, says so on the card
+  or the status line of the board that asked, not later on Home. A wait
+  names its cause without the countdown, which would stand still, and
+  goes when the wait ends; a refusal in the status line goes at the next
+  accept, when Game actions opens again or when a newer offer comes, and
+  a refusal never shows beside a newer offer. An accept not sent because
+  another invitation's answer is on its way says so until that answer
+  comes. The
+  offer being accepted holds the board until Lichess answers, even when
+  the game's start drops it from the invitation list first, so the board
+  shows "Accepting…" and never turns back into a challenge; a newer offer
+  waits behind it, and after a refusal the list as Lichess sent it last
+  stands. While Next game
   loads another game into the board, the card left behind offers no
   replays. A replay's request survives a double tap: New game's Cancel,
   which opens where the tap landed, takes taps a moment later.

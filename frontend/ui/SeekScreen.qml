@@ -641,7 +641,7 @@ Rectangle {
         matchRequestId = nextRequestId()
         matchSummary = username + " · " + timeControlDescription() + " · " +
             (rated ? "Rated" : "Casual") + " · " + colorDescription(selectedColor) +
-            (startFenApplies ? " · From position" : "")
+            (startFenApplies ? " · From Position" : "")
         waitingLabel = "Sending challenge…"
         formError = ""
         pendingAction = "challenge"
@@ -687,7 +687,9 @@ Rectangle {
             incrementStepper.text = String(request.increment)
         }
         if (kind === "computer") computerLevel = request.level
-        else rated = request.rated === true
+        // Lichess plays a position casual only: rated would drop it. (The
+        // board sends "" for no position.)
+        else rated = request.rated === true && !request.fen
         if (kind === "challenge") usernameField.text = request.username
         // A new pairing takes either side, as Lichess's pools do; a rematch
         // takes the side not played.

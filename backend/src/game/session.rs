@@ -84,6 +84,8 @@ pub struct GameSession {
     // all (correspondence/untimed) rather than assumed.
     pub initial_clock_ms: Option<u64>,
     has_correspondence_clock: bool,
+    // Fixed for the game, see board_speed.
+    speed: &'static str,
     // From crate::boot_clock: a clock aged after the tablet slept counts the sleep.
     state_received_at: Instant,
     // `state.moves` lists castles from e1/e8 as e1g1. Lichess sends fromPosition
@@ -258,6 +260,31 @@ fn elapsed_whole_millis(since: Instant, now: Instant) -> u64 {
     u64::try_from(elapsed / 1000 * 1000).unwrap_or(u64::MAX)
 }
 
+// The speed the board scopes move confirmation by, as lila's submitMovePref
+// does. Lichess's key names a game with neither a clock nor days per move
+// correspondence too; lila tells it apart (Game.isUnlimited), and so does its
+// Unlimited choice. A clocked game whose key is missing or unknown takes
+// scalachess's Speed.byTime: the limit plus forty increments, in seconds.
+fn board_speed(full: &GameFull) -> &'static str {
+    let Some(clock) = &full.clock else {
+        return if full.days_per_turn.is_some_and(|days| days > 0) { "correspondence" } else { "unlimited" };
+    };
+    match full.speed.as_deref() {
+        Some("ultraBullet") => "ultraBullet",
+        Some("bullet") => "bullet",
+        Some("blitz") => "blitz",
+        Some("rapid") => "rapid",
+        Some("classical") => "classical",
+        _ => match clock.initial / 1_000 + 40 * (clock.increment / 1_000) {
+            0..=29 => "ultraBullet",
+            30..=179 => "bullet",
+            180..=479 => "blitz",
+            480..=1_499 => "rapid",
+            _ => "classical",
+        },
+    }
+}
+
 fn game_details(full: &GameFull) -> String {
     let speed = match full.speed.as_deref() {
         Some("ultraBullet") => "UltraBullet",
@@ -418,6 +445,7 @@ fn to_board_state(
         correspondence_time_ms,
         main_clock_paused,
         initial_clock_ms: session.initial_clock_ms.map(Box::new),
+        speed: session.speed,
         outcome: state.is_terminal().then(|| {
             let mut result = outcome(&state.status, state.winner);
             if let Some(reason) = final_position_reason(&state.status, state.winner,
@@ -507,6 +535,7 @@ impl GameSession {
             initial_clock_ms: full.clock.as_ref().map(|c| c.initial),
             has_correspondence_clock: full.clock.is_none()
                 && full.days_per_turn.is_some_and(|days| days > 0),
+            speed: board_speed(full),
             state_received_at: boot_clock::now(),
             wire_moves: full.state.moves.clone(),
             king_takes_rook_echo: full.variant.key != "standard",
@@ -2071,6 +2100,51 @@ mod tests {
             }
             _ => panic!("expected BoardState"),
         }
+    }
+
+    #[test]
+    fn the_board_names_the_games_speed_with_unlimited_apart() {
+        let speed_of = |full: &GameFull| match GameSession::from_game_full(full, "my-id").unwrap().1 {
+            BackendMessage::BoardState { speed, .. } => speed,
+            _ => panic!("expected BoardState"),
+        };
+        let mut full = sample_full("");
+        full.speed = Some("rapid".into());
+        assert_eq!(speed_of(&full), "rapid");
+        full.speed = Some("bullet".into());
+        assert_eq!(speed_of(&full), "bullet");
+        // Lichess calls both of these correspondence; lila tells them apart.
+        full.clock = None;
+        full.speed = Some("correspondence".into());
+        full.days_per_turn = Some(3);
+        assert_eq!(speed_of(&full), "correspondence");
+        full.days_per_turn = None;
+        assert_eq!(speed_of(&full), "unlimited");
+        full.days_per_turn = Some(0);
+        assert_eq!(speed_of(&full), "unlimited");
+        // Without a known key, scalachess's estimate: limit + 40 x increment.
+        for (initial, increment, expected) in [
+            (15_000, 0, "ultraBullet"), (15_000, 1_000, "bullet"), (60_000, 2_000, "bullet"),
+            (120_000, 1_000, "bullet"), (180_000, 0, "blitz"), (120_000, 2_000, "blitz"),
+            (300_000, 3_000, "blitz"), (480_000, 0, "rapid"), (600_000, 5_000, "rapid"),
+            (900_000, 10_000, "rapid"), (1_500_000, 0, "classical"), (1_800_000, 20_000, "classical"),
+        ] {
+            let mut clocked = sample_full("");
+            clocked.speed = None;
+            clocked.clock = Some(crate::lichess::models::Clock { initial, increment });
+            assert_eq!(speed_of(&clocked), expected, "{initial}+{increment}");
+            clocked.speed = Some("later".into());
+            assert_eq!(speed_of(&clocked), expected, "{initial}+{increment} with an unknown key");
+        }
+        // The key is fixed for the game.
+        let mut session = GameSession::from_game_full(&sample_full(""), "my-id").unwrap().0;
+        let state: GameState = serde_json::from_value(serde_json::json!({
+            "moves": "e2e4", "wtime": 598000, "btime": 600000, "winc": 0, "binc": 0,
+            "status": "started", "winner": null
+        }))
+        .unwrap();
+        let first = speed_of(&sample_full(""));
+        assert!(matches!(session.apply_state_update(state).unwrap(), BackendMessage::BoardState { speed, .. } if speed == first));
     }
 
     #[test]

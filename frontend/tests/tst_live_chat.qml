@@ -313,20 +313,36 @@ TestCase {
 
     // lila offers the start group early in the game: here, until your second
     // move, for either colour.
-    function test_startPresetsEndWithYourSecondMove_data() {
-        return [
-            {tag: "white, before the first move", fen: start, turn: "white", color: "white", shown: true},
-            {tag: "white, one move made", fen: afterE5, turn: "white", color: "white", shown: true},
-            {tag: "white, two moves made", fen: afterNf3, turn: "black", color: "white", shown: false},
-            {tag: "black, before the first move", fen: afterE4, turn: "black", color: "black", shown: true},
-            {tag: "black, one move made", fen: afterNf3, turn: "black", color: "black", shown: true},
-            {tag: "black, two moves made", fen: afterNc6, turn: "white", color: "black", shown: false}
-        ]
+    // As lila's getPresetGroup: the start presets while fewer than five plies
+    // have been played since the game's start, whichever side you play.
+    function test_startPresetsLastFourPlies_data() {
+        var game = [start, afterE4, afterE5, afterNf3, afterNc6, afterBb5]
+        var gameSans = ["e4", "e5", "Nf3", "Nc6", "Bb5"]
+        // From a position at move 20, kings walking.
+        var kings = ["4k3/8/8/8/8/8/8/4K3 w - - 0 20", "4k3/8/8/8/8/8/4K3/8 b - - 1 20",
+                     "8/4k3/8/8/8/8/4K3/8 w - - 2 21", "8/4k3/8/8/8/8/8/4K3 b - - 3 21",
+                     "4k3/8/8/8/8/8/8/4K3 w - - 4 22", "4k3/8/8/8/8/8/4K3/8 b - - 5 22"]
+        var kingSans = ["Ke2", "Ke7", "Ke1", "Ke8", "Ke2"]
+        var rows = []
+        var add = function(tag, positions, sans, plies, color) {
+            rows.push({tag: tag, history: positions.slice(0, plies + 1), sans: sans.slice(0, plies),
+                       turn: plies % 2 === 0 ? "white" : "black", color: color, shown: plies < 5})
+        }
+        add("white, before the first move", game, gameSans, 0, "white")
+        add("black, before the first move", game, gameSans, 1, "black")
+        add("white, two moves each", game, gameSans, 4, "white")
+        add("black, two moves each", game, gameSans, 4, "black")
+        add("white, the fifth ply played", game, gameSans, 5, "white")
+        add("black, the fifth ply played", game, gameSans, 5, "black")
+        add("from a position, four plies", kings, kingSans, 4, "white")
+        add("from a position, five plies", kings, kingSans, 5, "black")
+        return rows
     }
 
-    function test_startPresetsEndWithYourSecondMove(data) {
-        open({fen: data.fen, turn: data.turn, your_color: data.color, position_history: [data.fen],
-              move_history: [], last_move: null})
+    function test_startPresetsLastFourPlies(data) {
+        var last = data.history.length - 1
+        open({fen: data.history[last], turn: data.turn, your_color: data.color, position_history: data.history,
+              move_history: data.sans, last_move: null})
         compare(board.chatPresetGroup, data.shown ? "start" : "")
         board.showGameActions = true
         compare(findChild(board, "chatPresetSection").visible, data.shown)

@@ -55,23 +55,35 @@ Rectangle {
         available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified
         onSendRequested: (message) => { if (boardScreen.backendSender) boardScreen.backendSender(message) }
     }
-    // lila's two preset groups (ui/lib/src/chat/preset.ts): the start group
-    // until your second move, the end group with a result. An aborted game,
-    // with no result to remark on, gets neither.
+    // lila's two preset groups (ui/lib/src/chat/preset.ts), chosen as
+    // ui/round's getPresetGroup does: the start group while fewer than five
+    // plies have been played since the game's start (steps.length < 6), the
+    // end group with a result. An aborted game, with no result to remark on,
+    // gets neither, where lila (which counts abort as unfinished) leaves it
+    // the start group's greetings.
     readonly property string chatPresetGroup: !gameChat.available || boardScreen.awaitingBoard ? ""
         : boardScreen.gameOver ? (boardScreen.abortedGameId === boardScreen.gameId ? "" : "end")
         : boardScreen.awaitingFinalPosition ? ""
-        : boardScreen.movesMadeBy(boardScreen.liveFen, boardScreen.yourColor) < 2 ? "start" : ""
+        : boardScreen.pliesPlayed(boardScreen.liveFen) < 5 ? "start" : ""
     readonly property var chatPresets: boardScreen.chatPresetGroup === "start" ? gameChat.startPresets
         : boardScreen.chatPresetGroup === "end" ? gameChat.endPresets : []
 
-    // Moves `color` has made by `fen`, from its move number: the history
-    // arrays can start mid-game after a reconnect.
-    function movesMadeBy(fen, color) {
+    // The ply a position stands at, from its move number and side to move;
+    // -1 for one without.
+    function plyOf(fen) {
         var fields = (fen || "").split(" ")
         var fullmove = parseInt(fields[5], 10)
-        if (!(fullmove >= 1)) return 0
-        return color === "white" && fields[1] === "b" ? fullmove : fullmove - 1
+        if (!(fullmove >= 1)) return -1
+        return (fullmove - 1) * 2 + (fields[1] === "b" ? 1 : 0)
+    }
+
+    // Plies played by `fen` since the game's start, from the positions' move
+    // numbers: the history arrays can start mid-game after a reconnect. A
+    // start not known is taken as the standard one.
+    function pliesPlayed(fen) {
+        var ply = boardScreen.plyOf(fen)
+        if (ply < 0) return 0
+        return Math.max(0, ply - Math.max(0, boardScreen.plyOf(boardScreen.reviewInitialFen)))
     }
     readonly property string reviewSelectionId: boardScreen.requestedGameId || boardScreen.gameId
     onReviewSelectionIdChanged: {
@@ -166,7 +178,7 @@ Rectangle {
         boardScreen.gameRatingChange.gameId === boardScreen.gameId
         ? boardScreen.gameRatingChange.diff : null
     readonly property string statusText: {
-        if (boardScreen.boardNotice !== null) return boardScreen.boardNotice.text
+        if (boardScreen.boardNotice !== null) return boardScreen.noticeText(boardScreen.boardNotice)
         if (!boardScreen.gameOver) return ""
         var diff = boardScreen.resultRatingDiff
         if (diff === null) return boardScreen.gameOutcomeText
@@ -230,6 +242,8 @@ Rectangle {
         if (boardScreen.gameActionCoolingDown) boardScreen.resetGameActionControls()
     }
     property bool showGameActions: false
+    // Opening Game actions again puts the result back in the status line.
+    onShowGameActionsChanged: if (showGameActions) boardScreen.clearRematchNotice(false)
     property bool showMoves: false
     // SAN per move, sent whole by the backend each BoardState (see
     // game::session::GameSession.move_history) -- only re-rendered when it
@@ -286,22 +300,26 @@ Rectangle {
         return (rated === null ? "" : rated ? "Rated " : "Casual ") + source.details
     }
     readonly property bool hasGameDescription: gameDescription.length > 0
-    // Pushed from main.qml's root state (see settings.rs / SettingsScreen.qml) --
-    // when on, a queen promotion is sent immediately instead of opening the
-    // picker popup below. Only skips the popup when "q" is actually one of the
-    // legal options; an underpromotion-only edge case (extremely rare, but real)
-    // still gets the picker regardless of this setting.
-    property bool autoQueenPromotion: false
-    // Pushed from main.qml's root state, same pattern as autoQueenPromotion
-    // above: "never", "correspondence" or "always", lichess's submitMove
-    // preference (lila Pref.scala; lichess mobile's moveToConfirm).
-    // "correspondence" covers every game without a real-time clock.
+    // Pushed from main.qml's root state (see settings.rs / SettingsScreen.qml):
+    // "never", "premove" or "always", lichess's autoQueen preference (lila
+    // Pref.AutoQueen, ui/lib promotion.ts). A queen promotion skips the
+    // picker below for a premove under "premove" or "always", and for a move
+    // made on your turn or in Explore only under "always".
+    property string autoQueen: "premove"
+    // Pushed from main.qml's root state, same pattern as autoQueen above:
+    // "never", "correspondence", "correspondence_unlimited" or "always",
+    // lichess's submitMove preference (lila Pref.scala; lichess mobile's
+    // moveToConfirm).
     property string confirmMoves: "correspondence"
+    // The game's speed from the BoardState: lichess's key, or "unlimited" for
+    // a game with neither a clock nor days per move.
+    property string gameSpeed: ""
     // Whether this game gates every legal move behind an explicit Confirm/
     // Cancel step (see requestMove/pendingMoveConfirmation) instead of
-    // sending MakeMove the instant a legal destination is tapped.
-    property bool moveConfirmation: boardScreen.confirmMoves === "always" ||
-        (boardScreen.confirmMoves === "correspondence" && boardScreen.noRealtimeClock)
+    // sending MakeMove the instant a legal destination is tapped. As lila's
+    // submitMovePref: never against the computer.
+    property bool moveConfirmation: boardScreen.opponentAiLevel === 0 &&
+        boardScreen.confirmsMovesAt(boardScreen.confirmMoves, boardScreen.gameSpeed)
     // {from, to, promotion, previewRequestId} while a move is pending the
     // user's explicit Confirm/Cancel (only when moveConfirmation is on), else
     // null. Applied as the *last* gate before any network call -- the
@@ -338,7 +356,7 @@ Rectangle {
     readonly property var activeLegalMoves: boardScreen.exploring
         ? (boardScreen.exploreStep && boardScreen.exploreStep.legalMoves ? boardScreen.exploreStep.legalMoves : [])
         : boardScreen.legalMoves
-    // Pushed from main.qml's root state, same pattern as autoQueenPromotion/
+    // Pushed from main.qml's root state, same pattern as autoQueen/
     // moveConfirmation above -- when on, tap-to-select marks only the selected
     // square, without the legal-destination dots and capture wedges. Off by
     // default: the marks are small (about 0.3 squares of redraw per tap on
@@ -381,16 +399,49 @@ Rectangle {
     property var rematchOffers: []
     property var acceptRematchOffer: null
     property string acceptingInvitationId: ""
-    // Why Lichess refused the accept, shown on the card that asked.
+    // Why Lichess refused the accept, shown on the card that asked while
+    // that offer, or none, is the one on the board. A wait (main.qml's
+    // challengeReplyWait) goes when the wait ends.
     property string rematchRefusal: ""
-    onGameIdChanged: rematchRefusal = ""
+    property bool rematchRefusalWaits: false
+    property string rematchRefusalOfferId: ""
+    readonly property bool rematchRefusalShown: boardScreen.rematchRefusal.length > 0
+    property bool challengeRepliesWaiting: false
+    onChallengeRepliesWaitingChanged: if (!challengeRepliesWaiting) boardScreen.clearRematchNotice(true)
+    // What holds replies back now (main.qml's challengeReplyWait): a wait's
+    // notice names it as it stands, since one cause can end while another
+    // keeps the wait going.
+    property string challengeReplyWaitText: ""
+    readonly property string rematchRefusalText: boardScreen.rematchRefusalWaits &&
+        boardScreen.challengeReplyWaitText.length > 0 ? boardScreen.challengeReplyWaitText : boardScreen.rematchRefusal
+    onGameIdChanged: {
+        rematchRefusal = ""
+        rematchRefusalWaits = false
+    }
+    // The offer being accepted, if any, else the first for this game.
     readonly property var rematchOffer: {
         if (!boardScreen.finishedGameSelected) return null
         var offers = boardScreen.rematchOffers || []
+        var found = null
         for (var i = 0; i < offers.length; i++) {
-            if (offers[i].rematch_of === boardScreen.gameId && offers[i].board_supported !== false) return offers[i]
+            if (offers[i].rematch_of !== boardScreen.gameId || offers[i].board_supported === false) continue
+            if (offers[i].id === boardScreen.acceptingInvitationId) return offers[i]
+            if (found === null) found = offers[i]
         }
-        return null
+        return found
+    }
+    // A newer offer takes the status line and the card back from an older
+    // one's refusal, for good: that refusal is about an offer that is gone.
+    onRematchOfferChanged: {
+        var offer = boardScreen.rematchOffer
+        if (offer === null) return
+        var notice = boardScreen.boardNotice
+        if (notice !== null && notice.rematch === true && offer.id !== notice.offerId)
+            boardScreen.boardNotice = null
+        if (boardScreen.rematchRefusal.length > 0 && offer.id !== boardScreen.rematchRefusalOfferId) {
+            boardScreen.rematchRefusal = ""
+            boardScreen.rematchRefusalWaits = false
+        }
     }
     readonly property bool acceptingRematch: boardScreen.rematchOffer !== null &&
         boardScreen.acceptingInvitationId === boardScreen.rematchOffer.id
@@ -509,18 +560,28 @@ Rectangle {
     // promotion piece) and ready to send" -- either sends it immediately, or
     // (when moveConfirmation is on) parks it in pendingMoveConfirmation for
     // confirmPendingMove/cancelPendingMove to resolve. Every move played on
-    // the board, including a firing premove, goes through here rather than
-    // calling submitMove directly, so the confirmation gate can't accidentally
-    // be bypassed by one call site while another respects it.
+    // the board goes through here rather than calling submitMove directly, so
+    // the confirmation gate can't accidentally be bypassed by one call site
+    // while another respects it. A firing premove is the one exception: lila
+    // sends it unconfirmed (round ctrl.ts sendMove skips confirmation for a
+    // premove), since waiting for Confirm on your own clock defeats it.
+    // Which speeds each choice confirms, as lila's submitMovePref reads its
+    // bits: correspondence is days per move and unlimited no clock at all
+    // (lila hasCorrespondenceClock, isUnlimited), and Always leaves bullet
+    // out, which lichess's choices have no bit for.
+    function confirmsMovesAt(choice, speed) {
+        if (choice === "always") return speed !== "bullet" && speed !== "ultraBullet"
+        if (choice === "correspondence_unlimited") return speed === "correspondence" || speed === "unlimited"
+        if (choice === "correspondence") return speed === "correspondence"
+        return false
+    }
+
     function requestMove(from, to, promotion) {
         if (!boardScreen.moveInputAvailable || moveRequestGate.pending !== null || boardScreen.exploring) return
         if (boardScreen.moveConfirmation) {
-            // A queued move may become legal during browsing. Confirming on the
-            // old board hides its position, and dropping it loses the chosen move.
+            // The dock confirms the board's move, which Moves or Game
+            // actions would cover, and a tap there would act under the dock.
             if (boardScreen.viewingHistory) boardScreen.returnToLive()
-            // A premove firing under Moves or Game actions: the dock confirms
-            // the board's move, which either page would cover, and a tap
-            // there would drop the planned move or act under the dock.
             boardScreen.showMoves = false
             boardScreen.showGameActions = false
             var parked = {from: from, to: to, promotion: promotion, previewRequestId: null}
@@ -725,6 +786,10 @@ Rectangle {
         var bounded = Math.max(0, Math.min(index, latest))
         // A parked move's preview goes before the frame is chosen.
         boardScreen.clearMovePrompts(true)
+        // Going back drops a queued premove, as lila's jump does
+        // (chessground.cancelMove): it would otherwise fire while the board
+        // shows another position.
+        if (bounded < latest) boardScreen.cancelPremove()
         // Clear only the displayed preview when going back. Keeping it could
         // let a rejection replace a historical frame, while canceling the move
         // gate would let a second request overtake an in-flight POST.
@@ -745,15 +810,16 @@ Rectangle {
     // Written as two plain literals rather than slice().reverse() -- qmllint
     // infers a QVariantList type for these array literals under Qt6's stricter
     // QML type system, which doesn't reliably expose Array.prototype methods.
-    // Threshold matches the official lichess-org/mobile app's own low-time
-    // warning (confirmed via that project's issue #785, not invented): 1/8
-    // of the side's total time control, clamped to [10s, 60s] -- a 3-minute
-    // blitz game's "low time" kicks in a lot sooner than a 2-hour classical
-    // game's does. Returns false
-    // (not low) for an untimed/correspondence game, where totalMs is null.
+    // Lichess's own low-time threshold (ui/lib clockCtrl.ts emergMs, also the
+    // lichess-org/mobile app's, issue #785): 1/8 of the starting clock,
+    // clamped to [10s, 60s] -- a 3-minute blitz game's "low time" kicks in a
+    // lot sooner than a 2-hour classical game's does -- and for a clock that
+    // starts under a minute a fifth of it, at least 2s. Returns false (not
+    // low) for an untimed/correspondence game, where totalMs is null.
     function isLowTime(ms, totalMs) {
         if (totalMs === null || totalMs === undefined) return false
-        return ms < Math.min(60000, Math.max(10000, totalMs / 8))
+        var threshold = totalMs < 60000 ? Math.max(2000, totalMs * 0.2) : Math.max(10000, totalMs / 8)
+        return ms < Math.min(60000, threshold)
     }
 
     function filesRanks() {
@@ -949,7 +1015,6 @@ Rectangle {
         return confirmation ? line + " · " + boardScreen.statusText : line
     }
 
-    // The line for the game as it stands, when no notice takes it.
     // How the explored position ends the line, as Review's Explore names it.
     function exploreEndText() {
         var status = boardScreen.exploreStep ? boardScreen.exploreStep.status : ""
@@ -960,6 +1025,7 @@ Rectangle {
         return ""
     }
 
+    // The line for the game as it stands, when no notice takes it.
     function liveStatusText() {
         if (boardScreen.awaitingBoard) return "Loading game…"
         if (boardScreen.gameOver) return "Game over"
@@ -993,10 +1059,13 @@ Rectangle {
                 ? "Check — your move"
                 : "Opponent is in check"
         }
-        if (boardScreen.turn === boardScreen.yourColor &&
-                boardScreen.displayFirstMoveTimeMs() !== null) {
-            return "Move in ~" +
-                Math.ceil(boardScreen.displayFirstMoveTimeMs() / 1000) + "s"
+        // Lichess counts the first move down for whichever side must make
+        // it (ui/round view/expiration.ts); unmade, the game is aborted.
+        if (boardScreen.displayFirstMoveTimeMs() !== null) {
+            var firstMoveSeconds = Math.ceil(boardScreen.displayFirstMoveTimeMs() / 1000)
+            return boardScreen.turn === boardScreen.yourColor
+                ? "Move in ~" + firstMoveSeconds + "s"
+                : "Opponent to move in ~" + firstMoveSeconds + "s"
         }
         // Waiting on a player who left is misleading; say what can happen next.
         if (boardScreen.opponentGone && boardScreen.turn !== boardScreen.yourColor) {
@@ -1297,7 +1366,7 @@ Rectangle {
         to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
         if (boardScreen.destinationsFrom(from).indexOf(to) === -1) return false
         var promoOptions = boardScreen.promotionOptionsFor(from, to)
-        if (promoOptions.length > 0 && boardScreen.autoQueenPromotion && promoOptions.indexOf("q") !== -1) {
+        if (promoOptions.length > 0 && boardScreen.autoQueen === "always" && promoOptions.indexOf("q") !== -1) {
             boardScreen.requestMove(from, to, "q")
         } else if (promoOptions.length > 0) {
             boardScreen.pendingPromotion = {from: from, to: to, options: promoOptions}
@@ -1335,11 +1404,13 @@ Rectangle {
         }
         to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
         if (boardScreen.isPromotionPremove(from, to)) {
-            if (boardScreen.autoQueenPromotion) {
+            if (boardScreen.autoQueen === "premove" || boardScreen.autoQueen === "always") {
                 boardScreen.queuePremove(from, to, "q")
             } else {
-                // Replace the queued move on choice. Clearing it on open loses
-                // it on Cancel, and restoring it later can revive a stale move.
+                // The new move replaces the queued one at once, as
+                // chessground sets a premove before lila's picker opens, so
+                // Cancel leaves none queued.
+                boardScreen.pendingPremove = null
                 boardScreen.pendingPromotion = {
                     from: from,
                     to: to,
@@ -1374,7 +1445,8 @@ Rectangle {
             var move = boardScreen.legalMoves[i]
             if (move.from === queued.from && move.to === queued.to &&
                     (move.promotion || null) === queued.promotion) {
-                boardScreen.requestMove(queued.from, queued.to, queued.promotion)
+                // Sent as it stands, unconfirmed (see requestMove).
+                boardScreen.submitMove(queued.from, queued.to, queued.promotion)
                 return
             }
         }
@@ -1455,7 +1527,7 @@ Rectangle {
         to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
         if (boardScreen.destinationsFrom(from).indexOf(to) === -1) return false
         var options = boardScreen.promotionOptionsFor(from, to)
-        if (options.length > 0 && boardScreen.autoQueenPromotion && options.indexOf("q") !== -1) {
+        if (options.length > 0 && boardScreen.autoQueen === "always" && options.indexOf("q") !== -1) {
             boardScreen.playExploreMove(from, to, "q")
         } else if (options.length > 0) {
             boardScreen.pendingPromotion = {from: from, to: to, options: options, explore: true}
@@ -1548,15 +1620,14 @@ Rectangle {
         // tap around pointlessly waiting for a reply that never comes.
         if (boardScreen.turn !== boardScreen.yourColor) {
             if (!boardScreen.premovesEnabled) return
+            // As chessground's press: a tap on one of your pieces selects it
+            // and keeps the queued premove (a move from it replaces that
+            // premove); a tap anywhere else that sets no premove drops it.
             if (boardScreen.selectedSquare === "") {
-                // Tapping off your pieces or the queued origin cancels, as on
-                // lichess; the Actions dialog round trip costs e-ink refreshes.
-                if (boardScreen.pendingPremove !== null &&
-                        (squareName === boardScreen.pendingPremove.from ||
-                         !boardScreen.isOwnPiece(boardScreen.pieceAt(squareName)))) {
-                    boardScreen.cancelPremove()
-                } else if (boardScreen.isOwnPiece(boardScreen.pieceAt(squareName))) {
+                if (boardScreen.isOwnPiece(boardScreen.pieceAt(squareName))) {
                     boardScreen.selectedSquare = squareName
+                } else if (boardScreen.pendingPremove !== null) {
+                    boardScreen.cancelPremove()
                 }
                 return
             }
@@ -1565,8 +1636,8 @@ Rectangle {
                 return
             }
             if (!boardScreen.beginPremove(boardScreen.selectedSquare, squareName)) {
-                boardScreen.selectedSquare =
-                    boardScreen.isOwnPiece(boardScreen.pieceAt(squareName)) ? squareName : ""
+                if (boardScreen.isOwnPiece(boardScreen.pieceAt(squareName))) boardScreen.selectedSquare = squareName
+                else boardScreen.cancelPremove()
             }
             return
         }
@@ -2855,7 +2926,9 @@ Rectangle {
                     if (move === null) return
                     boardScreen.pendingPromotion = null
                     if (move.premove) {
+                        // The opponent may have moved while it was open.
                         boardScreen.queuePremove(move.from, move.to, piece)
+                        boardScreen.executePendingPremove()
                     } else if (move.explore) {
                         boardScreen.playExploreMove(move.from, move.to, piece)
                     } else {
@@ -2941,8 +3014,8 @@ Rectangle {
                 Text {
                     objectName: "rematchRefusalNotice"
                     width: parent.width
-                    visible: text.length > 0
-                    text: boardScreen.rematchRefusal
+                    visible: boardScreen.rematchRefusalShown
+                    text: boardScreen.rematchRefusalText
                     wrapMode: Text.WordWrap
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
@@ -3249,9 +3322,9 @@ Rectangle {
         var offer = boardScreen.rematchOffer
         if (offer !== null) {
             if (boardScreen.acceptingRematch || !boardScreen.acceptRematchOffer) return
-            boardScreen.rematchRefusal = ""
+            boardScreen.clearRematchNotice(false)
             var refusal = boardScreen.acceptRematchOffer(offer.id)
-            if (refusal) boardScreen.showRematchRefusal(refusal)
+            if (refusal) boardScreen.showRematchRefusal(refusal.message, refusal.waits, offer.id)
             return
         }
         var terms = boardScreen.rematchTerms
@@ -3264,11 +3337,38 @@ Rectangle {
         })
     }
 
-    // On the result card when it is up, else in the status line.
-    function showRematchRefusal(message) {
+    // On the result card when it is up, else in the status line until the
+    // next accept, Game actions opens again or a newer offer comes; a wait,
+    // until it ends. Not at all once a newer offer is on the board: the
+    // refusal was of one that is no longer there.
+    function showRematchRefusal(message, waits, offerId) {
+        var offer = boardScreen.rematchOffer
+        if (offerId && offer !== null && offer.id !== offerId) return
         var text = message || "Lichess could not accept the rematch."
-        if (boardScreen.gameOver && boardScreen.showGameOverDialog) boardScreen.rematchRefusal = text
-        else boardScreen.boardNotice = {text: text, positionBound: false}
+        var bound = waits === true
+        if (boardScreen.gameOver && boardScreen.showGameOverDialog) {
+            boardScreen.rematchRefusal = text
+            boardScreen.rematchRefusalWaits = bound
+            boardScreen.rematchRefusalOfferId = offerId || ""
+        } else {
+            boardScreen.boardNotice = {text: text, positionBound: false, rematch: true, waits: bound,
+                                       offerId: offerId || ""}
+        }
+    }
+
+    function noticeText(notice) {
+        return notice.rematch === true && notice.waits === true && boardScreen.challengeReplyWaitText.length > 0
+            ? boardScreen.challengeReplyWaitText : notice.text
+    }
+
+    function clearRematchNotice(waitsOnly) {
+        if (!waitsOnly || boardScreen.rematchRefusalWaits) {
+            boardScreen.rematchRefusal = ""
+            boardScreen.rematchRefusalWaits = false
+        }
+        var notice = boardScreen.boardNotice
+        if (notice !== null && notice.rematch === true && (!waitsOnly || notice.waits === true))
+            boardScreen.boardNotice = null
     }
 
     function findNewOpponent() {
@@ -3531,7 +3631,13 @@ Rectangle {
                 // alone misses rewrites, and rechecking legality could still
                 // submit a move selected on the old line. Explore's own
                 // prompt and selection are about the explored board.
+                // A premove's piece picker stays open through the opponent's
+                // move, as lichess's does; the piece then chosen plays the
+                // move if it is still legal (executePendingPremove).
+                var premovePicker = continuesLine && !msg.outcome && boardScreen.pendingPromotion !== null &&
+                    boardScreen.pendingPromotion.premove === true ? boardScreen.pendingPromotion : null
                 if (!boardScreen.exploring) boardScreen.clearMovePrompts()
+                if (premovePicker !== null) boardScreen.pendingPromotion = premovePicker
                 if (promptScopeChanged && !keepViewedPosition) boardScreen.clearAnnotations()
                 boardScreen.resetGameActionControls()
                 var premove = boardScreen.pendingPremove
@@ -3626,6 +3732,10 @@ Rectangle {
             boardScreen.clockPulse += 1
             boardScreen.initialClockMs = msg.initial_clock_ms !== undefined ? msg.initial_clock_ms : null
             boardScreen.noRealtimeClock = msg.initial_clock_ms === null
+            // Without the backend's key, no real-time clock reads as
+            // correspondence, as it did before the key was sent.
+            boardScreen.gameSpeed = typeof msg.speed === "string" && msg.speed.length > 0 ? msg.speed
+                : boardScreen.noRealtimeClock ? "correspondence" : ""
             var side = chessDisplay.verifiedSide(msg.your_color)
             boardScreen.yourColor = side || "white"
             boardScreen.yourColorUnverified = msg.your_color_unverified === true || !side

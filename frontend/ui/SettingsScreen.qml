@@ -14,16 +14,27 @@ Rectangle {
     property string username: ""
     // Pushed down from main.qml's root state (same pattern as darkMode) rather
     // than fetched fresh here. The root owns saves across navigation.
-    property bool autoQueenPromotion: false
-    property var setAutoQueenPromotion: function() {}
-    // "never", "correspondence" or "always" (see settings.rs ConfirmMoves).
+    // "never", "premove" or "always" (see settings.rs AutoQueen).
+    property string autoQueen: "premove"
+    property var setAutoQueen: function() {}
+    // lila's autoQueen choices, named as Lichess names them.
+    readonly property var autoQueenOptions: [
+        {id: "never", label: "Never", detail: "Every promotion asks for its piece"},
+        {id: "premove", label: "When premoving", detail: "A premove becomes a queen; a move on your turn asks"},
+        {id: "always", label: "Always", detail: "Every promotion becomes a queen"}
+    ]
+    property bool showAutoQueenChoice: false
+    // "never", "correspondence", "correspondence_unlimited" or "always" (see
+    // settings.rs ConfirmMoves).
     property string confirmMoves: "correspondence"
     property var setConfirmMoves: function() {}
-    // lila's submitMove choices, named as Lichess names them.
+    // lila's submitMove choices, as Lichess's mobile app names them.
     readonly property var confirmMovesOptions: [
         {id: "never", label: "Never", detail: "Every move is sent as you play it"},
-        {id: "correspondence", label: "Correspondence only", detail: "Games without a real-time clock"},
-        {id: "always", label: "Always", detail: "Every game, real-time ones too"}
+        {id: "correspondence", label: "Correspondence only", detail: "Games with days per move"},
+        {id: "correspondence_unlimited", label: "Correspondence and unlimited",
+            detail: "Games with days per move or no clock"},
+        {id: "always", label: "Always", detail: "Every game but bullet"}
     ]
     property bool showConfirmMovesChoice: false
     property bool minimalHighlights: false
@@ -111,17 +122,27 @@ Rectangle {
         }
     }
 
-    function confirmMovesLabel(choice) {
-        for (var i = 0; i < settingsScreen.confirmMovesOptions.length; ++i) {
-            if (settingsScreen.confirmMovesOptions[i].id === choice) return settingsScreen.confirmMovesOptions[i].label
+    function choiceLabel(options, choice) {
+        for (var i = 0; i < options.length; ++i) {
+            if (options[i].id === choice) return options[i].label
         }
         return ""
+    }
+
+    function confirmMovesLabel(choice) {
+        return settingsScreen.choiceLabel(settingsScreen.confirmMovesOptions, choice)
     }
 
     function chooseConfirmMoves(choice) {
         settingsScreen.showConfirmMovesChoice = false
         if (choice !== settingsScreen.confirmMoves)
             settingsScreen.change(confirmMovesSetting, settingsScreen.setConfirmMoves, choice)
+    }
+
+    function chooseAutoQueen(choice) {
+        settingsScreen.showAutoQueenChoice = false
+        if (choice !== settingsScreen.autoQueen)
+            settingsScreen.change(autoQueenSetting, settingsScreen.setAutoQueen, choice)
     }
 
     function contentYOf(item) {
@@ -636,22 +657,27 @@ Rectangle {
                 title: "Gameplay"
                 width: parent.width
 
-                SettingsToggle {
+                // Several choices each, so a row naming the current one that
+                // opens them (ListRow's chooser pattern, the choice where the
+                // switch rows explain themselves) rather than a switch; the
+                // card keeps its height and its page.
+                ListRow {
                     id: autoQueenSetting
                     objectName: "autoQueenSetting"
                     width: parent.width
                     darkMode: settingsScreen.darkMode
-                    label: "Auto-queen promotion"
-                    description: "Promote to a queen without asking"
-                    value: settingsScreen.autoQueenPromotion
-                    onToggled: settingsScreen.change(autoQueenSetting, settingsScreen.setAutoQueenPromotion,
-                                                     !settingsScreen.autoQueenPromotion)
+                    flat: true
+                    divider: false
+                    leftPadding: 0
+                    rightPadding: 0
+                    minimumHeight: theme.touchTarget
+                    titlePixelSize: theme.fontLabel
+                    title: "Auto-queen"
+                    subtitle: settingsScreen.choiceLabel(settingsScreen.autoQueenOptions, settingsScreen.autoQueen)
+                    chevron: true
+                    onClicked: settingsScreen.showAutoQueenChoice = true
                 }
 
-                // Three choices, so a row naming the current one that opens
-                // them (ListRow's chooser pattern, the choice where the
-                // switch rows explain themselves) rather than a switch; the
-                // card keeps its height and its page.
                 ListRow {
                     id: confirmMovesSetting
                     objectName: "confirmMovesSetting"
@@ -858,56 +884,94 @@ Rectangle {
     }
 
     // The choices open over the page, in the canvas (never a Qt Popup).
+    component ChoiceDialog: AppDialog {
+        id: choiceDialog
+        // Object names start with it: "<prefix>ChoiceDialog",
+        // "<prefix>Option-<id>", "<prefix>ChoiceClose".
+        property string prefix: ""
+        property string description: ""
+        property var options: []
+        property string current: ""
+        property var choose: function() {}
+        signal closed()
+        objectName: choiceDialog.prefix + "ChoiceDialog"
+        anchors.fill: parent
+        darkMode: settingsScreen.darkMode
+        backdrop: "page"
+        onDismissed: choiceDialog.closed()
+
+        Text {
+            objectName: choiceDialog.prefix + "ChoiceDescription"
+            width: parent.width
+            text: choiceDialog.description
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
+
+        Repeater {
+            model: choiceDialog.options
+
+            ListRow {
+                required property var modelData
+                objectName: choiceDialog.prefix + "Option-" + modelData.id
+                width: parent.width
+                darkMode: settingsScreen.darkMode
+                flat: true
+                title: modelData.label
+                subtitle: modelData.detail
+                wrapSubtitle: true
+                checked: choiceDialog.current === modelData.id
+                highlighted: choiceDialog.current === modelData.id
+                onClicked: choiceDialog.choose(modelData.id)
+            }
+        }
+
+        footer: Component {
+            AppButton {
+                objectName: choiceDialog.prefix + "ChoiceClose"
+                width: parent.width
+                text: "Close"
+                compact: true
+                onClicked: choiceDialog.closed()
+            }
+        }
+    }
+
+    Loader {
+        id: autoQueenChoiceLoader
+        objectName: "autoQueenChoiceLoader"
+        anchors.fill: parent
+        z: 100
+        active: settingsScreen.showAutoQueenChoice
+        sourceComponent: ChoiceDialog {
+            prefix: "autoQueen"
+            title: "Auto-queen"
+            description: "When a promotion becomes a queen without asking for its piece."
+            options: settingsScreen.autoQueenOptions
+            current: settingsScreen.autoQueen
+            choose: settingsScreen.chooseAutoQueen
+            onClosed: settingsScreen.showAutoQueenChoice = false
+        }
+    }
+
     Loader {
         id: confirmMovesChoiceLoader
         objectName: "confirmMovesChoiceLoader"
         anchors.fill: parent
         z: 100
         active: settingsScreen.showConfirmMovesChoice
-        sourceComponent: AppDialog {
-            objectName: "confirmMovesChoiceDialog"
-            anchors.fill: parent
-            darkMode: settingsScreen.darkMode
+        sourceComponent: ChoiceDialog {
+            prefix: "confirmMoves"
             title: "Confirm moves"
-            backdrop: "page"
-            onDismissed: settingsScreen.showConfirmMovesChoice = false
-
-            Text {
-                objectName: "confirmMovesChoiceDescription"
-                width: parent.width
-                text: "The board shows your move until you tap Confirm. Nothing is sent before that."
-                textFormat: Text.PlainText
-                wrapMode: Text.WordWrap
-                font.family: theme.fontFamily
-                font.pixelSize: theme.fontSmall
-                color: theme.textMuted
-            }
-
-            Repeater {
-                model: settingsScreen.confirmMovesOptions
-
-                ListRow {
-                    required property var modelData
-                    objectName: "confirmMovesOption-" + modelData.id
-                    width: parent.width
-                    darkMode: settingsScreen.darkMode
-                    flat: true
-                    title: modelData.label
-                    subtitle: modelData.detail
-                    wrapSubtitle: true
-                    checked: settingsScreen.confirmMoves === modelData.id
-                    highlighted: settingsScreen.confirmMoves === modelData.id
-                    onClicked: settingsScreen.chooseConfirmMoves(modelData.id)
-                }
-            }
-
-            footer: AppButton {
-                objectName: "confirmMovesChoiceClose"
-                width: parent.width
-                text: "Close"
-                compact: true
-                onClicked: settingsScreen.showConfirmMovesChoice = false
-            }
+            description: "The board shows your move until you tap Confirm. Nothing is sent before that. " +
+                "Moves against the computer, and premoves, are sent at once, as on Lichess."
+            options: settingsScreen.confirmMovesOptions
+            current: settingsScreen.confirmMoves
+            choose: settingsScreen.chooseConfirmMoves
+            onClosed: settingsScreen.showConfirmMovesChoice = false
         }
     }
 
