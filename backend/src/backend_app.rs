@@ -553,7 +553,8 @@ impl HomeGameList {
         let time_left = |game: &OngoingGameSummary| home_turn_time(game, game.correspondence_age_ms.unwrap_or(listed_age_ms));
         for preview in &self.previews {
             let mut game = preview.game.clone();
-            game.correspondence_age_ms = (game.correspondence_seconds_left.is_some() || game.clock_running)
+            let unmoved_deadline = game.unstarted_seconds_left.is_some() && game.speed.as_deref() == Some("correspondence");
+            game.correspondence_age_ms = (game.correspondence_seconds_left.is_some() || game.clock_running || unmoved_deadline)
                 .then(|| now.saturating_duration_since(preview.received_at).as_millis() as u64);
             if let Some(listed) = games.iter_mut().find(|listed| listed.game_id == game.game_id) {
                 fill_home_preview_details(&mut game, listed);
@@ -580,8 +581,10 @@ fn home_rank(game: &OngoingGameSummary) -> u8 {
 
 // The account's time on its turn, aged to now, and whether it has moved:
 // a summary shows its running time only after its first move, and before
-// it the time it starts from (unstarted_seconds_left), taken as read.
-// Neither for a game with no clock.
+// it the time it starts from (unstarted_seconds_left). That stands still
+// for a real-time clock, but a deadline already runs: lila's
+// CorrespondenceClock counts from the game's last move, or its start. No
+// time for a game with no clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct HomeTurnTime {
     left_ms: Option<i64>,
@@ -589,12 +592,16 @@ struct HomeTurnTime {
 }
 
 fn home_turn_time(game: &OngoingGameSummary, age_ms: u64) -> HomeTurnTime {
+    let aged = i64::try_from(age_ms).unwrap_or(i64::MAX);
     if let Some(seconds) = game.clock_seconds_left.or(game.correspondence_seconds_left) {
         let ages = game.clock_running || game.correspondence_seconds_left.is_some();
-        let aged = if ages { i64::try_from(age_ms).unwrap_or(i64::MAX) } else { 0 };
-        return HomeTurnTime { left_ms: Some(i64::from(seconds) * 1000 - aged), moved: true };
+        return HomeTurnTime { left_ms: Some(i64::from(seconds) * 1000 - if ages { aged } else { 0 }), moved: true };
     }
-    HomeTurnTime { left_ms: game.unstarted_seconds_left.map(|seconds| i64::from(seconds) * 1000), moved: false }
+    let deadline = game.speed.as_deref() == Some("correspondence");
+    HomeTurnTime {
+        left_ms: game.unstarted_seconds_left.map(|seconds| i64::from(seconds) * 1000 - if deadline { aged } else { 0 }),
+        moved: !game.unmoved && game.unstarted_seconds_left.is_none(),
+    }
 }
 
 // lila's Pov.priority between a started game and a listed one: whether the
@@ -5148,6 +5155,7 @@ fn ongoing_game_summary(game: PlayingGame) -> OngoingGameSummary {
         clock_running: clock_seconds_left.is_some(),
         clock_seconds_left,
         unstarted_seconds_left,
+        unmoved: game.is_my_turn && game.has_moved == Some(false),
     }
 }
 
@@ -5642,6 +5650,40 @@ mod game_board_support_tests {
         // Endless time is over 30 seconds: a deadline under it goes first.
         let close = vec![game("colow001", "correspondence", Some(20), true)];
         assert_eq!(place(game("newunlim", "correspondence", None, false), close, no_wait), ["colow001", "newunlim"]);
+        // A game with no clock that you have moved in counts as moved, behind
+        // a moved deadline; one you have not moved in goes ahead of it.
+        assert!(game("unlimunm", "correspondence", None, false).unmoved);
+        assert!(!game("unlimmvd", "correspondence", None, true).unmoved);
+        let waiting = ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": "waitwhit", "isMyTurn": false, "speed": "blitz", "hasMoved": false,
+        })).unwrap());
+        assert!(!waiting.unmoved, "only on your turn");
+        let moved_deadline = vec![game("cormoved", "correspondence", Some(86_400), true)];
+        assert_eq!(place(game("unlimmvd", "correspondence", None, true), moved_deadline.clone(), no_wait),
+            ["cormoved", "unlimmvd"]);
+        assert_eq!(place(game("unlimunm", "correspondence", None, false), moved_deadline, no_wait),
+            ["unlimunm", "cormoved"]);
+        assert_eq!(place(game("cormoved", "correspondence", Some(86_400), true),
+            vec![game("unlimmvd", "correspondence", None, true)], no_wait), ["cormoved", "unlimmvd"]);
+        // An unmoved deadline runs all the same (lila's CorrespondenceClock
+        // counts from the game's start): three days read two and a half
+        // days ago leave half a day, under a new game's whole day.
+        let unmoved_deadline = vec![game("counmovd", "correspondence", Some(259_200), false)];
+        assert_eq!(place(game("newcorr1", "correspondence", Some(86_400), false), unmoved_deadline.clone(), no_wait),
+            ["newcorr1", "counmovd"]);
+        assert_eq!(place(game("newcorr1", "correspondence", Some(86_400), false), unmoved_deadline,
+            Duration::from_secs(216_000)), ["counmovd", "newcorr1"]);
+        // A started game's unmoved deadline dates from its event; an unmoved
+        // real-time clock does not run.
+        let mut list = HomeGameList::default();
+        let now = Instant::now();
+        list.record(now, now, vec![theirs.clone()]);
+        list.record_preview(now, now, game("newcorr1", "correspondence", Some(86_400), false), false);
+        list.record_preview(now, now, game("newblitz", "blitz", Some(180), false), false);
+        let replayed = list.replay(now + Duration::from_secs(5)).unwrap().games;
+        let age = |id: &str| replayed.iter().find(|game| game.game_id == id).unwrap().correspondence_age_ms;
+        assert_eq!(age("newcorr1"), Some(5000));
+        assert_eq!(age("newblitz"), None);
         // Exactly 30 seconds is not under: the unmoved game goes first.
         let edge = vec![game("edge0030", "blitz", Some(30), true), theirs.clone()];
         assert_eq!(place(game("newblitz", "blitz", Some(180), false), edge, no_wait), ["newblitz", "edge0030", "rttheirs"]);

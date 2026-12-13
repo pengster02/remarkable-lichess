@@ -332,15 +332,19 @@ TestCase {
         compare(home.ongoingGames.map(function(game) { return game.game_id }), data.order)
         // The time before the first move orders rows; Home shows none.
         compare(home.correspondenceClocks.unmoved1, undefined)
+        compare(home.correspondenceTimeLeftMs("counmovd"), null)
+        compare(home.realtimeClockMs("unmoved1"), null)
     }
 
     // A game with no clock (unlimited) counts as endless time; with none on
-    // either side the new game goes first.
+    // either side the new game goes first. It still counts as moved or not.
     function test_aStartedGameWithoutAClockCountsAsEndlessTime_data() {
-        var unlimited = {game_id: "unlimitd", is_my_turn: true, speed: "correspondence"}
+        var unlimited = {game_id: "unlimitd", is_my_turn: true, speed: "correspondence", unmoved: true}
         var timed = {game_id: "counmovd", is_my_turn: true, speed: "correspondence", unstarted_seconds_left: 259200}
         var newTimed = {game_id: "newcorr1", is_my_turn: true, speed: "correspondence", unstarted_seconds_left: 86400}
-        var newUnlimited = {game_id: "newunlim", is_my_turn: true, speed: "correspondence"}
+        var newUnlimited = {game_id: "newunlim", is_my_turn: true, speed: "correspondence", unmoved: true}
+        var movedDeadline = {game_id: "cormoved", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 86400}
+        var movedUnlimited = {game_id: "unlimmvd", is_my_turn: true, speed: "correspondence"}
         return [
             {tag: "a timed game before an unlimited one", listed: unlimited, game: newTimed,
              order: ["newcorr1", "unlimitd"]},
@@ -350,7 +354,14 @@ TestCase {
             // Endless time is over 30 seconds: a deadline under it goes first.
             {tag: "an unlimited game after a deadline under 30 seconds",
              listed: {game_id: "colow001", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 20},
-             game: newUnlimited, order: ["colow001", "newunlim"]}
+             game: newUnlimited, order: ["colow001", "newunlim"]},
+            // Both moved: the deadline is less than endless time (Pov.priority).
+            {tag: "a moved deadline before a moved game with no clock", listed: movedDeadline, game: movedUnlimited,
+             order: ["cormoved", "unlimmvd"]},
+            {tag: "a moved game with no clock after a moved deadline", listed: movedUnlimited, game: movedDeadline,
+             order: ["cormoved", "unlimmvd"]},
+            {tag: "an unmoved game with no clock before a moved deadline", listed: movedDeadline, game: newUnlimited,
+             order: ["newunlim", "cormoved"]}
         ]
     }
 
@@ -376,7 +387,17 @@ TestCase {
             {tag: "an unmoved UltraBullet game", seconds: 15, waitMs: 0, first: "listed01", ultraBullet: true},
             // 45 seconds unmoved a minute ago is still over 30, behind a moved 20.
             {tag: "an unmoved game read long ago", seconds: 45, waitMs: 60000, first: "moved028", unmoved: true,
-             newSeconds: 20}
+             newSeconds: 20},
+            // An unmoved deadline runs all the same (lila's CorrespondenceClock
+            // counts from the game's start): three days read two and a half
+            // days ago leave half a day, under the new game's whole day.
+            {tag: "an unmoved deadline just read", seconds: 259200, waitMs: 0, first: "newblitz",
+             correspondence: true, unmoved: true},
+            {tag: "an unmoved deadline read days ago", seconds: 259200, waitMs: 216000000, first: "listed01",
+             correspondence: true, unmoved: true},
+            // A cached list's age counts as well.
+            {tag: "an unmoved deadline cached days ago", seconds: 259200, waitMs: 0, cachedAgeMs: 216000000,
+             first: "listed01", correspondence: true, unmoved: true}
         ]
     }
 
@@ -385,13 +406,16 @@ TestCase {
         home.liveClockEnabled = !data.liveClockOff
         var speed = data.correspondence ? "correspondence" : "blitz"
         var listed = {game_id: "listed01", is_my_turn: true, speed: data.ultraBullet ? "ultraBullet" : speed}
-        if (data.correspondence) listed.correspondence_seconds_left = data.seconds
-        else if (data.ultraBullet || data.unmoved) listed.unstarted_seconds_left = data.seconds
+        if (data.ultraBullet || data.unmoved) listed.unstarted_seconds_left = data.seconds
+        else if (data.correspondence) listed.correspondence_seconds_left = data.seconds
         else { listed.clock_seconds_left = data.seconds; listed.clock_running = true }
         var listedAt = SteadyClock.now()
-        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
-            listed, {game_id: "rttheirs", is_my_turn: false, speed: "blitz"}
-        ]})
+        var rows = [listed, {game_id: "rttheirs", is_my_turn: false, speed: "blitz"}]
+        if (data.cachedAgeMs)
+            home.handleMessage({type: "HomeGamesCached", request_id: home.homeRequestId,
+                                cached_games: {games: rows, age_ms: data.cachedAgeMs}})
+        else
+            home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: rows})
         if (home.correspondenceClocks.listed01) listedAt = home.correspondenceClocks.listed01.receivedAtMs
         var started = {game_id: data.newSeconds ? "moved028" : "newblitz", is_my_turn: true, speed: speed}
         if (data.newSeconds) { started.clock_seconds_left = data.newSeconds; started.clock_running = true }
@@ -400,6 +424,8 @@ TestCase {
         home.liveClockEnabled = true
         compare(home.ongoingGames[0].game_id, data.first)
         compare(home.ongoingGames.length, 3)
+        // Neither shows a time before its first move.
+        if (data.unmoved) compare(home.correspondenceTimeLeftMs("listed01"), null)
     }
 
     function test_aClockSetBackKeepsHomeClocksGoing() {

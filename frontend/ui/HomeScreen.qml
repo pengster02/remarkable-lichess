@@ -190,7 +190,8 @@ Rectangle {
 
     function clockRemainingMs(gameId) {
         var clock = homeScreen.correspondenceClocks[gameId]
-        if (!clock) return null
+        // An unmoved deadline orders games only: Lichess shows none.
+        if (!clock || clock.unmoved) return null
         var elapsed = homeScreen.liveClockEnabled && clock.running !== false
             ? Math.max(0, homeScreen.correspondenceNowMs - clock.receivedAtMs) : 0
         return Math.max(0, clock.remainingMs - elapsed)

@@ -53,6 +53,12 @@ QtObject {
             var running = game.clock_running === true
             clocks[game.game_id] = {remainingMs: game.clock_seconds_left * 1000 - (running ? age : 0),
                                    receivedAtMs: receivedAtMs, running: running, realtime: true}
+        } else if (typeof game.unstarted_seconds_left === "number" && game.speed === "correspondence") {
+            // Before your first move a deadline already runs (lila's
+            // CorrespondenceClock counts from the game's start), though
+            // Lichess shows none: kept, unshown, to order a started game.
+            clocks[game.game_id] = {remainingMs: game.unstarted_seconds_left * 1000 - age,
+                                   receivedAtMs: receivedAtMs, unmoved: true}
         }
     }
 
@@ -67,16 +73,19 @@ QtObject {
     // The account's time on its turn now, and whether it has moved
     // (home_turn_time): a moved game's clock from Home's clocks, aged to
     // now whether or not they show it ticking; before the first move the
-    // time the clock starts from (unstarted_seconds_left), never shown and
-    // standing still. null for a game with no clock.
+    // time the clock starts from (unstarted_seconds_left), never shown,
+    // standing still for a real-time clock and running for a deadline.
+    // null for a game with no clock, which still says whether you have
+    // moved in it (unmoved).
     function turnTime(row, clocks, receivedAt) {
         var clock = clocks[row.game_id]
         if (clock) {
             var aged = clock.running !== false ? Math.max(0, receivedAt - clock.receivedAtMs) : 0
-            return {leftMs: clock.remainingMs - aged, moved: true}
+            return {leftMs: clock.remainingMs - aged, moved: clock.unmoved !== true}
         }
         var start = row.unstarted_seconds_left
-        return {leftMs: typeof start === "number" ? start * 1000 : null, moved: false}
+        var unstarted = typeof start === "number"
+        return {leftMs: unstarted ? start * 1000 : null, moved: !unstarted && row.unmoved !== true}
     }
 
     // lila's Pov.priority between a started game and a listed one

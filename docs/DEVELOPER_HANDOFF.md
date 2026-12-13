@@ -416,8 +416,11 @@ Minimum emulator smoke test:
   (`home_goes_before` in `backend_app.rs`, `HomeReadState.goesBefore` in
   QML). Before your first move a summary carries the time its clock starts
   from (`unstarted_seconds_left`, which Lichess sends as `secondsLeft`) for
-  this order only: it is never shown and does not age. A game with no clock
-  counts as endless time.
+  this order only: it is never shown. A real-time clock stands still there,
+  but a deadline ages (lila's `CorrespondenceClock` runs from the game's
+  start), so QML keeps it in Home's clocks marked `unmoved`, which no label
+  reads. A game with no clock counts as endless time, and `unmoved` on the
+  summary says whether you have moved in it.
   A real-time row shows your clock only on your turn after your first move,
   as lila's lobby does; before it, "Your turn". An invitation from someone
   not signed in is from "Anonymous", and a list row that does not parse is
