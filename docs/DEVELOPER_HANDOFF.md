@@ -341,7 +341,7 @@ Minimum emulator smoke test:
    verify each shared in-canvas dialog fits and scrolls.
 10. In an eligible arena game, verify Berserk requires confirmation and
     disappears after success or the local player's first move.
-11. Confirm a server-backed action; verify Actions briefly reads `Working...`,
+11. Confirm a server-backed action; verify Actions briefly reads `Working…`,
     cannot be tapped twice, and returns to its authoritative state.
 12. In a casual computer game, submit a move and immediately tap a second move.
     Verify `Submitting e2–e4` appears, only the first request reaches Lichess,
