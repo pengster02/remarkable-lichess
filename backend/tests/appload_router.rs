@@ -1486,7 +1486,7 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
     lichess.push(GAME, game_state(&moves, "resign", Some("black")));
     let resigned = finished_board(&mut frontend, "the resigned game");
     assert_eq!(resigned["outcome"]["result"], "black", "{resigned}");
-    assert_eq!(resigned["outcome"]["reason"], "Resignation", "{resigned}");
+    assert_eq!(resigned["outcome"]["reason"], "White resigned", "{resigned}");
     let actions: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("POST /api/")).collect();
     assert_eq!(actions, [
         "POST /api/token/test", "POST /api/round/g1/add-time/15", "POST /api/board/game/g1/takeback/true",
@@ -1612,6 +1612,22 @@ fn a_removed_aborted_game_opens_as_aborted() {
     assert_eq!((&board["game_id"], &board["outcome"]["result"]), (&json!("gone0001"), &json!("aborted")), "{board}");
     assert_eq!(board["rated"], true, "{board}");
     assert!(!has_type(&replies, "GameStreamFailed"), "{replies:#?}");
+
+    // A decided game Lichess then refuses keeps the result gameFinish named.
+    lichess.push("/api/stream/event", json!({"type": "gameFinish", "game": {
+        "id": "mate0001", "gameId": "mate0001", "fullId": "mate0001abcd", "color": "white",
+        "status": {"id": 30, "name": "mate"}, "winner": "black", "rated": false, "source": "friend", "speed": "rapid",
+        "variant": {"key": "standard", "name": "Standard"}, "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }}));
+    frontend.read_until("the mate", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameFinished" && reply["game_id"] == "mate0001")
+    });
+    lichess.route("GET /api/board/game/stream/mate0001", 404, json!({"error": "Not found"}));
+    frontend.send(json!({"type": "ResumeGame", "game_id": "mate0001"}));
+    let replies = frontend.read_until("the refused mate", |replies| has_type(replies, "FinalPositionUnavailable"));
+    let board = replies.iter().find(|reply| reply["type"] == "FinalPositionUnavailable").unwrap();
+    assert_eq!((&board["game_id"], &board["outcome"]["result"], &board["outcome"]["reason"]),
+        (&json!("mate0001"), &json!("black"), &json!("Checkmate")), "{board}");
 
     frontend.send(json!({"type": "ResumeGame", "game_id": "miss0001"}));
     let replies = frontend.read_until("the missing game", |replies| has_type(replies, "GameStreamFailed"));

@@ -397,6 +397,10 @@ pub struct GameFinishInfo {
     pub status: Option<EventGameStatus>,
     #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
     pub rating_diff: Option<i32>,
+    // lila JsonView.ownerPreview's winnerColor: the result, for a board whose
+    // stream Lichess refuses after the finish.
+    #[serde(default, deserialize_with = "deserialize_board_winner")]
+    pub winner: GameWinner,
 }
 
 // Confirmed against lichess-org/api's ChallengeJson.yaml / ChallengeUser.yaml.
@@ -1050,8 +1054,8 @@ fn project_archive_outcome(status: &str, winner: GameWinner, player_color: Optio
         GameWinner::Invalid => return ArchiveOutcome::InvalidWinner,
     };
     match status {
-        "mate" | "resign" | "timeout" | "outoftime" | "cheat" | "noStart" | "variantEnd" => {}
-        "aborted" | "draw" | "stalemate" | "insufficientMaterialClaim" | "unknownFinish" => {
+        "mate" | "resign" | "timeout" | "outoftime" | "cheat" | "noStart" | "variantEnd" | "unknownFinish" => {}
+        "aborted" | "draw" | "stalemate" | "insufficientMaterialClaim" => {
             if color.is_some() {
                 return ArchiveOutcome::Contradictory;
             }
@@ -1402,6 +1406,7 @@ mod tests {
             msg,
             EventStreamMessage::GameFinish { game: GameFinishInfo {
                 id: "0FgNPGRz".into(), rated: Some(true), status: None, rating_diff: Some(-9),
+                winner: GameWinner::Color(Color::Black),
             } }
         );
     }
@@ -1414,19 +1419,20 @@ mod tests {
             msg,
             EventStreamMessage::GameFinish { game: GameFinishInfo {
                 id: "abcd1234".into(), rated: Some(false), status: None, rating_diff: None,
+                winner: GameWinner::Missing,
             } }
         );
     }
 
     #[test]
     fn game_finish_keeps_its_identity_when_optional_rating_metadata_is_unusable() {
-        for (body, rated, rating_diff) in [
-            (r#"{"id":"abcd1234","rated":false,"ratingDiff":[]}"#, Some(false), None),
-            (r#"{"id":"abcd1234","rated":"false","ratingDiff":0}"#, None, Some(0)),
-            (r#"{"id":"abcd1234","ratingDiff":-3}"#, None, Some(-3)),
+        for (body, rated, rating_diff, winner) in [
+            (r#"{"id":"abcd1234","rated":false,"ratingDiff":[]}"#, Some(false), None, GameWinner::Missing),
+            (r#"{"id":"abcd1234","rated":"false","ratingDiff":0,"winner":null}"#, None, Some(0), GameWinner::Missing),
+            (r#"{"id":"abcd1234","ratingDiff":-3,"winner":7}"#, None, Some(-3), GameWinner::Invalid),
         ] {
             let game: GameFinishInfo = serde_json::from_str(body).unwrap();
-            assert_eq!(game, GameFinishInfo { id: "abcd1234".into(), rated, status: None, rating_diff });
+            assert_eq!(game, GameFinishInfo { id: "abcd1234".into(), rated, status: None, rating_diff, winner });
         }
     }
 
@@ -2340,7 +2346,7 @@ mod tests {
             ("mate", None, "Checkmate", Some(false)),
             ("noStart", None, "First move deadline missed", Some(false)),
             ("cheat", None, "Cheat detected", Some(false)),
-            ("unknownFinish", None, "Unknown finish", Some(true)),
+            ("unknownFinish", None, "Finished", Some(true)),
             ("variantEnd", None, "Variant ending", Some(true)),
             ("timeout", Some("draw"), "Disconnection", None),
             ("outoftime", Some("draw"), "Time expired", None),
@@ -2354,6 +2360,19 @@ mod tests {
             assert_eq!(outcome.termination_unspecified, status == "unknownFinish", "{status}");
             assert_eq!(outcome.draw_compatible, draw_compatible, "{status}");
         }
+    }
+
+    // lila ParseImport keeps an imported result's winner under unknownFinish.
+    #[test]
+    fn an_archived_unknown_finish_keeps_its_winner() {
+        let export: GameExport = serde_json::from_value(serde_json::json!({
+            "id": "abcd1234", "status": "unknownFinish", "winner": "white", "moves": "e4 e5",
+            "players": {"white": {"user": {"id": "white-user"}}, "black": {"user": {"id": "black-user"}}},
+        })).unwrap();
+        let outcome = export.review_outcome("black-user").unwrap();
+        assert_eq!((outcome.result, outcome.termination.as_str()), (Some("loss"), "Finished"));
+        assert!(outcome.termination_unspecified);
+        assert_eq!(outcome.draw_compatible, None);
     }
 
     #[test]
@@ -2373,7 +2392,7 @@ mod tests {
         for (id, result) in [("white-user", "loss"), ("black-user", "win"), ("other", "black")] {
             let outcome = resigned.review_outcome(id).unwrap();
             assert_eq!(outcome.result, Some(result));
-            assert_eq!(outcome.termination, "Resignation");
+            assert_eq!(outcome.termination, "White resigned");
             assert_eq!(outcome.unidentified_sides, None);
         }
         let white = export(serde_json::json!({"status": "mate", "winner": "white", "players": false}));
