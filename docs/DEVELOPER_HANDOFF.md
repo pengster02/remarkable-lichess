@@ -406,6 +406,10 @@ Minimum emulator smoke test:
   sends a human-readable termination label such as `Time forfeit` for display.
   As on Lichess, a draw is named from its final position (threefold, fifty
   moves, insufficient material, agreement) and a disconnection names who left.
+  History reads only the final position (`lastFen`), not the moves, so it
+  names every such ending but threefold repetition, which it calls a draw;
+  Review, with the moves, names that too. Over 3,905 real History rows from
+  both seats, that was the only ending in which History and Review differed.
 - Live clocks and first-move deadlines refresh every 10 seconds above 60 seconds,
   every 5 seconds above 15 seconds through 60 seconds, and every second at 15
   seconds or less.
