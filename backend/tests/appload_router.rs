@@ -886,6 +886,33 @@ fn a_computer_game_takes_back_but_offers_no_draw() {
     let replies: Vec<&Value> = board.others.iter().chain(&replies).collect();
     assert!(!replies.iter().any(|reply| reply["type"] == "GameActionFailed" && reply["request_id"] == 70), "the takeback went through");
     assert!(!lichess.requests().iter().any(|request| request.contains("/draw/")), "no draw offer reached Lichess");
+
+    // The rewind can reach the board before Lichess's answer does: once
+    // answered, the takeback already shows and a move goes at once.
+    lichess.hold(TAKEBACK);
+    frontend.send(json!({
+        "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 73,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lichess.requests().iter().filter(|request| request.as_str() == TAKEBACK).count() < 2 {
+        assert!(Instant::now() < deadline, "no second takeback: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.push(GAME, game_state(&[], "started", None));
+    board.read(&mut frontend, "the rewind before the answer", 0);
+    lichess.release(TAKEBACK);
+    let replies = frontend.read_until("the second answered takeback", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameActionCompleted" && reply["request_id"] == 73)
+    });
+    board.others.extend(replies);
+    const OPENING: &str = "POST /api/board/game/g1/move/d2d4";
+    lichess.route(OPENING, 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "d2", "to": "d4", "request_id": 74,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(OPENING);
 }
 
 /// A friend's challenge arrives on the account stream; the player accepts it

@@ -447,7 +447,8 @@ impl AccountGames {
         true
     }
 
-    /// A read that failed is tried again at the board's next start.
+    /// A read that failed or was cut off is tried again at the board's next
+    /// start.
     fn release_rules_read(&self, id: &str) {
         self.rules_read.lock().expect("rules read lock poisoned").retain(|known| known != id);
     }
@@ -2281,24 +2282,21 @@ impl LichessBackend {
                 Err(_) => return Err(SignInError::Qr("The sign-in code expired. Start again.".into())),
             };
             // Lichess issues the token whether or not this attempt is still
-            // waiting: the trade runs on its own, and revokes a token that
-            // arrives after a cancel dropped this task.
+            // waiting: the trade runs on its own. The token travels as a
+            // MintedToken, so one left unread, by a cancel that drops this
+            // task before or after it arrives, is revoked; so is a failure.
             let exchange = pending.exchange(&base_url, code);
             drop(pending);
-            let (issued, token) = oneshot::channel();
+            let (issued, minted) = oneshot::channel();
             tokio::spawn(async move {
-                if let Err(Ok(orphan)) = issued.send(exchange.await) {
-                    drop(MintedToken(Some(orphan)));
-                }
+                let _ = issued.send(exchange.await.map(|token| MintedToken(Some(token))));
             });
-            let token = match token.await {
-                Ok(Ok(token)) => token,
+            let minted = match minted.await {
+                Ok(Ok(minted)) => minted,
                 Ok(Err(error)) => return Err(refused(error)),
                 Err(_) => return Err(SignInError::Qr("The sign-in did not finish. Start again.".into())),
             };
-            // From here this task holds the token: a failure, or a cancel
-            // that drops this task, revokes it.
-            let minted = MintedToken(Some(token.clone()));
+            let token = minted.0.clone().unwrap_or_default();
             if let Some(request_id) = request_id {
                 send_locked(&progress_replier, &write_lock, &BackendMessage::LoginVerifying { request_id });
             }
@@ -3365,7 +3363,7 @@ impl LichessBackend {
         let declines = offer.is_some_and(|offer| !offer.accept);
         let offer = offer.filter(|offer| offer.offer_intent.is_some() || offer.expected_position_id.is_some());
         let scoped = expected_game_id.is_some() || request.request_id.is_some();
-        let (game_id, mut canceled) = {
+        let (game_id, mut canceled, asked_at_ply) = {
             let mut guard = self.session.lock().await;
             match game_for_request(guard.as_ref(), expected_game_id) {
                 Ok(_) => {}
@@ -3396,7 +3394,7 @@ impl LichessBackend {
                 fail("A board action is already in progress.");
                 return;
             };
-            (game.game_id.clone(), canceled)
+            (game.game_id.clone(), canceled, game.ply_count())
         };
         stop_task(&mut self.game_action).await;
         let replier = replier.clone();
@@ -3450,7 +3448,7 @@ impl LichessBackend {
                         (GameAction::Berserk, _) => { game.mark_berserked(); true }
                         (GameAction::AddTime, _) => game.mark_time_given(),
                         (GameAction::Draw, Some(false)) => { game.mark_draw_declined(); true }
-                        (GameAction::Takeback, _) if takeback_yes => { game.mark_takeback_sent(); false }
+                        (GameAction::Takeback, _) if takeback_yes => { game.mark_takeback_sent(asked_at_ply); false }
                         _ => false,
                     };
                     (BackendMessage::GameActionCompleted { game_id, request }, marked.then(|| game.board_update()))
@@ -6527,10 +6525,18 @@ async fn read_game_rules(
         #[serde(default)]
         rules: Vec<String>,
     }
-    let failed = |error: &dyn std::fmt::Display| {
-        log::debug!("couldn't read game {game_id}'s rules: {error}");
-        games.release_rules_read(&game_id);
-    };
+    /// Releases the claim unless the rules were read: a failure, or a board
+    /// closed mid-read (which drops this task), is tried again later.
+    struct Unread(Option<(Arc<AccountGames>, String)>);
+    impl Drop for Unread {
+        fn drop(&mut self) {
+            if let Some((games, game_id)) = self.0.take() {
+                games.release_rules_read(&game_id);
+            }
+        }
+    }
+    let mut unread = Unread(Some((games.clone(), game_id.clone())));
+    let failed = |error: &dyn std::fmt::Display| log::debug!("couldn't read game {game_id}'s rules: {error}");
     let mut lines = match client.stream_lines(&format!("/api/stream/game/{game_id}")).await {
         Ok(lines) => lines,
         Err(error) => return failed(&error),
@@ -6547,6 +6553,7 @@ async fn read_game_rules(
         }
     };
     drop(lines);
+    unread.0 = None;
     games.record_challenge_rules(&game_id, rules);
     let mut guard = session_handle.lock().await;
     if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id && session.rules != rules) {
@@ -6810,8 +6817,8 @@ fn spawn_game_stream(
                                             s.paired_event = paired_event;
                                             s.takeback_preference = account.home_games.takeback_preference();
                                             s.rules = account.home_games.challenge_rules(&s.game_id);
-                                            read_rules = s.may_carry_challenge_rules()
-                                                && !account.home_games.list.lock().expect("home game list lock poisoned").paired_by_seek(&s.game_id)
+                                            // A finished board keeps a fixed result.
+                                            read_rules = !is_over && s.may_carry_challenge_rules()
                                                 && account.home_games.claim_rules_read(&s.game_id);
                                             s.berserk_refused = full.tournament_id.as_deref()
                                                 .is_some_and(|id| account.home_games.arena_refuses_berserk(id));
@@ -6947,7 +6954,9 @@ fn spawn_game_stream(
                             }
                             drop(guard);
                             if read_rules {
-                                player_status_requests.spawn(read_game_rules(
+                                // Its own task, so a board closed mid-read
+                                // still learns them for its next opening.
+                                tokio::spawn(read_game_rules(
                                     client.clone(), game_id.clone(), replier.clone(), session_handle.clone(),
                                     write_lock.clone(), account.home_games.clone(),
                                 ));
