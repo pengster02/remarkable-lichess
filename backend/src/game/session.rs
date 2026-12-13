@@ -837,10 +837,13 @@ impl GameSession {
         let started = state.status == "started" && !self.awaiting_final_position;
         // Lichess ignores draw offers to Stockfish, and in a Swiss before ply
         // 60 (playerCanOfferDraw). Its ply count starts from the position's
-        // move number, so a custom start allows one from the first move.
+        // move number, so a custom start passes that from the first move;
+        // but the Board API takes an offer only once the game is drawable,
+        // which an abortable game (two plies played, outside events) is not.
         let swiss_prevents_draw = self.paired_event == Some(PairedEvent::Swiss) && plies < SWISS_DRAW_MIN_PLIES;
         let rule_prevents_draw = self.rules.no_early_draw && plies < SWISS_DRAW_MIN_PLIES;
-        let eligible = started && self.start_ply + plies >= 2 && self.opponent_is_human
+        let abortable = plies < 2 && !self.is_mandatory();
+        let eligible = started && self.start_ply + plies >= 2 && !abortable && self.opponent_is_human
             && !swiss_prevents_draw && !rule_prevents_draw;
         // Against Stockfish a takeback needs only your own move: one ply on
         // its turn, two on yours (Takebacker playableByAi, opponent.isAi). A
@@ -2796,19 +2799,30 @@ mod tests {
         assert_eq!(start_ply("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"), 1);
         assert_eq!(start_ply("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"), 4);
         assert_eq!(start_ply("8/8/8/8/8/8/8/K1k5 w - - 0 0"), 0);
-        let draw = |fen: Option<&str>, moves: &str| {
+        let draw = |fen: Option<&str>, moves: &str, arena: bool| {
             let mut full = sample_full(moves);
             if let Some(fen) = fen {
                 full.variant.key = "fromPosition".into();
                 full.initial_fen = fen.into();
             }
+            if arena {
+                full.tournament_id = Some("arena-id".into());
+            }
             actions(&GameSession::from_game_full(&full, "my-id").unwrap().0).1
         };
-        assert!(!draw(None, "e2e4"));
-        assert!(draw(None, "e2e4 e7e5"));
+        assert!(!draw(None, "e2e4", false));
+        assert!(draw(None, "e2e4 e7e5", false));
+        // An arena game is never abortable (lila nonMandatory), so a later
+        // position allows a draw from its first move.
         let later = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
-        assert!(draw(Some(later), ""));
-        assert!(draw(Some(later), "f1c4"));
+        assert!(draw(Some(later), "", true));
+        assert!(draw(Some(later), "f1c4", true));
+        assert!(!draw(None, "e2e4", true));
+        // Elsewhere the first two plies leave the game abortable, which lila's
+        // Board API takes no draw offer in (Game.drawable needs !abortable).
+        assert!(!draw(Some(later), "", false));
+        assert!(!draw(Some(later), "f1c4", false));
+        assert!(draw(Some(later), "f1c4 g8f6", false));
     }
 
     // Clock.moretimeable: Lichess answers 200 but gives nothing to a player

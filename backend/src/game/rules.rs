@@ -98,7 +98,13 @@ pub fn starting_position(initial_fen: &str) -> Result<Chess> {
     } else {
         position
     };
-    position.or_else(PositionError::ignore_impossible_check).context("building position from FEN")
+    // scalachess also drops castling rights without their king and rook and
+    // an en passant square no pawn could have passed, rather than refuse.
+    position
+        .or_else(PositionError::ignore_invalid_castling_rights)
+        .or_else(PositionError::ignore_invalid_ep_square)
+        .or_else(PositionError::ignore_impossible_check)
+        .context("building position from FEN")
 }
 
 pub fn replay_uci_moves(initial_fen: &str, moves: &str) -> Result<Chess> {
@@ -257,6 +263,24 @@ pub fn apply_analysis_move(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Lichess plays a set position whose FEN claims impossible castling
+    // rights or en passant square: scalachess drops them, and so does the board.
+    #[test]
+    fn a_set_position_drops_castling_rights_and_en_passant_it_cannot_have() {
+        use shakmaty::{CastlingSide, Color, EnPassantMode};
+        let pos = starting_position("r3k2r/8/8/8/8/8/8/4K3 w KQkq - 0 1").unwrap();
+        assert!(!pos.castles().has(Color::White, CastlingSide::KingSide));
+        assert!(!pos.castles().has(Color::White, CastlingSide::QueenSide));
+        assert!(pos.castles().has(Color::Black, CastlingSide::KingSide));
+        assert!(pos.castles().has(Color::Black, CastlingSide::QueenSide));
+        let pos = starting_position("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e3 0 1").unwrap();
+        assert_eq!(pos.ep_square(EnPassantMode::Always), None);
+        assert_eq!(legal_moves(&pos).len(), 20);
+        // Both at once, and still nothing beyond what Lichess accepts.
+        assert!(starting_position("r3k2r/8/8/8/8/8/8/4K3 b KQkq e6 0 1").is_ok());
+        assert!(starting_position("8/8/8/8/8/8/8/8 w - - 0 1").is_err());
+    }
 
     #[test]
     fn starting_position_has_twenty_legal_moves() {
