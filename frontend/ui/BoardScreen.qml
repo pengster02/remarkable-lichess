@@ -293,6 +293,12 @@ Rectangle {
     property var pendingActionRequest: null
     readonly property string pendingGameAction: boardScreen.pendingActionRequest
         ? boardScreen.pendingActionRequest.action : ""
+    // Lichess's move and takeback endpoints name no ply, so a move sent beside
+    // a takeback could be played where the takeback goes back to. The backend
+    // refuses either beside the other; the board sends no move while a
+    // takeback request is on its way (a premove waits for it), and offers or
+    // accepts no takeback while a move is.
+    readonly property bool takebackPosting: boardScreen.pendingGameAction === "Takeback"
     property bool gameActionCoolingDown: false
     property bool gameActionUnavailable: false
     onGameActionCoolingDownChanged: {
@@ -534,6 +540,8 @@ Rectangle {
     readonly property bool moveInputAvailable: boardScreen.gameplayAvailable &&
         !boardScreen.moveSubmissionCoolingDown && boardScreen.streamError.length === 0
     property bool showGameOverDialog: false
+    // Submitted and not yet settled by a BoardState or a rejection.
+    readonly property bool moveSending: moveRequestGate.pending !== null
     // A move on its way: parked for Confirm, waiting for its promotion piece,
     // or submitted and not yet settled by a BoardState.
     readonly property bool moveUnsettled: moveRequestGate.pending !== null ||
@@ -674,7 +682,7 @@ Rectangle {
 
     function submitMove(from, to, promotion) {
         if (!boardScreen.moveInputAvailable || !boardScreen.nextRequestId || moveRequestGate.pending !== null ||
-                boardScreen.exploring) return false
+                boardScreen.exploring || boardScreen.takebackPosting) return false
         if (!moveRequestGate.submit(from, to, promotion,
                 boardScreen.nextRequestId(), boardScreen.livePositionId,
                 boardScreen.moveLabel(from, to, promotion))) return false
@@ -754,7 +762,8 @@ Rectangle {
     }
 
     function confirmPendingMove() {
-        if (boardScreen.pendingMoveConfirmation === null) return
+        // Kept parked while a takeback request is sent: Confirm then sends it.
+        if (boardScreen.pendingMoveConfirmation === null || boardScreen.takebackPosting) return
         var move = boardScreen.pendingMoveConfirmation
         var preview = boardScreen.confirmationPreview
         boardScreen.pendingMoveConfirmation = null
@@ -1193,7 +1202,7 @@ Rectangle {
         if (boardScreen.gameId.length === 0 || boardScreen.awaitingBoard ||
                 !boardScreen.gameplayAvailable || boardScreen.streamError.length > 0 ||
                 boardScreen.gameActionCoolingDown || boardScreen.pendingActionRequest !== null ||
-                !boardScreen.nextRequestId) return
+                !boardScreen.nextRequestId) return false
         message.request_id = boardScreen.nextRequestId()
         message.expected_game_id = boardScreen.gameId
         boardScreen.pendingActionRequest = Object.assign({}, details || {},
@@ -1201,16 +1210,31 @@ Rectangle {
         boardScreen.boardNotice = null
         boardScreen.backendSender(message)
         boardScreen.showGameActions = false
+        return true
+    }
+
+    // Offering or accepting a takeback, as against declining or canceling one:
+    // what the backend refuses while a move is sent.
+    function asksTakeback(action, intent) {
+        return action === "Takeback" && (intent === "offer" || intent === "accept")
     }
 
     function requestOfferAction(action, intent) {
         if (!boardScreen.offerActionsAvailable) return
-        boardScreen.requestGameAction({
+        var asks = boardScreen.asksTakeback(action, intent)
+        if (asks && boardScreen.moveSending) return
+        var sent = boardScreen.requestGameAction({
             type: action + "Action",
             accept: intent === "offer" || intent === "accept",
             offer_intent: intent,
             expected_position_id: boardScreen.livePositionId
         }, action)
+        // As lila's takebackYes, which proposes and accepts: the premove and
+        // the piece choice planned on the move going back are dropped.
+        if (sent && asks) {
+            boardScreen.cancelPremove()
+            boardScreen.pendingPromotion = null
+        }
     }
 
     function resetGameActionControls() {
@@ -1532,7 +1556,8 @@ Rectangle {
 
     function executePendingPremove() {
         if (boardScreen.pendingPremove === null || moveRequestGate.pending !== null ||
-                boardScreen.turn !== boardScreen.yourColor || boardScreen.exploring) return
+                boardScreen.turn !== boardScreen.yourColor || boardScreen.exploring ||
+                boardScreen.takebackPosting) return
         var queued = boardScreen.pendingPremove
         boardScreen.pendingPremove = null
         boardScreen.selectedSquare = ""
@@ -1705,8 +1730,10 @@ Rectangle {
         }
         // A shown move preview passes the turn, so premoves can be queued while
         // the move is still being sent, as chessground allows after a move.
+        // Your own move waits for a takeback request too (takebackPosting).
         if (!boardScreen.moveInputAvailable || boardScreen.viewingHistory ||
-                (moveRequestGate.pending !== null && boardScreen.turn === boardScreen.yourColor)) return
+                ((moveRequestGate.pending !== null || boardScreen.takebackPosting) &&
+                    boardScreen.turn === boardScreen.yourColor)) return
         // Not a correctness fix (legalMoves is always keyed to whoever's turn it
         // actually is, per the current FEN, so a tap during the opponent's turn
         // could never produce an illegal MakeMove) -- it closes a UX gap: every
@@ -1774,7 +1801,8 @@ Rectangle {
             return
         }
         if (!boardScreen.moveInputAvailable || boardScreen.pendingMoveConfirmation !== null ||
-                (moveRequestGate.pending !== null && boardScreen.turn === boardScreen.yourColor)) {
+                ((moveRequestGate.pending !== null || boardScreen.takebackPosting) &&
+                    boardScreen.turn === boardScreen.yourColor)) {
             return
         }
         if (!boardScreen.isOwnPiece(boardScreen.pieceAt(from))) {
@@ -1874,7 +1902,8 @@ Rectangle {
                         width: theme.liveOfferButtonWidth
                         text: "Accept"
                         highlighted: true
-                        enabled: boardScreen.offerResponseEnabled
+                        enabled: boardScreen.offerResponseEnabled &&
+                            !(boardScreen.incomingOffer === "takeback" && boardScreen.moveSending)
                         onClicked: boardScreen.respondToOffer("accept")
                     }
                     BoardToolButton {
@@ -2627,7 +2656,7 @@ Rectangle {
             width: parent.width
             text: "Accept takeback"
             highlighted: true
-            enabled: !boardScreen.gameActionCoolingDown
+            enabled: !boardScreen.gameActionCoolingDown && !boardScreen.moveSending
             visible: boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByOpponent
             onClicked: boardScreen.requestOfferAction("Takeback", "accept")
         }
@@ -2644,7 +2673,7 @@ Rectangle {
             objectName: "offerTakebackButton"
             width: parent.width
             text: boardScreen.opponentAiLevel > 0 ? "Take back move" : "Offer takeback"
-            enabled: !boardScreen.gameActionCoolingDown
+            enabled: !boardScreen.gameActionCoolingDown && !boardScreen.moveSending
             visible: boardScreen.offerActionsAvailable && boardScreen.canOfferTakeback &&
                 !boardScreen.takebackOfferedByOpponent
             onClicked: boardScreen.requestOfferAction("Takeback", "offer")
@@ -3056,7 +3085,8 @@ Rectangle {
                 onDismissed: boardScreen.clearMovePrompts()
                 onChosen: (piece) => {
                     var move = boardScreen.pendingPromotion
-                    if (move === null) return
+                    // A move's picker stays open while a takeback request is sent.
+                    if (move === null || (boardScreen.takebackPosting && !move.premove && !move.explore)) return
                     boardScreen.pendingPromotion = null
                     if (move.premove) {
                         // The opponent may have moved while it was open.
@@ -3102,6 +3132,7 @@ Rectangle {
                         width: (parent.width - parent.spacing) / 2
                         text: "Confirm"
                         highlighted: true
+                        enabled: !boardScreen.takebackPosting
                         onClicked: boardScreen.confirmPendingMove()
                     }
                     AppButton {
@@ -4082,6 +4113,8 @@ Rectangle {
                 boardScreen.boardNotice = {text: msg.seconds + " seconds added to opponent", positionBound: true,
                                            confirmation: true}
             }
+            // A premove that came due while the takeback request was sent.
+            if (pendingAction.action === "Takeback") boardScreen.executePendingPremove()
         } else if (msg.type === "MovePreview") {
             if (msg.game_id !== boardScreen.gameId || boardScreen.liveFen.length === 0 ||
                     boardScreen.viewingHistory || !boardScreen.moveInputAvailable || boardScreen.streamError.length > 0) return

@@ -983,4 +983,236 @@ TestCase {
             verify(!board.viewingHistory)
         }
     }
+
+    function sentTakebacks() {
+        return endpoint.sentMessages.filter(function(message) { return message.type === "TakebackAction" })
+    }
+
+    function answerTakeback(failed) {
+        var sent = sentTakebacks()
+        endpoint.reply({type: failed ? "GameActionFailed" : "GameActionCompleted", game_id: "selected",
+                        action: "Takeback", request_id: sent[sent.length - 1].request_id,
+                        message: "Offer changed."})
+    }
+
+    readonly property string promotionWhite: "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+    readonly property var promotionMoves: [{from: "e1", to: "e2", promotion: null},
+                                           {from: "a7", to: "a8", promotion: "q"},
+                                           {from: "a7", to: "a8", promotion: "n"}]
+
+    // Lichess's move and takeback endpoints name no ply, and the backend
+    // refuses either beside the other. So your move waits for a takeback
+    // request on its way: a tap or a drag on your turn does nothing, as while
+    // your own move is sent, and nothing reaches the backend.
+    function test_yourMoveWaitsForATakebackRequest_data() {
+        return [{tag: "decline", intent: "decline", flag: "takeback_offered_by_opponent"},
+                {tag: "cancel", intent: "cancel", flag: "takeback_offered_by_you"},
+                {tag: "offer", intent: "offer", flag: "can_offer_takeback"},
+                {tag: "a failed decline", intent: "decline", flag: "takeback_offered_by_opponent", failed: true}]
+    }
+
+    function test_yourMoveWaitsForATakebackRequest(row) {
+        var snapshot = state([promotionWhite], [], "white")
+        snapshot.position_id = 50
+        snapshot[row.flag] = true
+        snapshot.legal_moves = promotionMoves
+        endpoint.reply(snapshot)
+        board.requestOfferAction("Takeback", row.intent)
+        compare(sentTakebacks().length, 1)
+        verify(board.takebackPosting)
+
+        board.onSquareTapped("e1")
+        compare(board.selectedSquare, "")
+        board.onBoardGesture("e1", "e2")
+        compare(board.selectedSquare, "")
+        board.requestMove("e1", "e2", null)
+        verify(!board.submitMove("e1", "e2", null))
+        compare(sentMoves().length, 0)
+
+        answerTakeback(row.failed)
+        verify(!board.takebackPosting)
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e2")
+        compare(sentMoves().length, 1)
+        compare([sentMoves()[0].from, sentMoves()[0].to], ["e1", "e2"])
+    }
+
+    // A move parked for Confirm, or a move's piece picker, open as the
+    // request goes: Confirm and the choice wait for it, then play the move.
+    function test_aParkedMoveOrPickerWaitsForATakebackRequest_data() {
+        return [{tag: "parked for Confirm", confirm: true},
+                {tag: "piece picker", picker: true}]
+    }
+
+    function test_aParkedMoveOrPickerWaitsForATakebackRequest(row) {
+        var snapshot = state([promotionWhite], [], "white")
+        snapshot.position_id = 51
+        snapshot.takeback_offered_by_opponent = true
+        snapshot.legal_moves = promotionMoves
+        endpoint.reply(snapshot)
+        board.autoQueen = "never"
+        board.moveConfirmation = row.confirm === true
+        board.onSquareTapped(row.confirm ? "e1" : "a7")
+        board.onSquareTapped(row.confirm ? "e2" : "a8")
+        verify(row.confirm ? board.pendingMoveConfirmation !== null : board.pendingPromotion !== null)
+        board.respondToOffer("decline")
+        compare(sentTakebacks().length, 1)
+
+        var loader = findChild(board, "promotionLoader")
+        var button = row.confirm
+            ? findChild(findChild(board, "moveConfirmationLoader").item, "confirmMoveButton") : null
+        if (row.confirm) {
+            verify(!button.enabled)
+            board.confirmPendingMove()
+            verify(board.pendingMoveConfirmation !== null)
+        } else {
+            loader.item.chosen("n")
+            verify(loader.item !== null)
+            verify(board.pendingPromotion !== null)
+        }
+        compare(sentMoves().length, 0)
+
+        answerTakeback(false)
+        if (row.confirm) {
+            verify(button.enabled)
+            board.confirmPendingMove()
+        } else {
+            loader.item.chosen("n")
+        }
+        compare(sentMoves().length, 1)
+        compare([sentMoves()[0].from, sentMoves()[0].to, sentMoves()[0].promotion],
+                row.confirm ? ["e1", "e2", null] : ["a7", "a8", "n"])
+    }
+
+    // A premove that comes due while a takeback request is on its way waits
+    // for the answer, then plays as it would have.
+    function test_aPremoveWaitsForATakebackRequest_data() {
+        return [{tag: "completed"}, {tag: "failed", failed: true}]
+    }
+
+    function test_aPremoveWaitsForATakebackRequest(row) {
+        var line = [start, afterE4, afterE5, afterNf3]
+        var moves = ["e4", "e5", "Nf3"]
+        var before = state(line, moves, "black")
+        before.position_id = 60
+        before.takeback_offered_by_opponent = true
+        endpoint.reply(before)
+        board.premovesEnabled = true
+        board.onSquareTapped("d2")
+        board.onSquareTapped("d4")
+        compare(board.pendingPremove.to, "d4")
+        board.respondToOffer("decline")
+        compare(sentTakebacks().length, 1)
+        compare(board.pendingPremove.to, "d4", "declining keeps the premove")
+
+        var after = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
+        after.position_id = 61
+        after.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        endpoint.reply(after)
+        compare(sentMoves().length, 0)
+        compare(board.pendingPremove.to, "d4")
+
+        answerTakeback(row.failed)
+        compare(sentMoves().length, 1)
+        compare([sentMoves()[0].from, sentMoves()[0].to], ["d2", "d4"])
+        compare(sentMoves()[0].expected_position_id, 61)
+        compare(board.pendingPremove, null)
+    }
+
+    // As lila's takebackYes, which proposes and accepts: the premove, or the
+    // premove's piece picker, planned on the move going back is dropped.
+    function test_askingForATakebackDropsThePremove_data() {
+        return [{tag: "an offer", intent: "offer", flag: "can_offer_takeback"},
+                {tag: "an accept", intent: "accept", flag: "takeback_offered_by_opponent"},
+                {tag: "an offer with the premove's picker open", intent: "offer", flag: "can_offer_takeback",
+                 picker: true},
+                {tag: "a cancel keeps it", intent: "cancel", flag: "takeback_offered_by_you", keeps: true},
+                {tag: "an offer not sent keeps it", intent: "offer", flag: "can_offer_takeback", unsent: true,
+                 keeps: true}]
+    }
+
+    function test_askingForATakebackDropsThePremove(row) {
+        var before = state([promotionWhite.replace(" w ", " b ")], [], "black")
+        before.position_id = 70
+        before[row.flag] = true
+        endpoint.reply(before)
+        board.premovesEnabled = true
+        board.autoQueen = "never"
+        board.onSquareTapped(row.picker ? "a7" : "e1")
+        board.onSquareTapped(row.picker ? "a8" : "e2")
+        if (row.picker) verify(board.pendingPromotion.premove)
+        else compare(board.pendingPremove.to, "e2")
+        if (row.unsent) board.gameActionCoolingDown = true
+
+        board.requestOfferAction("Takeback", row.intent)
+        compare(sentTakebacks().length, row.unsent ? 0 : 1)
+        if (row.keeps) {
+            compare(board.pendingPremove.to, "e2")
+        } else {
+            compare(board.pendingPremove, null)
+            compare(board.pendingPromotion, null)
+            compare(findChild(board, "promotionLoader").item, null)
+        }
+    }
+
+    // While your move is sent, offering or accepting a takeback waits for it:
+    // its buttons are off and nothing is sent. Declining, canceling and a
+    // draw's answer go as before.
+    function test_yourMoveBeingSentHoldsATakebackRequest_data() {
+        return [{tag: "offer", flag: "can_offer_takeback", button: "offerTakebackButton", intent: "offer",
+                 held: true},
+                {tag: "accept", flag: "takeback_offered_by_opponent", button: "acceptTakebackButton",
+                 intent: "accept", held: true, line: true},
+                {tag: "decline", flag: "takeback_offered_by_opponent", button: "declineTakebackButton",
+                 intent: "decline", line: true},
+                {tag: "cancel", flag: "takeback_offered_by_you", button: "cancelTakebackButton", intent: "cancel"},
+                {tag: "a draw's accept", flag: "draw_offered_by_opponent", draw: true, line: true}]
+    }
+
+    function test_yourMoveBeingSentHoldsATakebackRequest(row) {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.position_id = 80
+        snapshot[row.flag] = true
+        snapshot.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(snapshot)
+        if (row.button) {
+            board.showGameActions = true
+            verify(findChild(board, row.button).enabled)
+            board.showGameActions = false
+        }
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        compare(sentMoves().length, 1)
+        var request = sentMoves()[0]
+        verify(board.moveSending)
+
+        // The status line's Accept answers the takeback (held) or the draw.
+        if (row.line) {
+            compare(findChild(board, "offerAcceptButton").enabled, row.draw === true)
+            verify(findChild(board, "offerDeclineButton").enabled)
+        }
+        if (row.button) {
+            board.showGameActions = true
+            var button = findChild(board, row.button)
+            verify(button && button.visible)
+            compare(button.enabled, !row.held)
+        }
+        var count = endpoint.sentMessages.length
+        if (row.draw) board.respondToOffer("accept")
+        else board.requestOfferAction("Takeback", row.intent)
+        compare(endpoint.sentMessages.length, row.held ? count : count + 1)
+        if (!row.held) return
+
+        var settled = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+        settled.position_id = 81
+        settled[row.flag] = true
+        settled.resolved_move_request_id = request.request_id
+        endpoint.reply(settled)
+        verify(!board.moveSending)
+        if (row.line) verify(findChild(board, "offerAcceptButton").enabled)
+        board.showGameActions = true
+        verify(findChild(board, row.button).enabled)
+        board.requestOfferAction("Takeback", row.intent)
+        compare(sentTakebacks().length, 1)
+    }
 }
