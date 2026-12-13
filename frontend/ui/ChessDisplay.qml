@@ -309,7 +309,9 @@ QtObject {
     // gives way to Lichess's suggested line from that move when there is
     // one, numbered as the score sheet numbers it ("Blunder. Best: 17… Nxg6
     // 18. hxg6 Qf3"). fenIndex is the judged move's, where the line starts.
-    function judgmentText(entry, fenIndex, initialFen) {
+    // `fits`, when given, measures a candidate row: a line too wide loses
+    // whole moves from its tail, marked " …", never half a move.
+    function judgmentText(entry, fenIndex, initialFen, fits) {
         if (!entry) return ""
         var text = judgmentComment(entry.judgment_comment) || entry.judgment || ""
         var line = Array.isArray(entry.best_line) ? entry.best_line : []
@@ -323,7 +325,12 @@ QtObject {
         })
         var lead = text.replace(/\s*\S+ was best\.$/, "")
         if (lead && !/[.!?]$/.test(lead)) lead += "."
-        return (lead ? lead + " " : "") + "Best: " + moves.join(" ")
+        var prefix = (lead ? lead + " " : "") + "Best: "
+        var result = prefix + moves.join(" ")
+        if (typeof fits !== "function") return result
+        for (var n = moves.length - 1; n >= 1 && !fits(result); --n)
+            result = prefix + moves.slice(0, n).join(" ") + " \u2026"
+        return result
     }
 
     function judgmentSuffix(judgment) {

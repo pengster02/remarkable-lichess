@@ -711,7 +711,9 @@ Minimum emulator smoke test:
   best." replaced by Lichess's suggested line from that move (`best_line`,
   at most 20 plies replayed legal by `review_best_line`), numbered as the
   score sheet numbers it (`ChessDisplay.judgmentText`); the row stays one
-  line and elides the tail. Review options lists the opponent's accuracy
+  line, dropping whole moves from the line's tail, marked " …", until it
+  fits its width (a `FontMetrics` measure), and elides only if the first
+  move alone is too wide. Review options lists the opponent's accuracy
   and counts under your own (`opponent_analysis`, a caption), as Lichess's
   summary lists both players; a seat correction drops it with yours.
 

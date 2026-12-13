@@ -16,6 +16,9 @@ TestCase {
     width: 954
     height: 1696
 
+    // Measures candidate judgment rows in the row's own font.
+    FontMetrics { id: rowMetrics }
+
     property var app
     property var endpoint
     property var screen
@@ -350,8 +353,19 @@ TestCase {
         review.currentIndex = 1
         var sheetTop = pager.mapToItem(review, 0, 0).y
         review.currentIndex = 3
-        compare(judgment.text, "Inaccuracy. Best: 2. Nc3 Nf6 3. Bc4 Bc5 4. d3 d6 5. Nf3 O-O 6. O-O Bg4 7. h3 Bh5")
-        verify(judgment.truncated, "a long line elides")
+        // Too long for the row: whole moves drop from its tail, marked, and
+        // the row keeps every move that fits.
+        var full = "Inaccuracy. Best: 2. Nc3 Nf6 3. Bc4 Bc5 4. d3 d6 5. Nf3 O-O 6. O-O Bg4 7. h3 Bh5"
+        var shown = judgment.text
+        verify(/ \u2026$/.test(shown), shown)
+        var kept = shown.slice(0, -2)
+        compare(full.indexOf(kept + " "), 0, "a whole-move start of the line")
+        verify(kept.length > "Inaccuracy. Best: 2. Nc3".length - 1, kept)
+        var rest = full.slice(kept.length + 1).split(" ")
+        var next = /^[0-9]+\.$/.test(rest[0]) ? rest[0] + " " + rest[1] : rest[0]
+        rowMetrics.font = judgment.font
+        verify(rowMetrics.advanceWidth(kept + " " + next + " \u2026") > judgment.width, "the next move would not fit")
+        verify(!judgment.truncated, "nothing left to elide")
         compare(judgment.lineCount, 1)
         compare(pager.mapToItem(review, 0, 0).y, sheetTop)
         review.currentIndex = 18
