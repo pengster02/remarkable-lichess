@@ -4004,7 +4004,7 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
 /// A first sign-in on a tablet with nothing chosen starts from the account's
 /// Lichess preferences: the screen is told and they are saved. A tablet with
 /// settings of its own keeps them, and the saved sign-in at the next start
-/// reads no preferences.
+/// reads the preferences (for takebacks) but seeds nothing.
 #[cfg(feature = "test-endpoint")]
 fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
     const PREFERENCES: &str = "GET /api/account/preferences";

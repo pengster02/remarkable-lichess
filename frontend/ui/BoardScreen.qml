@@ -215,6 +215,15 @@ Rectangle {
     // "threefold" while the draw action claims instead of offering (backend draw_claim).
     property string drawClaim: ""
     property bool canOfferTakeback: false
+    // After a proposal Lichess saw declined it takes no other for a while
+    // (lila TakebackState). The backend hides the action, says how long in
+    // takeback_available_in_ms, and sends no board when the wait lapses: the
+    // action comes back here. Each newer board stops the wait and speaks for
+    // itself.
+    Timer {
+        id: takebackWait
+        onTriggered: if (boardScreen.gameplayAvailable) boardScreen.canOfferTakeback = true
+    }
     readonly property bool offerActionsAvailable: boardScreen.gameplayAvailable &&
         !boardScreen.streamReconnecting && boardScreen.streamError.length === 0
     // The opponent's open offer, answered on the status line: "draw" first,
@@ -3781,6 +3790,12 @@ Rectangle {
             boardScreen.canOfferDraw = msg.can_offer_draw || false
             boardScreen.drawClaim = msg.draw_claim || ""
             boardScreen.canOfferTakeback = msg.can_offer_takeback || false
+            takebackWait.stop()
+            if (!boardScreen.canOfferTakeback && typeof msg.takeback_available_in_ms === "number" &&
+                    msg.takeback_available_in_ms > 0) {
+                takebackWait.interval = Math.min(msg.takeback_available_in_ms, 2147483647)
+                takebackWait.start()
+            }
             boardScreen.canGiveTime = msg.can_give_time || false
             var yourPlayer = msg.your_player || {}
             var opponentPlayer = msg.opponent_player || {}
