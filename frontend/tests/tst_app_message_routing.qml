@@ -10412,6 +10412,90 @@ TestCase {
         compare(screen.item.ongoingGames[0].fen, blank)
     }
 
+    // lila blanks a blindfold player's board but keeps its last move, so a
+    // board at the same turn with another last move (moves made elsewhere)
+    // takes the cached time left, in the list shown and the list saved for a
+    // wait. The same last move keeps it, castling written either way.
+    function bothCastledState() {
+        var line = ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                    "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                    "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+                    "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
+                    "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+                    "rnbqkb1r/pppp1ppp/5n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+                    "rnbqk2r/ppppbppp/5n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+                    "rnbqk2r/ppppbppp/5n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4",
+                    "rnbq1rk1/ppppbppp/5n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w - - 6 5"]
+        return correspondenceState("corrA", {fen: line[8], last_move: ["e8", "g8"], position_history: line,
+            move_history: ["e4", "e5", "Nf3", "Nf6", "Bc4", "Be7", "O-O", "O-O"]})
+    }
+
+    function test_aBlindfoldRowFollowsItsLastMove_data() {
+        return [
+            {tag: "moves elsewhere", wait: false, last: undefined, castled: false, kept: false},
+            {tag: "moves elsewhere, saved for a wait", wait: true, last: undefined, castled: false, kept: false},
+            {tag: "another last move", wait: false, last: "g8f6", castled: false, kept: false},
+            {tag: "the same last move", wait: false, last: "e7e5", castled: false, kept: true},
+            {tag: "the same last move, saved for a wait", wait: true, last: "e7e5", castled: false, kept: true},
+            {tag: "castled, king to rook", wait: false, last: "e8h8", castled: true, kept: true},
+            {tag: "castled, king to rook, saved for a wait", wait: true, last: "e8h8", castled: true, kept: true},
+            {tag: "castled, king to its square", wait: false, last: "e8g8", castled: true, kept: true}
+        ]
+    }
+
+    function test_aBlindfoldRowFollowsItsLastMove(data) {
+        app.navigateTo("HomeScreen.qml")
+        var blank = "8/8/8/8/8/8/8/8"
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 176400,
+                     fen: blank, color: "white"}
+        if (data.last) listA.last_move = data.last
+        var readState = screen.item.readState
+        if (data.wait) {
+            endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is limiting requests.",
+                            retry_after_ms: 600000, cached_games: {games: [listA], age_ms: 1000}})
+            compare(readState.gamesWait.games[0].correspondence_seconds_left, 176400)
+        } else {
+            endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        }
+        app.openGame("corrA")
+        endpoint.reply(data.castled ? bothCastledState() : afterE5State())
+        if (data.wait) {
+            var saved = readState.gamesWait.games[0]
+            compare(saved.correspondence_seconds_left, data.kept ? 176400 : undefined, "the list saved for the wait")
+            compare(saved.is_my_turn, true)
+            compare(saved.fen, blank)
+            return
+        }
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], data.kept ? "corrA: Your move · 2d 0h left" : "corrA: Your move")
+        compare(screen.item.ongoingGames[0].fen, blank)
+    }
+
+    // A turn that moves on takes the board's last move onto the blank board,
+    // whose squares the row outlines.
+    function test_aBlindfoldRowTakesTheNewLastMove() {
+        app.navigateTo("HomeScreen.qml")
+        var blank = "8/8/8/8/8/8/8/8"
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 176400,
+                     fen: blank, color: "white", last_move: "e7e5"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var afterNf3 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        endpoint.reply(correspondenceState("corrA", {fen: afterNf3, turn: "black", legal_moves: [],
+            last_move: ["g1", "f3"], position_history: [startFen, afterE4, afterE5, afterNf3],
+            move_history: ["e4", "e5", "Nf3"]}))
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Their move")
+        compare(screen.item.ongoingGames[0].fen, blank)
+        compare(screen.item.ongoingGames[0].last_move, "g1f3")
+    }
+
     // An answer from here whose event the backend's cached list brings
     // before the reply starts no challenge reads.
     function test_anAnswerFromHereWhoseEventComesFirstStartsNoReads_data() {
@@ -10433,6 +10517,45 @@ TestCase {
             endpoint.reply({type: "PendingChallenges", challenges: []})
             verify(!readState.challengeSweepLinger.running)
         }
+    }
+
+    // An invitation that a read from Lichess leaves out while its answer is
+    // under way (its challenger went away) was never answered if the answer
+    // fails, so the reads linger; an answer that succeeds ends them.
+    function test_aFailedAnswerToAnInvitationThatLeftLingers_data() {
+        return [{tag: "decline, rate limited", action: "decline", retry: 30000, fails: true},
+                {tag: "decline, no connection", action: "decline", retry: 0, fails: true},
+                {tag: "accept, no connection", action: "accept", retry: 0, fails: true},
+                {tag: "decline succeeds", action: "decline", retry: 0, fails: false}]
+    }
+
+    function test_aFailedAnswerToAnInvitationThatLeftLingers(data) {
+        app.navigateTo("HomeScreen.qml")
+        var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        var readState = screen.item.readState
+        var sweep = findChild(screen.item, "challengeSweepTimer")
+        verify(app.respondToChallenge(data.action, "blitz001"))
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(!readState.challengeSweepLinger.running, "not while the answer is under way")
+        if (data.fails) {
+            var failure = {type: "ChallengeActionFailed", challenge_id: "blitz001", request_id: request.request_id,
+                           message: data.retry > 0 ? "Lichess is limiting requests." : "Couldn't reach Lichess."}
+            if (data.retry > 0) failure.retry_after_ms = data.retry
+            endpoint.reply(failure)
+        } else {
+            endpoint.reply({type: "ChallengeDeclined", challenge_id: "blitz001", request_id: request.request_id})
+        }
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        compare(readState.challengeSweepLinger.running, data.fails)
+        compare(sweep.running, data.fails)
+        // The failure counts once: a later failure for it starts nothing new.
+        readState.challengeSweepLinger.retryAt = 0
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "blitz001", request_id: request.request_id,
+                        message: "Couldn't reach Lichess."})
+        verify(!readState.challengeSweepLinger.running)
     }
 
     // A correspondence board after 1.e4 (Black to move) and after 1...e5.

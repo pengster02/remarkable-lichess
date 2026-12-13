@@ -178,23 +178,49 @@ QtObject {
                 last_move: Array.isArray(last) && last.length === 2 ? String(last[0]) + String(last[1]) : ""}
     }
 
-    // Whether a row's placement shows its game. Lichess sends a blank board
-    // for a blindfold player (lila JsonView.maybeFen), which is neither
-    // compared with a board's position nor replaced by it.
+    // Lichess sends a blindfold player's games with an empty board (lila
+    // JsonView.maybeFen), which is neither compared with a board's position
+    // nor replaced by it.
+    function blankBoard(fen) {
+        return typeof fen === "string" && fen.split(" ")[0] === "8/8/8/8/8/8/8/8"
+    }
+
     function showsPosition(fen) {
-        return typeof fen === "string" && fen.indexOf("K") !== -1 && fen.indexOf("k") !== -1
+        return typeof fen === "string" && fen.length > 0 && !blankBoard(fen)
+    }
+
+    // Whether two last moves are the same, for a row whose board is blank:
+    // lila keeps a blindfold player's last move. Castling may be written
+    // king to rook ("e1h1") or king to its square ("e1g1").
+    function sameLastMove(a, b) {
+        var castles = {e1h1: "e1g1", e1a1: "e1c1", e8h8: "e8g8", e8a8: "e8c8"}
+        var key = function(move) {
+            var squares = typeof move === "string" ? move : ""
+            return castles[squares] || squares
+        }
+        return key(a) === key(b)
+    }
+
+    // Whether a board's position is newer than a row's at the same turn:
+    // its placement when the row shows one, its last move when the row's
+    // board is blank. A row without either says nothing to compare.
+    function positionMovedOn(row, thumbnail) {
+        if (!thumbnail) return false
+        if (showsPosition(row.fen)) return thumbnail.fen !== row.fen
+        return blankBoard(row.fen) && !sameLastMove(thumbnail.last_move, row.last_move)
     }
 
     // A listed row after a turn seen since its read: the side to move, and
-    // the position when known for a row that shows one (a row without
-    // knows no side to turn it to). The saved time left, and whether you
-    // had moved, describe a turn before, so they go with it.
+    // the last move and position when known (a row without a position knows
+    // no side to turn it to, and a blank board stays blank). The saved time
+    // left, and whether you had moved, describe a turn before, so they go
+    // with it.
     function rowAfterTurn(row, myTurn, thumbnail) {
         var next = Object.assign({}, row, {is_my_turn: myTurn})
         ;["correspondence_seconds_left", "correspondence_age_ms", "clock_seconds_left", "clock_running",
           "unstarted_seconds_left", "unmoved"].forEach(function(field) { delete next[field] })
-        if (thumbnail && showsPosition(next.fen)) {
-            next.fen = thumbnail.fen
+        if (thumbnail && (showsPosition(next.fen) || blankBoard(next.fen))) {
+            if (showsPosition(next.fen)) next.fen = thumbnail.fen
             if (thumbnail.last_move) next.last_move = thumbnail.last_move
             else delete next.last_move
         }
@@ -209,8 +235,7 @@ QtObject {
         var index = wait.games.findIndex(function(game) { return game.game_id === gameId })
         if (index === -1) return
         var listed = wait.games[index]
-        if ((listed.is_my_turn === true) === myTurn &&
-                !(thumbnail && showsPosition(listed.fen) && thumbnail.fen !== listed.fen)) return
+        if ((listed.is_my_turn === true) === myTurn && !positionMovedOn(listed, thumbnail)) return
         var games = wait.games.slice()
         games[index] = rowAfterTurn(games[index], myTurn, thumbnail)
         var clocks = Object.assign({}, wait.clocks)

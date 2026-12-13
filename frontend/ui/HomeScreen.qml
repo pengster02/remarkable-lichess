@@ -171,23 +171,35 @@ Rectangle {
     // back. Only a list read from Lichess can show it leaving one out: a
     // cached list replays the backend's own removal after an event (a
     // cancel, a start, an answer from here arriving first).
+    // An invitation that left a read while its answer was under way waits
+    // on that answer: if it fails, the invitation was left unanswered.
     property var listedRealTimeInvitationIds: []
     property var answeredInvitationIds: []
+    property string leftWhileAnsweringId: ""
     property bool applyingReadChallengeList: false
     readonly property int challengeSweepLingerMs: 180000
     onRealTimeInvitationIdsChanged: {
         var listed = homeScreen.realTimeInvitationIds
         var answered = homeScreen.answeredInvitationIds
         var answering = homeScreen.pendingChallengeId
-        var left = homeScreen.applyingReadChallengeList && homeScreen.listedRealTimeInvitationIds.some(function(id) {
-            return listed.indexOf(id) === -1 && answered.indexOf(id) === -1 && id !== answering
-        })
+        var left = homeScreen.applyingReadChallengeList ? homeScreen.listedRealTimeInvitationIds.filter(function(id) {
+            return listed.indexOf(id) === -1 && answered.indexOf(id) === -1
+        }) : []
         homeScreen.listedRealTimeInvitationIds = listed
-        if (left) homeScreen.readState.challengeSweepLinger.extend(homeScreen.challengeSweepLingerMs)
+        if (answering && left.indexOf(answering) !== -1) homeScreen.leftWhileAnsweringId = answering
+        if (left.some(function(id) { return id !== answering }))
+            homeScreen.readState.challengeSweepLinger.extend(homeScreen.challengeSweepLingerMs)
     }
     function noteAnsweredInvitation(id) {
         if (typeof id !== "string" || !id || answeredInvitationIds.indexOf(id) !== -1) return
         answeredInvitationIds = answeredInvitationIds.concat([id]).slice(-32)
+        if (leftWhileAnsweringId === id) leftWhileAnsweringId = ""
+    }
+    function noteFailedAnswer(id) {
+        if (!id || leftWhileAnsweringId !== id) return
+        leftWhileAnsweringId = ""
+        if (answeredInvitationIds.indexOf(id) === -1)
+            readState.challengeSweepLinger.extend(challengeSweepLingerMs)
     }
     Timer {
         objectName: "challengeSweepTimer"
@@ -1070,6 +1082,7 @@ Rectangle {
                 return challenge.id !== id
             })
         } else if (msg.type === "ChallengeActionFailed") {
+            homeScreen.noteFailedAnswer(msg.challenge_id)
             homeScreen.actionError = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
                 ? ""
                 : msg.message || "Lichess could not complete that action."
