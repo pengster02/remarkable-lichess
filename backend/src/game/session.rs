@@ -223,6 +223,7 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
         _ => return None,
     };
     let opponent = opponent(full, your_color);
+    let fen = (full.variant.key == "fromPosition" && full.initial_fen != "startpos").then(|| full.initial_fen.clone());
     let challengeable = increment.is_none_or(|seconds| seconds <= 60);
     // Lichess's own capitalization reads better in the waiting panel; the
     // ID still names the account if the name is something else.
@@ -235,9 +236,9 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
         minutes,
         increment,
         days,
-        rated: full.rated,
+        rated: full.rated && fen.is_none(),
         color: if your_color == "white" { "black" } else { "white" },
-        fen: (full.variant.key == "fromPosition" && full.initial_fen != "startpos").then(|| full.initial_fen.clone()),
+        fen,
         new_opponent: false,
     })
 }
@@ -529,7 +530,10 @@ impl GameSession {
             "{} games are not supported yet",
             full.variant.name
         );
-        let start = starting_position(&full.initial_fen)?;
+        // The parser's own wording ("building position from FEN") means nothing
+        // to a player; a challenge from such a position is refused alike.
+        let start = starting_position(&full.initial_fen)
+            .map_err(|_| anyhow::anyhow!("its starting position can't be played on the tablet"))?;
         let moves = session_uci_moves(start.clone(), &full.state.moves)?;
         let replay = replay_uci_game_from_position(start, &moves)?;
         let position = replay.position;
@@ -613,7 +617,8 @@ impl GameSession {
             return None;
         }
         let mut terms = self.rematch.clone()?;
-        terms.rated = self.rated;
+        // lila ApiConfig.validRated refuses a rated From Position challenge.
+        terms.rated = self.rated && terms.fen.is_none();
         terms.new_opponent = self.from_seek;
         (terms.challenges_opponent() || terms.new_opponent).then_some(terms)
     }
@@ -3377,6 +3382,11 @@ mod rematch_tests {
         }));
         assert_eq!(rematch(&full, false),
             json!({"username": "Bob", "minutes": 10, "increment": 5, "rated": false, "color": "black", "fen": ODDS}));
+        // Lichess refuses a rated From Position challenge, so one is never sent.
+        let rated = finished(json!({
+            "rated": true, "variant": {"key": "fromPosition", "name": "From Position"}, "initialFen": ODDS,
+        }));
+        assert_eq!(rematch(&rated, false)["rated"], false);
     }
 
     #[test]

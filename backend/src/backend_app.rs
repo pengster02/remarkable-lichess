@@ -601,10 +601,11 @@ impl ChallengeList {
     fn decline_reason(&self, id: &str) -> Option<DeclineReason> {
         let challenge = self.snapshot.as_ref()?.iter().find(|challenge| challenge.id == id)?;
         (challenge.board_supported == Some(false)).then(|| {
-            if challenge.variant.as_deref().is_some_and(|key| !supports_variant(key)) {
-                DeclineReason::Variant
-            } else {
+            // lila's "variant" reason also covers a starting position.
+            if challenge.board_unavailable_reason.as_deref() == Some(TOO_FAST_FOR_THE_BOARD) {
                 DeclineReason::TooFast
+            } else {
+                DeclineReason::Variant
             }
         })
     }
@@ -3457,14 +3458,24 @@ fn challenge_board_support(terms: &ChallengeTerms) -> BoardSupport {
         _ => None,
     });
     let clock = match clock_supported {
-        Some(false) => BoardSupport::Unavailable(
-            "Lichess allows Blitz or slower for challenges played on the tablet.".into(),
-        ),
+        Some(false) => BoardSupport::Unavailable(TOO_FAST_FOR_THE_BOARD.into()),
         Some(true) => BoardSupport::Playable,
         None => BoardSupport::Unknown,
     };
-    board_support(terms.variant.as_ref(), clock)
+    // Lichess checks a setup with scalachess's own limits; the board refuses
+    // what it cannot replay, rather than accept a game it then cannot open.
+    let from_position = terms.variant.as_ref().is_some_and(|variant| variant.key == "fromPosition");
+    let unplayable_start = from_position && terms.initial_fen.as_deref()
+        .is_some_and(|fen| crate::game::rules::starting_position(fen).is_err());
+    match board_support(terms.variant.as_ref(), clock) {
+        BoardSupport::Unavailable(reason) => BoardSupport::Unavailable(reason),
+        _ if unplayable_start => BoardSupport::Unavailable(UNPLAYABLE_START.into()),
+        support => support,
+    }
 }
+
+const TOO_FAST_FOR_THE_BOARD: &str = "Lichess allows Blitz or slower for challenges played on the tablet.";
+const UNPLAYABLE_START: &str = "This starting position can't be played on the tablet.";
 
 #[cfg(test)]
 mod challenge_board_support_tests {
@@ -3476,6 +3487,8 @@ mod challenge_board_support_tests {
         use BoardSupport::{Playable, Unavailable, Unknown};
         let standard = json!({"key": "standard", "name": "Standard"});
         let atomic = json!({"key": "atomic", "name": "Atomic"});
+        let from_position = json!({"key": "fromPosition", "name": "From Position"});
+        let unplayable = Unavailable(UNPLAYABLE_START.into());
         let too_fast = Unavailable("Lichess allows Blitz or slower for challenges played on the tablet.".into());
         for (terms, expected) in [
             (json!({"variant": standard, "timeControl": {"type": "clock", "limit": 99, "increment": 2}}), too_fast.clone()),
@@ -3490,6 +3503,12 @@ mod challenge_board_support_tests {
             (json!({"variant": standard, "timeControl": {"type": "future", "limit": 600, "increment": 0}}), Unknown),
             (json!({"speed": "rapid"}), Unknown),
             (json!({"variant": atomic}), Unavailable("Atomic games can't be played on the tablet.".into())),
+            (json!({"variant": from_position, "speed": "rapid", "initialFen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1"}), Playable),
+            (json!({"variant": from_position, "speed": "rapid", "initialFen": "4k3/8/8/8/8/8/8/8 w - - 0 1"}), unplayable.clone()),
+            (json!({"variant": from_position, "speed": "rapid", "initialFen": "not a fen"}), unplayable.clone()),
+            (json!({"variant": from_position, "initialFen": "4k3/8/8/8/8/8/8/8 w - - 0 1"}), unplayable),
+            // The position matters only to a From Position game.
+            (json!({"variant": standard, "speed": "rapid", "initialFen": "4k3/8/8/8/8/8/8/8 w - - 0 1"}), Playable),
         ] {
             let actual = challenge_board_support(&serde_json::from_value(terms.clone()).unwrap());
             assert_eq!(actual, expected, "{terms}");
@@ -3972,7 +3991,7 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
         challenger_provisional: challenger.as_ref().and_then(|user| user.provisional).unwrap_or(false),
         your_color,
         rules,
-        initial_placement: c.initial_fen.as_deref()
+        initial_placement: c.terms.initial_fen.as_deref()
             .filter(|_| variant.as_deref() == Some("fromPosition"))
             .and_then(thumbnail_placement),
         limit_seconds: clock.limit,
@@ -4368,13 +4387,18 @@ mod challenge_list_tests {
              "variant": {"key": "atomic", "name": "Atomic"}, "timeControl": {"type": "clock", "limit": 60, "increment": 0}},
             {"id": "rapid001", "challenger": {"id": "d", "name": "D"}, "speed": "rapid",
              "variant": {"key": "standard", "name": "Standard"}, "timeControl": {"type": "clock", "limit": 600, "increment": 0}},
-            {"id": "unknown1", "challenger": {"id": "e", "name": "E"}}
+            {"id": "unknown1", "challenger": {"id": "e", "name": "E"}},
+            {"id": "nokings1", "challenger": {"id": "f", "name": "F"}, "speed": "rapid",
+             "variant": {"key": "fromPosition", "name": "From Position"}, "initialFen": "8/8/8/8/8/8/8/8 w - - 0 1",
+             "timeControl": {"type": "clock", "limit": 600, "increment": 0}}
         ])).map_err(anyhow::Error::from);
         assert!(matches!(challenge_list_reply(response, &mut list, &AccountGames::default()),
-            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 5));
+            BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 6
+                && challenges[5].board_unavailable_reason.as_deref() == Some(super::UNPLAYABLE_START)));
         for (id, reason) in [
             ("bullet01", Some(DeclineReason::TooFast)), ("atomic01", Some(DeclineReason::Variant)),
             ("fastatom", Some(DeclineReason::Variant)), ("rapid001", None), ("unknown1", None), ("missing1", None),
+            ("nokings1", Some(DeclineReason::Variant)),
         ] {
             assert_eq!(list.decline_reason(id), reason, "{id}");
         }
