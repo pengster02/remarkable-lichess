@@ -354,6 +354,66 @@ Rectangle {
         }
     }
 
+    // A move whose answer was lost (MoveRejected with outcome_unknown: it
+    // timed out, or lost its connection once sent) may have been played. It
+    // is rolled back, as the backend rolls it back, but the next move names
+    // no ply and could land after a reply not yet shown, so your moves wait
+    // until a board of this game comes (a stream frame, or a reconnect's
+    // snapshot) or, the stream up, moveOutcomeWait passes with none: Lichess
+    // streams a move it played at once. The backend refuses a move meanwhile
+    // too. {label, ply, reason} while waiting, else null.
+    property var lostMoveWatch: null
+    // What your own moves wait on: a takeback request or a lost move's answer.
+    readonly property bool ownMovesHeld: boardScreen.takebackPosting || boardScreen.lostMoveWatch !== null
+    Timer {
+        id: moveOutcomeWait
+        objectName: "moveOutcomeWait"
+        interval: 5000
+        onTriggered: {
+            if (boardScreen.streamReconnecting) {
+                restart()
+                return
+            }
+            boardScreen.settleLostMove(false)
+            boardScreen.executePendingPremove()
+        }
+    }
+
+    function watchLostMove(label, reason) {
+        boardScreen.lostMoveWatch = {label: label || "", ply: boardScreen.fenPly(boardScreen.liveFen), reason: reason || ""}
+        moveOutcomeWait.restart()
+    }
+
+    function forgetLostMove() {
+        boardScreen.lostMoveWatch = null
+        moveOutcomeWait.stop()
+    }
+
+    // The wait ends; played: a board showed the move. A move not played is
+    // told then, as a refusal would have been.
+    function settleLostMove(played) {
+        var watch = boardScreen.lostMoveWatch
+        if (watch === null) return
+        boardScreen.forgetLostMove()
+        if (!played) {
+            var text = (watch.label.length > 0 ? watch.label : "Your move") + " wasn't played."
+            boardScreen.boardNotice = {text: watch.reason.length > 0 ? text + " " + watch.reason : text, positionBound: true}
+        }
+    }
+
+    // Called with each board of this game, before it is applied. It is your
+    // turn on the board the move was rolled back to, so a later ply is it.
+    function noteLostMoveBoard(msg) {
+        if (boardScreen.lostMoveWatch !== null)
+            boardScreen.settleLostMove(boardScreen.fenPly(msg.fen) > boardScreen.lostMoveWatch.ply)
+    }
+
+    function lostMoveWaitText() {
+        var watch = boardScreen.lostMoveWatch
+        if (watch === null) return ""
+        return "Checking whether " + (watch.label.length > 0 ? watch.label : "your move") + " was played…"
+    }
+
     function fenPly(fen) {
         var fields = (fen || "").split(" ")
         var fullmove = parseInt(fields[5], 10)
@@ -820,7 +880,7 @@ Rectangle {
 
     function submitMove(from, to, promotion) {
         if (!boardScreen.moveInputAvailable || !boardScreen.nextRequestId || moveRequestGate.pending !== null ||
-                boardScreen.exploring || boardScreen.takebackPosting) return false
+                boardScreen.exploring || boardScreen.ownMovesHeld) return false
         if (!moveRequestGate.submit(from, to, promotion,
                 boardScreen.nextRequestId(), boardScreen.livePositionId,
                 boardScreen.moveLabel(from, to, promotion))) return false
@@ -901,7 +961,7 @@ Rectangle {
 
     function confirmPendingMove() {
         // Kept parked while a takeback request is sent: Confirm then sends it.
-        if (boardScreen.pendingMoveConfirmation === null || boardScreen.takebackPosting) return
+        if (boardScreen.pendingMoveConfirmation === null || boardScreen.ownMovesHeld) return
         var move = boardScreen.pendingMoveConfirmation
         var preview = boardScreen.confirmationPreview
         boardScreen.pendingMoveConfirmation = null
@@ -1221,8 +1281,10 @@ Rectangle {
         if (boardScreen.streamError.length > 0)
             return boardScreen.awaitingFinalPosition ? "Game ended · " + boardScreen.streamError : boardScreen.streamError
         if (boardScreen.awaitingFinalPosition) return "Game ended · waiting for the final position"
-        // A takeback's wait goes on through a reconnect, so its line says so.
-        var takebackWait = boardScreen.streamReconnecting ? boardScreen.takebackWaitText() : ""
+        // A takeback's wait, or a lost move's, goes on through a reconnect, so
+        // its line says so.
+        var takebackWait = !boardScreen.streamReconnecting ? ""
+            : boardScreen.lostMoveWatch !== null ? boardScreen.lostMoveWaitText() : boardScreen.takebackWaitText()
         var withTakebackWait = function(line) { return takebackWait.length > 0 ? line + " · " + takebackWait : line }
         if (boardScreen.streamReconnecting && boardScreen.streamWaitReason === "unavailable")
             return withTakebackWait("Lichess game updates temporarily unavailable")
@@ -1286,6 +1348,7 @@ Rectangle {
             return "Submitting " + (pending.label || pending.from + "–" + pending.to +
                 (pending.promotion ? "=" + pending.promotion.toUpperCase() : ""))
         }
+        if (boardScreen.lostMoveWatch !== null) return boardScreen.lostMoveWaitText()
         if (boardScreen.takebackWaitText().length > 0) return boardScreen.takebackWaitText()
         if (boardScreen.pendingPremove !== null) {
             return "Premove queued · " + boardScreen.pendingPremove.from + "–" +
@@ -1704,7 +1767,7 @@ Rectangle {
     function executePendingPremove() {
         if (boardScreen.pendingPremove === null || moveRequestGate.pending !== null ||
                 boardScreen.turn !== boardScreen.yourColor || boardScreen.exploring ||
-                boardScreen.takebackPosting) return
+                boardScreen.ownMovesHeld) return
         var queued = boardScreen.pendingPremove
         boardScreen.pendingPremove = null
         boardScreen.selectedSquare = ""
@@ -1877,9 +1940,10 @@ Rectangle {
         }
         // A shown move preview passes the turn, so premoves can be queued while
         // the move is still being sent, as chessground allows after a move.
-        // Your own move waits for a takeback request too (takebackPosting).
+        // Your own move waits for a takeback request too, and for a lost
+        // move's answer (ownMovesHeld).
         if (!boardScreen.moveInputAvailable || boardScreen.viewingHistory ||
-                ((moveRequestGate.pending !== null || boardScreen.takebackPosting) &&
+                ((moveRequestGate.pending !== null || boardScreen.ownMovesHeld) &&
                     boardScreen.turn === boardScreen.yourColor)) return
         // Not a correctness fix (legalMoves is always keyed to whoever's turn it
         // actually is, per the current FEN, so a tap during the opponent's turn
@@ -1948,7 +2012,7 @@ Rectangle {
             return
         }
         if (!boardScreen.moveInputAvailable || boardScreen.pendingMoveConfirmation !== null ||
-                ((moveRequestGate.pending !== null || boardScreen.takebackPosting) &&
+                ((moveRequestGate.pending !== null || boardScreen.ownMovesHeld) &&
                     boardScreen.turn === boardScreen.yourColor)) {
             return
         }
@@ -3291,13 +3355,13 @@ Rectangle {
                     return boardScreen.promotionPieceCode(piece)
                 }
                 // A move's choice waits for a takeback request (see onChosen).
-                choicesEnabled: !(boardScreen.takebackPosting && boardScreen.pendingPromotion !== null &&
+                choicesEnabled: !(boardScreen.ownMovesHeld && boardScreen.pendingPromotion !== null &&
                     !boardScreen.pendingPromotion.premove && !boardScreen.pendingPromotion.explore)
                 onDismissed: boardScreen.clearMovePrompts()
                 onChosen: (piece) => {
                     var move = boardScreen.pendingPromotion
                     // A move's picker stays open while a takeback request is sent.
-                    if (move === null || (boardScreen.takebackPosting && !move.premove && !move.explore)) return
+                    if (move === null || (boardScreen.ownMovesHeld && !move.premove && !move.explore)) return
                     boardScreen.pendingPromotion = null
                     if (move.premove) {
                         // The opponent may have moved while it was open.
@@ -3344,7 +3408,7 @@ Rectangle {
                         width: (parent.width - parent.spacing) / 2
                         text: "Confirm"
                         highlighted: true
-                        enabled: !boardScreen.takebackPosting
+                        enabled: !boardScreen.ownMovesHeld
                         onClicked: boardScreen.confirmPendingMove()
                     }
                     AppButton {
@@ -3640,6 +3704,7 @@ Rectangle {
         boardScreen.resetGameActionControls()
         boardScreen.pendingActionRequest = null
         boardScreen.forgetTakebackRequest()
+        boardScreen.forgetLostMove()
         boardScreen.boardNotice = null
     }
 
@@ -3954,7 +4019,10 @@ Rectangle {
             var nextLastMove = msg.last_move || null
             var nextGameId = msg.game_id || ""
             var gameChanged = boardScreen.gameId !== nextGameId
-            if (!gameChanged) boardScreen.noteTakebackLanding(msg)
+            if (!gameChanged) {
+                boardScreen.noteTakebackLanding(msg)
+                boardScreen.noteLostMoveBoard(msg)
+            }
             var hasFullHistory = chessDisplay.hasFullBoardHistory(msg)
             var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
             var repairsFinishedHistory = !gameChanged && boardScreen.gameOver &&
@@ -4047,6 +4115,7 @@ Rectangle {
                 if (boardScreen.abortedGameId !== nextGameId) boardScreen.abortedGameId = ""
                 boardScreen.pendingActionRequest = null
                 boardScreen.forgetTakebackRequest()
+                boardScreen.forgetLostMove()
                 boardScreen.captureHistory = null
             }
             boardScreen.gameId = nextGameId
@@ -4369,9 +4438,14 @@ Rectangle {
             if (boardScreen.gameOver || boardScreen.awaitingFinalPosition ||
                     (msg.game_id && msg.game_id !== boardScreen.gameId)) return
             if (typeof msg.request_id === "number" && !moveRequestGate.matches(msg.game_id, msg.request_id)) return
+            var sentMove = moveRequestGate.pending
             boardScreen.rollbackMovePreview()
-            boardScreen.boardNotice = msg.retry_after_ms > 0 ? null
+            boardScreen.boardNotice = msg.retry_after_ms > 0 || msg.outcome_unknown === true ? null
                 : {text: "Move rejected: " + msg.reason, positionBound: true}
+            // It may have been played: moves wait for the board (lostMoveWatch),
+            // unless a board already showed it, passing the turn.
+            if (msg.outcome_unknown === true && boardScreen.liveTurn === boardScreen.yourColor)
+                boardScreen.watchLostMove(sentMove ? sentMove.label || sentMove.from + "–" + sentMove.to : "", msg.reason)
             // A premove queued behind this move was planned on its preview.
             boardScreen.cancelPremove()
             moveRequestGate.clear()
@@ -4401,6 +4475,7 @@ Rectangle {
             boardScreen.clearMovePrompts()
             boardScreen.pendingActionRequest = null
             boardScreen.forgetTakebackRequest()
+            boardScreen.forgetLostMove()
             boardScreen.boardNotice = null
             boardScreen.showGameActions = false
             boardScreen.streamReconnecting = false

@@ -755,6 +755,17 @@ Minimum emulator smoke test:
   the resumed board shows is already the one waited for. One from a backend
   that names no intent is watched as an offer would be, and its line reads
   "Waiting for Lichess…", as it may be a decline or a cancel.
+  A move whose answer was lost (`MoveRejected.outcome_unknown`) may have
+  been played: it is rolled back, as the backend rolls it back, and your
+  moves wait (`lostMoveWatch`, part of `ownMovesHeld` with the takeback
+  hold) until a board of this game comes, or the connected stream stays
+  silent for `moveOutcomeWait` (5 s, restarted while it reconnects), as the
+  backend waits before it takes a move again. The status line reads
+  "Checking whether e4 was played…" (after "Reconnecting ·" through a
+  reconnect); a board with a later ply showed the move, and one without it,
+  or the silent wait's end, tells "e4 wasn't played." with the reason. A
+  lost answer after a board already showed the move (the turn passed) holds
+  nothing. A plain refusal still reads "Move rejected: …".
   While your move is sent
   (`moveSending`), Offer takeback and Accept takeback are off, in Game actions
   and on the status line; Decline, Cancel and a draw's answer are not held.
