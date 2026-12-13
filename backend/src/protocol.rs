@@ -865,6 +865,26 @@ impl OpenChallengeQrCodes {
     }
 }
 
+// The event that paired a game (lila Source Arena, Swiss, Simul).
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PairedEvent {
+    Arena,
+    Swiss,
+    Simul,
+}
+
+impl PairedEvent {
+    pub fn from_source(source: &str) -> Option<Self> {
+        match source {
+            "arena" => Some(Self::Arena),
+            "swiss" => Some(Self::Swiss),
+            "simul" => Some(Self::Simul),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "type")]
 pub enum BackendMessage {
@@ -1097,6 +1117,11 @@ pub enum BackendMessage {
         color: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         home_game: Option<Box<OngoingGameSummary>>,
+        // An arena, Swiss or simul pairing (gameStart's source, tournamentId
+        // or swissId). Lichess pairs the next one while the result is shown,
+        // and a player who doesn't move in time loses it (Game.timeForFirstMove).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        paired_event: Option<PairedEvent>,
     },
     GameFinished {
         game_id: String,
@@ -1261,6 +1286,10 @@ pub enum BackendMessage {
         // every move's snapshot would otherwise repeat it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rematch: Option<Box<RematchTerms>>,
+        // An arena, Swiss or simul game. Lichess offers no chat presets there
+        // (ui/round round.ts), and its rules apply (Game.isMandatory).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        paired_event: Option<PairedEvent>,
     },
     // An outcome can be valid even when its position cannot be replayed.
     // BoardState would mislabel the previous position and a stream error loses the result.
@@ -2484,12 +2513,17 @@ mod tests {
     fn a_lobby_start_is_named_only_when_it_came_from_the_lobby() {
         let started = |from_lobby, seconds_left| serde_json::to_string(&BackendMessage::GameStarted {
             game_id: "g1".into(), from_realtime_lobby: false, from_lobby, seconds_left, board_supported: None,
-            speed: Some("correspondence".into()), rated: None, color: None, home_game: None,
+            speed: Some("correspondence".into()), rated: None, color: None, home_game: None, paired_event: None,
         }).unwrap();
         assert_eq!(started(true, None), r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"from_lobby":true,"speed":"correspondence"}"#);
         assert_eq!(started(false, None), r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"speed":"correspondence"}"#);
         assert_eq!(started(true, Some(432_000)),
             r#"{"type":"GameStarted","game_id":"g1","from_realtime_lobby":false,"from_lobby":true,"seconds_left":432000,"speed":"correspondence"}"#);
+        let arena = serde_json::to_string(&BackendMessage::GameStarted {
+            game_id: "g2".into(), from_realtime_lobby: false, from_lobby: false, seconds_left: None, board_supported: None,
+            speed: None, rated: None, color: None, home_game: None, paired_event: Some(PairedEvent::Arena),
+        }).unwrap();
+        assert_eq!(arena, r#"{"type":"GameStarted","game_id":"g2","from_realtime_lobby":false,"paired_event":"arena"}"#);
     }
 
     #[test]
@@ -2657,11 +2691,13 @@ mod tests {
             speed: "rapid",
             outcome: None,
             rematch: None,
+            paired_event: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""speed":"rapid""#));
         assert!(json.contains(r#""type":"BoardState""#));
         assert!(!json.contains("rematch"));
+        assert!(!json.contains("paired_event"));
         assert!(json.contains(r#""game_id":"g1""#));
         assert!(json.contains(r#""rated":false"#));
         assert!(json.contains(r#""game_details":"Rapid • 10 min + 0 sec/move""#));
