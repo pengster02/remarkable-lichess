@@ -4,7 +4,7 @@ use crate::game::outcome::outcome;
 use crate::game::replay::{
     cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
 };
-use crate::game::session::GameSession;
+use crate::game::session::{ChallengeRules, GameSession};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
@@ -298,9 +298,30 @@ struct AccountGames {
     // The account's takeback preference (lila Pref.Takeback 1-3), 0 until
     // read; read once per sign-in, as boards open after it.
     takeback_preference: std::sync::atomic::AtomicU8,
+    // The rules of challenges the account was sent, by game id (a challenge's
+    // id is its game's). gameFull leaves them out; newest last, bounded.
+    challenge_rules: std::sync::Mutex<VecDeque<(String, ChallengeRules)>>,
 }
 
+const KEPT_CHALLENGE_RULES: usize = 32;
+
 impl AccountGames {
+    fn record_challenge_rules(&self, id: &str, rules: ChallengeRules) {
+        let mut kept = self.challenge_rules.lock().expect("challenge rules lock poisoned");
+        kept.retain(|(kept_id, _)| kept_id != id);
+        if rules != ChallengeRules::default() {
+            kept.push_back((id.to_owned(), rules));
+            while kept.len() > KEPT_CHALLENGE_RULES {
+                kept.pop_front();
+            }
+        }
+    }
+
+    fn challenge_rules(&self, id: &str) -> ChallengeRules {
+        self.challenge_rules.lock().expect("challenge rules lock poisoned").iter()
+            .find(|(kept_id, _)| kept_id == id).map(|(_, rules)| *rules).unwrap_or_default()
+    }
+
     fn takeback_preference(&self) -> Option<u8> {
         Some(self.takeback_preference.load(Ordering::Relaxed)).filter(|value| *value != 0)
     }
@@ -4086,6 +4107,9 @@ fn challenge_list_reply(
                 .collect();
             list.resolved.retain(|id| challenges.iter().any(|challenge| challenge.id == *id));
             list.expire_rematch_offers(Instant::now());
+            for challenge in &challenges {
+                games.record_challenge_rules(&challenge.id, ChallengeRules::from_keys(challenge.rules.iter().map(String::as_str)));
+            }
             let games = games.list.lock().expect("home game list lock poisoned");
             let pending = |id: &str| !list.resolved.contains(id) &&
                 !list.announced_games.contains(id) && !games.has_finished(id);
@@ -4414,6 +4438,21 @@ mod challenge_list_tests {
         ])).map_err(anyhow::Error::from);
         assert!(matches!(challenge_list_reply(fresh, &mut list, &games), BackendMessage::PendingChallenges { .. }));
         assert!(list.resolved.is_empty());
+    }
+
+    #[test]
+    fn challenge_rules_are_kept_for_the_newest_challenges() {
+        let games = AccountGames::default();
+        let no_abort = crate::game::session::ChallengeRules { no_abort: true, ..Default::default() };
+        for index in 0..=super::KEPT_CHALLENGE_RULES {
+            games.record_challenge_rules(&format!("c{index}"), no_abort);
+        }
+        assert_eq!(games.challenge_rules("c0"), Default::default(), "the oldest goes");
+        assert_eq!(games.challenge_rules("c1"), no_abort);
+        // A row read again without rules forgets them.
+        games.record_challenge_rules("c1", Default::default());
+        assert_eq!(games.challenge_rules("c1"), Default::default());
+        assert_eq!(games.challenge_rules(&format!("c{}", super::KEPT_CHALLENGE_RULES)), no_abort);
     }
 
     #[test]
@@ -5976,6 +6015,7 @@ fn spawn_game_stream(
                                             s.from_seek = from_seek;
                                             s.paired_event = paired_event;
                                             s.takeback_preference = account.home_games.takeback_preference();
+                                            s.rules = account.home_games.challenge_rules(&s.game_id);
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id

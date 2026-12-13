@@ -834,6 +834,7 @@ fn an_incoming_challenge_is_accepted_and_starts_a_game() {
         "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
         "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
         "color": "random", "finalColor": "white", "perf": {"name": "Rapid"}, "direction": "in",
+        "rules": ["noAbort", "noEarlyDraw"],
     });
     lichess.route("GET /api/challenge", 200, json!({"in": [challenge.clone()], "out": []}));
     lichess.push("/api/stream/event", json!({"type": "challenge", "challenge": challenge}));
@@ -866,6 +867,26 @@ fn an_incoming_challenge_is_accepted_and_starts_a_game() {
     assert_eq!(started["color"], "white", "{started}");
     let accepts = lichess.requests().iter().filter(|request| request.contains("/accept")).count();
     assert_eq!(accepts, 1, "accepted once: {:#?}", lichess.requests());
+
+    // gameFull leaves the challenge's rules out; the board keeps them from the
+    // challenge: no abort, and so no resign, until both players have moved.
+    let mut full = game_full(&[], human());
+    full["id"] = json!("c1");
+    lichess.stream("/api/board/game/stream/c1");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "c1"}));
+    lichess.push("/api/board/game/stream/c1", full);
+    let board_after = |frontend: &mut Frontend, what: &str, move_count: usize| {
+        let is_board = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "c1"
+            && reply["fen"].as_str().is_some_and(|fen| fen.ends_with(if move_count == 0 { " 0 1" } else { " 2" }));
+        let replies = frontend.read_until(what, |replies| replies.iter().any(is_board));
+        replies.into_iter().rfind(is_board).unwrap()
+    };
+    let board = board_after(&mut frontend, "the ruled board", 0);
+    assert_eq!((&board["can_abort"], &board["resign_unavailable"]), (&json!(false), &json!(true)), "{board}");
+    lichess.push("/api/board/game/stream/c1", game_state(&["e2e4", "e7e5"], "started", None));
+    let board = board_after(&mut frontend, "the board both sides moved on", 2);
+    assert!(board.get("resign_unavailable").is_none(), "resign once both have moved: {board}");
+    assert_eq!(board["can_offer_draw"], false, "no draw before ply 60: {board}");
 }
 
 /// Lichess rate-limits a move. The player is told to wait, for at least the
