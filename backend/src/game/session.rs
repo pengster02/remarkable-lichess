@@ -130,6 +130,7 @@ pub struct GameSession {
 
 
 // lila Game.swissPreventsDraw.
+pub const MAX_INCREMENT_SECONDS: u32 = 180;
 const SWISS_DRAW_MIN_PLIES: usize = 60;
 
 // scalachess Clock.moretimeable: a player at 2 hours gets no more.
@@ -202,9 +203,8 @@ fn you<'a>(full: &'a GameFull, your_color: &str) -> &'a crate::lichess::models::
 // form, which a rematch fills, cannot carry the time control: unlimited games,
 // and clocks that are not whole minutes. The challenge API takes both (no clock
 // and no days; a 15, 30, 45 or 90 s limit), but the form offers neither, so
-// the app creates no such game either. The opponent is left out where the
-// challenge specs refuse the increment (above 60 s), which a lobby seek allows
-// up to 180 s.
+// the app creates no such game either. The opponent is left out where lila
+// refuses the increment (above 180 s), which no Lichess game has.
 // lila's absolute ply of a start position: (fullmove - 1) × 2, plus one
 // with Black to move. The standard start is ply 0.
 fn start_ply(initial_fen: &str) -> usize {
@@ -230,7 +230,9 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
     };
     let opponent = opponent(full, your_color);
     let fen = (full.variant.key == "fromPosition" && full.initial_fen != "startpos").then(|| full.initial_fen.clone());
-    let challengeable = increment.is_none_or(|seconds| seconds <= 60);
+    // lila's API challenge forms take increments up to 180 s, as its lobby
+    // does (SetupForm.api.clockMapping, HookConfig.validateIncrement).
+    let challengeable = increment.is_none_or(|seconds| seconds <= MAX_INCREMENT_SECONDS);
     // Lichess's own capitalization reads better in the waiting panel; the
     // ID still names the account if the name is something else.
     let username = opponent.id.as_ref()
@@ -3545,16 +3547,19 @@ mod rematch_tests {
     }
 
     // GameSource.yaml's lobby and pool games can seek again with the same
-    // clock and mode. A challenge takes at most 60 s per move, a seek 180 s.
+    // clock and mode. Challenges and seeks take up to 180 s per move.
     #[test]
     fn a_seek_game_also_offers_a_new_opponent() {
         assert_eq!(rematch(&finished(json!({})), true), json!({
             "username": "Bob", "minutes": 10, "increment": 5, "rated": true, "color": "black", "new_opponent": true,
         }));
         let slow_increment = finished(json!({"clock": {"initial": 600000, "increment": 120000}}));
-        assert!(rematch(&slow_increment, false).is_null());
+        assert_eq!(rematch(&slow_increment, false),
+            json!({"username": "Bob", "minutes": 10, "increment": 120, "rated": true, "color": "black"}));
         assert_eq!(rematch(&slow_increment, true),
-            json!({"minutes": 10, "increment": 120, "rated": true, "color": "black", "new_opponent": true}));
+            json!({"username": "Bob", "minutes": 10, "increment": 120, "rated": true, "color": "black", "new_opponent": true}));
+        let beyond = finished(json!({"clock": {"initial": 600000, "increment": 181000}}));
+        assert!(rematch(&beyond, false).is_null());
         let anonymous = finished(json!({"black": {"name": "Anonymous"}}));
         assert_eq!(rematch(&anonymous, true),
             json!({"minutes": 10, "increment": 5, "rated": true, "color": "black", "new_opponent": true}));

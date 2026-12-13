@@ -903,10 +903,13 @@ impl MatchRequest {
     }
 
     fn validate(&self) -> Result<(), &'static str> {
-        let (max_increment, min_estimate, speed_error) = match self.kind {
-            MatchKind::Seek { .. } => (180, BOARD_RAPID_MIN_ESTIMATE_SECONDS,
+        // lila's API forms take increments up to 180 s for seeks and every
+        // challenge alike (HookConfig.validateIncrement); its API docs' 60 is
+        // stricter than the server.
+        let (min_estimate, speed_error) = match self.kind {
+            MatchKind::Seek { .. } => (BOARD_RAPID_MIN_ESTIMATE_SECONDS,
                 "Choose Rapid or slower for matchmaking, such as 8+0 or 5+5."),
-            _ => (60, BOARD_BLITZ_MIN_ESTIMATE_SECONDS,
+            _ => (BOARD_BLITZ_MIN_ESTIMATE_SECONDS,
                 "Choose Blitz or slower for tablet play, such as 3+0 or 1+3."),
         };
         if let Some(days) = self.days {
@@ -922,7 +925,7 @@ impl MatchRequest {
                 return Err("Lichess picks your color in a correspondence seek.");
             }
         } else {
-            if self.minutes > 180 || self.increment > max_increment {
+            if self.minutes > 180 || self.increment > crate::game::session::MAX_INCREMENT_SECONDS {
                 return Err("Time control is outside the allowed range.");
             }
             if self.minutes == 0 && self.increment == 0 {
@@ -1025,7 +1028,8 @@ mod match_clock_tests {
             (seek(), 181, 0, Err("Time control is outside the allowed range.")),
             (seek(), 10, 181, Err("Time control is outside the allowed range.")),
             (direct(), 180, 60, Ok(())),
-            (direct(), 10, 61, Err("Time control is outside the allowed range.")),
+            (direct(), 10, 180, Ok(())),
+            (direct(), 10, 181, Err("Time control is outside the allowed range.")),
             (direct(), 0, 0, Err("Choose some starting time or an increment.")),
         ] {
             assert_eq!(request(kind, minutes, increment).validate(), expected, "{minutes}+{increment}");
