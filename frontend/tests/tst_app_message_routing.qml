@@ -7342,6 +7342,67 @@ TestCase {
         verify(!clock.visible)
     }
 
+    // Lichess starts a Swiss game's clock at the first-move deadline instead
+    // of aborting it (lila RoundAsyncActor NoStart), and the stream says
+    // nothing then: the board asks the backend once, at the deadline. Any
+    // other game is aborted, which the stream reports itself.
+    function test_aSwissFirstMoveDeadlineAsksForTheRunningClock_data() {
+        return [
+            {tag: "Swiss", event: "swiss", asks: true},
+            {tag: "arena", event: "arena", asks: false},
+            {tag: "casual", event: "", asks: false}
+        ]
+    }
+
+    function test_aSwissFirstMoveDeadlineAsksForTheRunningClock(data) {
+        app.openGame("deadline")
+        var snapshot = boardState("deadline")
+        snapshot.initial_clock_ms = 180000
+        snapshot.white_time_ms = 180000
+        snapshot.black_time_ms = 180000
+        snapshot.first_move_time_ms = 15400
+        snapshot.main_clock_paused = true
+        if (data.event) snapshot.paired_event = data.event
+        endpoint.reply(snapshot)
+        var board = screen.item
+        var receivedAt = board.liveClock.receivedAt
+        function snapshotRequests() {
+            return endpoint.sentMessages.filter(function(sent) {
+                return sent.type === "RequestBoardSnapshot" && sent.game_id === "deadline"
+            }).length
+        }
+        var before = snapshotRequests()
+        board.clockNowMs = receivedAt + 15000
+        compare(board.topStatusText(), "Move in ~1s")
+        compare(snapshotRequests(), before)
+        board.clockNowMs = receivedAt + 16000
+        compare(board.displayFirstMoveTimeMs(), 0)
+        compare(snapshotRequests(), before + (data.asks ? 1 : 0))
+        board.clockNowMs = receivedAt + 17000
+        compare(snapshotRequests(), before + (data.asks ? 1 : 0))
+        if (!data.asks) return
+
+        // A backend that cannot say more answers with the same lapsed deadline:
+        // the board does not ask again.
+        var lapsed = Object.assign({}, snapshot, {first_move_time_ms: 0})
+        endpoint.reply(lapsed)
+        board.clockNowMs = board.liveClock.receivedAt + 5000
+        compare(snapshotRequests(), before + 1)
+        // The answer with the clock running ends the countdown.
+        endpoint.reply(Object.assign({}, snapshot, {
+            first_move_time_ms: null, main_clock_paused: false, white_time_ms: 178400
+        }))
+        board.clockNowMs = board.liveClock.receivedAt + 2000
+        verify(board.topStatusText().indexOf("Move in") < 0)
+        compare(board.displayClockFor("white"), 176400)
+        compare(snapshotRequests(), before + 1)
+        // A new deadline in the same game would ask again (a rematch opens
+        // as a new game; this keeps one request per lapse).
+        endpoint.reply(Object.assign({}, snapshot, {first_move_time_ms: 3000}))
+        board.clockNowMs = board.liveClock.receivedAt + 3000
+        compare(snapshotRequests(), before + 2)
+    }
+
     function test_liveClockCadenceAtExactAges_data() {
         return [
             {tag: "main clock at one minute", mainMs: 60400, firstMoveMs: null,
