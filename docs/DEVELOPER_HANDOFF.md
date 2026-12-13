@@ -424,8 +424,10 @@ Minimum emulator smoke test:
   newest position seen as its thumbnail if it shows one
   (`HomeReadState.rowAfterTurn`). Home's list saved for a games wait does
   the same on a board turn or a newer board position. A blindfold player's
-  rows come with a blank board (lila `JsonView.maybeFen`), which
-  `showsPosition` keeps out of both the comparison and the update.
+  rows come with a blank board (lila `JsonView.maybeFen`) but their real
+  last move, so `positionMovedOn` compares last moves there (castling
+  written king to rook or king to its square alike), and the update takes
+  the last move while the board stays blank.
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
@@ -470,8 +472,9 @@ Minimum emulator smoke test:
   wrong; a read shows nothing while it runs. A cached list leaving one out
   replays the backend's own removal after an event (a cancel, a start, the
   event of an answer from here, which can come before its reply), and an
-  invitation answered or being answered from here does not come back, so
-  neither starts the linger. An opponent's rematch offer does not count: lila makes it
+  invitation answered from here does not come back, so neither starts the
+  linger. One a read leaves out while its answer is under way starts it if
+  that answer then fails (`leftWhileAnsweringId`). An opponent's rematch offer does not count: lila makes it
   up for the event stream from its rematch cache, so the list never has it.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
