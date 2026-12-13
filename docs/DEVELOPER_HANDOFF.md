@@ -716,6 +716,10 @@ Minimum emulator smoke test:
   starting clock in [10 s, 60 s], or for a start under a minute a fifth of it,
   at least 2 s. The first-move deadline counts down for whichever side must
   move ("Opponent to move in ~Ns" on theirs), as `view/expiration.ts` does.
+  An unmade first move aborts the game, except in a Swiss: there Lichess
+  starts the mover's clock at the deadline (lila `RoundAsyncActor` NoStart)
+  and the Board API stream says nothing, so `swissFirstMoveLapsed` asks the
+  backend for a board once, and its answer carries the running clock.
 - Use tap and drag. `Theme.boardDragThreshold` prevents pen jitter from becoming
   an accidental drag.
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer

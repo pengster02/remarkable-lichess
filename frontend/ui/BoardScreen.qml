@@ -1006,6 +1006,17 @@ Rectangle {
         return Math.max(0, base - boardScreen.clockElapsedMs())
     }
 
+    // A Swiss game is not aborted for want of a first move: Lichess starts
+    // the mover's clock at the deadline (lila RoundAsyncActor NoStart) and
+    // sends the Board API stream nothing then. The backend, asked once the
+    // countdown runs out, answers with the clock running.
+    readonly property bool swissFirstMoveLapsed: boardScreen.pairedEvent === "swiss" &&
+        boardScreen.gameplayAvailable && boardScreen.displayFirstMoveTimeMs() === 0
+    onSwissFirstMoveLapsedChanged: {
+        if (boardScreen.swissFirstMoveLapsed && boardScreen.backendSender)
+            boardScreen.backendSender({type: "RequestBoardSnapshot", game_id: boardScreen.gameId})
+    }
+
     function displayFirstMoveTimeMs() {
         var remaining = boardScreen.displayedClock.firstMoveMs
         return remaining === null ? null : Math.max(0, remaining - boardScreen.clockElapsedMs())
