@@ -1343,10 +1343,23 @@ fn draw_offers_are_declined_and_accepted_with_a_human() {
         "expected_game_id": "g1", "expected_position_id": offered["position_id"],
     }));
     lichess.wait_for_request("POST /api/board/game/g1/draw/true");
-    // Lichess keeps no streamed record of when we offered; the backend rests the button itself.
-    board_where(&mut frontend, "the rested offer button", &|reply| reply["can_offer_draw"] == false);
+    // Lichess answers 200 to an offer it drops too (BotPlayer.offerDraw), so
+    // the button rests only once the stream shows the offer (BoardDrawOffer).
+    let done = |reply: &Value| reply["type"] == "GameActionCompleted" && reply["request_id"] == 151;
+    let replies = frontend.read_until("the posted offer", |replies| replies.iter().any(done));
+    assert!(!replies.iter().any(|reply| reply["type"] == "BoardState" && reply["can_offer_draw"] == false), "{replies:#?}");
+    // A snapshot without the flag (a dropped offer) leaves the button.
+    lichess.push(GAME, state(json!({})));
+    board_where(&mut frontend, "the dropped offer", &|reply| reply["can_offer_draw"] == true);
     lichess.push(GAME, state(json!({"wdraw": true})));
-    board_where(&mut frontend, "our offer", &|reply| reply["draw_offered_by_you"] == true);
+    let ours = board_where(&mut frontend, "our offer", &|reply| reply["draw_offered_by_you"] == true);
+    assert_eq!(ours["can_offer_draw"], false, "{ours}");
+    // The opponent's decline clears the flag, and the offer stays rested.
+    lichess.push(GAME, state(json!({})));
+    let declined = board_where(&mut frontend, "our declined offer", &|reply| reply["draw_offered_by_you"] == false);
+    assert_eq!(declined["can_offer_draw"], false, "{declined}");
+    lichess.push(GAME, state(json!({"wdraw": true})));
+    board_where(&mut frontend, "our offer again", &|reply| reply["draw_offered_by_you"] == true);
     lichess.push(GAME, game_state(&moves, "draw", None));
     let drawn = board_where(&mut frontend, "the agreed draw", &|reply| reply["outcome"].is_object());
     assert_eq!(drawn["outcome"]["result"], "draw", "{drawn}");
@@ -2860,7 +2873,10 @@ fn a_swiss_game_keeps_lichess_mandatory_rules() {
         "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"},
         "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
     }}));
-    frontend.read_until("the Swiss start", |replies| replies.iter().any(|reply| reply["type"] == "GameStarted" && reply["game_id"] == "sw000001"));
+    let replies = frontend.read_until("the Swiss start", |replies| replies.iter().any(|reply| reply["type"] == "GameStarted" && reply["game_id"] == "sw000001"));
+    // Named as an event pairing, so the next round can open from a result.
+    let started = replies.iter().find(|reply| reply["type"] == "GameStarted").unwrap();
+    assert_eq!(started["paired_event"], "swiss", "{started}");
     frontend.send(json!({"type": "ResumeGame", "game_id": "sw000001"}));
     let mut full = game_full(&[], human());
     full["id"] = json!("sw000001");
@@ -2874,10 +2890,22 @@ fn a_swiss_game_keeps_lichess_mandatory_rules() {
     };
     let opened = board(&mut frontend, "the Swiss board", 0);
     assert_eq!((&opened["can_abort"], &opened["can_give_time"]), (&json!(false), &json!(false)), "{opened}");
+    assert_eq!(opened["paired_event"], "swiss", "{opened}");
+    // The Swiss has its own chat (RoundGame.hasChat): a preset is not posted.
+    frontend.send(json!({"type": "SendChat", "game_id": "sw000001", "text": "Good luck"}));
+    let replies = frontend.read_until("the refused preset", |replies| has_type(replies, "ChatFailed"));
+    let refused = replies.iter().find(|reply| reply["type"] == "ChatFailed").unwrap();
+    assert_eq!(refused["message"], "Lichess has no player chat in this game.", "{refused}");
     lichess.push(SWISS, game_state(&["e2e4", "e7e5"], "started", None));
     let played = board(&mut frontend, "two plies in", 2);
     assert_eq!((&played["can_offer_draw"], &played["can_offer_takeback"], &played["can_give_time"]),
         (&json!(false), &json!(false), &json!(false)), "{played}");
+    // Its result offers no rematch (Rematcher.couldRematch).
+    lichess.push(SWISS, game_state(&["e2e4", "e7e5"], "resign", Some("white")));
+    let over = frontend.read_until("the Swiss result", |replies| replies.iter().any(|reply| reply["type"] == "BoardState" && reply["outcome"].is_object()));
+    let over = over.iter().rfind(|reply| reply["type"] == "BoardState" && reply["outcome"].is_object()).unwrap();
+    assert!(over.get("rematch").is_none(), "{over}");
+    assert!(!lichess.requests().iter().any(|request| request.ends_with("/chat")), "{:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 

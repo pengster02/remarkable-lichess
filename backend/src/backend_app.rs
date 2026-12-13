@@ -4,7 +4,7 @@ use crate::game::outcome::outcome;
 use crate::game::replay::{
     cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
 };
-use crate::game::session::{GameSession, PairedEvent};
+use crate::game::session::GameSession;
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
@@ -24,7 +24,7 @@ use crate::protocol::{
     GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
     MoveAnalysis, OngoingGameSummary,
     OpeningExplorerRequest, RatingRange, RatingSummary, ReadWaitReason, ReviewGameDetails,
-    MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PlayerStatusSummary,
+    MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PairedEvent, PlayerStatusSummary,
     APP_VERSION, MSG_TYPE_BACKEND_TO_FRONTEND,
 };
 use crate::qr::QrMatrix;
@@ -147,6 +147,10 @@ struct GameStream {
     // An account-wide cache could outlive the attachment. Keeping the finished
     // session in the live slot would also keep it visible to game actions.
     finished_board: Arc<OnceLock<Box<str>>>,
+    // Whether Lichess shows this game's player chat (RoundGame.hasChat): not
+    // in an arena, Swiss or simul game, which use the event's chat, nor
+    // against the computer. Set once the snapshot names the game's kind.
+    player_chat: Arc<AtomicBool>,
 }
 
 // An idle timeout restarts on keepalives. Applying deltas before gameFull would reuse a previous connection's board.
@@ -430,14 +434,18 @@ impl HomeGameList {
         self.finished_game(id).is_some()
     }
 
+    fn note_event(&mut self, id: &str, event: Option<PairedEvent>) {
+        if let Some(event) = event.filter(|_| self.paired_event(id).is_none()) {
+            if self.event_games.len() == 128 {
+                self.event_games.pop_front();
+            }
+            self.event_games.push_back((id.to_owned(), event));
+        }
+    }
+
     fn note_source(&mut self, id: &str, source: Option<&str>) {
         if let Some(event) = source.and_then(PairedEvent::from_source) {
-            if self.paired_event(id).is_none() {
-                if self.event_games.len() == 128 {
-                    self.event_games.pop_front();
-                }
-                self.event_games.push_back((id.to_owned(), event));
-            }
+            self.note_event(id, Some(event));
             return;
         }
         if !matches!(source, Some("lobby" | "pool")) || self.paired_by_seek(id) {
@@ -1454,7 +1462,7 @@ fn admit_chat(
     game_id: &str,
     text: &str,
     connected: bool,
-    attached_game_id: Option<&str>,
+    attached: Option<(&str, bool)>,
     presets: &SentPresets,
 ) -> Result<ChatPreset, ChatRefusal> {
     let preset = ChatPreset::parse(text).ok_or(ChatRefusal::Failed("Only the preset messages can be sent."))?;
@@ -1463,8 +1471,12 @@ fn admit_chat(
     }
     // The open board's game, playing or finished: Lichess takes player chat
     // after the end, when the session itself is gone.
-    if attached_game_id != Some(game_id) {
+    let Some((_, player_chat)) = attached.filter(|(attached, _)| *attached == game_id) else {
         return Err(ChatRefusal::Failed("This game is no longer open."));
+    };
+    // Lichess takes the line but shows it to no one (RoundGame.hasChat).
+    if !player_chat {
+        return Err(ChatRefusal::Failed("Lichess has no player chat in this game."));
     }
     match presets.claim(game_id, preset) {
         PresetClaim::Post => Ok(preset),
@@ -2875,7 +2887,8 @@ impl LichessBackend {
     fn start_chat(&mut self, replier: &BackendReplier<Self>, game_id: String, text: String) {
         let account = self.client.clone()
             .zip(self.account_stream.as_ref().map(|account| account.credential_rejected.clone()));
-        let attached = self.game_stream.as_ref().map(|stream| stream.game_id.as_str());
+        let attached = self.game_stream.as_ref()
+            .map(|stream| (stream.game_id.as_str(), stream.player_chat.load(Ordering::Relaxed)));
         let preset = match admit_chat(&game_id, &text, account.is_some(), attached, &self.chat_presets) {
             Ok(preset) => preset,
             Err(refusal) => {
@@ -3000,13 +3013,14 @@ impl LichessBackend {
             game.cancel_game_action();
             let (reply, board) = match result {
                 Ok(()) => {
+                    // Neither reaches the game stream before the next move. An
+                    // offer does (BoardDrawOffer), and only if Lichess took it:
+                    // it answers 200 to one it drops (BotPlayer.offerDraw).
                     let marked = match (request.action, draw_answer) {
                         (GameAction::Berserk, _) => { game.mark_berserked(); true }
-                        (GameAction::Draw, Some(true)) => { game.mark_draw_offered(); true }
                         (GameAction::Draw, Some(false)) => { game.mark_draw_declined(); true }
                         _ => false,
                     };
-                    // None of these reach the game stream before the next move.
                     (BackendMessage::GameActionCompleted { game_id, request }, marked.then(|| game.board_update()))
                 }
                 Err(error) => (error.reply(scoped.then_some(game_id.as_str()), request), None),
@@ -3501,8 +3515,10 @@ async fn read_account_events(
                             continue;
                         }
                         let board_supported = game_start_board_support(&game);
+                        let paired_event = game.paired_event();
                         let mut list = games.list.lock().expect("home game list lock poisoned");
                         list.note_source(&game.id, game.source.as_deref());
+                        list.note_event(&game.id, paired_event);
                         let home_game = ongoing_game_from_start(&game, board_supported)
                             .filter(|_| previewed_games.insert(game.id.clone()))
                             .and_then(|preview| list.record_preview(attachment_requested_at, crate::boot_clock::now(), preview, !first_announcement))
@@ -3537,6 +3553,7 @@ async fn read_account_events(
                             rated: game.rated,
                             color: game.color.filter(|color| matches!(color.as_str(), "white" | "black")),
                             home_game,
+                            paired_event,
                         });
                     }
                     Some(EventStreamMessage::Challenge { challenge }) => {
@@ -5382,6 +5399,8 @@ fn spawn_game_stream(
     let attached_game_id = game_id.clone();
     let finished_board = Arc::new(OnceLock::new());
     let terminal_snapshot = Arc::clone(&finished_board);
+    let player_chat = Arc::new(AtomicBool::new(true));
+    let chat_kind = Arc::clone(&player_chat);
     let task = tokio::spawn(async move {
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
@@ -5497,6 +5516,7 @@ fn spawn_game_stream(
                                             readiness.accept_state(full.state.awaiting_start(), Instant::now());
                                             s.from_seek = from_seek;
                                             s.paired_event = paired_event;
+                                            chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
                                             }) {
@@ -5644,7 +5664,7 @@ fn spawn_game_stream(
             tokio::time::sleep(delay).await;
         }
     });
-    GameStream { game_id: attached_game_id, task, finished_board }
+    GameStream { game_id: attached_game_id, task, finished_board, player_chat }
 }
 
 async fn announce_game_reconnect(
@@ -5761,6 +5781,7 @@ mod stream_watchdog_tests {
         let mut backend = LichessBackend::new("unused-token".into());
         backend.game_stream = Some(GameStream {
             game_id: "old".into(), task: old_stream, finished_board: Arc::new(OnceLock::new()),
+            player_chat: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         });
         backend.stop_game_stream().await;
         assert_eq!(Arc::strong_count(&owner), 1);
@@ -7470,7 +7491,7 @@ mod chat_tests {
     fn refused(
         game_id: &str, text: &str, connected: bool, attached: Option<&str>, presets: &SentPresets,
     ) -> Option<BackendMessage> {
-        admit_chat(game_id, text, connected, attached, presets).expect_err("refused").reply(game_id, text)
+        admit_chat(game_id, text, connected, attached.map(|id| (id, true)), presets).expect_err("refused").reply(game_id, text)
     }
 
     #[test]
@@ -7509,12 +7530,15 @@ mod chat_tests {
             assert_eq!(refused("g1", "Hello", true, attached, &presets),
                 failed("g1", "Hello", "This game is no longer open."));
         }
+        // An event or computer game: Lichess would take the line and show it to no one.
+        assert_eq!(admit_chat("g1", "Hello", true, Some(("g1", false)), &presets).expect_err("refused").reply("g1", "Hello"),
+            failed("g1", "Hello", "Lichess has no player chat in this game."));
         let hello = ChatPreset::parse("Hello").unwrap();
         assert_eq!(presets.claim("g1", hello), PresetClaim::Post, "refusals record nothing");
         presets.settle("g1", hello, false);
 
         let gg = ChatPreset::parse("Good game").unwrap();
-        assert_eq!(admit_chat("g1", "Good game", true, Some("g1"), &presets), Ok(gg));
+        assert_eq!(admit_chat("g1", "Good game", true, Some(("g1", true)), &presets), Ok(gg));
         // A second tap while the first is on its way posts nothing and answers nothing.
         assert_eq!(refused("g1", "Good game", true, Some("g1"), &presets), None);
         presets.settle("g1", gg, true);
@@ -7541,14 +7565,14 @@ mod chat_tests {
         let presets = SentPresets::default();
         let wp = ChatPreset::parse("Well played").unwrap();
 
-        assert_eq!(admit_chat("g1", "Well played", true, Some("g1"), &presets), Ok(wp));
+        assert_eq!(admit_chat("g1", "Well played", true, Some(("g1", true)), &presets), Ok(wp));
         assert_eq!(settle_chat(&client, "g1".into(), wp, &presets).await,
             Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Well played".into() }));
         assert_eq!(presets.claim("g1", wp), PresetClaim::Sent);
         let body = String::from_utf8(server.received_requests().await.unwrap()[0].body.clone()).unwrap();
         assert_eq!(body, "room=player&text=Well+played");
 
-        assert_eq!(admit_chat("g2", "Well played", true, Some("g2"), &presets), Ok(wp));
+        assert_eq!(admit_chat("g2", "Well played", true, Some(("g2", true)), &presets), Ok(wp));
         match settle_chat(&client, "g2".into(), wp, &presets).await {
             Some(BackendMessage::ChatFailed { game_id, text, message }) => {
                 assert_eq!((game_id.as_str(), text.as_str()), ("g2", "Well played"));
@@ -7559,11 +7583,11 @@ mod chat_tests {
         assert_eq!(presets.claim("g2", wp), PresetClaim::Post, "a failed preset can be tried again");
 
         // A refused credential signs the account out instead of answering.
-        assert_eq!(admit_chat("g3", "Well played", true, Some("g3"), &presets), Ok(wp));
+        assert_eq!(admit_chat("g3", "Well played", true, Some(("g3", true)), &presets), Ok(wp));
         assert_eq!(settle_chat(&client, "g3".into(), wp, &presets).await, None);
 
         // A limit reads as words on the board, not as a URL and a status line.
-        assert_eq!(admit_chat("g4", "Well played", true, Some("g4"), &presets), Ok(wp));
+        assert_eq!(admit_chat("g4", "Well played", true, Some(("g4", true)), &presets), Ok(wp));
         assert_eq!(settle_chat(&client, "g4".into(), wp, &presets).await,
             Some(BackendMessage::ChatFailed { game_id: "g4".into(), text: "Well played".into(),
                 message: "Lichess is limiting requests. Wait before trying again.".into() }));

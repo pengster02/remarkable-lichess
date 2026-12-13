@@ -1,4 +1,5 @@
 use crate::pgn_export::PgnGameId;
+use crate::protocol::PairedEvent;
 use serde::Deserialize;
 use shakmaty::uci::UciMove;
 use shakmaty::Color;
@@ -283,6 +284,20 @@ pub struct EventGame {
     pub last_move: Option<String>,
     #[serde(rename = "hasMoved")]
     pub has_moved: Option<bool>,
+    // lila game JsonView.ownerPreview adds these for event games.
+    #[serde(rename = "tournamentId", default, deserialize_with = "deserialize_optional_metadata")]
+    pub tournament_id: Option<String>,
+    #[serde(rename = "swissId", default, deserialize_with = "deserialize_optional_metadata")]
+    pub swiss_id: Option<String>,
+}
+
+impl EventGame {
+    /// The event that paired this game: its source, else the event's ID.
+    pub fn paired_event(&self) -> Option<PairedEvent> {
+        self.source.as_deref().and_then(PairedEvent::from_source)
+            .or_else(|| self.tournament_id.as_deref().filter(|id| !id.is_empty()).map(|_| PairedEvent::Arena))
+            .or_else(|| self.swiss_id.as_deref().filter(|id| !id.is_empty()).map(|_| PairedEvent::Swiss))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -1262,8 +1277,26 @@ mod tests {
                 fen: None,
                 last_move: None,
                 has_moved: None,
+                tournament_id: None,
+                swiss_id: None,
             }),
         });
+    }
+
+    #[test]
+    fn a_game_start_names_the_event_that_paired_it() {
+        let event = |game: &str| match serde_json::from_str(&format!(r#"{{"type":"gameStart","game":{game}}}"#)).unwrap() {
+            EventStreamMessage::GameStart { game } => game.paired_event(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(event(r#"{"id":"a","source":"arena","tournamentId":"t1"}"#), Some(PairedEvent::Arena));
+        assert_eq!(event(r#"{"id":"a","source":"swiss","swissId":"s1"}"#), Some(PairedEvent::Swiss));
+        assert_eq!(event(r#"{"id":"a","source":"simul"}"#), Some(PairedEvent::Simul));
+        // The event's ID alone still names it, and an unusable one does not.
+        assert_eq!(event(r#"{"id":"a","tournamentId":"t1"}"#), Some(PairedEvent::Arena));
+        assert_eq!(event(r#"{"id":"a","swissId":"s1"}"#), Some(PairedEvent::Swiss));
+        assert_eq!(event(r#"{"id":"a","source":"lobby","tournamentId":"","swissId":7}"#), None);
+        assert_eq!(event(r#"{"id":"a","source":"friend"}"#), None);
     }
 
     #[test]

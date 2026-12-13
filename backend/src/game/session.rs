@@ -8,8 +8,8 @@ use crate::lichess::client::CORRESPONDENCE_DAYS;
 use crate::lichess::models::{GameFull, GameState, ParticipantPerspective};
 use crate::protocol::{
     BackendMessage, CaptureHistoryUpdate, GameAction, GameActionRequest, GameOutcome, HistoryCapture,
-    LegalMove, OfferIntent, OfferRequest, OpponentDeparture, PlayerIdentity, PlayerStatusSummary, PositionId,
-    RematchTerms,
+    LegalMove, OfferIntent, OfferRequest, OpponentDeparture, PairedEvent, PlayerIdentity, PlayerStatusSummary,
+    PositionId, RematchTerms,
 };
 use shakmaty::{uci::UciMove, Chess, Color, Move, Position, Square};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -106,31 +106,18 @@ pub struct GameSession {
     // gameFull has no source. The account's game list and gameStart do, so
     // the stream sets this when it builds the session.
     pub from_seek: bool,
-    // A Swiss or simul pairing, known the same way (gameFull names only an
-    // arena's tournamentId).
+    // An event pairing, known the same way (gameFull names only an arena's
+    // tournamentId). Every kind is mandatory (Game.isMandatory): no abort,
+    // takeback, extra time or rematch, and a Swiss allows no draw before ply 60.
     pub paired_event: Option<PairedEvent>,
 }
 
-// Lichess's other mandatory games besides arenas (Game.isMandatory): no
-// abort, takeback or extra time, and a Swiss allows no draw before ply 60.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PairedEvent {
-    Swiss,
-    Simul,
-}
-
-impl PairedEvent {
-    pub fn from_source(source: &str) -> Option<Self> {
-        match source {
-            "swiss" => Some(Self::Swiss),
-            "simul" => Some(Self::Simul),
-            _ => None,
-        }
-    }
-}
 
 // lila Game.swissPreventsDraw.
 const SWISS_DRAW_MIN_PLIES: usize = 60;
+
+// scalachess Clock.moretimeable: a player at 2 hours gets no more.
+const MORETIME_LIMIT_MS: u64 = 2 * 60 * 60 * 1000;
 
 fn next_position_id() -> PositionId {
     // Keep the sequence across attachments. A per-session counter can be
@@ -405,11 +392,13 @@ fn to_board_state(
             .then_some("threefold"),
         can_offer_takeback: offers.takeback.can_offer,
         // Lichess's add-time endpoint forces past the opponent's preference
-        // (Round.apiAddTime), so rated games allow it too.
+        // (Round.apiAddTime), so rated games allow it too. It answers 200 but
+        // gives nothing once the opponent has 2 hours (Clock.moretimeable).
         can_give_time: active
             && !session.is_mandatory()
             && session.opponent_is_human
-            && session.initial_clock_ms.is_some(),
+            && session.initial_clock_ms.is_some()
+            && session.opponent_clock_ms() < MORETIME_LIMIT_MS,
         capture_update: capture_update.map(Box::new),
         move_history,
         initial_in_check: position_history.as_ref().map(|_| session.initial_in_check),
@@ -439,6 +428,7 @@ fn to_board_state(
             Box::new(result.with_rating_diff(session.result_rating_diff()))
         }),
         rematch: state.is_terminal().then(|| session.finished_rematch_terms()).flatten().map(Box::new),
+        paired_event: session.event(),
     }
 }
 
@@ -528,6 +518,7 @@ impl GameSession {
             paired_event: None,
         };
         session.note_own_draw_offer();
+        session.berserked = session.shows_own_berserk();
         let msg = session.board_state();
         Ok((session, msg))
     }
@@ -543,6 +534,10 @@ impl GameSession {
     // The finish can correct the mode (see the account stream), and only the
     // stream knows the source. Nothing to offer leaves the card as it was.
     fn finished_rematch_terms(&self) -> Option<RematchTerms> {
+        // Rematcher.couldRematch needs nonMandatory.
+        if self.is_mandatory() {
+            return None;
+        }
         let mut terms = self.rematch.clone()?;
         terms.rated = self.rated;
         terms.new_opponent = self.from_seek;
@@ -607,12 +602,25 @@ impl GameSession {
         self.berserked = true;
         // Lichess takes the penalty at once but streams the clock only with the
         // next move. Berserk ends with the opening, and later snapshots include it.
-        if let Some(initial) = self.initial_clock_ms.filter(|_| !self.clock_started) {
-            // scalachess Clock.Config.berserkPenalty; the stream lists the configured increment.
-            let penalty = if initial < 40 * self.state.winc { 0 } else { initial / 2 };
+        if let Some((initial, penalty)) = self.berserk_penalty().filter(|_| !self.clock_started) {
             let own = if self.your_color == "black" { &mut self.state.btime } else { &mut self.state.wtime };
             *own = (*own).min(initial.saturating_sub(penalty));
         }
+    }
+
+    // scalachess Clock.Config.berserkPenalty, beside the initial time; the
+    // stream lists the configured increment.
+    fn berserk_penalty(&self) -> Option<(u64, u64)> {
+        self.initial_clock_ms.map(|initial| (initial, if initial < 40 * self.state.winc { 0 } else { initial / 2 }))
+    }
+
+    // A rebuilt session (after a restart) has only the clock: before both
+    // players move it stays at the initial time (ClockPlayer.remaining), less
+    // the penalty once that player berserks. A penalty-free berserk is unseen.
+    fn shows_own_berserk(&self) -> bool {
+        let own = if self.your_color == "black" { self.state.btime } else { self.state.wtime };
+        self.is_tournament && !self.your_color_unverified && self.move_history.len() < 2
+            && self.berserk_penalty().is_some_and(|(initial, penalty)| penalty > 0 && own <= initial - penalty)
     }
 
     /// The board after a change Lichess does not stream, such as a berserk or a
@@ -682,8 +690,22 @@ impl GameSession {
         self.cancel_game_action();
     }
 
+    fn event(&self) -> Option<PairedEvent> {
+        if self.is_tournament { Some(PairedEvent::Arena) } else { self.paired_event }
+    }
+
+    fn opponent_clock_ms(&self) -> u64 {
+        if self.your_color == "black" { self.state.wtime } else { self.state.btime }
+    }
+
+    /// RoundGame.hasChat: an event game uses the event's chat, and a
+    /// computer opponent has none.
+    pub fn has_player_chat(&self) -> bool {
+        !self.is_mandatory() && !self.opponent_is_ai
+    }
+
     fn is_mandatory(&self) -> bool {
-        self.is_tournament || self.paired_event.is_some()
+        self.event().is_some()
     }
 
     fn game_offers(&self) -> GameOffers {
@@ -2409,6 +2431,38 @@ mod tests {
         }
     }
 
+    // After a restart the snapshot's clock is the only record of a berserk:
+    // Lichess shows the initial time less the penalty until both have moved.
+    #[test]
+    fn a_rebuilt_session_remembers_the_players_own_berserk() {
+        let rebuilt = |moves: &str, wtime: u64, btime: u64, increment: u64| {
+            let mut full = sample_full(moves);
+            full.tournament_id = Some("arena-id".into());
+            (full.state.wtime, full.state.btime, full.state.winc, full.state.binc) = (wtime, btime, increment, increment);
+            full.clock.as_mut().unwrap().increment = increment;
+            let (session, msg) = GameSession::from_game_full(&full, "my-id").unwrap();
+            let BackendMessage::BoardState { can_berserk, .. } = msg else { panic!("expected BoardState") };
+            (session.berserked, can_berserk)
+        };
+        assert_eq!(rebuilt("", 300_000, 600_000, 0), (true, false));
+        assert_eq!(rebuilt("e2e4", 300_000, 600_000, 0), (true, false));
+        // The opponent's berserk is theirs; a full clock is no berserk.
+        assert_eq!(rebuilt("e2e4", 600_000, 300_000, 0), (false, true));
+        assert_eq!(rebuilt("", 600_000, 600_000, 0), (false, true));
+        // Once both have moved the clock runs, and berserk is over anyway.
+        assert_eq!(rebuilt("e2e4 e7e5", 290_000, 600_000, 0), (false, false));
+        // A berserk with no penalty (a limit under 40 increments) is unseen.
+        assert_eq!(rebuilt("", 600_000, 600_000, 20_000), (false, true));
+        assert_eq!(rebuilt("", 300_000, 600_000, 15_000), (true, false));
+        let mut unknown = sample_full("");
+        unknown.tournament_id = Some("arena-id".into());
+        unknown.state.wtime = 300_000;
+        assert!(!GameSession::from_game_full(&unknown, "someone-else").unwrap().0.berserked, "guessed side");
+        let mut casual = sample_full("");
+        casual.state.wtime = 300_000;
+        assert!(!GameSession::from_game_full(&casual, "my-id").unwrap().0.berserked, "no arena");
+    }
+
     #[test]
     fn cached_board_state_tracks_the_latest_stream_update() {
         let full = sample_full("");
@@ -2447,6 +2501,22 @@ mod tests {
         assert_eq!(actions(&session), (false, true, false, true));
     }
 
+    // Clock.moretimeable: Lichess answers 200 but gives nothing to a player
+    // with 2 hours left, as in a 180-minute game.
+    #[test]
+    fn no_time_gift_once_the_opponent_has_two_hours() {
+        let gift = |your_id: &str, wtime: u64, btime: u64| {
+            let mut full = sample_full("e2e4 e7e5");
+            full.clock.as_mut().unwrap().initial = 10_800_000;
+            (full.state.wtime, full.state.btime) = (wtime, btime);
+            actions(&GameSession::from_game_full(&full, your_id).unwrap().0).3
+        };
+        assert!(!gift("my-id", 7_100_000, 7_200_000));
+        assert!(gift("my-id", 7_200_000, 7_199_999));
+        assert!(!gift("opponent-id", 7_200_000, 7_100_000));
+        assert!(gift("opponent-id", 7_199_999, 7_200_000));
+    }
+
     #[test]
     fn an_anonymous_opponent_is_a_human_one() {
         // BotJsonView.playerJson names no id for a player who isn't signed in.
@@ -2478,7 +2548,24 @@ mod tests {
         assert!(actions(&session).0);
         assert_eq!(PairedEvent::from_source("swiss"), Some(PairedEvent::Swiss));
         assert_eq!(PairedEvent::from_source("simul"), Some(PairedEvent::Simul));
-        assert_eq!(PairedEvent::from_source("arena"), None);
+        assert_eq!(PairedEvent::from_source("arena"), Some(PairedEvent::Arena));
+        // RoundGame.hasChat: no player chat in an event or computer game.
+        let chat = |event: Option<PairedEvent>, tournament: bool, ai: bool| {
+            let mut full = sample_full("");
+            full.tournament_id = tournament.then(|| "arena-id".into());
+            if ai {
+                full.black.id = None;
+                full.black.ai_level = Some(2);
+            }
+            let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+            session.paired_event = event;
+            session.has_player_chat()
+        };
+        assert!(chat(None, false, false));
+        assert!(!chat(Some(PairedEvent::Swiss), false, false));
+        assert!(!chat(Some(PairedEvent::Simul), false, false));
+        assert!(!chat(None, true, false));
+        assert!(!chat(None, false, true));
     }
 
     #[test]
@@ -3058,6 +3145,26 @@ mod rematch_tests {
         // A seek cannot repeat a guessed side or an arena pairing either.
         assert!(rematch(&finished(json!({"tournamentId": "arena001"})), true).is_null());
         assert!(rematch(&finished(json!({"white": {"id": "someone"}})), true).is_null());
+    }
+
+    // Rematcher.couldRematch needs nonMandatory, and the board names the event.
+    #[test]
+    fn an_event_game_offers_no_rematch() {
+        let board = |changes: Value, event: Option<PairedEvent>| {
+            let (mut session, _) = GameSession::from_game_full(&finished(changes), "my-id").unwrap();
+            session.paired_event = event;
+            session.from_seek = true;
+            serde_json::to_value(session.board_state()).unwrap()
+        };
+        for (event, name) in [(PairedEvent::Swiss, "swiss"), (PairedEvent::Simul, "simul")] {
+            let finished = board(json!({}), Some(event));
+            assert!(finished["rematch"].is_null(), "{name}");
+            assert_eq!(finished["paired_event"], name);
+        }
+        let arena = board(json!({"tournamentId": "arena001"}), None);
+        assert_eq!((&arena["paired_event"], &arena["rematch"]), (&json!("arena"), &Value::Null));
+        let friend = board(json!({}), None);
+        assert!(friend.get("paired_event").is_none() && friend["rematch"].is_object(), "{friend}");
     }
 
     // GameSource.yaml's lobby and pool games can seek again with the same

@@ -47,7 +47,7 @@ mod tests {
                 rated: None, color: None,
                 variant: None, opponent: None, compat: None, status: None,
                 is_my_turn: None, seconds_left: None,
-                fen: None, last_move: None, has_moved: None,
+                fen: None, last_move: None, has_moved: None, tournament_id: None, swiss_id: None,
             }),
         });
     }
