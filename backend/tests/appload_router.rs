@@ -913,6 +913,28 @@ fn a_computer_game_takes_back_but_offers_no_draw() {
         "expected_game_id": "g1", "expected_position_id": board.position_id,
     }));
     lichess.wait_for_request(OPENING);
+    lichess.push(GAME, game_state(&["d2d4"], "started", None));
+    lichess.push(GAME, game_state(&["d2d4", "d7d5"], "started", None));
+    board.read(&mut frontend, "the computer's answer to d4", 2);
+
+    // The connection drops once the takeback is out: Lichess may have taken
+    // it, so the failure says the outcome is unknown and moves still wait.
+    lichess.hang_up(TAKEBACK);
+    frontend.send(json!({
+        "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 75,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the lost takeback", |replies| answered(replies, 75));
+    let lost = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 75)).unwrap();
+    assert_eq!((&lost["type"], &lost["outcome_unknown"]), (&json!("GameActionFailed"), &json!(true)), "{lost}");
+    assert_eq!(lichess.requests().iter().filter(|request| request.as_str() == TAKEBACK).count(), 3, "not sent twice");
+    frontend.send(json!({
+        "type": "MakeMove", "from": "c2", "to": "c4", "request_id": 76,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the move after the lost takeback", |replies| answered(replies, 76));
+    let refusal = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 76)).unwrap();
+    assert_eq!(refusal["reason"], "Wait for the takeback to reach the board.", "{refusal}");
 }
 
 /// A friend's challenge arrives on the account stream; the player accepts it
