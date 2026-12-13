@@ -576,6 +576,10 @@ Minimum emulator smoke test:
   an accidental drag.
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer
   abort, Berserk, draw, takeback, or time-gift eligibility independently in QML.
+  The one timed exception: after a declined takeback, `can_offer_takeback` is
+  false for `takeback_available_in_ms` (lila `TakebackState`) and no board
+  comes when that lapses, so `BoardScreen`'s `takebackWait` turns the action
+  back on then, unless a newer board or the game's end came first.
 - Cached `GameSession::board_state` advances the active clock from the last
   stream snapshot. As on Lichess, main clocks start with the second ply. Keep that correction when changing Resume behavior; stream
   clocks update on game events, not once per second.

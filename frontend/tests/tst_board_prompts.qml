@@ -680,6 +680,42 @@ TestCase {
         }
     }
 
+    // After a declined takeback Lichess takes no other proposal for a while.
+    // The backend hides the action and sends no board when the wait lapses,
+    // so the board brings it back then, unless a newer board has spoken.
+    function test_aTakebackWaitLapsesOnTheBoard_data() {
+        return [{tag: "the wait lapses", back: true},
+                {tag: "the opponent moves meanwhile", moved: true},
+                {tag: "the same position says no again", again: true},
+                {tag: "the game ends meanwhile", ended: true}]
+    }
+
+    function test_aTakebackWaitLapsesOnTheBoard(row) {
+        var waiting = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        waiting.position_id = 5
+        waiting.can_offer_takeback = false
+        waiting.takeback_available_in_ms = 150
+        endpoint.reply(waiting)
+        verify(!board.canOfferTakeback)
+        if (row.moved) {
+            var moved = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+            moved.position_id = 7
+            endpoint.reply(moved)
+        } else if (row.again) {
+            var refused = Object.assign({}, waiting)
+            delete refused.takeback_available_in_ms
+            endpoint.reply(refused)
+        } else if (row.ended) {
+            endpoint.reply({type: "GameOver", game_id: "selected", result: "draw", reason: "Agreement"})
+        }
+        if (row.back) {
+            tryCompare(board, "canOfferTakeback", true, 3000)
+        } else {
+            wait(400)
+            verify(!board.canOfferTakeback)
+        }
+    }
+
     // A move the opponent's reply does not continue closes the picker.
     function test_aPremovePromotionPickerClosesOnARewrite() {
         var promotion = "7k/P7/8/8/8/8/8/4K3 b - - 0 1"
