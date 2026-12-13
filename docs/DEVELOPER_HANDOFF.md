@@ -151,11 +151,12 @@ lichess.org and its opening explorer:
   preference, abort, time gifts (one refused for want of the token's
   challenge:write scope) and a second action while one posts, resigning, an
   arena berserk and an arena without one, a Swiss game's mandatory rules and
-  the clock Lichess starts at its missed first-move deadline, a challenge's
-  own rules, a refused draw claim, chat and a claimed win (and a claim refused
-  once the opponent is back), leaving a board (a rested draw offer stays
-  rested on return), switching between two games, the Chess960 refusal and a
-  starting position the board cannot replay.
+  the clock Lichess starts at its missed first-move deadline, a clock started
+  with no frame by a bulk pairing or an organizer (read from the playing list
+  on the account's turn), a challenge's own rules, a refused draw claim, chat
+  and a claimed win (and a claim refused once the opponent is back), leaving a
+  board (a rested draw offer stays rested on return), switching between two
+  games, the Chess960 refusal and a starting position the board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move,
   replies that overtake a slow move or resignation, garbled stream lines, an
@@ -183,8 +184,9 @@ lichess.org and its opening explorer:
   provisional opponent rating, a game Lichess no longer has, a page or a game
   too large to send, PGN export, failed and rate-limited loads, cancelled
   loads, review with Lichess's suggested lines and both players' summaries,
-  cloud evaluations and a full evaluation queue, a set-position review proven
-  by the board or kept for it, the opening explorer and saved variations.
+  cloud evaluations, a full evaluation queue and one dropped when another
+  review replaces it, a set-position review proven by the board or kept for
+  it, the opening explorer and saved variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`

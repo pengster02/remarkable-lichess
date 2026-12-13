@@ -141,6 +141,10 @@ pub struct GameSession {
 pub const MAX_INCREMENT_SECONDS: u32 = 180;
 const SWISS_DRAW_MIN_PLIES: usize = 60;
 
+// Pov.remainingSeconds rounds to whole seconds: a reading this far under the
+// initial time is a running clock, not rounding.
+const SILENT_CLOCK_START_MARGIN_MS: u64 = 2000;
+
 // scalachess Clock.moretimeable: a player at 2 hours gets no more.
 const MORETIME_LIMIT_MS: u64 = 2 * 60 * 60 * 1000;
 
@@ -862,6 +866,41 @@ impl GameSession {
             .filter(|_| self.prior_moves_before_prediction.is_none())?;
         let deadline_ms = expiration.millis_to_move.saturating_sub(expiration.idle_millis);
         exact_elapsed_ms.checked_sub(deadline_ms)
+    }
+
+    /// Whether this board's clock may be running unseen. lila starts a bulk
+    /// pairing's clocks at its startClocksAt, and a challenge's at an
+    /// organizer's start-clocks call, before either player moves
+    /// (RoundAsyncActor StartClock), and tells the Board API stream nothing:
+    /// only the round socket reloads. Such a game names no first-move deadline
+    /// (Source.expirable leaves out api and friend games), so on the account's
+    /// turn before both first moves the board would show its clock standing.
+    pub fn needs_clock_start_probe(&self) -> bool {
+        self.state.status == "started" && !self.awaiting_final_position && self.state.expiration.is_none()
+            && self.clock_waits_for_first_moves() && !self.opponent_to_move()
+            && self.prior_moves_before_prediction.is_none()
+    }
+
+    /// Starts the account's clock from the playing list's `secondsLeft`
+    /// (Pov.remainingSeconds, which counts a running clock), read at
+    /// `read_at`: a reading 2 s or more under the initial time means Lichess
+    /// runs it. Returns whether the board changed.
+    pub fn observe_running_clock(&mut self, seconds_left: u64, read_at: Instant) -> bool {
+        let Some(initial_ms) = self.initial_clock_ms.filter(|_| self.needs_clock_start_probe()) else { return false };
+        let left_ms = seconds_left.saturating_mul(1000);
+        if initial_ms.saturating_sub(left_ms) < SILENT_CLOCK_START_MARGIN_MS {
+            return false;
+        }
+        // The board charges its turn from state_received_at: set that so the
+        // charge at `read_at` brings the held clock down to the reading. A
+        // held clock already under it (rounding) is charged from `read_at`.
+        let held_ms = if self.your_color == "black" { self.state.btime } else { self.state.wtime };
+        let Some(since) = read_at.checked_sub(Duration::from_millis(held_ms.saturating_sub(left_ms))) else {
+            return false;
+        };
+        self.state_received_at = since;
+        self.clock_started = true;
+        true
     }
 
     pub fn mark_stream_disconnected(&mut self) {
@@ -2638,6 +2677,57 @@ mod tests {
                 assert_eq!(clocks(other.board_state_at(late)), (600_000, 600_000, Some(0), true), "{event:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_clock_started_without_a_frame_runs_once_the_playing_list_shows_it() {
+        use std::time::Duration;
+
+        // A bulk pairing's startClocksAt, or an organizer's start-clocks
+        // call: no deadline and no frame, but the playing list counts it.
+        let mut session = swiss_opening("", None, false);
+        assert!(session.needs_clock_start_probe());
+        let read_at = session.state_received_at + Duration::from_millis(1_000);
+        assert!(!session.observe_running_clock(599, read_at), "within rounding of the initial time");
+        assert!(!session.observe_running_clock(600, read_at));
+        assert_eq!(clocks(session.board_state_at(read_at)), (600_000, 600_000, None, true));
+        assert!(session.observe_running_clock(590, read_at));
+        assert!(!session.needs_clock_start_probe(), "asked once");
+        assert_eq!(clocks(session.board_state_at(read_at)), (590_000, 600_000, None, false));
+        let later = read_at + Duration::from_millis(3_000);
+        assert_eq!(clocks(session.board_state_at(later)), (587_000, 600_000, None, false));
+        // The move pays for the time since the clock started, and its
+        // increment, as after a Swiss deadline.
+        let (preview, _canceled) = session.begin_move("e2e4", Some(8)).unwrap();
+        let BackendMessage::MovePreview { white_time_ms, black_time_ms, .. } = preview else {
+            panic!("expected MovePreview");
+        };
+        assert!((591_900..=592_000).contains(&white_time_ms), "{white_time_ms}");
+        assert_eq!(black_time_ms, 600_000);
+
+        // A held clock that rounds under the reading runs from the reading.
+        let mut held_low = swiss_opening("", None, false);
+        held_low.state.wtime = 589_600;
+        let read_at = held_low.state_received_at + Duration::from_millis(5_000);
+        assert!(held_low.observe_running_clock(590, read_at));
+        assert_eq!(clocks(held_low.board_state_at(read_at + Duration::from_millis(1_000))).0, 588_600);
+
+        // Nothing to ask on the opponent's turn, after both first moves, with
+        // a deadline, or once a Swiss deadline has started the clock.
+        let turn = swiss_opening("e2e4", None, false);
+        assert!(!turn.needs_clock_start_probe());
+        let both = swiss_opening("e2e4 e7e5", None, false);
+        assert!(!both.needs_clock_start_probe());
+        let mut deadline = swiss_opening("", None, true);
+        assert!(!deadline.needs_clock_start_probe());
+        assert!(!deadline.observe_running_clock(590, read_at));
+        let swiss = swiss_opening("", Some(PairedEvent::Swiss), false);
+        assert!(!swiss.needs_clock_start_probe());
+        // Nor once the account's first move is shown, before Lichess echoes it.
+        let mut moving = swiss_opening("", None, false);
+        let _ = moving.begin_move("e2e4", Some(9)).unwrap();
+        assert!(moving.apply_accepted_move("", "e2e4").unwrap().is_some());
+        assert!(!moving.needs_clock_start_probe());
     }
 
     #[test]

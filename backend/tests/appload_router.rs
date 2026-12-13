@@ -100,6 +100,7 @@ fn main() {
             switching_between_two_games_follows_the_open_one,
             a_home_with_several_games_shows_each_as_it_stands,
             a_removed_aborted_game_opens_as_aborted,
+            a_clock_started_without_a_frame_runs_on_the_board,
             an_account_stream_wait_holds_only_that_account,
             a_limited_challenge_details_read_leaves_declining_open,
         ];
@@ -1244,7 +1245,8 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
 /// with clocks and Lichess's analysis, and positions get cloud evaluations,
 /// or a plain "unavailable" when Lichess has none. A side line saved in the
 /// review is there again when the game is reviewed anew. Evaluations still
-/// waiting when the review drops its queue are never answered.
+/// waiting when the review drops its queue, or when another review replaces
+/// it, are never answered.
 #[cfg(feature = "test-endpoint")]
 fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let (lichess, mut frontend) = signed_in("review");
@@ -1397,6 +1399,30 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let replies = frontend.read_until("an evaluation after the cancel", |replies| answered(replies, 140));
     let cloud = replies.iter().find(|reply| reply["request_id"] == 140).unwrap();
     assert_eq!((&cloud["type"], &cloud["evaluation"]["best_line"]), (&json!("CloudEvaluation"), &json!(["Nf6"])), "{cloud}");
+
+    // A new review replaces the open one without a cancel: its queue hangs
+    // up too, and what waited in it is never sent or answered.
+    let hung_up = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {CLOUD}")).count();
+    let (asked, closed) = (cloud_reads(), hung_up());
+    lichess.stream(CLOUD);
+    evaluate(&frontend, 145, 136);
+    evaluate(&frontend, 146, 136);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cloud_reads() == asked {
+        assert!(Instant::now() < deadline, "the slow evaluation was never read: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": 147}));
+    let replies = frontend.read_until("the replacing review", |replies| answered(replies, 147));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while hung_up() == closed {
+        assert!(Instant::now() < deadline, "the replaced review's evaluation was never hung up: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let later = settle(&mut frontend, "the replaced review's evaluations");
+    let stale = |reply: &Value| [145, 146].contains(&reply["request_id"].as_u64().unwrap_or(0));
+    assert!(!replies.iter().chain(&later).any(stale), "{replies:#?} {later:#?}");
+    assert_eq!(cloud_reads(), asked + 1, "the queued evaluation is dropped, not sent: {:#?}", lichess.requests());
 }
 
 /// The social side of a live game: a chat preset goes to Lichess once, any
@@ -1873,6 +1899,45 @@ fn a_removed_aborted_game_opens_as_aborted() {
     drop((frontend, lichess));
 }
 
+/// lila starts a bulk pairing's clocks at its startClocksAt, and a challenge's
+/// at an organizer's start-clocks call, with no frame on the Board stream and
+/// no first-move deadline. On the account's turn the board reads the playing
+/// list until its secondsLeft shows the clock running, then runs it, and stops
+/// asking.
+#[cfg(feature = "test-endpoint")]
+fn a_clock_started_without_a_frame_runs_on_the_board() {
+    const PLAYING: &str = "GET /api/account/playing";
+    let (lichess, mut frontend, _board) = signed_in_board("start-clocks", &[], human());
+    let reads = || lichess.requests().iter().filter(|request| request.starts_with(PLAYING)).count();
+    let reach = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while reads() < count {
+            assert!(Instant::now() < deadline, "the playing list was not read: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // A full clock is a clock not yet started: the board keeps it standing.
+    let opened = reads();
+    reach(opened + 1);
+    lichess.route(PLAYING, 200, json!({"nowPlaying": [{
+        "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "", "perf": "rapid", "speed": "rapid", "rated": false,
+        "secondsLeft": 590, "source": "api", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }]}));
+    let replies = frontend.read_until("the running clock", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["main_clock_paused"] == false)
+    });
+    let running = replies.iter().find(|reply| reply["type"] == "BoardState" && reply["main_clock_paused"] == false).unwrap();
+    assert!(running["white_time_ms"].as_u64().is_some_and(|ms| (580_000..=590_000).contains(&ms)), "{running}");
+    assert_eq!(running["black_time_ms"], 590_000, "the opponent's clock waits for its turn: {running}");
+    let asked = reads();
+    let settle = Instant::now() + Duration::from_millis(2_600);
+    frontend.read_until("the probe to rest", |_| Instant::now() >= settle);
+    assert_eq!(reads(), asked, "the running clock is not asked about again: {:#?}", lichess.requests());
+    drop((frontend, lichess));
+}
+
 /// Lichess limits the account event stream per account
 /// (Limiters.eventStreamApi): a wait one account earned holds its own stream
 /// only. Another account signed in meanwhile hears its events at once, and the
@@ -1921,7 +1986,8 @@ fn an_account_stream_wait_holds_only_that_account() {
 }
 
 /// Lichess limiting challenge-detail reads holds only those reads: the accept
-/// says so, and a decline, which needs no details, is still posted.
+/// says so, a reloaded screen is told the cause, and a decline, which needs no
+/// details, is still posted.
 #[cfg(feature = "test-endpoint")]
 fn a_limited_challenge_details_read_leaves_declining_open() {
     let (lichess, mut frontend) = signed_in("details-limit");
@@ -1935,7 +2001,15 @@ fn a_limited_challenge_details_read_leaves_declining_open() {
     assert_eq!(waiting["type"], "ChallengeActionFailed", "{waiting}");
     assert_eq!(waiting["message"], "Lichess is limiting challenge details. Try again in 60s.", "{waiting}");
     assert!(waiting["details_retry_after_ms"].as_u64().is_some_and(|wait| (55_000..=60_000).contains(&wait)), "{waiting}");
+    assert_eq!(waiting["wait_reason"], "rate_limited", "{waiting}");
     assert!(waiting.get("retry_after_ms").is_none(), "declining stays open: {waiting}");
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded details wait", |replies| {
+        has_type(replies, "TokenVerified") && has_type(replies, "ChallengeDetailsCooldown")
+    });
+    let replayed = replies.iter().find(|reply| reply["type"] == "ChallengeDetailsCooldown").unwrap();
+    assert_eq!(replayed["wait_reason"], "rate_limited", "the reloaded screen keeps the cause: {replayed}");
+    assert!(replayed["retry_after_ms"].as_u64().is_some_and(|wait| wait <= 60_000), "{replayed}");
     lichess.route("POST /api/challenge/busy0001/decline", 200, json!({"ok": true}));
     let declined = act(&mut frontend, "DeclineChallenge", "busy0001", 611);
     assert_eq!(declined["type"], "ChallengeDeclined", "{declined}");
@@ -3843,6 +3917,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     assert_eq!(waiting["message"], "Lichess challenge details are temporarily unavailable. Try again in 20s.", "{waiting}");
     assert!(waiting["details_retry_after_ms"].as_u64().is_some_and(|wait| (15_000..=20_000).contains(&wait)), "{waiting}");
     assert!(waiting.get("retry_after_ms").is_none(), "declining stays open: {waiting}");
+    assert!(waiting.get("wait_reason").is_none(), "an outage names no reason: {waiting}");
     let before = shows();
     lichess.route("GET /api/challenge/slow0002/show", 200, terms("slow0002", "rapid", 600));
     let waiting = act(&mut frontend, "AcceptChallenge", "slow0002", 603);

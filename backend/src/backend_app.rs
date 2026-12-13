@@ -63,6 +63,14 @@ const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(12);
 #[cfg(feature = "test-endpoint")]
 const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(4);
 const START_SNAPSHOT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+// How soon after a board opens, and then how often while its clock may be
+// running unseen (GameSession::needs_clock_start_probe), the playing list is
+// read for the account's clock. The router tests wait out a shorter interval.
+const SILENT_CLOCK_FIRST_PROBE: Duration = Duration::from_secs(2);
+#[cfg(not(feature = "test-endpoint"))]
+const SILENT_CLOCK_PROBE_INTERVAL: Duration = Duration::from_secs(20);
+#[cfg(feature = "test-endpoint")]
+const SILENT_CLOCK_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const CLOUD_QUEUE_CAPACITY: usize = 4;
 const LICHESS_RATE_LIMIT_DELAY: Duration = Duration::from_secs(60);
@@ -110,6 +118,9 @@ impl StreamReconnectDelay {
 struct BoardReadCooldowns {
     stream: HeaderRetryCooldown,
     player_statuses: HeaderRetryCooldown,
+    // Home's wait on the playing list, which the silent clock-start probe
+    // reads too: the same route, so the same wait.
+    playing: HeaderRetryCooldown,
 }
 
 // Home and sign-in share the same profile route. Independent waits let one
@@ -1617,7 +1628,7 @@ impl ChallengeRequest {
             ReadWaitReason::RateLimited => "Lichess is limiting challenge details.",
             ReadWaitReason::Unavailable => "Lichess challenge details are temporarily unavailable.",
         };
-        self.failed_reply(format!("{cause} Try again in {seconds}s."), None, Some(retry_after_ms), None)
+        self.failed_reply(format!("{cause} Try again in {seconds}s."), None, Some(retry_after_ms), reason.explicit_rate_limit())
     }
 
     fn failed_reply(
@@ -1917,6 +1928,7 @@ pub struct LichessBackend {
 impl LichessBackend {
     pub fn new(token_path: PathBuf) -> Self {
         let settings_path = token_path.with_file_name("settings.json");
+        let home_games_cooldown = HeaderRetryCooldown::default();
         Self {
             qr_sign_in_available: true,
             sign_in_connectivity: None,
@@ -1934,7 +1946,7 @@ impl LichessBackend {
             account_chat_presets: HashMap::new(),
             account_stream: None,
             account_stream_cooldowns: Arc::default(),
-            board_read_cooldowns: BoardReadCooldowns::default(),
+            board_read_cooldowns: BoardReadCooldowns { playing: home_games_cooldown.clone(), ..Default::default() },
             game_memory: GameMemories::default(),
             pending_challenge_action: None,
             challenge_action_cooldown: HeaderRetryCooldown::default(),
@@ -1942,7 +1954,7 @@ impl LichessBackend {
             challenge_list_cooldown: HeaderRetryCooldown::default(),
             home_games: None,
             home_ratings: None,
-            home_games_cooldown: HeaderRetryCooldown::default(),
+            home_games_cooldown,
             account_profile: Arc::new(AccountProfile::default()),
             history_load: None,
             history_retry_after: Arc::new(Mutex::new(None)),
@@ -2557,6 +2569,11 @@ impl LichessBackend {
         let credential_rejected = account.credential_rejected.clone();
         stop_game_request(&mut self.review_export).await;
         stop_task(&mut self.opening_explorer).await;
+        // The replaced review's lookups would only be answered for a review
+        // that is gone, as a cancel already ensures.
+        if self.cloud_evaluations.as_ref().is_some_and(|queue| queue.review_id.is_some()) {
+            self.stop_cloud_evaluations().await;
+        }
         let active = self.review_scope.take();
         let closed = self.retained_review_archive.take();
         let matches_retry = |review_id, archived_game: &str| {
@@ -2623,7 +2640,9 @@ impl LichessBackend {
         let (export, verified) = if let Some(retained) = verified_retained {
             retained
         } else if local_archive_only {
-            let wait = retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
+            // Never queue behind an export in flight: one only starts with no
+            // wait running, so a held lock means there is none to name.
+            let wait = retry_after.try_lock().ok().and_then(|deadline| deadline.as_ref().and_then(RetryWait::remaining));
             if let Some((remaining, reason)) = wait {
                 fail(reason.export_message(), Some(remaining), None, None);
             } else {
@@ -2912,6 +2931,16 @@ impl LichessBackend {
         request: CloudEvaluationRequest,
         cooldown: &HeaderRetryCooldown,
     ) -> BackendMessage {
+        // A position the tablet cannot read, or one with no move to suggest,
+        // is answered without spending Lichess's evaluation budget. The legacy
+        // MateGiven score omits both fields, so a finished position is
+        // checked here rather than guessed from that omission.
+        let Ok(position) = starting_position(&request.requested_fen) else {
+            return request.failed("Could not read this position.".into(), None);
+        };
+        if position.legal_moves().is_empty() {
+            return request.unavailable();
+        }
         if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
             return request.cooling_down(remaining, reason);
         }
@@ -2920,14 +2949,6 @@ impl LichessBackend {
                 let Some(pv) = cloud.pvs.into_iter().next() else {
                     return request.unavailable();
                 };
-                let Ok(position) = starting_position(&request.requested_fen) else {
-                    return request.failed("Could not read this position.".into(), None);
-                };
-                // The legacy MateGiven score omits both fields. Check the position
-                // before rejecting it, without guessing a score or trusting that omission.
-                if position.legal_moves().is_empty() {
-                    return request.unavailable();
-                }
                 if pv.cp.is_some() == pv.mate.is_some() || pv.mate == Some(0) {
                     return request.failed("Invalid cloud score. Try again.".into(), None);
                 }
@@ -5071,6 +5092,10 @@ impl ReadWaitReason {
         matches!(self, Self::Unavailable).then_some(self)
     }
 
+    fn explicit_rate_limit(self) -> Option<Self> {
+        matches!(self, Self::RateLimited).then_some(self)
+    }
+
     fn export_message(self) -> &'static str {
         match self {
             Self::RateLimited => GAME_EXPORT_RATE_LIMIT_MESSAGE,
@@ -6477,6 +6502,54 @@ async fn refresh_player_statuses(
     send_locked(&replier, &write_lock, &BackendMessage::PlayerStatuses { game_id, players });
 }
 
+/// Reads the playing list while the open board's clock may be running with no
+/// frame to say so (GameSession::needs_clock_start_probe), and starts the
+/// board's clock once the account's `secondsLeft` shows it running.
+async fn probe_silent_clock_start(
+    client: LichessClient,
+    game_id: String,
+    replier: BackendReplier<LichessBackend>,
+    session_handle: Arc<Mutex<Option<GameSession>>>,
+    write_lock: Arc<std::sync::Mutex<()>>,
+    cooldown: HeaderRetryCooldown,
+    credential_rejected: Arc<AtomicBool>,
+) {
+    tokio::time::sleep(SILENT_CLOCK_FIRST_PROBE).await;
+    loop {
+        let due = session_handle.lock().await.as_ref()
+            .is_some_and(|session| session.game_id == game_id && session.needs_clock_start_probe());
+        if due && cooldown.remaining().is_none() {
+            // The reading is at most as old as the request: the earlier time
+            // never shows more time than Lichess has left.
+            let requested_at = crate::boot_clock::now();
+            match client.get_playing().await {
+                Ok(games) => {
+                    let seconds_left = games.iter().find(|game| game.game_id == game_id)
+                        .and_then(|game| game.seconds_left)
+                        .and_then(|seconds| u64::try_from(seconds).ok());
+                    let mut guard = session_handle.lock().await;
+                    if let (Some(seconds_left), Some(session)) =
+                        (seconds_left, guard.as_mut().filter(|session| session.game_id == game_id))
+                    {
+                        if session.observe_running_clock(seconds_left, requested_at) {
+                            send_board_update_locked(&replier, &write_lock, session.board_update());
+                        }
+                    }
+                }
+                Err(error) if is_unauthorized(&error) => {
+                    report_account_rejection(&replier, &credential_rejected);
+                    return;
+                }
+                Err(error) => {
+                    cooldown.start_wait(&error);
+                    log::info!("couldn't check game {game_id}'s clock: {error}");
+                }
+            }
+        }
+        tokio::time::sleep(SILENT_CLOCK_PROBE_INTERVAL).await;
+    }
+}
+
 fn spawn_game_stream(
     client: LichessClient,
     game_id: String,
@@ -6498,6 +6571,12 @@ fn spawn_game_stream(
         let finish = |rated, aborted| report_game_finish(&replier, &write_lock, &account.home_games.list, &game_id, Some(rated), aborted, None);
         // Waiting inline stalls moves. A detached lookup can retry after the Board closes.
         let mut player_status_requests = tokio::task::JoinSet::new();
+        // Ends with this task, as the set aborts what it holds when dropped.
+        let mut clock_probe = tokio::task::JoinSet::new();
+        clock_probe.spawn(probe_silent_clock_start(
+            client.clone(), game_id.clone(), replier.clone(), session_handle.clone(), write_lock.clone(),
+            cooldowns.playing.clone(), account.credential_rejected.clone(),
+        ));
         while !stream_finished {
             if let Some(wait) = cooldowns.stream.remaining_with_reason() {
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id,
@@ -7031,8 +7110,10 @@ impl AppLoadBackend for LichessBackend {
                     retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
                 });
             }
-            if let Some(remaining) = self.challenge_details_cooldown.remaining() {
-                self.send(replier, &BackendMessage::ChallengeDetailsCooldown { retry_after_ms: retry_wait_ms(remaining) });
+            if let Some((remaining, reason)) = self.challenge_details_cooldown.remaining_with_reason() {
+                self.send(replier, &BackendMessage::ChallengeDetailsCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_rate_limit(),
+                });
             }
             if let Some((remaining, reason)) = self.challenge_list_cooldown.remaining_with_reason() {
                 self.send(replier, &challenge_list_wait(remaining, reason));
@@ -7598,48 +7679,40 @@ mod cloud_evaluation_tests {
     #[tokio::test]
     async fn cloud_evaluation_of_checkmate_or_stalemate_has_no_playable_line() {
         let server = MockServer::start().await;
-        let cases = [
-            ("7k/6Q1/5K2/8/8/8/8/8 b - - 0 1", json!({"moves": "h8g8"})),
-            ("8/8/8/8/8/5k2/6q1/7K w - - 0 1", json!({"mate": 0, "moves": ""})),
-            ("7k/5K2/6Q1/8/8/8/8/8 b - - 0 1", json!({"cp": 0, "moves": ""})),
-        ];
+        // Every case is answered on the tablet: nothing reaches Lichess.
+        let _never = Mock::given(method("GET")).and(path("/api/cloud-eval"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount_as_scoped(&server)
+            .await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let cooldown = HeaderRetryCooldown::default();
-        for (fen, pv) in cases {
-            let _mock = Mock::given(method("GET"))
-                .and(path("/api/cloud-eval"))
-                .and(query_param("fen", fen))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "fen": fen, "depth": 23, "knodes": 34, "pvs": [pv],
-                })))
-                .expect(1)
-                .mount_as_scoped(&server)
-                .await;
+        for fen in ["7k/6Q1/5K2/8/8/8/8/8 b - - 0 1", "8/8/8/8/8/5k2/6q1/7K w - - 0 1", "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1"] {
             let request = CloudEvaluationRequest { requested_fen: fen.into(), request_id: Some(28) };
             let reply = serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap();
             assert_eq!(reply, json!({"type": "CloudEvaluationUnavailable", "request_id": 28, "requested_fen": fen}));
         }
-        // An answer with no line at all has nothing to show either. A line
-        // for a position the board cannot read is refused, not guessed at.
+        // A position the board cannot read is refused, not guessed at.
+        let request = CloudEvaluationRequest { requested_fen: "not a position".into(), request_id: Some(28) };
+        let reply = serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap();
+        assert_eq!(reply, json!({
+            "type": "CloudEvaluationFailed", "request_id": 28, "requested_fen": "not a position",
+            "message": "Could not read this position.",
+        }));
+        drop(_never);
+
+        // An answer with no line at all has nothing to show either.
         let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-        for (fen, pvs, expected) in [
-            (start, json!([]), json!({"type": "CloudEvaluationUnavailable", "request_id": 28, "requested_fen": start})),
-            ("not a position", json!([{"cp": 0, "moves": "e2e4"}]), json!({
-                "type": "CloudEvaluationFailed", "request_id": 28, "requested_fen": "not a position",
-                "message": "Could not read this position.",
-            })),
-        ] {
-            let _mock = Mock::given(method("GET"))
-                .and(path("/api/cloud-eval"))
-                .and(query_param("fen", fen))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"fen": fen, "depth": 23, "knodes": 34, "pvs": pvs})))
-                .expect(1)
-                .mount_as_scoped(&server)
-                .await;
-            let request = CloudEvaluationRequest { requested_fen: fen.into(), request_id: Some(28) };
-            let reply = serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap();
-            assert_eq!(reply, expected);
-        }
+        let _mock = Mock::given(method("GET"))
+            .and(path("/api/cloud-eval"))
+            .and(query_param("fen", start))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"fen": start, "depth": 23, "knodes": 34, "pvs": []})))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let request = CloudEvaluationRequest { requested_fen: start.into(), request_id: Some(28) };
+        let reply = serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap();
+        assert_eq!(reply, json!({"type": "CloudEvaluationUnavailable", "request_id": 28, "requested_fen": start}));
     }
 
     #[tokio::test]
