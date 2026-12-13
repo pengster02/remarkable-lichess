@@ -264,6 +264,9 @@ async fn stream(socket: TcpStream, key: &str, state: Arc<Mutex<State>>) {
             }
             read = incoming.read(&mut scratch) => {
                 if matches!(read, Ok(0) | Err(_)) {
+                    // Refuse lines before the close shows, so a push made
+                    // after it waits for the next stream instead of being lost.
+                    lines.close();
                     state.lock().unwrap().requests.push(format!("CLOSED {key}"));
                     return;
                 }
