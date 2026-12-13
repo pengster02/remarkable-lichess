@@ -1359,8 +1359,12 @@ impl GameSession {
         }
     }
 
+    // While the stream reconnects the round may already have gone back:
+    // only the reconnect's snapshot ends the wait then.
     fn takeback_unseen(&self, now: Instant) -> bool {
-        self.takeback_sent.is_some_and(|(_, sent_at)| now.saturating_duration_since(sent_at) < TAKEBACK_ECHO_WAIT)
+        self.takeback_sent.is_some_and(|(_, sent_at)| {
+            !self.game_stream_connected || now.saturating_duration_since(sent_at) < TAKEBACK_ECHO_WAIT
+        })
     }
 
     pub fn move_pending(&self) -> bool {
@@ -3281,6 +3285,17 @@ mod tests {
         assert_eq!(session.try_move("g1", "f3", None), wait);
         session.takeback_sent = session.takeback_sent.map(|(plies, at)| (plies, at - TAKEBACK_ECHO_WAIT));
         assert!(session.try_move("g1", "f3", None).is_ok());
+
+        // While the stream reconnects only its snapshot ends the wait, even
+        // one that shows no takeback once the wait has passed.
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.mark_takeback_sent(session.ply_count());
+        session.takeback_sent = session.takeback_sent.map(|(plies, at)| (plies, at - TAKEBACK_ECHO_WAIT));
+        session.mark_stream_disconnected();
+        assert_eq!(session.try_move("g1", "f3", None), wait);
+        let (mut reconnected, mut board) = GameSession::from_game_full(&full, "my-id").unwrap();
+        reconnected.inherit_pending_requests(&mut session, &mut board);
+        assert!(reconnected.try_move("g1", "f3", None).is_ok());
     }
 
     #[test]
