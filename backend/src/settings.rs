@@ -213,6 +213,12 @@ impl<'de> Deserialize<'de> for AppSettings {
         let switch = fields.remove("move_confirmation").and_then(|value| value.as_bool());
         let queen_choice = fields.remove("auto_queen");
         let queen_switch = fields.remove("auto_queen_promotion").and_then(|value| value.as_bool());
+        // A field of another shape (a hand edit, or a later version's file)
+        // takes its default alone: the player's other choices are kept.
+        fields.retain(|key, value| {
+            let alone = serde_json::Map::from_iter([(key.clone(), value.clone())]);
+            AppSettings::deserialize(serde_json::Value::Object(alone)).is_ok()
+        });
         let mut settings =
             AppSettings::deserialize(serde_json::Value::Object(fields)).map_err(serde::de::Error::custom)?;
         settings.confirm_moves =
@@ -542,6 +548,18 @@ mod tests {
         assert_eq!(serde_json::from_reader::<_, AppSettings>(existing_reader).unwrap(), previous);
         assert_eq!(load(&path), next);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_field_of_another_shape_takes_its_default_alone() {
+        let settings: AppSettings = serde_json::from_str(
+            r#"{"dark_mode":true,"show_coordinates":"no","board_theme":{"id":"blue"},"piece_set":"merida","confirm_resign":1}"#,
+        ).unwrap();
+        assert!(settings.dark_mode);
+        assert!(settings.show_coordinates, "the default");
+        assert_eq!(settings.board_theme, "brown");
+        assert_eq!(settings.piece_set, "merida");
+        assert!(!settings.confirm_resign);
     }
 
     #[test]
