@@ -11680,6 +11680,40 @@ TestCase {
         compare(login.statusText(), "Lichess sign-in is temporarily unavailable.")
     }
 
+    // A wait that holds only the account that met it leaves sign-in open:
+    // a reloaded app asks for a code and takes a token, and that account's
+    // refusal says why without holding the next try, another account's.
+    function test_anAccountsOwnSignInWaitLeavesSignInOpen() {
+        app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+        var timer = findChild(app, "signInCooldown")
+        var reason = "Lichess limited requests for this account."
+        endpoint.reply({type: "SignInCooldown", retry_after_ms: 60000, account_only: true, message: reason})
+        endpoint.reply({type: "AuthenticationRequired"})
+        var login = screen.item
+        verify(!timer.running && !login.signInCoolingDown)
+        verify(endpoint.sentMessages.some(function(message) { return message.type === "StartLogin" }))
+
+        login.showManualEntry()
+        var token = findChild(login, "tokenField")
+        var save = findChild(login, "saveTokenButton")
+        token.text = "synthetic-fixture-token"
+        login.saveToken()
+        var attempt = endpoint.sentMessages.slice(-1)[0]
+        compare(attempt.type, "SaveToken")
+        endpoint.reply({type: "LoginFailed", request_id: attempt.request_id, account_only: true,
+                        reason: reason, retry_after_ms: 60000})
+        verify(!timer.running && !login.signInCoolingDown)
+        compare(findChild(login, "tokenErrorText").text, reason)
+        token.text = "synthetic-other-fixture-token"
+        verify(save.enabled)
+        save.clicked()
+        var next = endpoint.sentMessages.slice(-1)[0]
+        compare(next.type, "SaveToken")
+        verify(next.request_id !== attempt.request_id)
+    }
+
     function test_tokenOnlyAuthStaysInTokenModeAfterSignOut() {
         function qrRequests() {
             return Array.prototype.filter.call(endpoint.sentMessages, function(message) {

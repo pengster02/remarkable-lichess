@@ -1540,8 +1540,12 @@ Rectangle {
             } else if (msg.type === "SignInCooldown") {
                 // A sign-in wait the app's last run was given, told to a
                 // reloaded app before the sign-in screen opens: no token page
-                // or code request shows as ready while it runs.
-                if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""
+                // or code request shows as ready while it runs. One that holds
+                // only the account that met it (account_only) leaves sign-in
+                // open to every other account; that account's own try is
+                // refused with the reason and what remains.
+                if (msg.account_only !== true && signInCooldown.extend(msg.retry_after_ms))
+                    signInCooldown.message = msg.message || ""
             } else if (msg.type === "AuthenticationCheckFailed") {
                 if (root.authenticationState === "checking" && screenLoader.item) {
                     if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""
@@ -1568,8 +1572,10 @@ Rectangle {
                        msg.type === "SignInReady" || msg.type === "LoginFailed") {
                 if (root.authenticationState === "required" && screenLoader.item &&
                         screenLoader.item.handleMessage) {
+                    // A refusal that holds only the account that tried says
+                    // why on the sign-in screen and leaves it open to another.
                     if (msg.type === "LoginFailed" && msg.request_id === screenLoader.item.signInRequestId &&
-                            signInCooldown.extend(msg.retry_after_ms)) {
+                            msg.account_only !== true && signInCooldown.extend(msg.retry_after_ms)) {
                         signInCooldown.message = msg.reason || ""
                     }
                     screenLoader.item.handleMessage(msg)
