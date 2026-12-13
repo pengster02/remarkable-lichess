@@ -206,6 +206,24 @@ random games by default. Raise `SCENARIO_CASES` for a longer run:
 SCENARIO_CASES=5000 cargo test --release --lib scenarios
 ```
 
+The same checks also run on real games. Point `REAL_GAMES` at an NDJSON
+export with moves and clocks, such as a finished arena's
+`https://lichess.org/api/tournament/{id}/games?moves=true&clocks=true`. Each
+standard or From Position game is streamed to the session with its real
+clocks and end, and Review must reach the same line:
+
+```bash
+REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games -- --ignored
+```
+
+Exported with `evals=true` as well, the analysed games check Review: every
+judgment reaches its move, each player's badges add up to Lichess's counts,
+and every best move and suggested line survives the legality checks:
+
+```bash
+REAL_GAMES=/path/to/games.ndjson cargo test --release --features transport --lib real_analysed -- --ignored
+```
+
 Check the lockfile against the RustSec advisory database before a release
 (install the tool once with `cargo install cargo-audit --locked`):
 
