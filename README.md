@@ -196,7 +196,7 @@ resign/abort guard. Two settings are choices, as on Lichess:
 
 - **Auto-queen**: **Never**, **When premoving** (the default: a premove
   promotes to a queen, a move on your turn asks) or **Always**.
-- **Confirm moves**: **Never**, **Correspondence** (the default),
+- **Confirm moves**: **Never**, **Correspondence only** (the default),
   **Correspondence and unlimited** or **Always** (every game but bullet).
   Moves against the computer, and premoves, are sent at once, as on Lichess.
 

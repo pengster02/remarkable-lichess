@@ -642,6 +642,11 @@ TestCase {
             navigate("SettingsScreen.qml")
             need(setIfPresent(screen.item, "showConfirmMovesChoice", true), "the Confirm moves choices")
         })
+        runState("Settings", "auto-queen-choice", true, function() {
+            signIn()
+            navigate("SettingsScreen.qml")
+            need(setIfPresent(screen.item, "showAutoQueenChoice", true), "the Auto-queen choices")
+        })
     }
 
     // ------------------------------------------------------------- report
