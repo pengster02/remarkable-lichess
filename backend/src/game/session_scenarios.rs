@@ -550,3 +550,133 @@ fn frame_cost() {
     let full_size = serde_json::to_vec(&session.board_state()).unwrap().len();
     println!("append+serialize {per_append:?}/frame, rebuild {per_rebuild:?}, full snapshot {full_size} bytes, total {bytes}");
 }
+
+/// Real games replayed as the Board API would stream them. Point
+/// `REAL_GAMES` at an NDJSON export (`/api/tournament/{id}/games?moves=true&
+/// clocks=true`, say): each standard or From Position game is fed move by move with its real
+/// clocks, then its real end, and the session, the frontend model and Review
+/// must agree with it throughout.
+#[test]
+#[ignore]
+fn real_games_replay_as_lichess_streamed_them() {
+    let Ok(path) = std::env::var("REAL_GAMES") else { return };
+    let mut reasons = std::collections::BTreeMap::<String, usize>::new();
+    let mut played = 0;
+    for line in std::fs::read_to_string(&path).unwrap().lines().filter(|line| !line.trim().is_empty()) {
+        let game: serde_json::Value = serde_json::from_str(line).unwrap();
+        let variant = game["variant"].as_str().unwrap_or("").to_owned();
+        if !matches!(variant.as_str(), "standard" | "fromPosition") || game["clock"].is_null() {
+            continue;
+        }
+        let fen = game["initialFen"].as_str().unwrap_or("startpos").to_owned();
+        let id = game["id"].as_str().unwrap().to_owned();
+        let status = game["status"].as_str().unwrap().to_owned();
+        let winner = match game["winner"].as_str() {
+            Some("white") => GameWinner::Color(Color::White),
+            Some("black") => GameWinner::Color(Color::Black),
+            _ => GameWinner::Missing,
+        };
+        // SAN from the export, as the stream's UCI.
+        let mut position = starting_position(&fen).unwrap();
+        let mut uci = Vec::new();
+        for san in game["moves"].as_str().unwrap_or("").split_whitespace() {
+            let chosen = san.parse::<shakmaty::san::San>().unwrap().to_move(&position)
+                .unwrap_or_else(|error| panic!("{id}: {san}: {error}"));
+            uci.push(wire_uci(&variant, chosen));
+            position.play_unchecked(chosen);
+        }
+        let initial = game["clock"]["initial"].as_u64().unwrap() * 1000;
+        let increment = game["clock"]["increment"].as_u64().unwrap() * 1000;
+        let clocks: Vec<u64> = game["clocks"].as_array().map(|clocks| clocks.iter()
+            .map(|centis| centis.as_u64().unwrap() * 10).collect()).unwrap_or_default();
+        // The export lists each mover's clock after their move, ply by ply.
+        let first_mover = starting_position(&fen).unwrap().turn();
+        let clock_after = |plies: usize, color: Color| {
+            (0..plies).rev().find(|ply| (ply % 2 == 0) == (color == first_mover))
+                .and_then(|ply| clocks.get(ply).copied()).unwrap_or(initial)
+        };
+        let frame = |plies: usize, status: &str, winner: GameWinner| GameState {
+            moves: uci[..plies].join(" "),
+            wtime: clock_after(plies, Color::White),
+            btime: clock_after(plies, Color::Black),
+            winc: increment,
+            binc: increment,
+            status: status.into(),
+            winner,
+            wdraw: false,
+            bdraw: false,
+            wtakeback: false,
+            btakeback: false,
+            expiration: None,
+        };
+        let player = |color: &str| {
+            let side = &game["players"][color];
+            serde_json::json!({"id": side["user"]["id"], "name": side["user"]["name"], "rating": side["rating"]})
+        };
+        let me = game["players"]["white"]["user"]["id"].as_str().unwrap_or("me").to_owned();
+        let full: GameFull = serde_json::from_value(serde_json::json!({
+            "type": "gameFull", "id": id, "variant": {"key": variant, "name": variant},
+            "speed": game["speed"], "rated": game["rated"], "initialFen": fen,
+            "clock": {"initial": initial, "increment": increment},
+            "white": player("white"), "black": player("black"),
+            "state": {"type": "gameState", "moves": "", "wtime": initial, "btime": initial,
+                      "winc": increment, "binc": increment, "status": "started"},
+        })).unwrap();
+        let (mut session, message) = GameSession::from_game_full(&full, &me)
+            .unwrap_or_else(|error| panic!("{id}: gameFull failed: {error}"));
+        let mut client = ClientModel::default();
+        client.apply(&message, &id);
+        for ply in 1..=uci.len() {
+            let context = format!("{id} ply {ply}");
+            let sent = frame(ply, "started", GameWinner::Missing);
+            let (wtime, btime) = (sent.wtime, sent.btime);
+            let message = session.apply_stream_update(sent).unwrap()
+                .unwrap_or_else(|| panic!("{context}: a move changes the board"));
+            let BackendMessage::BoardState { white_time_ms, black_time_ms, .. } = &message else { unreachable!() };
+            assert_eq!((*white_time_ms, *black_time_ms), (wtime, btime), "{context}: the clocks Lichess sent");
+            client.apply(&message, &context);
+            check(&session, &client, &message, &fen, &uci[..ply], &context);
+        }
+        let context = format!("{id} final {status}");
+        let message = session.apply_stream_update(frame(uci.len(), &status, winner)).unwrap()
+            .unwrap_or_else(|| panic!("{context}: the final frame is delivered"));
+        client.apply(&message, &context);
+        check(&session, &client, &message, &fen, &uci, &context);
+        let BackendMessage::BoardState { outcome: Some(result), terminal_line_hash, .. } = &message else {
+            panic!("{context}: the final board carries an outcome")
+        };
+        let expected_result = match winner {
+            GameWinner::Color(color) => color.fold_wb("white", "black"),
+            _ if status == "aborted" => "aborted",
+            _ => "draw",
+        };
+        assert_eq!(result.result, expected_result, "{context}");
+        let loser = match winner {
+            GameWinner::Color(color) => (!color).fold_wb("White", "Black"),
+            _ => "",
+        };
+        match status.as_str() {
+            "mate" => assert_eq!(result.reason, "Checkmate", "{context}"),
+            "resign" => assert_eq!(result.reason, format!("{loser} resigned"), "{context}"),
+            "outoftime" if !loser.is_empty() => assert_eq!(result.reason, format!("{loser} ran out of time"), "{context}"),
+            "timeout" if !loser.is_empty() => assert_eq!(result.reason, format!("{loser} left the game"), "{context}"),
+            "noStart" => assert_eq!(result.reason, format!("{loser} didn't move"), "{context}"),
+            "stalemate" => assert_eq!(result.reason, "Stalemate", "{context}"),
+            _ => {}
+        }
+        *reasons.entry(format!("{variant} {status}: {}", result.reason)).or_default() += 1;
+        // Review of the export reaches the line the finished board announced.
+        let archive_fen = (variant == "fromPosition").then_some(fen.as_str());
+        let replay = crate::game::replay::replay_export(Some(&variant), archive_fen, &client.moves)
+            .unwrap_or_else(|error| panic!("{context}: review rejects the line: {error:#}"));
+        assert_eq!(replay.fens, session.position_history, "{context}");
+        if let Some(hash) = terminal_line_hash {
+            assert_eq!(&*crate::game::replay::review_line_hash(&replay.fens[0], &replay.moves), &**hash, "{context}");
+        }
+        played += 1;
+    }
+    eprintln!("{played} real games replayed");
+    for (reason, count) in reasons {
+        eprintln!("{count:5}  {reason}");
+    }
+}
