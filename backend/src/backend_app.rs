@@ -3211,6 +3211,7 @@ impl LichessBackend {
                     // it answers 200 to one it drops (BotPlayer.offerDraw).
                     let marked = match (request.action, draw_answer) {
                         (GameAction::Berserk, _) => { game.mark_berserked(); true }
+                        (GameAction::AddTime, _) => game.mark_time_given(),
                         (GameAction::Draw, Some(false)) => { game.mark_draw_declined(); true }
                         _ => false,
                     };

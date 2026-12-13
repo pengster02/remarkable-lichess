@@ -440,7 +440,8 @@ lichess.org and its opening explorer:
   written (at sign-out too), the emulator's token-only sign-in while Lichess
   is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
-  castling, a correspondence promotion, a game against Stockfish, draw offers,
+  castling, a correspondence promotion and a gift that restarts the
+  opponent's day, a game against Stockfish, draw offers,
   takebacks that follow the account's preference, abort, time gifts (one
   refused for want of the token's challenge:write scope) and a second action
   while one posts, resigning, an arena berserk and an arena without one, a

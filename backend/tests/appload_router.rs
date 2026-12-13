@@ -1625,6 +1625,27 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["fen"], "4N3/6k1/8/8/8/8/6K1/8 b - - 0 1");
     let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
     assert_eq!(posted, ["POST /api/board/game/g1/move/e7e8n"], "the chosen piece is posted");
+    assert_eq!(board.last["can_give_time"], false, "black's turn has only just begun");
+
+    // Once black has used more than an hour, a gift restarts their day
+    // (lila Moretimer). Lichess streams nothing back, so the board shows it.
+    let mut state = game_state(&["e7e8n"], "started", None);
+    state["wtime"] = json!(86_400_000);
+    state["btime"] = json!(82_000_000);
+    lichess.push(GAME, state);
+    let giftable = |reply: &Value| reply["type"] == "BoardState" && reply["can_give_time"] == true;
+    let replies = frontend.read_until("the gift offered", |replies| replies.iter().any(giftable));
+    let offered = replies.iter().find(|reply| giftable(reply)).unwrap();
+    assert_eq!(offered["give_time_resets_days"], 1, "{offered}");
+    lichess.route("POST /api/round/g1/add-time/15", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "AddTime", "seconds": 15, "request_id": 181, "expected_game_id": "g1"}));
+    let replies = frontend.read_until("the gift", |replies| answered(replies, 181) && has_type(replies, "BoardState"));
+    let done = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 181)).unwrap();
+    assert_eq!(done["type"], "GameActionCompleted", "{done}");
+    let after = replies.iter().rfind(|reply| reply["type"] == "BoardState").unwrap();
+    assert_eq!(after["can_give_time"], false, "{after}");
+    assert!(after.get("give_time_resets_days").is_none_or(Value::is_null), "{after}");
+    assert!(after["correspondence_time_ms"].as_u64().is_some_and(|time| time > 86_000_000), "a full day again: {after}");
 }
 
 /// Lichess removes an aborted game, so opening one the account stream saw
