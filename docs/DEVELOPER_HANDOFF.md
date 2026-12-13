@@ -212,9 +212,11 @@ SCENARIO_CASES=5000 cargo test --release --lib scenarios
 
 The same checks also run on real games. Point `REAL_GAMES` at an NDJSON
 export with moves and clocks, such as a finished arena's
-`https://lichess.org/api/tournament/{id}/games?moves=true&clocks=true`. Each
-standard or From Position game is streamed to the session with its real
-clocks and end, and Review must reach the same line:
+`https://lichess.org/api/tournament/{id}/games?moves=true&clocks=true` or a
+Swiss's `https://lichess.org/api/swiss/{id}/games?clocks=true`; both answer
+without a token. Each standard or From Position game is streamed to the
+session with its real clocks and end, its History row must name the same
+ending, and Review must reach the same line:
 
 ```bash
 REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games -- --ignored
