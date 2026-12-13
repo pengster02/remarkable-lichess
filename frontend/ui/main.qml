@@ -1053,10 +1053,11 @@ Rectangle {
     // game to the next (the round's redirect); so does a board showing a
     // finished game of the same kind of event.
     function followEventPairing(msg) {
-        if (typeof msg.paired_event !== "string" || msg.paired_event.length === 0 || msg.board_supported === false)
-            return
+        if (msg.board_supported === false) return
         var board = screenLoader.item
-        if (!board || !board.hasOwnProperty("pairedEvent") || board.pairedEvent !== msg.paired_event) return
+        // Only from an event game, to the same kind of event.
+        if (!board || !board.hasOwnProperty("pairedEvent") || board.pairedEvent.length === 0 ||
+                board.pairedEvent !== msg.paired_event) return
         if (!board.finishedGameSelected || board.gameId === msg.game_id) return
         root.openGame(msg.game_id, true)
     }

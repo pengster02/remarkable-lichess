@@ -5806,6 +5806,8 @@ TestCase {
             {tag: "swiss", event: "swiss", next: "swiss", follows: true},
             {tag: "another kind of event", event: "swiss", next: "arena", follows: false},
             {tag: "not an event game", event: "", next: "arena", follows: false},
+            // A start naming no event kind, after a game from none.
+            {tag: "neither an event game nor an event start", event: "", next: "", emptyKind: true, follows: false},
             {tag: "a start outside events", event: "arena", next: "", follows: false},
             {tag: "still playing", event: "arena", next: "arena", follows: false, playing: true},
             {tag: "a game the tablet cannot play", event: "arena", next: "arena", follows: false, unsupported: true},
@@ -5826,6 +5828,7 @@ TestCase {
         var start = {type: "GameStarted", game_id: data.sameGame ? "event1" : "event2", speed: "blitz",
                      board_supported: !data.unsupported}
         if (data.next) start.paired_event = data.next
+        if (data.emptyKind) start.paired_event = ""
         endpoint.reply(start)
         var resumed = endpoint.sentMessages.filter(function(message) {
             return message.type === "ResumeGame" && message.game_id === start.game_id
