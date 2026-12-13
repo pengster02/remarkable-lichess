@@ -63,6 +63,9 @@ const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(12);
 #[cfg(feature = "test-endpoint")]
 const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(4);
 const START_SNAPSHOT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+// How long the first line of a game stream, which Lichess sends at once, is
+// waited for when reading a game's rules.
+const GAME_RULES_READ_TIMEOUT: Duration = Duration::from_secs(10);
 // How soon after a board opens, and then how often while its clock may be
 // running unseen (GameSession::needs_clock_start_probe), the playing list is
 // read for the account's clock. The router tests wait out a shorter interval.
@@ -407,6 +410,9 @@ struct AccountGames {
     // The rules of challenges the account was sent, by game id (a challenge's
     // id is its game's). gameFull leaves them out; newest last, bounded.
     challenge_rules: std::sync::Mutex<VecDeque<(String, ChallengeRules)>>,
+    // Games whose rules were read from Lichess's game stream this sign-in
+    // (read_game_rules), so a reconnect does not read them again.
+    rules_read: std::sync::Mutex<VecDeque<String>>,
     // Arenas read as made without berserk, by tournament id.
     arenas_without_berserk: std::sync::Mutex<HashSet<String>>,
     // Lichess refused add-time for want of challenge:write: a pasted token
@@ -426,6 +432,19 @@ impl AccountGames {
                 kept.pop_front();
             }
         }
+    }
+
+    /// Claims the one read of a game's rules: false once claimed.
+    fn claim_rules_read(&self, id: &str) -> bool {
+        let mut read = self.rules_read.lock().expect("rules read lock poisoned");
+        if read.iter().any(|known| known == id) {
+            return false;
+        }
+        if read.len() == KEPT_CHALLENGE_RULES {
+            read.pop_front();
+        }
+        read.push_back(id.to_owned());
+        true
     }
 
     fn arena_refuses_berserk(&self, tournament_id: &str) -> bool {
@@ -4955,6 +4974,18 @@ mod challenge_list_tests {
     }
 
     #[test]
+    fn a_games_rules_are_read_once_for_the_newest_games() {
+        let games = AccountGames::default();
+        assert!(games.claim_rules_read("g0"));
+        assert!(!games.claim_rules_read("g0"), "a reconnect does not read again");
+        for index in 1..=super::KEPT_CHALLENGE_RULES {
+            assert!(games.claim_rules_read(&format!("g{index}")));
+        }
+        assert!(games.claim_rules_read("g0"), "the oldest is forgotten");
+        assert!(!games.claim_rules_read(&format!("g{}", super::KEPT_CHALLENGE_RULES)));
+    }
+
+    #[test]
     fn a_decline_names_why_the_board_cannot_take_the_invitation() {
         use crate::lichess::client::DeclineReason;
         let mut list = ChallengeList::default();
@@ -6473,6 +6504,53 @@ async fn read_challenge_result(mut lines: LineStream) -> Option<ChallengeResolut
     None
 }
 
+/// Reads a game's rules from the first line of Lichess's game stream (lila
+/// ApiMoveStream starts with JsonView.immutable, which names `rules`), for a
+/// board no challenge list gave them to: a challenge accepted before a restart
+/// or sign-in, one this account sent, or a bulk pairing (ChallengeBulk). The
+/// stream is hung up after that line: Lichess allows 8 at once per address.
+async fn read_game_rules(
+    client: LichessClient,
+    game_id: String,
+    replier: BackendReplier<LichessBackend>,
+    session_handle: Arc<Mutex<Option<GameSession>>>,
+    write_lock: Arc<std::sync::Mutex<()>>,
+    games: Arc<AccountGames>,
+) {
+    #[derive(serde::Deserialize)]
+    struct ImmutableGame {
+        #[serde(default)]
+        rules: Vec<String>,
+    }
+    let mut lines = match client.stream_lines(&format!("/api/stream/game/{game_id}")).await {
+        Ok(lines) => lines,
+        Err(error) => {
+            log::debug!("couldn't read game {game_id}'s rules: {error}");
+            return;
+        }
+    };
+    let rules = loop {
+        match next_stream_line(&mut lines, GAME_RULES_READ_TIMEOUT).await {
+            Ok(Some(line)) if line.trim().is_empty() => continue,
+            Ok(Some(line)) => match serde_json::from_str::<ImmutableGame>(&line) {
+                Ok(game) => break ChallengeRules::from_keys(game.rules.iter().map(String::as_str)),
+                Err(error) => {
+                    log::debug!("couldn't read game {game_id}'s rules: {error}");
+                    return;
+                }
+            },
+            _ => return,
+        }
+    };
+    drop(lines);
+    games.record_challenge_rules(&game_id, rules);
+    let mut guard = session_handle.lock().await;
+    if let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id && session.rules != rules) {
+        session.rules = rules;
+        send_board_update_locked(&replier, &write_lock, session.board_update());
+    }
+}
+
 async fn refresh_player_statuses(
     client: LichessClient,
     game_id: String,
@@ -6686,6 +6764,7 @@ fn spawn_game_stream(
                     received_for = connected_at.elapsed();
                     if let Some(msg) = parse_ndjson_line::<GameStreamMessage>(&line) {
                             let mut request_statuses = false;
+                            let mut read_rules = false;
                             let mut guard = session_handle.lock().await;
                             let board_msg = match msg {
                                 GameStreamMessage::Full(full) if full.id != game_id => {
@@ -6727,6 +6806,9 @@ fn spawn_game_stream(
                                             s.paired_event = paired_event;
                                             s.takeback_preference = account.home_games.takeback_preference();
                                             s.rules = account.home_games.challenge_rules(&s.game_id);
+                                            read_rules = s.may_carry_challenge_rules()
+                                                && !account.home_games.list.lock().expect("home game list lock poisoned").paired_by_seek(&s.game_id)
+                                                && account.home_games.claim_rules_read(&s.game_id);
                                             s.berserk_refused = full.tournament_id.as_deref()
                                                 .is_some_and(|id| account.home_games.arena_refuses_berserk(id));
                                             s.give_time_refused = account.home_games.give_time_denied.load(Ordering::Relaxed);
@@ -6860,6 +6942,12 @@ fn spawn_game_stream(
                                 send_board_update_locked(&replier, &write_lock, m);
                             }
                             drop(guard);
+                            if read_rules {
+                                player_status_requests.spawn(read_game_rules(
+                                    client.clone(), game_id.clone(), replier.clone(), session_handle.clone(),
+                                    write_lock.clone(), account.home_games.clone(),
+                                ));
+                            }
                             if request_statuses {
                                 player_status_requests.spawn(refresh_player_statuses(
                                     client.clone(),

@@ -457,7 +457,8 @@ lichess.org and its opening explorer:
   an arena without one, a Swiss game's mandatory rules and the clock Lichess
   starts at its missed first-move deadline, a clock started with no frame by a
   bulk pairing or an organizer (read from the playing list on the account's
-  turn), a challenge's own rules, a refused draw claim, chat and a claimed win
+  turn), a challenge's own rules (read once from Lichess's game stream for a
+  board no challenge list named), a refused draw claim, chat and a claimed win
   (and a claim refused once the opponent is back), leaving a board (a rested
   draw offer stays rested on return), switching between two games, the
   Chess960 refusal and a starting position the board cannot replay.

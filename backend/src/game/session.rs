@@ -912,6 +912,14 @@ impl GameSession {
         true
     }
 
+    /// Whether this game could carry challenge rules no list has named: a
+    /// computer, arena, Swiss or seek game never does (lila sets rules only
+    /// from a challenge or a bulk pairing).
+    pub fn may_carry_challenge_rules(&self) -> bool {
+        !self.opponent_is_ai && !self.is_tournament && self.paired_event.is_none() && !self.from_seek
+            && self.rules == ChallengeRules::default()
+    }
+
     pub fn mark_stream_disconnected(&mut self) {
         self.game_stream_connected = false;
         self.opponent_departure = None;
