@@ -7151,6 +7151,7 @@ fn history_game_to_summary(game: HistoryGame, my_id: &str) -> Option<HistoryGame
         game_id: game.id?,
         opponent_name,
         opponent_rating: opponent.and_then(|player| player.rating),
+        opponent_provisional: opponent.is_some_and(|player| player.rating.is_some() && player.provisional == Some(true)),
         your_color,
         result,
         termination,
@@ -7675,7 +7676,7 @@ mod review_packet_tests {
             initial_fen_inferred: None, archive_retained: false, clock_ms: vec![Some(12_345)],
             analysis: vec![line],
             rating_diff: None, your_color: Some("white"),
-            archive_opponent: Some(ReviewOpponent { name: Some("Owl".into()), rating: Some(1500), name_is_fallback: false }),
+            archive_opponent: Some(ReviewOpponent { name: Some("Owl".into()), rating: Some(1500), name_is_fallback: false, provisional: false }),
             archive_analysis: Some(summary.clone()), opponent_analysis: Some(summary),
             archive_details: None, archive_rated: Some(true), archive_in_progress: false, archive_outcome: None,
             variation_storage: Some(true),
@@ -7786,7 +7787,7 @@ mod review_packet_tests {
         let mut with_opponent = expected.clone();
         let BackendMessage::GameMoves { archive_opponent, .. } = &mut with_opponent else { unreachable!() };
         *archive_opponent = Some(ReviewOpponent {
-            name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false,
+            name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false, provisional: false,
         });
         let json = encode_review_reply(&mut with_opponent).unwrap();
         assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
@@ -7811,7 +7812,7 @@ mod review_packet_tests {
         let mut with_both = with_room_for_summary.clone();
         let BackendMessage::GameMoves { archive_opponent, .. } = &mut with_both else { unreachable!() };
         *archive_opponent = Some(ReviewOpponent {
-            name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false,
+            name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false, provisional: false,
         });
         let json = encode_review_reply(&mut with_both).unwrap();
         assert_eq!(json.len(), MAX_APPLOAD_REPLY_BYTES);
@@ -7871,13 +7872,15 @@ mod history_summary_tests {
             rating: Some(rating),
             ai_level: None,
             rating_diff,
+            provisional: None,
             analysis: None,
         }
     }
 
     fn ai(level: u8, rating: u32) -> GamePlayerUser {
         GamePlayerUser {
-            user: None, stored_name: None, rating: Some(rating), ai_level: Some(level), rating_diff: None, analysis: None,
+            user: None, stored_name: None, rating: Some(rating), ai_level: Some(level), rating_diff: None, provisional: None,
+            analysis: None,
         }
     }
 
@@ -7888,6 +7891,7 @@ mod history_summary_tests {
             rating: Some(rating),
             ai_level: None,
             rating_diff: None,
+            provisional: None,
             analysis: Some(summary),
         }
     }
@@ -7952,6 +7956,32 @@ mod history_summary_tests {
         let summary = history_game_to_summary(game(human("myuser", "MyUser", 1500), human("bob", "Bob", 1480)), "myuser").unwrap();
         assert_eq!(summary.opponent_name, Some("Bob".to_string()));
         assert_eq!(summary.opponent_rating, Some(1480));
+        assert!(!summary.opponent_provisional);
+    }
+
+    // Lichess marks a provisional rating "1555?"; only the opponent's counts,
+    // and only beside a rating.
+    #[test]
+    fn a_provisional_opponent_rating_is_marked() {
+        let provisional = |mut player: GamePlayerUser, flag| {
+            player.provisional = flag;
+            player
+        };
+        let marked = |white, black| history_game_to_summary(game(white, black), "myuser").unwrap().opponent_provisional;
+        assert!(marked(human("myuser", "MyUser", 1500), provisional(human("bob", "Bob", 1480), Some(true))));
+        assert!(!marked(human("myuser", "MyUser", 1500), provisional(human("bob", "Bob", 1480), Some(false))));
+        assert!(!marked(provisional(human("myuser", "MyUser", 1500), Some(true)), human("bob", "Bob", 1480)));
+        let mut unrated = provisional(human("bob", "Bob", 1480), Some(true));
+        unrated.rating = None;
+        assert!(!marked(human("myuser", "MyUser", 1500), unrated));
+        let parsed: GamePlayerUser = serde_json::from_value(serde_json::json!({
+            "user": {"id": "bob", "name": "Bob"}, "rating": 1480, "provisional": true,
+        })).unwrap();
+        assert_eq!(parsed.provisional, Some(true));
+        let lenient: GamePlayerUser = serde_json::from_value(serde_json::json!({
+            "user": {"id": "bob", "name": "Bob"}, "rating": 1480, "provisional": "yes",
+        })).unwrap();
+        assert_eq!((lenient.provisional, lenient.rating), (None, Some(1480)), "a malformed flag is dropped alone");
     }
 
     #[test]

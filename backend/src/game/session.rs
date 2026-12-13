@@ -464,14 +464,15 @@ fn to_board_state(
     // (Round.apiAddTime), so rated games allow it too. It answers 200 but
     // gives nothing once the opponent has 2 hours (Clock.moretimeable), or in
     // correspondence before they have used an hour of their turn.
-    let give_time_resets_days = session.correspondence_gift_days(elapsed_ms);
-    let can_give_time = active
-        && !session.is_mandatory()
-        && session.opponent_is_human
-        && !session.give_time_refused
+    // No frame marks the hour passing (keep-alives are not boards), so a
+    // correspondence gift that is only waiting for it says how long.
+    let gift_allowed = active && !session.is_mandatory() && session.opponent_is_human && !session.give_time_refused;
+    let correspondence_gift = session.correspondence_gift(elapsed_ms).filter(|_| gift_allowed);
+    let can_give_time = gift_allowed
         && (session.initial_clock_ms.is_some() && session.opponent_clock_ms() < MORETIME_LIMIT_MS
-            || give_time_resets_days.is_some());
-    let give_time_resets_days = give_time_resets_days.filter(|_| can_give_time);
+            || correspondence_gift.is_some_and(|(_, wait_ms)| wait_ms == 0));
+    let give_time_resets_days = correspondence_gift.map(|(days, _)| days);
+    let give_time_available_in_ms = correspondence_gift.map(|(_, wait_ms)| wait_ms).filter(|&wait_ms| wait_ms > 0);
     let correspondence_time_ms =
         (active && session.correspondence_days.is_some() && session.prior_moves_before_prediction.is_none()).then(|| {
             let remaining = session.position.turn().fold_wb(state.wtime, state.btime);
@@ -527,6 +528,7 @@ fn to_board_state(
         takeback_available_in_ms: offers.takeback_wait.map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
         can_give_time,
         give_time_resets_days,
+        give_time_available_in_ms,
         capture_update: capture_update.map(Box::new),
         move_history,
         initial_in_check: position_history.as_ref().map(|_| session.initial_in_check),
@@ -856,11 +858,15 @@ impl GameSession {
 
     /// lila Moretimer's correspondence branch: on the opponent's turn, once
     /// they have used more than an hour of it (CorrespondenceClock.moretimeable),
-    /// add-time restarts their turn with the full days.
-    fn correspondence_gift_days(&self, elapsed_ms: u64) -> Option<u32> {
+    /// add-time restarts their turn with the full days. Returns the days and
+    /// how long until then (0 once it is offered). lila counts whole seconds
+    /// from the move, so an hour is only past at 3,601 of them; one more
+    /// second covers the truncation of the time the stream reported.
+    fn correspondence_gift(&self, elapsed_ms: u64) -> Option<(u32, u64)> {
         let days = self.correspondence_days.filter(|_| self.opponent_to_move())?;
         let full_ms = u64::from(days) * 86_400_000;
-        (self.opponent_clock_ms().saturating_sub(elapsed_ms) < full_ms.saturating_sub(3_600_000)).then_some(days)
+        let remaining_ms = self.opponent_clock_ms().saturating_sub(elapsed_ms);
+        Some((days, remaining_ms.saturating_sub(full_ms.saturating_sub(3_602_000))))
     }
 
     /// The correspondence gift reaches no stream (lila publishes BoardMoretime
@@ -2955,8 +2961,9 @@ mod tests {
     fn a_correspondence_gift_restarts_the_opponents_turn() {
         const DAY_MS: u64 = 86_400_000;
         let board = |session: &GameSession| match session.board_update() {
-            BackendMessage::BoardState { can_give_time, give_time_resets_days, correspondence_time_ms, .. } =>
-                (can_give_time, give_time_resets_days, correspondence_time_ms.map(|time| *time)),
+            BackendMessage::BoardState {
+                can_give_time, give_time_resets_days, give_time_available_in_ms, correspondence_time_ms, ..
+            } => (can_give_time, give_time_resets_days, give_time_available_in_ms, correspondence_time_ms.map(|time| *time)),
             _ => panic!("expected BoardState"),
         };
         let opened = |moves: &str, wtime: u64, btime: u64| {
@@ -2967,23 +2974,32 @@ mod tests {
             (full.state.wtime, full.state.btime) = (wtime, btime);
             GameSession::from_game_full(&full, "my-id").unwrap().0
         };
-        // Black to move, with less than 3 days less an hour left.
-        let mut session = opened("e2e4", 3 * DAY_MS, 3 * DAY_MS - 3_600_001);
-        assert!(board(&session).0);
-        assert_eq!(board(&session).1, Some(3));
-        // Within the first hour of their turn Lichess gives nothing.
-        assert!(!board(&opened("e2e4", 3 * DAY_MS, 3 * DAY_MS - 3_600_000)).0);
+        // Black to move, with more than an hour of the 3 days used: lila
+        // counts whole seconds, so that is 3,601 of them, and one more covers
+        // the truncated time the stream reported.
+        let mut session = opened("e2e4", 3 * DAY_MS, 3 * DAY_MS - 3_602_000);
+        assert_eq!(board(&session), (true, Some(3), None, Some(3 * DAY_MS - 3_602_000)));
+        // Within the first hour of their turn Lichess gives nothing: the board
+        // says when it will, since no frame marks the hour passing.
+        let early = board(&opened("e2e4", 3 * DAY_MS, 3 * DAY_MS - 3_600_000));
+        assert_eq!((early.0, early.1), (false, Some(3)), "the label is ready");
+        assert!(early.2.is_some_and(|wait| (1_000..=2_000).contains(&wait)), "{early:?}");
         // Nor on our own turn.
-        assert!(!board(&opened("e2e4 e7e5", DAY_MS, 3 * DAY_MS)).0);
+        assert_eq!(board(&opened("e2e4 e7e5", DAY_MS, 3 * DAY_MS)), (false, None, None, Some(DAY_MS)));
+        // Nor against a refusal, which leaves nothing to wait for.
+        let mut refused = opened("e2e4", 3 * DAY_MS, 3 * DAY_MS - 60_000);
+        refused.give_time_refused = true;
+        assert_eq!(board(&refused), (false, None, None, Some(3 * DAY_MS - 60_000)));
 
         assert!(session.mark_time_given());
-        let (can_give, days, shown) = board(&session);
-        assert_eq!((can_give, days), (false, None), "their turn starts again");
+        let (can_give, days, wait, shown) = board(&session);
+        assert_eq!((can_give, days), (false, Some(3)), "their turn starts again");
+        assert!(wait.is_some_and(|wait| wait > 3_600_000 && wait <= 3_602_000), "{wait:?}");
         assert!(shown.is_some_and(|time| time > 3 * DAY_MS - 1_000), "{shown:?}");
         // A real-time gift comes back on the stream instead.
         let (mut timed, _) = GameSession::from_game_full(&sample_full("e2e4"), "my-id").unwrap();
         assert!(!timed.mark_time_given());
-        assert_eq!(board(&timed).1, None);
+        assert_eq!((board(&timed).1, board(&timed).2), (None, None));
     }
 
     #[test]

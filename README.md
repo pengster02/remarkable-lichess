@@ -441,7 +441,8 @@ lichess.org and its opening explorer:
   token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the
-  opponent's day, a game against Stockfish, draw offers,
+  opponent's day (and says when the next one is offered), a game against
+  Stockfish, draw offers,
   takebacks that follow the account's preference, abort, time gifts (one
   refused for want of the token's challenge:write scope) and a second action
   while one posts, resigning, an arena berserk and an arena without one, a
@@ -469,12 +470,13 @@ lichess.org and its opening explorer:
   directions, a token without challenge permission, real-time and
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload (a challenge's limit is its account's own).
-- History and review: history paging and filters, a game Lichess no longer
-  has, a page or a game too large to send, PGN export, failed and rate-limited
-  loads, cancelled loads, review with Lichess's suggested lines and both
-  players' summaries, cloud evaluations and a full evaluation queue, a
-  set-position review proven by the board or kept for it, the opening explorer
-  and saved variations.
+- History and review: history paging and filters, a game drawn on time named
+  from its final position, a provisional opponent rating, a game Lichess no
+  longer has, a page or a game too large to send, PGN export, failed and
+  rate-limited loads, cancelled loads, review with Lichess's suggested lines
+  and both players' summaries, cloud evaluations and a full evaluation queue,
+  a set-position review proven by the board or kept for it, the opening
+  explorer and saved variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`

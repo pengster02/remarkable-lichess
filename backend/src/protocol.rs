@@ -589,6 +589,9 @@ pub struct HistoryGameSummary {
     pub game_id: String,
     pub opponent_name: Option<String>,
     pub opponent_rating: Option<u32>,
+    // The opponent's rating is provisional ("1555?" on Lichess). Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opponent_provisional: bool,
     pub your_color: Option<&'static str>,
     // Neutral winner colors are sent when user perspective is unavailable.
     pub result: String,
@@ -747,6 +750,9 @@ pub struct ReviewOpponent {
     pub rating: Option<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub name_is_fallback: bool,
+    // The rating is provisional ("1555?" on Lichess). Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub provisional: bool,
 }
 
 // A side-specific value preserves earlier evidence only where the export lacks
@@ -1247,6 +1253,11 @@ pub enum BackendMessage {
         // (lila Moretimer) instead of adding 15 seconds. Absent otherwise.
         #[serde(skip_serializing_if = "Option::is_none")]
         give_time_resets_days: Option<u32>,
+        // How long until that correspondence gift is offered: lila gives
+        // nothing before the opponent has used an hour of their turn.
+        // Meanwhile can_give_time is false. No board is sent when it lapses.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        give_time_available_in_ms: Option<u64>,
         // Move/position history, delivered incrementally. On a full sync (game
         // load, resume, reconnect, or a takeback that rewrote the line) both
         // arrays are sent whole and the frontend replaces its copy. On a normal
@@ -2087,6 +2098,7 @@ mod tests {
             game_id: "abcd1234".into(),
             opponent_name: Some("Bob".into()),
             opponent_rating: Some(1500),
+            opponent_provisional: false,
             your_color: Some("white"),
             result: "win".into(),
             termination: "Checkmate".into(),
@@ -2109,14 +2121,14 @@ mod tests {
         // Rows without terms keep the earlier wire shape.
         let legacy = history(vec![row.clone()]);
         let fields = legacy["games"][0].as_object().unwrap();
-        for key in ["clock_initial_seconds", "clock_increment_seconds", "days_per_turn"] {
+        for key in ["clock_initial_seconds", "clock_increment_seconds", "days_per_turn", "opponent_provisional"] {
             assert!(!fields.contains_key(key), "{key} should be omitted");
         }
         assert_eq!(legacy["games"][0]["speed"], "blitz");
         assert_eq!(legacy["games"][0]["opening_name"], serde_json::Value::Null);
 
         let clock = HistoryGameSummary {
-            clock_initial_seconds: Some(30), clock_increment_seconds: Some(0), ..row.clone()
+            clock_initial_seconds: Some(30), clock_increment_seconds: Some(0), opponent_provisional: true, ..row.clone()
         };
         let correspondence = HistoryGameSummary {
             game_id: "corr1234".into(), speed: Some("correspondence".into()), days_per_turn: Some(3), ..row
@@ -2124,6 +2136,7 @@ mod tests {
         let wire = history(vec![clock, correspondence]);
         assert_eq!(wire["games"][0]["clock_initial_seconds"], 30);
         assert_eq!(wire["games"][0]["clock_increment_seconds"], 0);
+        assert_eq!(wire["games"][0]["opponent_provisional"], true);
         assert!(wire["games"][0].get("days_per_turn").is_none());
         assert_eq!(wire["games"][1]["days_per_turn"], 3);
         assert!(wire["games"][1].get("clock_initial_seconds").is_none());
@@ -2349,7 +2362,7 @@ mod tests {
             analysis: vec![],
             your_color: Some("black"),
             archive_opponent: Some(ReviewOpponent {
-                name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false,
+                name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false, provisional: true,
             }),
             opponent_analysis: None,
             archive_analysis: Some(GameAnalysisSummary {
@@ -2381,7 +2394,7 @@ mod tests {
         assert!(!json.contains("archive_in_progress"));
         assert!(json.contains(r#""your_color":"black""#));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_opponent"],
-                   serde_json::json!({"name": "Archive Owl", "rating": 1611}));
+                   serde_json::json!({"name": "Archive Owl", "rating": 1611, "provisional": true}));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_analysis"],
                    serde_json::json!({"inaccuracies": 2, "mistakes": 0, "blunders": null, "acpl": 32, "accuracy": 89}));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["archive_details"],
@@ -2729,6 +2742,7 @@ mod tests {
             takeback_available_in_ms: None,
             can_give_time: true,
             give_time_resets_days: None,
+            give_time_available_in_ms: None,
             move_history: Some(vec![].into_boxed_slice()),
             position_history: Some(vec!["startpos".into()].into_boxed_slice()),
             omitted_history_initial_fen: None,
