@@ -954,6 +954,10 @@ pub enum BackendMessage {
         request_id: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
+        // The wait holds only the account this sign-in named (Lichess limits
+        // the account read per user): another account can still sign in.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        account_only: bool,
     },
     // Separate replies let the game list appear while ratings load. One
     // combined reply blocks resume, and unscoped replies can replace newer data.
@@ -1101,7 +1105,13 @@ pub enum BackendMessage {
     ChallengeDetailsCooldown { retry_after_ms: u64 },
     // Replays a sign-in wait to a reloaded, signed-out screen, whose token
     // prompt would otherwise offer a paste the backend will refuse.
-    SignInCooldown { retry_after_ms: u64, message: String },
+    SignInCooldown {
+        retry_after_ms: u64,
+        message: String,
+        // As on LoginFailed: the wait holds only the account that met it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        account_only: bool,
+    },
     ComputerGameCreated {
         game_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2574,10 +2584,16 @@ mod tests {
     fn reload_replays_name_the_post_and_the_sign_in_wait() {
         let posting = serde_json::to_string(&BackendMessage::CorrespondenceSeekPosting { request_id: 7, days: 3 }).unwrap();
         assert_eq!(posting, r#"{"type":"CorrespondenceSeekPosting","request_id":7,"days":3}"#);
-        let wait = serde_json::to_string(&BackendMessage::SignInCooldown {
-            retry_after_ms: 4000, message: "Lichess limited sign-in requests.".into(),
+        let wait = |account_only| serde_json::to_string(&BackendMessage::SignInCooldown {
+            retry_after_ms: 4000, message: "Lichess limited sign-in requests.".into(), account_only,
         }).unwrap();
-        assert_eq!(wait, r#"{"type":"SignInCooldown","retry_after_ms":4000,"message":"Lichess limited sign-in requests."}"#);
+        assert_eq!(wait(false), r#"{"type":"SignInCooldown","retry_after_ms":4000,"message":"Lichess limited sign-in requests."}"#);
+        assert_eq!(wait(true),
+            r#"{"type":"SignInCooldown","retry_after_ms":4000,"message":"Lichess limited sign-in requests.","account_only":true}"#);
+        let failed = serde_json::to_value(BackendMessage::LoginFailed {
+            reason: "Lichess limited sign-in requests.".into(), request_id: Some(3), retry_after_ms: Some(4000), account_only: false,
+        }).unwrap();
+        assert!(failed.get("account_only").is_none(), "{failed}");
     }
 
     #[test]

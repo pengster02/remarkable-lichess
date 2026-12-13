@@ -1062,8 +1062,8 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
 /// Game history pages through the router, with the cursor carried by the
 /// frontend between pages. Two games share the page boundary's timestamp, so
 /// Lichess sends the earlier one again; it must not be listed twice. A game
-/// drawn on time is named from its final position, and a provisional
-/// opponent rating is marked. Then one game's PGN is exported and saved
+/// drawn on time is named from its final position, one drawn by repetition
+/// from its moves, and a provisional opponent rating is marked. Then one game's PGN is exported and saved
 /// exactly as Lichess sent it.
 #[cfg(feature = "test-endpoint")]
 fn history_pages_without_repeats_and_exports_pgn_unchanged() {
@@ -1080,8 +1080,15 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
         },
         "clock": {"initial": 600, "increment": 0, "totalTime": 600},
     }).to_string();
-    // Black flagged against a lone king: a draw, as Lichess names it.
-    let row = |index: i64| if index != 1 { row(index) } else {
+    // Black flagged against a lone king: a draw, as Lichess names it. A
+    // draw by repetition shows in the moves.
+    let row = |index: i64| if index == 2 {
+        let mut repeated: Value = serde_json::from_str(&row(2)).unwrap();
+        repeated["status"] = json!("draw");
+        repeated.as_object_mut().unwrap().remove("winner");
+        repeated["moves"] = json!("Nf3 Nf6 Ng1 Ng8 Nf3 Nf6 Ng1 Ng8");
+        repeated.to_string()
+    } else if index != 1 { row(index) } else {
         let mut drawn: Value = serde_json::from_str(&row(1)).unwrap();
         drawn["status"] = json!("outoftime");
         drawn.as_object_mut().unwrap().remove("winner");
@@ -1105,8 +1112,12 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
     let drawn = &first["games"][1];
     assert_eq!((&drawn["result"], &drawn["termination"]), (&json!("draw"), &json!("Black ran out of time")), "{drawn}");
     assert_eq!(drawn["opponent_provisional"], true, "{drawn}");
+    assert_eq!(first["games"][2]["termination"], "Threefold repetition", "{first}");
+    assert!(first["games"][2].get("moves").is_none(), "the moves are not sent on: {first}");
     assert!(first["games"][0].get("opponent_provisional").is_none(), "{first}");
-    assert!(lichess.requests().iter().any(|request| request.starts_with(HISTORY) && request.contains("lastFen=true")),
+    assert!(lichess.requests().iter().any(|request| {
+        request.starts_with(HISTORY) && request.contains("lastFen=true") && request.contains("moves=true")
+    }),
         "{:#?}", lichess.requests());
 
     // Lichess answers "until" with every game before it, the tied one included.
@@ -2474,6 +2485,12 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     lichess.route("DELETE /api/token", 204, json!({}));
     frontend.send(json!({"type": "LogOut"}));
     frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+    // A reloaded sign-in screen is told the wait holds that account only.
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the reloaded sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    let cooldown = replies.iter().find(|reply| reply["type"] == "SignInCooldown")
+        .unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"));
+    assert_eq!(cooldown["account_only"], true, "{cooldown}");
     lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
     lichess.route("POST /api/token/test", 200, json!({
         "lip_me_again": {"userId": "me", "scopes": "board:play"}, "lip_other": {"userId": "other", "scopes": "board:play"},
@@ -2487,6 +2504,7 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     let refused = replies.iter().find(|reply| settled(749)(reply)).unwrap();
     assert_eq!(refused["type"], "LoginFailed", "{refused}");
     assert!(refused["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{refused}");
+    assert_eq!(refused["account_only"], true, "another account can still sign in: {refused}");
     assert_eq!(account_reads(), asked, "the account is not read again: {:#?}", lichess.requests());
     frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": 750}));
     let replies = frontend.read_until("another account's paste", |replies| replies.iter().any(settled(750)));
@@ -4135,6 +4153,7 @@ fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
         let replies = frontend.read_until("the limited sign-in", |replies| answered(replies, request_id));
         let failed = replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap();
         assert_eq!((&failed["type"], &failed["reason"]), (&json!("LoginFailed"), &json!("Lichess limited sign-in requests.")), "{failed}");
+        assert!(failed.get("account_only").is_none(), "an unknown account's wait holds every sign-in: {failed}");
         failed["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait is named: {failed}"))
     };
     let wait = refused(&mut frontend, 730);
@@ -4163,6 +4182,7 @@ fn a_rate_limited_sign_in_is_waited_out_on_the_tablet() {
     let position = |kind: &str| replies.iter().position(|reply| reply["type"] == kind);
     let cooldown = &replies[position("SignInCooldown").unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"))];
     assert_eq!(cooldown["message"], "Lichess limited sign-in requests.", "{cooldown}");
+    assert!(cooldown.get("account_only").is_none(), "{cooldown}");
     assert!(cooldown["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{cooldown}");
     assert!(position("SignInCooldown") < position("AuthenticationRequired"), "{replies:#?}");
     assert_eq!(sent(), asked, "{:#?}", lichess.requests());

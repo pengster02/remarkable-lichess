@@ -141,16 +141,19 @@ enum SignInWaitFor {
 }
 
 enum AccountProfileError {
-    CoolingDown(RetryWait),
+    // The wait, and whether it holds only the account that met it.
+    CoolingDown(RetryWait, bool),
     Read(anyhow::Error),
 }
 
 impl AccountProfile {
     // `account` is the account the read is for, if it is known yet.
     fn pending_cooldown(&self, account: Option<&str>) -> Option<RetryWait> {
-        self.pending_wait()
-            .filter(|held| held.account.is_none() || held.account.as_deref() == account)
-            .map(|held| held.wait)
+        self.pending_hold(account).map(|held| held.wait)
+    }
+
+    fn pending_hold(&self, account: Option<&str>) -> Option<ProfileWait> {
+        self.pending_wait().filter(|held| held.account.is_none() || held.account.as_deref() == account)
     }
 
     fn pending_wait(&self) -> Option<ProfileWait> {
@@ -165,8 +168,8 @@ impl AccountProfile {
 
     async fn read(&self, client: &LichessClient, account: Option<&str>) -> Result<Account, AccountProfileError> {
         let _guard = self.read_lock.lock().await;
-        if let Some(wait) = self.pending_cooldown(account) {
-            return Err(AccountProfileError::CoolingDown(wait));
+        if let Some(held) = self.pending_hold(account) {
+            return Err(AccountProfileError::CoolingDown(held.wait, held.account.is_some()));
         }
         match client.get_account().await {
             Ok(read) => Ok(read),
@@ -175,8 +178,9 @@ impl AccountProfile {
                     return Err(AccountProfileError::Read(error));
                 };
                 let account = account.filter(|_| wait.reason == ReadWaitReason::RateLimited).map(str::to_owned);
+                let account_only = account.is_some();
                 *self.cooldown.lock().expect("profile retry lock poisoned") = Some(ProfileWait { wait, account });
-                Err(AccountProfileError::CoolingDown(wait))
+                Err(AccountProfileError::CoolingDown(wait, account_only))
             }
         }
     }
@@ -1385,7 +1389,8 @@ enum SignInError {
     Rejected,
     MissingBoardScope,
     CredentialCoolingDown(RetryWait),
-    ProfileCoolingDown(RetryWait),
+    // The wait, and whether it holds only the account that met it.
+    ProfileCoolingDown(RetryWait, bool),
     Qr(String),
 }
 
@@ -1405,7 +1410,7 @@ impl From<anyhow::Error> for SignInError {
 }
 
 impl SignInRequest {
-    fn cooling_down(self, remaining: Duration, wait_reason: ReadWaitReason) -> BackendMessage {
+    fn cooling_down(self, remaining: Duration, wait_reason: ReadWaitReason, account_only: bool) -> BackendMessage {
         let message = wait_reason.sign_in_message();
         let retry_after_ms = Some(retry_wait_ms(remaining));
         if self.method == SignInMethod::Saved {
@@ -1420,14 +1425,17 @@ impl SignInRequest {
             let reason = format!("{message} Wait {seconds}s before trying again.");
             return BackendMessage::TokenInvalid { reason };
         }
-        BackendMessage::LoginFailed { reason: message.into(), request_id: self.request_id, retry_after_ms }
+        BackendMessage::LoginFailed { reason: message.into(), request_id: self.request_id, retry_after_ms, account_only }
     }
 
     fn failure(self, error: SignInError) -> BackendMessage {
         let reason = match error {
             SignInError::Qr(reason) => reason,
-            SignInError::ProfileCoolingDown(wait) | SignInError::CredentialCoolingDown(wait) => {
-                return self.cooling_down(wait.remaining_duration().unwrap_or_default(), wait.reason);
+            SignInError::ProfileCoolingDown(wait, account_only) => {
+                return self.cooling_down(wait.remaining_duration().unwrap_or_default(), wait.reason, account_only);
+            }
+            SignInError::CredentialCoolingDown(wait) => {
+                return self.cooling_down(wait.remaining_duration().unwrap_or_default(), wait.reason, false);
             }
             SignInError::Rejected => {
                 if self.method == SignInMethod::Saved || self.request_id.is_none() {
@@ -1453,7 +1461,7 @@ impl SignInRequest {
             }
             SignInError::Verification(answer) => sign_in_check_message("Could not verify your sign-in.", answer.as_deref()),
         };
-        BackendMessage::LoginFailed { reason, request_id: self.request_id, retry_after_ms: None }
+        BackendMessage::LoginFailed { reason, request_id: self.request_id, retry_after_ms: None, account_only: false }
     }
 }
 
@@ -1963,7 +1971,7 @@ impl LichessBackend {
                 self.send(replier, &BackendMessage::LoginFailed {
                     request_id: request.request_id,
                     reason: "Could not save the verified sign-in on this device.".into(),
-                    retry_after_ms: None,
+                    retry_after_ms: None, account_only: false,
                 });
                 return;
             }
@@ -2036,23 +2044,28 @@ impl LichessBackend {
         }
     }
 
-    fn sign_in_wait(&self, credential: SignInWaitFor) -> Option<(Duration, ReadWaitReason)> {
+    // The longest gate, and whether it holds only the account that met it
+    // (so another account's sign-in is not held while it runs).
+    fn sign_in_wait(&self, credential: SignInWaitFor) -> Option<(Duration, ReadWaitReason, bool)> {
         let sign_in_wait = self.sign_in_retry_after.lock().expect("sign-in retry deadline lock poisoned")
-            .as_ref().and_then(RetryWait::remaining);
+            .as_ref().and_then(RetryWait::remaining).map(|(remaining, reason)| (remaining, reason, false));
         let profile_wait = match credential {
-            SignInWaitFor::NewSignIn => self.account_profile.pending_cooldown(None),
-            SignInWaitFor::Screen => self.account_profile.pending_wait().map(|held| held.wait),
-        }.and_then(|wait| wait.remaining());
+            SignInWaitFor::NewSignIn => self.account_profile.pending_hold(None),
+            SignInWaitFor::Screen => self.account_profile.pending_wait(),
+        }.and_then(|held| held.wait.remaining().map(|(remaining, reason)| (remaining, reason, held.account.is_some())));
         // Carry the reason for the longest gate. A shorter wait unlocks early,
         // while defaulting to the sign-in reason can mislabel a profile outage.
-        sign_in_wait.into_iter().chain(profile_wait).max_by_key(|(remaining, _)| *remaining)
+        // A gate that holds everyone makes the whole wait hold everyone.
+        let everyone = sign_in_wait.is_some() || profile_wait.is_some_and(|(_, _, account_only)| !account_only);
+        sign_in_wait.into_iter().chain(profile_wait).max_by_key(|(remaining, _, _)| *remaining)
+            .map(|(remaining, reason, _)| (remaining, reason, !everyone))
     }
 
     fn sign_in_allowed(&self, replier: &BackendReplier<Self>, request: SignInRequest) -> bool {
-        let Some((remaining, reason)) = self.sign_in_wait(SignInWaitFor::NewSignIn) else {
+        let Some((remaining, reason, account_only)) = self.sign_in_wait(SignInWaitFor::NewSignIn) else {
             return true;
         };
-        self.send(replier, &request.cooling_down(remaining, reason));
+        self.send(replier, &request.cooling_down(remaining, reason, account_only));
         false
     }
 
@@ -2067,7 +2080,7 @@ impl LichessBackend {
         }
         if token.is_empty() {
             self.send(replier, &BackendMessage::LoginFailed {
-                request_id, reason: "Enter a personal access token.".into(), retry_after_ms: None,
+                request_id, reason: "Enter a personal access token.".into(), retry_after_ms: None, account_only: false,
             });
             return;
         }
@@ -2105,7 +2118,7 @@ impl LichessBackend {
             self.send(replier, &BackendMessage::LoginFailed {
                 request_id,
                 reason: "Use a personal access token to sign in with the emulator.".into(),
-                retry_after_ms: None,
+                retry_after_ms: None, account_only: false,
             });
             return;
         }
@@ -2123,7 +2136,7 @@ impl LichessBackend {
             Ok(pending) => pending,
             Err(e) => {
                 log::warn!("start_login: {e}");
-                self.send(replier, &BackendMessage::LoginFailed { request_id, reason: e.to_string(), retry_after_ms: None });
+                self.send(replier, &BackendMessage::LoginFailed { request_id, reason: e.to_string(), retry_after_ms: None, account_only: false });
                 return;
             }
         };
@@ -2131,7 +2144,7 @@ impl LichessBackend {
             Ok(qr) => qr,
             Err(e) => {
                 log::warn!("start_login: {e}");
-                self.send(replier, &BackendMessage::LoginFailed { request_id, reason: e.to_string(), retry_after_ms: None });
+                self.send(replier, &BackendMessage::LoginFailed { request_id, reason: e.to_string(), retry_after_ms: None, account_only: false });
                 return;
             }
         };
@@ -3860,7 +3873,7 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
     };
     let account = profile.read(&client, early_grant.as_ref().map(|grant| grant.user_id.as_str())).await
         .map_err(|error| match error {
-            AccountProfileError::CoolingDown(wait) => SignInError::ProfileCoolingDown(wait),
+            AccountProfileError::CoolingDown(wait, account_only) => SignInError::ProfileCoolingDown(wait, account_only),
             AccountProfileError::Read(error) => error.into(),
         })?;
     // Account access needs no scope. A live Board stream needs a game, and
@@ -5269,7 +5282,7 @@ async fn refresh_home_ratings(
             *cache.lock().expect("home ratings lock poisoned") = ratings.clone();
             (ratings, None, None)
         }
-        Err(AccountProfileError::CoolingDown(wait)) => {
+        Err(AccountProfileError::CoolingDown(wait, _)) => {
             let ms = retry_wait_ms(wait.remaining_duration().unwrap_or_default());
             (cache.lock().expect("home ratings lock poisoned").clone(),
                 Some(wait.reason.home_ratings_message().into()), Some(ms))
@@ -6893,9 +6906,9 @@ impl AppLoadBackend for LichessBackend {
                 self.send(replier, &BackendMessage::GameExportCooldown { retry_after_ms: retry_wait_ms(remaining) });
             }
             if self.client.is_none() {
-                if let Some((remaining, reason)) = self.sign_in_wait(SignInWaitFor::Screen) {
+                if let Some((remaining, reason, account_only)) = self.sign_in_wait(SignInWaitFor::Screen) {
                     self.send(replier, &BackendMessage::SignInCooldown {
-                        retry_after_ms: retry_wait_ms(remaining), message: reason.sign_in_message().into(),
+                        retry_after_ms: retry_wait_ms(remaining), message: reason.sign_in_message().into(), account_only,
                     });
                 }
             }
@@ -7963,6 +7976,8 @@ mod history_summary_tests {
             clock: None,
             days_per_turn: None,
             last_fen: None,
+            moves: None,
+            initial_fen: None,
         }
     }
 

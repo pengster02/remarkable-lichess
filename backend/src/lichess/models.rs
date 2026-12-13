@@ -776,6 +776,12 @@ pub struct HistoryGame {
     // The final position (GameApiV2's lastFen flag): History asks for no moves.
     #[serde(default, rename = "lastFen", deserialize_with = "deserialize_optional_metadata")]
     pub last_fen: Option<String>,
+    // The moves, in SAN, and a set position's start: a drawn game's
+    // repetition shows only in them. Never sent on.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub moves: Option<String>,
+    #[serde(default, rename = "initialFen", deserialize_with = "deserialize_optional_metadata")]
+    pub initial_fen: Option<String>,
 }
 
 // Export clocks are whole seconds, unlike the Board stream's milliseconds
@@ -818,9 +824,23 @@ where
 impl HistoryGame {
     pub(crate) fn history_outcome(&self, player_color: Option<Color>) -> (String, String) {
         let (result, termination) = self.archive_outcome(player_color);
+        // A draw's repetition shows only in the moves: replay them, as the live
+        // board does, for a draw the final position names no other cause of.
+        if let (ArchiveStatus::Name(status), Some(moves), false) = (&self.status, &self.moves, termination.is_empty()) {
+            let sans = moves.split_whitespace().collect::<Vec<_>>();
+            let replay = (status == "draw").then(|| {
+                crate::game::replay::replay_export(self.variant.as_deref(), self.initial_fen.as_deref(), &sans).ok()
+            }).flatten();
+            if let Some(reason) = replay.as_ref()
+                .and_then(|replay| crate::game::rules::starting_position(replay.fens.last()?).ok().map(|end| (replay, end)))
+                .and_then(|(replay, end)| crate::game::outcome::final_position_reason(status, self.winner, &end, &replay.fens, false))
+            {
+                return (result, reason);
+            }
+        }
         // What only the final position tells, as on the live board: who flagged
         // or left in a drawn ending, and a draw's insufficient material or
-        // fifty moves (lila GameUi.gameEndStatus). Repetition needs the moves.
+        // fifty moves (lila GameUi.gameEndStatus).
         if let (ArchiveStatus::Name(status), Some(fen), false) = (&self.status, &self.last_fen, termination.is_empty()) {
             let chess_rules = matches!(self.variant.as_deref(), None | Some("standard" | "fromPosition" | "chess960"));
             if let Some(reason) = crate::game::rules::starting_position(fen).ok().filter(|_| chess_rules)
@@ -2314,6 +2334,35 @@ mod tests {
         assert_eq!(row("draw", None, Some("r3k3/8/8/8/8/8/8/R3K3 w - - 4 30"), "standard"), ("draw".into(), "Draw".into()));
         assert_eq!(row("outoftime", None, Some(lone), "atomic"), ("draw".into(), "Time expired".into()));
         assert_eq!(row("outoftime", None, Some("not a fen"), "standard"), ("draw".into(), "Time expired".into()));
+    }
+
+    #[test]
+    fn history_names_a_repetition_from_the_moves() {
+        let row = |status: &str, moves: &str, extra: serde_json::Value| {
+            let mut row = serde_json::json!({
+                "id": "abcd1234", "status": status, "variant": "standard", "moves": moves,
+                "players": {"white": {"user": {"id": "player"}}, "black": {}},
+            });
+            row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<HistoryGame>(row).unwrap().history_outcome(Some(Color::White))
+        };
+        let shuffle = "Nf3 Nf6 Ng1 Ng8 Nf3 Nf6 Ng1 Ng8";
+        let none = serde_json::json!({});
+        assert_eq!(row("draw", shuffle, none.clone()), ("draw".into(), "Threefold repetition".into()));
+        // Short of a third time it is an agreement, which the export does not name.
+        assert_eq!(row("draw", "Nf3 Nf6 Ng1 Ng8", none.clone()), ("draw".into(), "Draw".into()));
+        // A set position replays from its own start.
+        let start = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1";
+        let rook = "Ra2 Kd8 Ra1 Ke8 Ra2 Kd8 Ra1 Ke8";
+        let set = serde_json::json!({"variant": "fromPosition", "initialFen": start});
+        assert_eq!(row("draw", rook, set.clone()), ("draw".into(), "Threefold repetition".into()));
+        // Without its start, or with moves that do not replay, the row keeps
+        // what the final position says.
+        let unset = serde_json::json!({"variant": "fromPosition"});
+        assert_eq!(row("draw", rook, unset), ("draw".into(), "Draw".into()));
+        assert_eq!(row("draw", "Nf3 Qxh7", none.clone()), ("draw".into(), "Draw".into()));
+        // Other endings are not replayed for.
+        assert_eq!(row("resign", shuffle, serde_json::json!({"winner": "white"})), ("win".into(), "Black resigned".into()));
     }
 
     #[test]

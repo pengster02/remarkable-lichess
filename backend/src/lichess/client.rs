@@ -720,7 +720,8 @@ impl LichessClient {
             ("max".to_string(), max.to_string()),
             ("opening".to_string(), "true".to_string()),
             ("accuracy".to_string(), "true".to_string()),
-            ("moves".to_string(), "false".to_string()),
+            // The moves show a drawn game's repetition: about 8 KB a page.
+            ("moves".to_string(), "true".to_string()),
             // The final position names who flagged or left in a drawn ending.
             ("lastFen".to_string(), "true".to_string()),
         ];
@@ -2187,7 +2188,7 @@ mod tests {
             .and(query_param("max", "20"))
             .and(query_param("opening", "true"))
             .and(query_param("accuracy", "true"))
-            .and(query_param("moves", "false"))
+            .and(query_param("moves", "true"))
             .and(query_param("lastFen", "true"))
             .and(header("Accept", "application/x-ndjson"))
             .respond_with(ResponseTemplate::new(200).set_body_string(format!("{analyzed}\n{unanalyzed}\n")))
