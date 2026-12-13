@@ -218,6 +218,15 @@ pub(crate) fn is_challenge_read_denial(error: &anyhow::Error) -> bool {
     })
 }
 
+/// lila takes add-time with challenge:write, not board:play (Round.apiAddTime).
+#[cfg(feature = "transport")]
+pub(crate) fn is_give_time_denial(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<HttpResponseError>().is_some_and(|error| {
+        error.status == reqwest::StatusCode::FORBIDDEN &&
+            error.reason.as_deref() == Some("Missing scope: challenge:write")
+    })
+}
+
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn board_stream_rejection(error: &anyhow::Error) -> Option<&str> {
     let error = error.downcast_ref::<HttpResponseError>()?;
@@ -246,6 +255,12 @@ pub(crate) fn challenge_response_reason(error: &anyhow::Error) -> String {
 /// without a challengeCanceled event.
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn challenge_gone(error: &anyhow::Error) -> bool {
+    lichess_not_found(error)
+}
+
+/// Lichess answered 404: gone for good (a deleted game, say), not worth a retry.
+#[cfg(any(feature = "transport", test))]
+pub(crate) fn lichess_not_found(error: &anyhow::Error) -> bool {
     error.downcast_ref::<HttpResponseError>().is_some_and(|http| http.status == reqwest::StatusCode::NOT_FOUND)
 }
 
@@ -747,10 +762,23 @@ impl LichessClient {
             .checked_add(extra_rows).context("history page size exceeds the request limit")?;
         let until_ms = previous.map(|page| page.until_ms);
         let games = self.get_game_history(username, max, filters, until_ms).await?;
+        // Rated or color sends the read to lila's search index (GameApiV2
+        // guessIfConfigRequiresElasticSearch). It orders games by their last
+        // move, in whole seconds, and takes `until` up to and including its
+        // second; lila then keeps those created before `until`. Paging by
+        // creation time there skips games and fails on a correspondence game
+        // that ended after newer ones. A key of the last move's second, and a
+        // cutoff at that second's last millisecond, follows the index instead.
+        let indexed = filters.rated.is_some() || filters.color.is_some();
+        let key = |game: &HistoryGame| if indexed {
+            game.last_move_at.map(|at| at.div_euclid(1000) * 1000)
+        } else {
+            game.created_at
+        };
         // A bad page cannot establish a new boundary. Sorting cannot recover
         // omitted games, and dropping rows can consume the lookahead.
         let mut last_date = None;
-        for date in games.iter().filter_map(|game| game.created_at) {
+        for date in games.iter().filter_map(key) {
             anyhow::ensure!(until_ms.is_none_or(|until| date < until),
                 "Lichess returned a game outside the requested history window");
             anyhow::ensure!(last_date.is_none_or(|last| date <= last),
@@ -767,17 +795,17 @@ impl LichessClient {
         let boundary = remaining.clone().nth(HISTORY_PAGE_SIZE).map(|(_, game)| game)
             .or_else(|| games.last().filter(|_| games.len() >= max as usize));
         let next_cursor = if let Some(boundary) = boundary {
-            let cutoff = boundary.created_at
+            let cutoff = key(boundary)
                 .ok_or_else(|| anyhow!("Lichess did not provide a date for the next history page"))?;
-            let until_ms = cutoff.checked_add(1)
+            let until_ms = cutoff.checked_add(if indexed { 999 } else { 1 })
                 .ok_or_else(|| anyhow!("Lichess provided an invalid history date"))?;
             let same_cutoff = previous.filter(|page| page.until_ms == until_ms);
             let mut seen_at_cutoff = same_cutoff.map(|page| page.seen_at_cutoff.clone()).unwrap_or_default();
             // Track undated rows that could tie. Ignoring them can repeat a
             // page, and tracking every undated row can inflate the next read.
-            let cutoff_start = games.iter().rposition(|game| game.created_at.is_some_and(|date| date > cutoff))
+            let cutoff_start = games.iter().rposition(|game| key(game).is_some_and(|date| date > cutoff))
                 .map_or(0, |index| index + 1);
-            let could_tie = |game: &HistoryGame| game.created_at.is_none_or(|date| date == cutoff);
+            let could_tie = |game: &HistoryGame| key(game).is_none_or(|date| date == cutoff);
             for (_, game) in remaining.take(HISTORY_PAGE_SIZE)
                 .filter(|(index, game)| *index >= cutoff_start && could_tie(game))
             {
@@ -844,14 +872,19 @@ impl LichessClient {
     }
 
     pub async fn get_cloud_evaluation(&self, fen: &str) -> Result<Option<CloudEvaluation>> {
-        let resp = self
-            .send_logged(
-                "get_cloud_evaluation",
-                self.http
-                    .get(format!("{}/api/cloud-eval", self.base_url))
-                    .query(&[("fen", fen), ("multiPv", "1")]),
-            )
-            .await?;
+        // lila charges a signed-in lookup 1 of its daily per-IP budget and an
+        // anonymous one 2 (controllers/Api.cloudEval). The lookup needs no
+        // account, so a refused token falls back to asking anonymously.
+        let request = |signed_in: bool| {
+            let request = self.no_redirect_http
+                .get(format!("{}/api/cloud-eval", self.base_url))
+                .query(&[("fen", fen), ("multiPv", "1")]);
+            if signed_in { self.bearer(request) } else { request }
+        };
+        let mut resp = self.send_logged("get_cloud_evaluation", request(true)).await?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            resp = self.send_logged("get_cloud_evaluation", request(false)).await?;
+        }
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -2249,12 +2282,15 @@ mod tests {
         use wiremock::matchers::query_param;
 
         let server = MockServer::start().await;
+        // A filtered read is the search index's: last moves in whole seconds,
+        // so milliseconds and creation times say nothing about the order.
         let cutoff = 1_765_526_400_000_i64;
-        let until = (cutoff + 1).to_string();
+        let until = (cutoff + 999).to_string();
         let body = |ids: Vec<usize>| {
             ids.into_iter().map(|number| serde_json::json!({
                 "id": format!("arch{number:04}"),
-                "createdAt": if number < 43 { cutoff } else { cutoff - 1 },
+                "createdAt": cutoff - 90_000 + (number as i64 * 37 % 11) * 1000,
+                "lastMoveAt": if number < 43 { cutoff + (number as i64 * 53 % 997) } else { cutoff - 1 },
                 "players": { "white": {}, "black": {} },
             }).to_string()).collect::<Vec<_>>().join("\n")
         };
@@ -2290,13 +2326,42 @@ mod tests {
                 assert!(received.insert(game.id.unwrap()));
             }
             if let Some(page) = &older {
-                assert_eq!(page.until_ms, cutoff + 1);
+                assert_eq!(page.until_ms, cutoff + 999);
                 assert_eq!(page.seen_at_cutoff, received);
             }
             cursor = older;
         }
         assert!(cursor.is_none());
         assert_eq!(received, (0..45).map(|i| format!("arch{i:04}")).collect());
+    }
+
+    // A correspondence game created long ago but ended last shows first in a
+    // filtered read; the next page is cut at its last move's second.
+    #[tokio::test]
+    async fn filtered_history_follows_last_moves_not_creation() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        let second = 1_765_526_400_000_i64;
+        let rows = (0..21).map(|number: i64| serde_json::json!({
+            "id": format!("game{number:04}"),
+            // The first game is the oldest by far, then they get newer.
+            "createdAt": if number == 0 { second - 30 * 86_400_000 } else { second - 86_400_000 + number * 60_000 },
+            "lastMoveAt": second - number * 3_600_000 + 250,
+            "players": { "white": {}, "black": {} },
+        }).to_string()).collect::<Vec<_>>().join("\n");
+        Mock::given(method("GET")).and(path("/api/games/user/myuser"))
+            .and(query_param("color", "white"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(rows))
+            .expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let filters = GameHistoryFilters { rated: None, speed: None, color: Some("white".into()) };
+        let (games, cursor) = client.get_game_history_page("myuser", &filters, None).await.unwrap();
+        assert_eq!(games.len(), 20);
+        assert_eq!(games[0].id.as_deref(), Some("game0000"));
+        let cursor = cursor.unwrap();
+        assert_eq!(cursor.until_ms, second - 20 * 3_600_000 + 999);
+        assert_eq!(cursor.seen_at_cutoff.len(), 0);
     }
 
     #[tokio::test]
@@ -2713,6 +2778,7 @@ mod tests {
             .and(path("/api/cloud-eval"))
             .and(query_param("fen", fen))
             .and(query_param("multiPv", "1"))
+            .and(wiremock::matchers::header("authorization", "Bearer test-token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "depth": 31,
                 "fen": fen,
@@ -2727,6 +2793,25 @@ mod tests {
         assert_eq!(evaluation.depth, 31);
         assert_eq!(evaluation.pvs[0].cp, Some(24));
         assert_eq!(evaluation.pvs[0].moves, "e2e4 e7e5 g1f3");
+    }
+
+    #[tokio::test]
+    async fn cloud_evaluation_asks_anonymously_when_the_token_is_refused() {
+        let server = MockServer::start().await;
+        let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        Mock::given(method("GET")).and(path("/api/cloud-eval"))
+            .and(wiremock::matchers::header("authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({"error": "No such token"})))
+            .expect(1).mount(&server).await;
+        Mock::given(method("GET")).and(path("/api/cloud-eval"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "depth": 30, "fen": fen, "knodes": 1, "pvs": [{"cp": 20, "moves": "e2e4"}],
+            })))
+            .expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        assert_eq!(client.get_cloud_evaluation(fen).await.unwrap().unwrap().depth, 30);
+        let requests = server.received_requests().await.unwrap();
+        assert!(!requests[1].headers.contains_key("authorization"), "the retry carries no token");
     }
 
     #[tokio::test]

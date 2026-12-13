@@ -1466,6 +1466,26 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
     assert_eq!(refused(&mut frontend, "a second action", 159), "A board action is already in progress.");
     lichess.release("POST /api/round/g1/add-time/15");
     completed(&mut frontend, "the time gift", 161);
+    // A pasted token without challenge:write: Lichess refuses the gift
+    // (Round.apiAddTime), and the board stops offering it.
+    lichess.route("POST /api/round/g1/add-time/20", 403, json!({"error": "Missing scope: challenge:write"}));
+    frontend.send(json!({"type": "AddTime", "seconds": 20, "request_id": 164, "expected_game_id": "g1"}));
+    let replies = frontend.read_until("the refused gift and the board after it", |replies| {
+        answered(replies, 164) && replies.iter().any(|reply| reply["type"] == "BoardState" && reply["can_give_time"] == false)
+    });
+    let reply = replies.iter().find(|reply| reply["request_id"] == 164).unwrap();
+    assert_eq!(reply["message"], "Giving time needs a Lichess token with challenge:write permission.", "{reply}");
+    // So does the board opened again, for the rest of the sign-in.
+    let closed = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {GAME}")).count();
+    let closes = closed();
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while closed() == closes {
+        assert!(Instant::now() < deadline, "the stream was not hung up: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let board = resume(&lichess, &mut frontend, &moves, human());
+    assert_eq!(board.last["can_give_time"], false, "{}", board.last);
     lichess.route("POST /api/board/game/g1/takeback/true", 200, json!({"ok": true}));
     frontend.send(json!({
         "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 162,
@@ -1489,7 +1509,8 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
     assert_eq!(resigned["outcome"]["reason"], "White resigned", "{resigned}");
     let actions: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("POST /api/")).collect();
     assert_eq!(actions, [
-        "POST /api/token/test", "POST /api/round/g1/add-time/15", "POST /api/board/game/g1/takeback/true",
+        "POST /api/token/test", "POST /api/round/g1/add-time/15", "POST /api/round/g1/add-time/20",
+        "POST /api/board/game/g1/takeback/true",
         "POST /api/board/game/g1/resign",
     ], "each action posted once");
 }
@@ -2664,6 +2685,10 @@ fn history_and_exports_recheck_filters_and_wait_out_limits() {
     let reply = export_reply(&mut frontend, "hist0001", 311);
     assert_eq!(reply["message"], "Could not download the game's PGN from Lichess.", "{reply}");
     assert!(reply["retry_after_ms"].is_null(), "{reply}");
+    // A deleted game is gone for good: no retry advice.
+    lichess.route(EXPORT, 404, json!({"error": "Not found"}));
+    let reply = export_reply(&mut frontend, "hist0001", 314);
+    assert_eq!(reply["message"], "Lichess couldn't find this game.", "{reply}");
 
     lichess.route_with_headers(EXPORT, 503, json!({}), &[("retry-after", "30")]);
     let reply = export_reply(&mut frontend, "hist0001", 312);
@@ -2867,6 +2892,11 @@ fn a_set_position_review_is_proven_by_the_board() {
     let failed = review(&mut frontend, proven(503));
     assert_eq!(failed["message"], "Could not open this game. Try again.", "no HTTP details: {failed}");
     assert_eq!(exports(), 2);
+    lichess.route(EXPORT, 404, json!({"error": "Not found"}));
+    let failed = review(&mut frontend, proven(599));
+    assert_eq!(failed["message"], "Lichess couldn't find this game.", "gone for good: {failed}");
+    assert_eq!(exports(), 3);
+    lichess.route(EXPORT, 500, json!({"error": "boom"}));
 
     for (request_id, initial_fen, moves, status, message, pgn_fallback) in [
         (504, START, "e8=Q Kh6", "resign", "Lichess's export has different moves than this game. Try again or export its PGN.", json!(true)),
