@@ -14,10 +14,68 @@ pub(crate) fn save(path: &Path, token: &str) -> io::Result<()> {
     crate::storage::replace(path, token.as_bytes())
 }
 
+// Beside the saved token while this app minted it (a QR sign-in): only the
+// tablet holds such a token, so a sign-in that replaces it revokes it, while
+// a pasted personal token may serve the player's other tools too. Removed
+// before a pasted token is saved and written after a minted one, so a crash
+// between the two can leave a minted token unmarked but never a pasted one
+// marked.
+fn minted_marker(path: &Path) -> PathBuf {
+    path.with_file_name("token-minted")
+}
+
+pub(crate) fn is_marked_minted(path: &Path) -> bool {
+    minted_marker(path).is_file()
+}
+
+/// The saved token, if this app minted it.
+pub(crate) fn saved_minted(path: &Path) -> Option<String> {
+    if !is_marked_minted(path) {
+        return None;
+    }
+    let saved = std::fs::read_to_string(path).ok()?;
+    let token = saved.trim();
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+pub(crate) fn mark_minted(path: &Path, minted: bool) {
+    let marker = minted_marker(path);
+    let result = if minted {
+        crate::storage::replace(&marker, b"")
+    } else {
+        std::fs::remove_file(&marker).or_else(|error| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        })
+    };
+    if let Err(error) = result {
+        log::warn!("could not update the minted-token marker: {error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn only_a_marked_token_reads_as_minted() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-minted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("token");
+        save(&path, "lio_minted\n").unwrap();
+        assert_eq!(saved_minted(&path), None, "unmarked");
+        mark_minted(&path, true);
+        assert_eq!(saved_minted(&path).as_deref(), Some("lio_minted"));
+        mark_minted(&path, false);
+        mark_minted(&path, false);
+        assert_eq!(saved_minted(&path), None);
+        mark_minted(&path, true);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(saved_minted(&path), None, "a marker without a token names none");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn uses_the_configured_directory_or_the_existing_tablet_path() {

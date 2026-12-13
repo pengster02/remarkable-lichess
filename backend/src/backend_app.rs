@@ -1442,12 +1442,35 @@ struct VerifiedSignIn {
 /// A token the QR sign-in minted. Lichess keeps it 12 months, past any cap
 /// on the tablet's ever-changing redirect origin (lila AccessTokenApi.create),
 /// and only the tablet holds it: one never installed is revoked, not dropped.
-/// A pasted token is the player's own and is never revoked here.
-struct MintedToken(Option<String>);
+/// A pasted token is the player's own and is never revoked here. It holds
+/// its revocation's place among those the backend's exit waits for.
+struct MintedToken(Option<String>, Option<RevocationOut>);
 
 impl MintedToken {
+    fn new(token: Option<String>) -> Self {
+        Self(token, revocation_out())
+    }
+
     fn keep(mut self) {
         self.0 = None;
+    }
+}
+
+type RevocationOut = tokio::sync::OwnedRwLockReadGuard<()>;
+
+// Revocations still out at Lichess each hold a read guard; the backend's exit
+// takes the write side, so an app closed right after a sign-out or a dropped
+// QR sign-in still revokes the token, for as long as a revocation may take.
+static REVOCATIONS_OUT: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> = std::sync::LazyLock::new(Default::default);
+const REVOCATION_EXIT_WAIT: Duration = Duration::from_secs(11);
+
+fn revocation_out() -> Option<RevocationOut> {
+    REVOCATIONS_OUT.clone().try_read_owned().ok()
+}
+
+async fn wait_for_revocations() {
+    if tokio::time::timeout(REVOCATION_EXIT_WAIT, REVOCATIONS_OUT.write()).await.is_err() {
+        log::warn!("exiting before a token revocation finished");
     }
 }
 
@@ -1455,10 +1478,12 @@ impl Drop for MintedToken {
     fn drop(&mut self) {
         let Some(token) = self.0.take() else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let out = self.1.take();
         runtime.spawn(async move {
             if let Err(error) = LichessClient::for_router(token).revoke_token().await {
                 log::warn!("could not revoke an unused sign-in token: {error}");
             }
+            drop(out);
         });
     }
 }
@@ -1927,7 +1952,10 @@ pub struct LichessBackend {
     pending_sign_in: Option<SignInAttempt>,
     // Revokes a signed-out token at Lichess. The local sign-in is already gone,
     // so this never holds the backend lock during network I/O.
-    sign_out: Option<tokio::task::JoinHandle<()>>,
+    // The sign-out under way, which reports whether its revocations worked,
+    // and its number: a later one takes over its reply.
+    sign_out: Option<tokio::task::JoinHandle<bool>>,
+    sign_out_generation: u64,
     move_submission: Option<tokio::task::JoinHandle<()>>,
     // Per-game waits let a Board change repeat the limit. Sharing this wait
     // with streams or other actions would block updates or leaving the game.
@@ -1998,6 +2026,7 @@ impl LichessBackend {
             sign_in_retry_after: Arc::new(std::sync::Mutex::new(None)),
             pending_sign_in: None,
             sign_out: None,
+            sign_out_generation: 0,
             move_submission: None,
             move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
@@ -2073,11 +2102,22 @@ impl LichessBackend {
 
     async fn install_sign_in(&mut self, replier: &BackendReplier<Self>, request: SignInRequest, verified: VerifiedSignIn) {
         let VerifiedSignIn { token, client, my_id, username, ratings, minted } = verified;
-        // A token this replaces is not revoked: unlike at sign-out, nothing
-        // has told the player, and a pasted personal token may serve their
-        // other tools too.
-        if let Err(error) = credentials::save(&self.token_path, &token) {
+        // A pasted token this replaces is not revoked: unlike at sign-out,
+        // nothing has told the player, and a personal token may serve their
+        // other tools too. One this app minted only the tablet holds, so it is
+        // revoked once the new one is saved rather than left live unseen.
+        let replacing = std::fs::read_to_string(&self.token_path).ok().is_none_or(|saved| saved.trim() != token);
+        let unmarked = replacing && minted.is_none() && credentials::is_marked_minted(&self.token_path);
+        let replaced = credentials::saved_minted(&self.token_path).filter(|_| replacing);
+        if unmarked {
+            credentials::mark_minted(&self.token_path, false);
+        }
+        let saved = credentials::save(&self.token_path, &token);
+        if let Err(error) = &saved {
             log::warn!("could not persist verified sign-in: {error}");
+            if unmarked {
+                credentials::mark_minted(&self.token_path, true);
+            }
             if request.request_id.is_some() {
                 self.send(replier, &BackendMessage::LoginFailed {
                     request_id: request.request_id,
@@ -2089,7 +2129,11 @@ impl LichessBackend {
         }
         if let Some(minted) = minted {
             minted.keep();
+            if saved.is_ok() {
+                credentials::mark_minted(&self.token_path, true);
+            }
         }
+        drop(MintedToken::new(replaced.filter(|_| saved.is_ok())));
         self.stop_account_activity().await;
         // The account's own log: a reply still on its way for another
         // account settles that account's log, not this one.
@@ -2288,8 +2332,9 @@ impl LichessBackend {
             let exchange = pending.exchange(&base_url, code);
             drop(pending);
             let (issued, minted) = oneshot::channel();
+            let out = revocation_out();
             tokio::spawn(async move {
-                let _ = issued.send(exchange.await.map(|token| MintedToken(Some(token))));
+                let _ = issued.send(exchange.await.map(|token| MintedToken(Some(token), out)));
             });
             let minted = match minted.await {
                 Ok(Ok(minted)) => minted,
@@ -3209,26 +3254,42 @@ impl LichessBackend {
     async fn handle_log_out(&mut self, replier: &BackendReplier<Self>) {
         // The first request already holds the token to revoke; a repeat would
         // find none and report a clean sign-out before that revocation ends.
-        if self.sign_out.as_ref().is_some_and(|task| !task.is_finished()) {
+        // An account signed in since (after a frontend reload) is signed out
+        // in turn, and its reply waits for the first revocation too.
+        let earlier = self.sign_out.take_if(|task| !task.is_finished());
+        if earlier.is_some() && self.client.is_none() {
+            self.sign_out = earlier;
             return;
         }
         let revocation = match self.remove_sign_in().await {
             Ok(revocation) => revocation,
             Err(message) => {
+                self.sign_out = earlier;
                 self.send(replier, &BackendMessage::LogoutFailed { message });
                 return;
             }
         };
+        self.sign_out_generation += 1;
+        let generation = self.sign_out_generation;
         let replier = replier.clone();
+        let out = revocation.as_ref().and_then(|_| revocation_out());
         self.sign_out = Some(tokio::spawn(async move {
-            let reply = sign_out_reply(revocation).await;
+            let mut token_revoked = revoke_signed_out_token(revocation).await;
+            drop(out);
+            if let Some(earlier) = earlier {
+                token_revoked &= earlier.await.unwrap_or(false);
+            }
             let mut backend = replier.backend.lock().await;
+            if backend.sign_out_generation != generation {
+                return token_revoked;
+            }
             backend.sign_out = None;
             // A sign-in that completed meanwhile (after a frontend reload) owns
             // the screen; returning to sign-in would discard it.
             if backend.client.is_none() {
-                backend.send(&replier, &reply);
+                backend.send(&replier, &BackendMessage::SignedOut { token_revoked });
             }
+            token_revoked
         }));
     }
 
@@ -3249,6 +3310,7 @@ impl LichessBackend {
                 return Err(sign_in_removal_failure(error.kind()).into());
             }
         }
+        credentials::mark_minted(&self.token_path, false);
         self.clear_authenticated_account().await;
         Ok(revocation)
     }
@@ -4079,8 +4141,8 @@ async fn verify_sign_in(
 /// Revokes the signed-out token at Lichess. Without a token there is nothing
 /// left to revoke. A failure is only a note for the sign-in screen: the saved
 /// sign-in is already gone, and retrying would need the credential kept.
-async fn sign_out_reply(revocation: Option<LichessClient>) -> BackendMessage {
-    let token_revoked = match revocation {
+async fn revoke_signed_out_token(revocation: Option<LichessClient>) -> bool {
+    match revocation {
         None => true,
         Some(client) => match client.revoke_token().await {
             Ok(()) => true,
@@ -4089,8 +4151,7 @@ async fn sign_out_reply(revocation: Option<LichessClient>) -> BackendMessage {
                 false
             }
         },
-    };
-    BackendMessage::SignedOut { token_revoked }
+    }
 }
 
 struct AccountEventScope<'a> {
@@ -7241,6 +7302,7 @@ impl AppLoadBackend for LichessBackend {
         if message.msg_type == MSG_SYSTEM_TERMINATE {
             self.stop_sign_in(None).await;
             self.stop_account_activity().await;
+            wait_for_revocations().await;
             return;
         }
         if message.msg_type == MSG_SYSTEM_NEW_COORDINATOR {
@@ -8851,7 +8913,7 @@ mod correspondence_post_replay_tests {
 
 #[cfg(test)]
 mod sign_out_tests {
-    use super::{sign_out_reply, BackendMessage, LichessBackend, LichessClient};
+    use super::{revoke_signed_out_token, LichessBackend, LichessClient};
     use std::path::{Path, PathBuf};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -8895,7 +8957,7 @@ mod sign_out_tests {
         // Nothing reaches Lichess until the sign-in is gone from the tablet.
         assert!(server.received_requests().await.unwrap().is_empty());
 
-        assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: true });
+        assert!(revoke_signed_out_token(revocation).await);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8910,7 +8972,7 @@ mod sign_out_tests {
             let revocation = backend.remove_sign_in().await.unwrap();
             assert!(!dir.join("token").exists());
             assert!(backend.client.is_none());
-            assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: false },
+            assert!(!revoke_signed_out_token(revocation).await,
                 "HTTP {status}");
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -8927,7 +8989,7 @@ mod sign_out_tests {
         let revocation = backend.remove_sign_in().await.unwrap();
         assert!(!dir.join("token").exists());
         assert!(backend.client.is_none());
-        assert_eq!(sign_out_reply(revocation).await, BackendMessage::SignedOut { token_revoked: false });
+        assert!(!revoke_signed_out_token(revocation).await);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -8965,7 +9027,7 @@ mod sign_out_tests {
         assert!(backend.remove_sign_in().await.unwrap().is_none());
         std::fs::write(dir.join("token"), " \n").unwrap();
         assert!(backend.remove_sign_in().await.unwrap().is_none());
-        assert_eq!(sign_out_reply(None).await, BackendMessage::SignedOut { token_revoked: true });
+        assert!(revoke_signed_out_token(None).await);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
