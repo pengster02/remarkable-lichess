@@ -266,6 +266,21 @@ The expected values are stored in the file, so running it needs no
 python-chess. If it is ever regenerated, take the values from python-chess,
 never from the app's own output.
 
+Random play, outside the suite (slow, and seeded rather than fixed):
+
+```bash
+STEPS=3000 ./scripts/monkey.sh 1 2 3 4
+```
+
+`frontend/stress/tst_monkey.qml` taps visible controls, answers the app's
+requests with replies harvested from the QML suite's own backend messages,
+injects messages, navigates, and lets time pass (timers fire, the wall clock
+moves on or back). The script harvests once into its scratch directory
+(`FRESH=1` again after protocol changes), runs the seeds in parallel, and
+fails on any exception or warning other than the app's log of an injected
+backend error. A failing seed replays exactly with the same seed, `STEPS`
+and harvest; turn what it finds into a test in `frontend/tests`.
+
 Always also run:
 
 ```bash
