@@ -252,6 +252,35 @@ TestCase {
         compare(app.chatMemory.sentIn("chat"), [])
     }
 
+    // Each account keeps its own sent presets, as the backend's log does
+    // (backend/src/chat.rs): another account sees none of them, and back on
+    // the first account, after a sign-out too, a preset it sent shows sent
+    // rather than ready.
+    function test_anAccountsSentPresetsComeBackWithIt() {
+        open()
+        board.showGameActions = true
+        preset("Hello").clicked()
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Hello"})
+        endpoint.reply({type: "TokenVerified", username: "Other"})
+        compare(app.chatMemory.sentIn("chat"), [])
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Good luck"})
+        compare(app.chatMemory.sentIn("chat"), ["Good luck"])
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        compare(app.chatMemory.sentIn("chat"), ["Hello"])
+        app.requireAuthentication()
+        compare(app.chatMemory.sentIn("chat"), [])
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        compare(app.chatMemory.sentIn("chat"), ["Hello"])
+
+        app.openGame("chat")
+        board = findChild(app, "screenLoader").item
+        open()
+        board.showGameActions = true
+        verify(!preset("Hello").enabled)
+        compare(preset("Hello").icon.name, "check")
+        verify(preset("Good luck").enabled)
+    }
+
     // Start presets live in Actions, so the board and the move strip keep
     // their places; each sends its exact text once, then stays disabled.
     function test_startPresetsSendOncePerGame() {
