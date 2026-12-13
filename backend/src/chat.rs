@@ -104,12 +104,6 @@ pub enum PresetClaim {
 }
 
 impl SentPresets {
-    /// Forgets every game's presets, for another account's sign-in: the same
-    /// game can be that account's too, as the opponent.
-    pub fn clear(&self) {
-        self.0.lock().expect("chat preset log poisoned").clear();
-    }
-
     pub fn claim(&self, game_id: &str, preset: ChatPreset) -> PresetClaim {
         let mut logs = self.0.lock().expect("chat preset log poisoned");
         // The game claimed last stays newest, so a game in use is never dropped.
@@ -237,22 +231,6 @@ mod tests {
         sent.settle("a", gg, true);
         assert_eq!(sent.claim("a", gg), PresetClaim::Sent);
         assert_eq!(sent.claim("b", gg), PresetClaim::InFlight);
-    }
-
-    // Another account signed in on the tablet may be the same game's other
-    // player: its presets are its own, and an old account's late reply is not.
-    #[test]
-    fn another_account_starts_with_no_presets_sent() {
-        let sent = SentPresets::default();
-        let hello = ChatPreset::parse("Hello").unwrap();
-        let gg = ChatPreset::parse("Good game").unwrap();
-        assert_eq!(sent.claim("g1", hello), PresetClaim::Post);
-        sent.settle("g1", hello, true);
-        assert_eq!(sent.claim("g1", gg), PresetClaim::Post);
-        sent.clear();
-        sent.settle("g1", gg, true);
-        assert_eq!(sent.claim("g1", hello), PresetClaim::Post);
-        assert_eq!(sent.claim("g1", gg), PresetClaim::Post);
     }
 
     #[test]

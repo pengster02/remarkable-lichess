@@ -2470,25 +2470,27 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     assert_eq!(challenge_reads(), asked, "the reload keeps the wait: {:#?}", lichess.requests());
 
     // Lichess limits the account read per user, so the ratings wait holds
-    // this account's token and not another account's sign-in.
+    // this account under any token, and not another account's sign-in.
     lichess.route("DELETE /api/token", 204, json!({}));
     frontend.send(json!({"type": "LogOut"}));
     frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
     lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
     lichess.route("POST /api/token/test", 200, json!({
-        "saved-token": {"userId": "me", "scopes": "board:play"}, "lip_other": {"userId": "other", "scopes": "board:play"},
+        "lip_me_again": {"userId": "me", "scopes": "board:play"}, "lip_other": {"userId": "other", "scopes": "board:play"},
     }));
     let asked = account_reads();
-    frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 749}));
-    let replies = frontend.read_until("the same account's paste", |replies| answered(replies, 749));
-    let refused = replies.iter().find(|reply| reply["request_id"] == 749).unwrap();
+    let settled = |request_id: u64| move |reply: &Value| {
+        reply["request_id"] == request_id && (reply["type"] == "SignInReady" || reply["type"] == "LoginFailed")
+    };
+    frontend.send(json!({"type": "SaveToken", "token": "lip_me_again", "request_id": 749}));
+    let replies = frontend.read_until("the same account's new token", |replies| replies.iter().any(settled(749)));
+    let refused = replies.iter().find(|reply| settled(749)(reply)).unwrap();
     assert_eq!(refused["type"], "LoginFailed", "{refused}");
     assert!(refused["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{refused}");
-    assert_eq!(account_reads(), asked, "{:#?}", lichess.requests());
+    assert_eq!(account_reads(), asked, "the account is not read again: {:#?}", lichess.requests());
     frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": 750}));
-    let settled = |reply: &Value| reply["request_id"] == 750 && (reply["type"] == "SignInReady" || reply["type"] == "LoginFailed");
-    let replies = frontend.read_until("another account's paste", |replies| replies.iter().any(settled));
-    assert_eq!(replies.iter().find(|reply| settled(reply)).unwrap()["type"], "SignInReady", "{replies:#?}");
+    let replies = frontend.read_until("another account's paste", |replies| replies.iter().any(settled(750)));
+    assert_eq!(replies.iter().find(|reply| settled(750)(reply)).unwrap()["type"], "SignInReady", "{replies:#?}");
     frontend.send(json!({"type": "CompleteSignIn", "request_id": 750}));
     let replies = frontend.read_until("the other account", |replies| has_type(replies, "TokenVerified"));
     let verified = replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap();
