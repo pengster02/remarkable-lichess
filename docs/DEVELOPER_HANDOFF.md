@@ -408,6 +408,10 @@ Minimum emulator smoke test:
   sends a human-readable termination label such as `Time forfeit` for display.
   As on Lichess, a draw is named from its final position (threefold, fifty
   moves, insufficient material, agreement) and a disconnection names who left.
+  History reads only the final position (`lastFen`), not the moves, so it
+  names every such ending but threefold repetition, which it calls a draw;
+  Review, with the moves, names that too. Over 3,905 real History rows from
+  both seats, that was the only ending in which History and Review differed.
 - Live clocks and first-move deadlines refresh every 10 seconds above 60 seconds,
   every 5 seconds above 15 seconds through 60 seconds, and every second at 15
   seconds or less.
@@ -506,6 +510,18 @@ Minimum emulator smoke test:
   main.qml's `handleChallengeResponse` whichever screen shows by then) and
   no read listed it again meanwhile. An opponent's rematch offer does not count: lila makes it
   up for the event stream from its rematch cache, so the list never has it.
+  An accept Lichess answers "not found" comes back with `gone: true`: that
+  invitation (or rematch offer) is no longer Lichess's, so it leaves Home's
+  list and the board's card at once, joins `resolvedChallengeIds` so that a
+  read already on its way cannot bring it back, and starts no linger.
+- New game holds its actions for Lichess's game-creation waits. An outage
+  holds every route (`matchCreationCooldown`); a rate limit on a challenge to
+  a player holds only that action, as Lichess limits those per account and
+  seeks, computer games and open challenges per address
+  (`challengeCreationCooldown`, from a rate-limited `ChallengeCreateFailed`
+  or a replayed `MatchCreationCooldown` with `challenges_only`). Like the
+  backend's, that wait is kept through a sign-out and dropped when another
+  account signs in.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after

@@ -184,6 +184,20 @@ Rectangle {
         id: matchCreationCooldown
         property bool unavailable: false
     }
+    // Lichess limits challenges to a player per account, and seeks, computer
+    // games and open challenges per address: a rate-limited challenge holds
+    // only challenges, for the account that met it ("" until a sign-in names
+    // it), kept through a sign-out as the backend keeps it. An outage holds
+    // every route, in matchCreationCooldown.
+    RequestCooldown {
+        id: challengeCreationCooldown
+        objectName: "challengeCreationCooldown"
+        property string account: ""
+
+        function record(retryAfterMs) {
+            if (extend(retryAfterMs)) account = root.hasToken ? root.username.toLowerCase() : ""
+        }
+    }
     RequestCooldown {
         id: challengeActionCooldown
         property bool unavailable: false
@@ -696,23 +710,26 @@ Rectangle {
         var accepted = msg.type === "ChallengeAccepted"
         var succeeded = accepted || msg.type === "ChallengeDeclined"
         var id = accepted ? msg.game_id : msg.challenge_id
+        // An invitation Lichess no longer has goes now, as an answered one
+        // does: no later read brings it back.
+        var resolved = succeeded || (msg.type === "ChallengeActionFailed" && msg.gone === true)
         if (!root.hasToken || !request || request.challengeId !== id ||
                 request.requestId !== msg.request_id ||
                 (succeeded && accepted !== (request.action === "accept"))) return
 
         root.pendingInvitation = null
-        if (succeeded && root.resolvedChallengeIds.indexOf(id) === -1) {
+        if (resolved && root.resolvedChallengeIds.indexOf(id) === -1) {
             root.resolvedChallengeIds = root.resolvedChallengeIds.concat([id])
         }
         // An invitation a read left out during a failed answer was never
         // answered: Home reads its list again for a while, whatever shows now.
         if (homeReadState.leftWhileAnsweringId === id) {
             homeReadState.leftWhileAnsweringId = ""
-            if (!succeeded) homeReadState.lingerChallengeSweep()
+            if (!resolved) homeReadState.lingerChallengeSweep()
         }
         // The answer ends the hold on its offer: what Lichess listed last
         // stands, less one that is now resolved.
-        root.listedRematchOffers = root.listedRematchOffers.filter(function(offer) { return !succeeded || offer.id !== id })
+        root.listedRematchOffers = root.listedRematchOffers.filter(function(offer) { return !resolved || offer.id !== id })
         root.rematchOffers = root.listedRematchOffers
         var home = screenLoader.item
         // A rematch accepted on its board opens there, afresh, so the old
@@ -1451,6 +1468,12 @@ Rectangle {
                 if (typeof msg.request_id === "number" &&
                         (!login || !login.acceptsCommittedSignIn || !login.acceptsCommittedSignIn(msg))) return
                 var otherAccount = root.username !== (msg.username || "")
+                // The challenge wait is its account's, through a sign-out too.
+                var verifiedAccount = (msg.username || "").toLowerCase()
+                if (challengeCreationCooldown.account !== verifiedAccount) {
+                    if (challengeCreationCooldown.account !== "") challengeCreationCooldown.retryAt = 0
+                    challengeCreationCooldown.account = verifiedAccount
+                }
                 if (otherAccount) {
                     // Another account's Home starts afresh: the open screen goes
                     // first, as its teardown can still record the old account's
@@ -1636,6 +1659,8 @@ Rectangle {
                 if (msg.type === "GameStarted" && root.retryRefusedStream(msg.game_id) &&
                         msg.game_id === root.acceptedRematchId)
                     root.acceptedRematchId = ""
+            } else if (msg.type === "MatchCreationCooldown" && msg.challenges_only === true) {
+                challengeCreationCooldown.record(msg.retry_after_ms)
             } else if (msg.type === "MatchCreationCooldown") {
                 if (matchCreationCooldown.extend(msg.retry_after_ms)) {
                     matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
@@ -1685,7 +1710,10 @@ Rectangle {
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""
                 }
-                if ((msg.type === "SeekFailed" || msg.type === "ChallengeCreateFailed" ||
+                // Only challenges to a player answer with ChallengeCreateFailed.
+                if (msg.type === "ChallengeCreateFailed" && msg.wait_reason !== "unavailable") {
+                    challengeCreationCooldown.record(msg.retry_after_ms)
+                } else if ((msg.type === "SeekFailed" || msg.type === "ChallengeCreateFailed" ||
                         msg.type === "MatchCreationFailed") && matchCreationCooldown.extend(msg.retry_after_ms)) {
                     matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
                 }
@@ -2247,6 +2275,7 @@ Rectangle {
             if (item.hasOwnProperty("matchCreationCoolingDown")) {
                 item.matchCreationCoolingDown = Qt.binding(function() { return matchCreationCooldown.running })
                 item.matchCreationUnavailable = Qt.binding(function() { return matchCreationCooldown.unavailable })
+                item.challengeCreationCoolingDown = Qt.binding(function() { return challengeCreationCooldown.running })
             }
             if (item.hasOwnProperty("speedRatings")) {
                 item.speedRatings = Qt.binding(function() { return root.speedRatings })

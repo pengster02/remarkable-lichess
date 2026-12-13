@@ -8910,7 +8910,10 @@ TestCase {
             {tag: "computer", button: "computerGameButton", request: "ChallengeAi", failure: "MatchCreationFailed"},
             {tag: "link", button: "openChallengeButton", request: "CreateOpenChallenge", failure: "MatchCreationFailed"}
         ]
-        return actions.concat(actions.map(function(action) {
+        // Lichess's rate limit on challenges to a player is the account's
+        // own and holds only those (test_aChallengeRateLimitHoldsOnlyChallenges);
+        // an outage holds every route.
+        return actions.filter(function(action) { return action.tag !== "direct" }).concat(actions.map(function(action) {
             return Object.assign({}, action, {tag: action.tag + "-maintenance", wait_reason: "unavailable"})
         }))
     }
@@ -8982,6 +8985,102 @@ TestCase {
         verify(!findChild(screen.item, "computerGameButton").enabled)
         verify(findChild(screen.item, "seekErrorText").visible)
         compare(findChild(screen.item, "seekErrorText").text, data.notice)
+    }
+
+    // Lichess limits challenges to a player per account, and seeks, computer
+    // games and open challenges per address: a rate-limited challenge holds
+    // only challenges, told by its own failure or replayed to a reloaded app.
+    function test_aChallengeRateLimitHoldsOnlyChallenges_data() {
+        return [{tag: "its own failure", replayed: false},
+                {tag: "replayed before New game opens", replayed: true}]
+    }
+
+    function test_aChallengeRateLimitHoldsOnlyChallenges(data) {
+        function sent(type) {
+            return Array.prototype.filter.call(endpoint.sentMessages, function(msg) { return msg.type === type })
+        }
+        var notice = "Lichess is limiting challenges from this account. Try again shortly."
+        if (data.replayed) endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 60000, challenges_only: true})
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        var challenge = findChild(seek, "challengePlayerButton")
+        var error = findChild(seek, "seekErrorText")
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "opponent"
+        if (!data.replayed) {
+            challenge.clicked()
+            var request = sent("CreateChallenge")[0]
+            endpoint.reply({type: "ChallengeCreateFailed", request_id: request.request_id,
+                            message: "Lichess is limiting game creation. Try again in 60s.", retry_after_ms: 60000})
+        }
+        var sentChallenges = sent("CreateChallenge").length
+        compare(app.matchCreationRetryAt, 0)
+        verify(!seek.matchCreationCoolingDown)
+        verify(seek.challengeCreationCoolingDown)
+        verify(!challenge.enabled)
+        verify(error.visible)
+        compare(error.text, notice)
+        challenge.clicked()
+        compare(sent("CreateChallenge").length, sentChallenges)
+
+        // The other routes start meanwhile, without the notice.
+        var others = [{mode: "seek", button: "findOpponentButton"}, {mode: "open", button: "openChallengeButton"},
+                      {mode: "computer", button: "computerGameButton"}]
+        others.forEach(function(other) {
+            seek.selectMode(other.mode)
+            verify(findChild(seek, other.button).enabled, other.mode)
+            verify(!error.visible, other.mode)
+        })
+        findChild(seek, "computerGameButton").clicked()
+        var computer = sent("ChallengeAi")
+        compare(computer.length, 1)
+        endpoint.reply({type: "MatchCreationFailed", request_id: computer[0].request_id, message: "No bots now"})
+        compare(error.text, "No bots now")
+        seek.selectMode("challenge")
+        compare(error.text, notice)
+
+        // The wait's end lets the challenge go.
+        findChild(app, "challengeCreationCooldown").retryAt = Date.now() + 50
+        tryCompare(challenge, "enabled", true)
+        verify(!error.visible)
+        challenge.clicked()
+        compare(sent("CreateChallenge").length, sentChallenges + 1)
+    }
+
+    // The challenge wait is its account's, through a sign-out too, as the
+    // backend keeps it; a wait for the address stays for any account. One
+    // replayed before the sign-in that names its account is that account's.
+    function test_theChallengeWaitIsItsAccountsOwn_data() {
+        return [{tag: "the same account after a sign-out", signOut: true, account: "player", kept: true},
+                {tag: "another account", signOut: false, account: "other", kept: false},
+                {tag: "another account after a sign-out", signOut: true, account: "other", kept: false},
+                {tag: "replayed before the sign-in", signOut: true, replayedSignedOut: true, account: "other",
+                 kept: true}]
+    }
+
+    function test_theChallengeWaitIsItsAccountsOwn(data) {
+        var challengeWait = findChild(app, "challengeCreationCooldown")
+        if (!data.replayedSignedOut)
+            endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 60000, challenges_only: true})
+        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 30000})
+        if (data.signOut) endpoint.reply({type: "SignedOut", token_revoked: true})
+        if (data.replayedSignedOut) {
+            verify(!app.hasToken)
+            endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 60000, challenges_only: true})
+        }
+        verify(challengeWait.running)
+        endpoint.reply({type: "TokenVerified", username: data.account})
+        compare(app.username, data.account)
+        compare(challengeWait.running, data.kept)
+        verify(app.matchCreationRetryAt > 0)
+        app.navigateTo("SeekScreen.qml")
+        compare(screen.item.challengeCreationCoolingDown, data.kept)
+        verify(screen.item.matchCreationCoolingDown)
+        // A later account change still goes by the account the wait is now.
+        if (data.kept) {
+            endpoint.reply({type: "TokenVerified", username: "third"})
+            verify(!challengeWait.running)
+        }
     }
 
     function test_setupErrorKeepsRetryVisible_data() {
@@ -10632,6 +10731,47 @@ TestCase {
         compare(homeRowSummaries(screen.item)[0], "corrA: Their move")
         compare(screen.item.ongoingGames[0].fen, blank)
         compare(screen.item.ongoingGames[0].last_move, "g1f3")
+    }
+
+    // An accept Lichess answers with "not found" (gone: true) is for an
+    // invitation it no longer has: it leaves Home at once, a list read before
+    // that brings it no more, and Home reads no list again for it, even when
+    // a read left it out during the answer. Other failures leave it listed.
+    function test_anInvitationLichessNoLongerHasGoesAtOnce_data() {
+        return [{tag: "gone, still listed", gone: true, leftDuringAnswer: false},
+                {tag: "gone, left during the answer", gone: true, leftDuringAnswer: true},
+                {tag: "not gone, still listed", gone: false, leftDuringAnswer: false}]
+    }
+
+    function test_anInvitationLichessNoLongerHasGoesAtOnce(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        verify(app.respondToChallenge("accept", "blitz001"))
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "AcceptChallenge")
+        if (data.leftDuringAnswer) endpoint.reply({type: "PendingChallenges", challenges: []})
+        var failure = {type: "ChallengeActionFailed", challenge_id: "blitz001", request_id: request.request_id,
+                       message: "This challenge is no longer available."}
+        if (data.gone) failure.gone = true
+        endpoint.reply(failure)
+        compare(home.actionError, "This challenge is no longer available.")
+        var listed = function() { return home.pendingChallenges.map(function(challenge) { return challenge.id }) }
+        compare(listed(), data.gone || data.leftDuringAnswer ? [] : ["blitz001"])
+        compare(app.resolvedChallengeIds.indexOf("blitz001") !== -1, data.gone)
+        verify(!home.readState.challengeSweepLinger.running)
+        compare(home.readState.leftWhileAnsweringId, "")
+        // A read made before Lichess dropped it still lists it.
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        compare(listed(), data.gone ? [] : ["blitz001"])
+        // A read that leaves it out ends the hold on it; one Lichess still
+        // had then left unanswered, and Home reads the list again for a
+        // while, as its challenger can come back to it.
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        compare(home.readState.challengeSweepLinger.running, !data.gone)
+        compare(app.resolvedChallengeIds, [])
     }
 
     // An answer from here whose event the backend's cached list brings
