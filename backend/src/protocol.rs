@@ -96,6 +96,15 @@ pub struct RatingRange {
     pub max: u32,
 }
 
+// The creation routes Lichess rate-limits together per address: seeks and
+// computer games (setupPost), challenges and open links (challenge.create.ip).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreationRoutes {
+    SeeksAndComputer,
+    ChallengesAndLinks,
+}
+
 // A delay alone would label maintenance as rate limiting. A separate
 // message would duplicate the game-scoped reconnect lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1151,6 +1160,9 @@ pub enum BackendMessage {
         // user, and seeks, computer games and open challenges per address.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         challenges_only: bool,
+        // The routes an address-wide wait holds; every route when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_routes: Option<CreationRoutes>,
     },
     // Keep compatibility separate from origin. Filtering events would drop Home
     // refreshes, and reusing the lobby flag would hide why a link cannot open.
@@ -2667,15 +2679,23 @@ mod tests {
         }));
         let maintenance = BackendMessage::MatchCreationCooldown {
             retry_after_ms: 4000, wait_reason: Some(ReadWaitReason::Unavailable), challenges_only: false,
+            held_routes: None,
         };
         assert_eq!(serde_json::to_value(maintenance).unwrap(), serde_json::json!({
             "type": "MatchCreationCooldown", "retry_after_ms": 4000, "wait_reason": "unavailable",
         }));
         let challenges = BackendMessage::MatchCreationCooldown {
-            retry_after_ms: 60000, wait_reason: None, challenges_only: true,
+            retry_after_ms: 60000, wait_reason: None, challenges_only: true, held_routes: None,
         };
         assert_eq!(serde_json::to_value(challenges).unwrap(), serde_json::json!({
             "type": "MatchCreationCooldown", "retry_after_ms": 60000, "challenges_only": true,
+        }));
+        let setups = BackendMessage::MatchCreationCooldown {
+            retry_after_ms: 60000, wait_reason: None, challenges_only: false,
+            held_routes: Some(CreationRoutes::SeeksAndComputer),
+        };
+        assert_eq!(serde_json::to_value(setups).unwrap(), serde_json::json!({
+            "type": "MatchCreationCooldown", "retry_after_ms": 60000, "held_routes": "seeks_and_computer",
         }));
     }
 
