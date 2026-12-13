@@ -183,7 +183,15 @@ impl AccountProfile {
             .any(|wait| wait.remaining_duration().is_some())
     }
 
-    async fn read(&self, client: &LichessClient, account: Option<&str>) -> Result<Account, AccountProfileError> {
+    // The read runs in its own task, so a sign-out or switch that aborts the
+    // caller after Lichess has answered still keeps the wait it named.
+    async fn read(self: &Arc<Self>, client: &LichessClient, account: Option<&str>) -> Result<Account, AccountProfileError> {
+        let (profile, client, account) = (self.clone(), client.clone(), account.map(str::to_owned));
+        tokio::spawn(async move { profile.read_now(&client, account.as_deref()).await }).await
+            .unwrap_or_else(|error| Err(AccountProfileError::Read(anyhow::anyhow!("account read stopped: {error}"))))
+    }
+
+    async fn read_now(&self, client: &LichessClient, account: Option<&str>) -> Result<Account, AccountProfileError> {
         let _guard = self.read_lock.lock().await;
         if let Some(held) = self.pending_hold(account) {
             return Err(AccountProfileError::CoolingDown(held.wait, held.account.is_some()));
@@ -982,6 +990,7 @@ impl GameRequest {
 
 // `fen` (a From Position start) belongs to the two challenges that take it;
 // the seek and link specs have no such field.
+#[derive(Clone)]
 enum MatchKind {
     // `rating_range` limits the opponents; None seeks anyone.
     Seek { rated: bool, color: String, rating_range: Option<RatingRange> },
@@ -6160,6 +6169,7 @@ async fn next_stream_line(
     tokio::time::timeout(idle_timeout, lines.next()).await
 }
 
+#[derive(Clone)]
 struct MatchCooldowns {
     all: HeaderRetryCooldown,
     challenges: AccountWait,
@@ -6212,63 +6222,86 @@ async fn run_match_request(
     let MatchCompletion { creation_done, correspondence_post, challenge_declines } = completion;
     let MatchRequest { minutes, increment, request_id, .. } = request;
     let clock = request.clock();
-    let result = match (&request.kind, request.days) {
-        (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
-            .create_correspondence_seek(days, *rated, *rating_range).await
-            .map(|seek_id| BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
-        (MatchKind::Seek { rated, color, rating_range }, None) => match client
-            .create_seek(minutes, increment, *rated, color, *rating_range).await {
-            Ok(mut lines) => {
-                send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
-                while let Ok(Some(_)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {}
-                Ok(BackendMessage::SeekEnded { request_id })
-            }
-            Err(error) => Err(error),
-        },
-        (MatchKind::Direct { username, rated, color, fen }, _) => match client.create_challenge(
-            username, clock, *rated, color, fen.as_deref(),
-        ).await {
-            Ok((game_id, opponent_name, lines)) => {
-                send_locked(&replier, &write_lock, &BackendMessage::ChallengeCreated {
-                    game_id: game_id.clone(), request_id,
-                });
-                let resolution = read_challenge_result(lines).await;
-                let error = match resolution {
-                    Some(ChallengeResolution::Accepted) => None,
-                    Some(ChallengeResolution::Declined) => Some(declined_message(opponent_name.as_deref().unwrap_or(username), match &challenge_declines {
-                        Some(declines) => declines.wait_for(&game_id, DECLINE_REASON_WAIT).await,
-                        None => None,
-                    })),
-                    Some(ChallengeResolution::Canceled) => Some("The challenge was canceled on Lichess.".into()),
-                    None => Some(challenge_connection_lost_message(request.days.is_some()).into()),
-                };
-                Ok(BackendMessage::ChallengeResolved {
-                    game_id, request_id, error, connection_lost: resolution.is_none().then_some(true),
-                })
-            }
-            Err(error) => Err(error),
-        },
-        (MatchKind::Computer { level, color, fen }, _) => client.challenge_ai(*level, clock, color, fen.as_deref()).await
-            .map(|game_id| BackendMessage::ComputerGameCreated { game_id, request_id }),
-        (MatchKind::Open { rated }, _) => client.create_open_challenge(minutes, increment, *rated).await
-            .map(|challenge| BackendMessage::OpenChallengeCreated {
-                game_id: challenge.id,
-                qr_codes: Box::new(OpenChallengeQrCodes::from_links(
-                    &challenge.url, &challenge.url_white, &challenge.url_black,
-                )),
-                url: challenge.url,
-                url_white: challenge.url_white,
-                url_black: challenge.url_black,
-                request_id,
-            }),
+    // The creation call runs in its own task and records any wait there, so
+    // a sign-out or switch that aborts this one after Lichess has answered
+    // still keeps the wait. What it creates drops with that task if nobody
+    // takes it, which closes a seek or challenge stream as the abort would.
+    let creation = {
+        let (client, kind, days, cooldowns) = (client.clone(), request.kind.clone(), request.days, cooldowns.clone());
+        tokio::spawn(async move {
+            let created = match (&kind, days) {
+                (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
+                    .create_correspondence_seek(days, *rated, *rating_range).await
+                    .map(|seek_id| Created::CorrespondenceSeek(seek_id, days)),
+                (MatchKind::Seek { rated, color, rating_range }, None) => client
+                    .create_seek(minutes, increment, *rated, color, *rating_range).await.map(Created::Seek),
+                (MatchKind::Direct { username, rated, color, fen }, _) => client
+                    .create_challenge(username, clock, *rated, color, fen.as_deref()).await
+                    .map(|(game_id, opponent_name, lines)| Created::Challenge(game_id, opponent_name, lines)),
+                (MatchKind::Computer { level, color, fen }, _) => client
+                    .challenge_ai(*level, clock, color, fen.as_deref()).await.map(Created::Computer),
+                (MatchKind::Open { rated }, _) => client
+                    .create_open_challenge(minutes, increment, *rated).await.map(Created::Open),
+            };
+            created.map_err(|error| {
+                let wait = if is_unauthorized(&error) { None } else { cooldowns.start_wait(&kind, &error) };
+                (error, wait)
+            })
+        })
+    };
+    let created = match creation.await {
+        Ok(created) => created,
+        Err(error) => {
+            log::warn!("game creation stopped: {error}");
+            return;
+        }
+    };
+    let result = match created {
+        Ok(Created::CorrespondenceSeek(seek_id, days)) => Ok(BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
+        Ok(Created::Seek(mut lines)) => {
+            send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
+            while let Ok(Some(_)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {}
+            Ok(BackendMessage::SeekEnded { request_id })
+        }
+        Ok(Created::Challenge(game_id, opponent_name, lines)) => {
+            let MatchKind::Direct { username, .. } = &request.kind else { unreachable!("only a direct challenge creates one") };
+            send_locked(&replier, &write_lock, &BackendMessage::ChallengeCreated {
+                game_id: game_id.clone(), request_id,
+            });
+            let resolution = read_challenge_result(lines).await;
+            let error = match resolution {
+                Some(ChallengeResolution::Accepted) => None,
+                Some(ChallengeResolution::Declined) => Some(declined_message(opponent_name.as_deref().unwrap_or(username), match &challenge_declines {
+                    Some(declines) => declines.wait_for(&game_id, DECLINE_REASON_WAIT).await,
+                    None => None,
+                })),
+                Some(ChallengeResolution::Canceled) => Some("The challenge was canceled on Lichess.".into()),
+                None => Some(challenge_connection_lost_message(request.days.is_some()).into()),
+            };
+            Ok(BackendMessage::ChallengeResolved {
+                game_id, request_id, error, connection_lost: resolution.is_none().then_some(true),
+            })
+        }
+        Ok(Created::Computer(game_id)) => Ok(BackendMessage::ComputerGameCreated { game_id, request_id }),
+        Ok(Created::Open(challenge)) => Ok(BackendMessage::OpenChallengeCreated {
+            game_id: challenge.id,
+            qr_codes: Box::new(OpenChallengeQrCodes::from_links(
+                &challenge.url, &challenge.url_white, &challenge.url_black,
+            )),
+            url: challenge.url,
+            url_white: challenge.url_white,
+            url_black: challenge.url_black,
+            request_id,
+        }),
+        Err(failure) => Err(failure),
     };
     let reply = match result {
         Ok(reply) => reply,
-        Err(error) if is_unauthorized(&error) => {
+        Err((error, _)) if is_unauthorized(&error) => {
             report_account_rejection(&replier, &credential_rejected);
             return;
         }
-        Err(error) => match cooldowns.start_wait(&request.kind, &error) {
+        Err((error, wait)) => match wait {
             Some((remaining, reason)) => request.cooling_down(remaining, reason),
             None => request.failure(user_facing_reason(&error)),
         },
@@ -6281,6 +6314,15 @@ async fn run_match_request(
         post.outcome = Some((reply.clone(), Instant::now()));
     }
     send_locked(&replier, &write_lock, &reply);
+}
+
+// What a creation call made, for run_match_request to follow up.
+enum Created {
+    CorrespondenceSeek(String, u32),
+    Seek(LineStream),
+    Challenge(String, Option<String>, LineStream),
+    Computer(String),
+    Open(crate::lichess::models::ChallengeOpenJson),
 }
 
 async fn read_challenge_result(mut lines: LineStream) -> Option<ChallengeResolution> {

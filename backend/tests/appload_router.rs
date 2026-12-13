@@ -1420,6 +1420,26 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     assert_eq!(last["outcome"]["reason"], "Black left the game", "{last}");
     assert!(!board.others.iter().chain(&replies).any(|reply| reply["type"] == "GameActionFailed" && reply["request_id"] == 140),
         "the claim went through");
+
+    // A sign-out while the account read is out still keeps the limit
+    // Lichess answers it with: the account waits at its next sign-in.
+    lichess.route("GET /api/account", 429, json!({"error": "Too many requests"}));
+    lichess.hold("GET /api/account");
+    let asked = lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
+    frontend.send(json!({"type": "RequestHomeRatings", "request_id": 141}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lichess.requests().iter().filter(|request| *request == "GET /api/account").count() == asked {
+        assert!(Instant::now() < deadline, "the account is read: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    frontend.send(json!({"type": "LogOut"}));
+    frontend.read_until("the sign-out mid-read", |replies| has_type(replies, "SignedOut"));
+    lichess.release("GET /api/account");
+    std::thread::sleep(Duration::from_millis(300));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_me", "request_id": 142}));
+    let replies = frontend.read_until("the sign-in after it", |replies| answered(replies, 142));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 142).unwrap();
+    assert_eq!((&refused["type"], &refused["account_only"]), (&json!("LoginFailed"), &json!(true)), "{refused}");
 }
 
 /// Draw offers with a human: the opponent's offer shows on the board and is
@@ -3977,6 +3997,28 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     assert_eq!(found.len(), 1, "the first account still waits: {found:#?}");
     challenge(&mut frontend, 131);
     assert_eq!(posted(&lichess, FRIEND), 2, "{:#?}", lichess.requests());
+    drop(frontend);
+
+    // A sign-out while the creation is out still keeps the limit Lichess
+    // answers it with.
+    let (lichess, mut frontend) = signed_in("creation-sign-out");
+    lichess.route(AI, 429, json!({"error": "Too many requests"}));
+    lichess.hold(AI);
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 132}));
+    lichess.wait_for_request(AI);
+    lichess.route("DELETE /api/token", 204, json!({}));
+    frontend.send(json!({"type": "LogOut"}));
+    frontend.read_until("the sign-out mid-creation", |replies| has_type(replies, "SignedOut"));
+    lichess.release(AI);
+    std::thread::sleep(Duration::from_millis(300));
+    frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 133}));
+    reply_to(&mut frontend, "SignInReady", 133);
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 133}));
+    frontend.read_until("the sign-in again", |replies| has_type(replies, "TokenVerified"));
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 134}));
+    let waiting = reply_to(&mut frontend, "MatchCreationFailed", 134);
+    assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
+    assert_eq!(posted(&lichess, AI), 1, "the wait is kept: {:#?}", lichess.requests());
 }
 
 /// AppLoad reopens the app while a game is on: the backend keeps the sign-in
