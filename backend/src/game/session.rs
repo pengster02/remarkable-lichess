@@ -83,7 +83,8 @@ pub struct GameSession {
     // 10s-left-out-of-30s one. None for the rare case a game has no clock at
     // all (correspondence/untimed) rather than assumed.
     pub initial_clock_ms: Option<u64>,
-    has_correspondence_clock: bool,
+    // Days per move of a correspondence game, which has no main clock.
+    correspondence_days: Option<u32>,
     // Fixed for the game, see board_speed.
     speed: &'static str,
     // From crate::boot_clock: a clock aged after the tablet slept counts the sleep.
@@ -459,8 +460,20 @@ fn to_board_state(
         .map(|expiration| expiration.millis_to_move
             .saturating_sub(expiration.idle_millis)
             .saturating_sub(elapsed_ms));
+    // Lichess's add-time endpoint forces past the opponent's preference
+    // (Round.apiAddTime), so rated games allow it too. It answers 200 but
+    // gives nothing once the opponent has 2 hours (Clock.moretimeable), or in
+    // correspondence before they have used an hour of their turn.
+    let give_time_resets_days = session.correspondence_gift_days(elapsed_ms);
+    let can_give_time = active
+        && !session.is_mandatory()
+        && session.opponent_is_human
+        && !session.give_time_refused
+        && (session.initial_clock_ms.is_some() && session.opponent_clock_ms() < MORETIME_LIMIT_MS
+            || give_time_resets_days.is_some());
+    let give_time_resets_days = give_time_resets_days.filter(|_| can_give_time);
     let correspondence_time_ms =
-        (active && session.has_correspondence_clock && session.prior_moves_before_prediction.is_none()).then(|| {
+        (active && session.correspondence_days.is_some() && session.prior_moves_before_prediction.is_none()).then(|| {
             let remaining = session.position.turn().fold_wb(state.wtime, state.btime);
             Box::new(remaining.saturating_sub(elapsed_ms))
         });
@@ -512,15 +525,8 @@ fn to_board_state(
             .then_some("threefold"),
         can_offer_takeback: offers.takeback.can_offer,
         takeback_available_in_ms: offers.takeback_wait.map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
-        // Lichess's add-time endpoint forces past the opponent's preference
-        // (Round.apiAddTime), so rated games allow it too. It answers 200 but
-        // gives nothing once the opponent has 2 hours (Clock.moretimeable).
-        can_give_time: active
-            && !session.is_mandatory()
-            && session.opponent_is_human
-            && session.initial_clock_ms.is_some()
-            && session.opponent_clock_ms() < MORETIME_LIMIT_MS
-            && !session.give_time_refused,
+        can_give_time,
+        give_time_resets_days,
         capture_update: capture_update.map(Box::new),
         move_history,
         initial_in_check: position_history.as_ref().map(|_| session.initial_in_check),
@@ -631,8 +637,7 @@ impl GameSession {
             opponent_is_ai: opp.ai_level.is_some(),
             state: GameState { moves, ..full.state.clone() },
             initial_clock_ms: full.clock.as_ref().map(|c| c.initial),
-            has_correspondence_clock: full.clock.is_none()
-                && full.days_per_turn.is_some_and(|days| days > 0),
+            correspondence_days: full.days_per_turn.filter(|&days| full.clock.is_none() && days > 0),
             speed: board_speed(full),
             state_received_at: boot_clock::now(),
             wire_moves: full.state.moves.clone(),
@@ -843,6 +848,30 @@ impl GameSession {
 
     fn opponent_clock_ms(&self) -> u64 {
         if self.your_color == "black" { self.state.wtime } else { self.state.btime }
+    }
+
+    fn opponent_to_move(&self) -> bool {
+        self.position.turn().fold_wb("white", "black") != self.your_color
+    }
+
+    /// lila Moretimer's correspondence branch: on the opponent's turn, once
+    /// they have used more than an hour of it (CorrespondenceClock.moretimeable),
+    /// add-time restarts their turn with the full days.
+    fn correspondence_gift_days(&self, elapsed_ms: u64) -> Option<u32> {
+        let days = self.correspondence_days.filter(|_| self.opponent_to_move())?;
+        let full_ms = u64::from(days) * 86_400_000;
+        (self.opponent_clock_ms().saturating_sub(elapsed_ms) < full_ms.saturating_sub(3_600_000)).then_some(days)
+    }
+
+    /// The correspondence gift reaches no stream (lila publishes BoardMoretime
+    /// for a real-time clock only), so the opponent's restarted turn is shown
+    /// here until their move. A real-time gift comes back on the stream.
+    pub fn mark_time_given(&mut self) -> bool {
+        let Some(days) = self.correspondence_days.filter(|_| self.opponent_to_move()) else { return false };
+        let full_ms = u64::from(days) * 86_400_000;
+        if self.your_color == "black" { self.state.wtime = full_ms } else { self.state.btime = full_ms }
+        self.state_received_at = boot_clock::now();
+        true
     }
 
     /// RoundGame.hasChat: an event game uses the event's chat, and a
@@ -2917,6 +2946,44 @@ mod tests {
         assert!(gift("my-id", 7_200_000, 7_199_999));
         assert!(!gift("opponent-id", 7_200_000, 7_100_000));
         assert!(gift("opponent-id", 7_199_999, 7_200_000));
+    }
+
+    // Moretimer's correspondence branch: once the opponent has used an hour of
+    // their turn, add-time restarts it with the full days (CorrespondenceClock
+    // .moretimeable). Lichess streams nothing back, so the board shows it.
+    #[test]
+    fn a_correspondence_gift_restarts_the_opponents_turn() {
+        const DAY_MS: u64 = 86_400_000;
+        let board = |session: &GameSession| match session.board_update() {
+            BackendMessage::BoardState { can_give_time, give_time_resets_days, correspondence_time_ms, .. } =>
+                (can_give_time, give_time_resets_days, correspondence_time_ms.map(|time| *time)),
+            _ => panic!("expected BoardState"),
+        };
+        let opened = |moves: &str, wtime: u64, btime: u64| {
+            let mut full = sample_full(moves);
+            full.clock = None;
+            full.speed = Some("correspondence".into());
+            full.days_per_turn = Some(3);
+            (full.state.wtime, full.state.btime) = (wtime, btime);
+            GameSession::from_game_full(&full, "my-id").unwrap().0
+        };
+        // Black to move, with less than 3 days less an hour left.
+        let mut session = opened("e2e4", 3 * DAY_MS, 3 * DAY_MS - 3_600_001);
+        assert!(board(&session).0);
+        assert_eq!(board(&session).1, Some(3));
+        // Within the first hour of their turn Lichess gives nothing.
+        assert!(!board(&opened("e2e4", 3 * DAY_MS, 3 * DAY_MS - 3_600_000)).0);
+        // Nor on our own turn.
+        assert!(!board(&opened("e2e4 e7e5", DAY_MS, 3 * DAY_MS)).0);
+
+        assert!(session.mark_time_given());
+        let (can_give, days, shown) = board(&session);
+        assert_eq!((can_give, days), (false, None), "their turn starts again");
+        assert!(shown.is_some_and(|time| time > 3 * DAY_MS - 1_000), "{shown:?}");
+        // A real-time gift comes back on the stream instead.
+        let (mut timed, _) = GameSession::from_game_full(&sample_full("e2e4"), "my-id").unwrap();
+        assert!(!timed.mark_time_given());
+        assert_eq!(board(&timed).1, None);
     }
 
     #[test]

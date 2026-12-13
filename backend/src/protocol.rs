@@ -1234,6 +1234,11 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         takeback_available_in_ms: Option<u64>,
         can_give_time: bool,
+        // In a correspondence game, the days per move that Give time restores:
+        // there it restarts the opponent's turn with the full allowance
+        // (lila Moretimer) instead of adding 15 seconds. Absent otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        give_time_resets_days: Option<u32>,
         // Move/position history, delivered incrementally. On a full sync (game
         // load, resume, reconnect, or a takeback that rewrote the line) both
         // arrays are sent whole and the frontend replaces its copy. On a normal
@@ -2704,6 +2709,7 @@ mod tests {
             can_offer_takeback: false,
             takeback_available_in_ms: None,
             can_give_time: true,
+            give_time_resets_days: None,
             move_history: Some(vec![].into_boxed_slice()),
             position_history: Some(vec!["startpos".into()].into_boxed_slice()),
             omitted_history_initial_fen: None,
