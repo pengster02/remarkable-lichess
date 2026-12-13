@@ -63,18 +63,20 @@ Rectangle {
     // left, in whole-pixel modules (8 px at most, never under 4 px).
     readonly property real keyboardTop: height - theme.loginKeyboardHeight
     readonly property int tokenStepsMinWidth: 400
-    // A landscape surface (a keyboard folio) is too short for the steps, the
-    // code, the field and Sign in under the title: the field and Sign in sit
-    // beside the steps and code, under the link that shares the code's slot
-    // in portrait, the other sign-in moves under the steps, and the code
-    // takes the height left on the page, so the whole page shows at once.
-    readonly property bool tokenFormBeside: width > height
+    // A landscape surface (a keyboard folio) is too short to stack the steps,
+    // the code and the actions under the title. The scan code sits beside its
+    // steps, with the other ways to sign in under them. On the token page the
+    // field and Sign in sit beside the steps and code, under the link that
+    // shares the code's slot in portrait, and the other sign-in moves under
+    // the steps. Either code takes the height left on the page, so the whole
+    // page shows at once.
+    readonly property bool sideBySide: width > height
     // Beside the form the steps keep to one line each (a LoginStep's 60 px
     // badge, its gap and the widest title), the other sign-in under them
     // keeps its label whole, and the form keeps a usable width; the code
     // takes the width between them.
     readonly property int tokenFormMinWidth: 600
-    readonly property real tokenStepsWidth: tokenFormBeside
+    readonly property real tokenStepsWidth: sideBySide
         ? Math.max(tokenStepsMinWidth, Math.ceil(backToScanButton.naturalWidth),
             60 + theme.spacingSmall + Math.ceil(Math.max(tokenStepMetrics1.advanceWidth,
                 tokenStepMetrics2.advanceWidth, tokenStepMetrics3.advanceWidth)))
@@ -86,15 +88,15 @@ Rectangle {
         tokenCard.width - tokenCard.spacing - tokenStepsWidth - tokenIntro.spacing -
             theme.loginQrModuleMax * tokenQrCode.totalModules)
     readonly property var tokenStepTitles: ["Scan with your phone", "Create the token",
-        tokenFormBeside ? "Type it on the right" : "Type it below"]
+        sideBySide ? "Type it on the right" : "Type it below"]
     TextMetrics { id: tokenStepMetrics1; font.family: theme.fontFamily; font.pixelSize: theme.fontBody; text: loginScreen.tokenStepTitles[0] }
     TextMetrics { id: tokenStepMetrics2; font.family: theme.fontFamily; font.pixelSize: theme.fontBody; text: loginScreen.tokenStepTitles[1] }
     TextMetrics { id: tokenStepMetrics3; font.family: theme.fontFamily; font.pixelSize: theme.fontBody; text: loginScreen.tokenStepTitles[2] }
     readonly property real tokenQrRoom: Math.min(
-        tokenFormBeside
+        sideBySide
             ? tokenCard.width - tokenCard.spacing - tokenFormWidth - tokenStepsWidth - tokenIntro.spacing
             : tokenCard.width - tokenStepsMinWidth - tokenIntro.spacing,
-        tokenFormBeside
+        sideBySide
             ? pager.height - topGroup.y - tokenCard.y - theme.spacingMedium - bottomGroup.height
             : keyboardTop - pager.y - topGroup.y - tokenCard.y - theme.spacingSmall * 3 -
                 tokenHelp.height - tokenFieldRow.height - saveTokenButton.height)
@@ -109,9 +111,14 @@ Rectangle {
     // far as the page needs, never under 5 px modules.
     readonly property int qrSlotMaximum: 648
     readonly property int qrSlotMinimum: 405
-    readonly property real qrFixedHeight: header.height + theme.spacingSmall +
-        (savedNotice.visible ? savedNotice.height + theme.spacingSmall : 0) +
-        qrSteps.height + theme.spacingMedium + theme.spacingMedium + bottomGroup.height
+    // Beside the steps the code takes the page's height, less the title and
+    // the gap at the bottom: the steps and actions beside it fit its height.
+    readonly property bool noticeBesideHeader: sideBySide && savedNotice.text.length > 0
+    readonly property real headerBlockHeight: noticeBesideHeader
+        ? Math.max(header.height, savedNotice.height)
+        : header.height + (savedNotice.visible ? savedNotice.height + theme.spacingSmall : 0)
+    readonly property real qrFixedHeight: headerBlockHeight + theme.spacingSmall +
+        (sideBySide ? 0 : qrSteps.height + theme.spacingMedium) + theme.spacingMedium + bottomGroup.height
     readonly property int qrSlotSize: Math.floor(Math.min(pager.width, Math.max(qrSlotMinimum,
         Math.min(qrSlotMaximum, pager.height - qrFixedHeight))))
 
@@ -200,56 +207,87 @@ Rectangle {
                 width: parent.width
                 spacing: theme.spacingSmall
 
-                AppPageHeader {
-                    id: header
+                // Beside the title on a landscape surface, where the title
+                // leaves half the width empty and the height is short.
+                Grid {
+                    id: headerRow
                     width: parent.width
-                    darkMode: loginScreen.darkMode
-                    // The mode lives in the title: a detail line would cost
-                    // the code its 8 px modules on this canvas.
-                    title: loginScreen.showingTokenEntry ? "Sign in with a token" : "Scan to sign in"
-                    pieceSource: "../assets/pieces/cburnett/wK.png"
+                    columns: loginScreen.noticeBesideHeader ? 2 : 1
+                    spacing: theme.spacingSmall
+
+                    AppPageHeader {
+                        id: header
+                        width: loginScreen.noticeBesideHeader
+                            ? headerRow.width - headerRow.spacing - savedNotice.width : headerRow.width
+                        darkMode: loginScreen.darkMode
+                        // The mode lives in the title: a detail line would cost
+                        // the code its 8 px modules on this canvas.
+                        title: loginScreen.showingTokenEntry ? "Sign in with a token" : "Scan to sign in"
+                        pieceSource: "../assets/pieces/cburnett/wK.png"
+                    }
+
+                    // Token entry shows the sign-out note under its form instead:
+                    // there the field and Sign in must stay above the keyboard.
+                    LoginNotice {
+                        id: savedNotice
+                        objectName: "savedSignInErrorText"
+                        width: loginScreen.noticeBesideHeader ? Math.floor(headerRow.width / 2) : headerRow.width
+                        darkMode: loginScreen.darkMode
+                        text: loginScreen.savedSignInError.length > 0 || loginScreen.showingTokenEntry
+                            ? loginScreen.savedSignInError : loginScreen.signOutNote
+                    }
                 }
 
-                // Token entry shows the sign-out note under its form instead:
-                // there the field and Sign in must stay above the keyboard.
-                LoginNotice {
-                    id: savedNotice
-                    objectName: "savedSignInErrorText"
-                    darkMode: loginScreen.darkMode
-                    text: loginScreen.savedSignInError.length > 0 || loginScreen.showingTokenEntry
-                        ? loginScreen.savedSignInError : loginScreen.signOutNote
-                }
-
-                Column {
+                Grid {
+                    id: signInCard
                     objectName: "signInCard"
                     width: parent.width
+                    columns: loginScreen.sideBySide ? 2 : 1
                     spacing: theme.spacingMedium
                     visible: !loginScreen.showingTokenEntry
 
+                    // Beside the code, the steps and, under them, the other
+                    // ways to sign in (from the bottom of the page).
                     Column {
-                        id: qrSteps
-                        objectName: "qrSteps"
-                        width: parent.width
-                        spacing: theme.spacingSmall
+                        id: qrLead
+                        objectName: "qrLead"
+                        width: loginScreen.sideBySide
+                            ? signInCard.width - signInCard.spacing - loginScreen.qrSlotSize : signInCard.width
 
-                        LoginStep {
-                            darkMode: loginScreen.darkMode
-                            number: 1
-                            title: "Put your phone on the same Wi-Fi"
+                        Column {
+                            id: qrSteps
+                            objectName: "qrSteps"
+                            width: parent.width
+                            spacing: theme.spacingSmall
+
+                            LoginStep {
+                                darkMode: loginScreen.darkMode
+                                number: 1
+                                title: "Put your phone on the same Wi-Fi"
+                            }
+
+                            LoginStep {
+                                darkMode: loginScreen.darkMode
+                                number: 2
+                                title: "Scan this code with your phone"
+                                detail: loginScreen.codeLifetimeText()
+                            }
+
+                            LoginStep {
+                                darkMode: loginScreen.darkMode
+                                number: 3
+                                title: "Approve on lichess.org"
+                                detail: "Lichess may warn that the link back here isn't secure. That's expected: it stays on your Wi-Fi."
+                            }
                         }
 
-                        LoginStep {
-                            darkMode: loginScreen.darkMode
-                            number: 2
-                            title: "Scan this code with your phone"
-                            detail: loginScreen.codeLifetimeText()
-                        }
-
-                        LoginStep {
-                            darkMode: loginScreen.darkMode
-                            number: 3
-                            title: "Approve on lichess.org"
-                            detail: "Lichess may warn that the link back here isn't secure. That's expected: it stays on your Wi-Fi."
+                        // Keeps the actions level with the bottom of the code,
+                        // where they stay as the code's slot changes state.
+                        Item {
+                            width: 1
+                            visible: qrActions.parent === qrLead
+                            height: Math.max(theme.spacingSmall,
+                                loginScreen.qrSlotSize - qrSteps.height - qrActions.height)
                         }
                     }
 
@@ -259,7 +297,7 @@ Rectangle {
                     Item {
                         id: qrSlot
                         objectName: "qrSlot"
-                        width: parent.width
+                        width: loginScreen.sideBySide ? loginScreen.qrSlotSize : signInCard.width
                         height: loginScreen.qrSlotSize
 
                         // Always black on white, never themed: scanners expect dark
@@ -369,14 +407,14 @@ Rectangle {
                     id: tokenCard
                     objectName: "tokenCard"
                     width: parent.width
-                    columns: loginScreen.tokenFormBeside ? 2 : 1
+                    columns: loginScreen.sideBySide ? 2 : 1
                     spacing: theme.spacingSmall
                     visible: loginScreen.showingTokenEntry
 
                     Row {
                         id: tokenIntro
                         objectName: "tokenIntro"
-                        width: loginScreen.tokenFormBeside
+                        width: loginScreen.sideBySide
                             ? tokenCard.width - tokenCard.spacing - loginScreen.tokenFormWidth : tokenCard.width
                         spacing: theme.spacingSmall
 
@@ -384,7 +422,6 @@ Rectangle {
                             id: tokenLead
                             objectName: "tokenLead"
                             width: tokenIntro.width - tokenQrPlate.width - tokenIntro.spacing
-                            spacing: theme.spacingMedium
 
                             Column {
                                 id: tokenSteps
@@ -412,6 +449,15 @@ Rectangle {
                                     title: loginScreen.tokenStepTitles[2]
                                 }
                             }
+
+                            // Keeps the other sign-in level with the bottom of
+                            // the code when it sits under the steps.
+                            Item {
+                                width: 1
+                                visible: backToScanButton.parent === tokenLead && backToScanButton.visible
+                                height: Math.max(theme.spacingMedium,
+                                    tokenQrPlate.height - tokenSteps.height - backToScanButton.height)
+                            }
                         }
 
                         // Black on white in both themes, like the sign-in code:
@@ -436,7 +482,7 @@ Rectangle {
                     Column {
                         id: tokenForm
                         objectName: "tokenForm"
-                        width: loginScreen.tokenFormBeside ? loginScreen.tokenFormWidth : tokenCard.width
+                        width: loginScreen.sideBySide ? loginScreen.tokenFormWidth : tokenCard.width
                         spacing: theme.spacingSmall
 
                         // One slot under the code: the link and the scopes for a
@@ -540,37 +586,49 @@ Rectangle {
                 width: parent.width
                 spacing: theme.spacingSmall
 
-                Row {
-                    id: codeActions
+                // Under the steps when the code sits beside them (a
+                // `parent` binding), so the code keeps the page's height.
+                Column {
+                    id: qrActions
+                    objectName: "qrActions"
+                    parent: loginScreen.sideBySide && !loginScreen.showingTokenEntry ? qrLead : bottomGroup
                     width: parent.width
                     spacing: theme.spacingSmall
-                    visible: loginScreen.showingQr
-
-                    AppButton {
-                        objectName: "showSignInLinkButton"
-                        compact: true
-                        width: (codeActions.width - codeActions.spacing) / 2
-                        text: "No camera? Show link"
-                        onClicked: loginScreen.linkRequested = true
-                    }
-
-                    AppButton {
-                        objectName: "newCodeButton"
-                        compact: true
-                        width: (codeActions.width - codeActions.spacing) / 2
-                        enabled: !loginScreen.signInCoolingDown
-                        text: "Get a new code"
-                        onClicked: loginScreen.startLogin()
-                    }
-                }
-
-                AppButton {
-                    objectName: "manualEntryButton"
-                    width: parent.width
                     visible: !loginScreen.showingTokenEntry
-                    text: "Enter a token instead"
-                    enabled: loginScreen.phase !== "committing"
-                    onClicked: loginScreen.showManualEntry()
+
+                    Row {
+                        id: codeActions
+                        width: parent.width
+                        spacing: theme.spacingSmall
+                        visible: loginScreen.showingQr
+
+                        AppButton {
+                            objectName: "showSignInLinkButton"
+                            compact: true
+                            width: (codeActions.width - codeActions.spacing) / 2
+                            text: "No camera? Show link"
+                            onClicked: loginScreen.linkRequested = true
+                        }
+
+                        AppButton {
+                            objectName: "newCodeButton"
+                            compact: true
+                            width: (codeActions.width - codeActions.spacing) / 2
+                            enabled: !loginScreen.signInCoolingDown
+                            text: "Get a new code"
+                            onClicked: loginScreen.startLogin()
+                        }
+                    }
+
+                    AppButton {
+                        objectName: "manualEntryButton"
+                        width: parent.width
+                        // Level with the code's actions under the steps.
+                        compact: loginScreen.sideBySide
+                        text: "Enter a token instead"
+                        enabled: loginScreen.phase !== "committing"
+                        onClicked: loginScreen.showManualEntry()
+                    }
                 }
 
                 AppButton {
@@ -579,7 +637,7 @@ Rectangle {
                     // Under the steps when the form sits beside them, where
                     // the code leaves room, so the page keeps its height for
                     // the code and the form.
-                    parent: loginScreen.tokenFormBeside && loginScreen.showingTokenEntry ? tokenLead : bottomGroup
+                    parent: loginScreen.sideBySide && loginScreen.showingTokenEntry ? tokenLead : bottomGroup
                     width: parent.width
                     // Not "Scan a code": the token steps show a code too.
                     text: "Sign in without a token"

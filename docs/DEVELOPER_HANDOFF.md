@@ -573,18 +573,29 @@ Minimum emulator smoke test:
   instead of reading `boardToolbar.y`. The stacked room counts the
   opponent's card with its full status band, so a stopped-updates notice,
   which narrows that band, never turns the layout.
-- Sign-in in landscape (`LoginScreen.tokenFormBeside`, width over height).
-  The token page's steps, code, field and Sign in did not fit under the
-  title: page 1 of 3 held the title alone. Now the field and Sign in sit
-  beside the steps and code, under the link (or the problem with the token)
-  that shares the code's slot in portrait. "Sign in without a token" moves
-  under the steps (a `parent` binding), so the page keeps its height for
-  the code and the form. The steps keep one line each and the code grows
-  to 7 px modules on the Move, all on one page, an error included.
+- Sign-in in landscape (`LoginScreen.sideBySide`, width over height).
+  Stacked, the scan page put its code on page 2 of 2 on the Move, and the
+  token page's page 1 of 3 held the title alone. Now:
+  - the scan code sits beside its steps, with the code's actions and "Enter
+    a token instead" (compact) under the steps, level with the code's
+    bottom, where they stay as the slot changes state (7 px modules on the
+    Move, 8 px at 2160×1620 and 1872×1404);
+  - on the token page the field and Sign in sit beside the steps and code,
+    under the link (or the problem with the token) that shares the code's
+    slot in portrait, and "Sign in without a token" sits under the steps,
+    level with the code's bottom. The steps keep one line each and the code
+    grows to 7 px modules on the Move, an error included;
+  - a saved sign-in's rejection or the sign-out note sits beside the title
+    (`noticeBesideHeader`), in the half of the header row the title leaves
+    empty, instead of taking the code's height.
+  The actions move with `parent` bindings into the lead column under the
+  steps; `qrActions` wraps the scan page's actions so turning back puts
+  them in their portrait order (`test_turningPutsTheSignInPagesBack`).
   `tokenFormWidth` leaves room for the code at its largest and never
   follows the code's size: the code follows the height the form shares, so
   a form that followed the code's laid-out width fed back into itself
-  (binding loops on `tokenQrRoom` and the form's width).
+  (binding loops on `tokenQrRoom` and the form's width). Portrait sign-in
+  captures are pixel-identical.
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`

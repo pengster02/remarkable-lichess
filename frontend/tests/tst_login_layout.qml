@@ -206,6 +206,89 @@ TestCase {
         verifyOnePageWithTouchTargets("token code")
     }
 
+    // Turning moves the actions between the page's bottom and the steps (a
+    // `parent` binding): turning back puts every item where it was, in its
+    // order, without a binding loop.
+    function test_turningPutsTheSignInPagesBack_data() {
+        return [{tag: "scan", token: false}, {tag: "token", token: true},
+                {tag: "scan with a saved sign-in rejected", token: false,
+                 saved: "Lichess no longer accepts the saved sign-in. Sign in again."}]
+    }
+
+    function test_turningPutsTheSignInPagesBack(data) {
+        failOnWarning(/Binding loop/)
+        if (data.saved) login.savedSignInError = data.saved
+        login.handleMessage(challenge(73))
+        if (data.token) login.showManualEntry()
+        verify(waitForRendering(login))
+        var names = data.token
+            ? ["tokenQrPlate", "tokenSteps", "tokenField", "saveTokenButton", "backToScanButton"]
+            : ["qrSlot", "qrSteps", "showSignInLinkButton", "newCodeButton", "manualEntryButton",
+               "savedSignInErrorText"]
+        var before = names.map(function(name) { return rectOf(name) })
+        var sizes = [[1696, 954], [954, 1696], [2160, 1620], [954, 1696]]
+        for (var i = 0; i < sizes.length; ++i) {
+            testCase.width = sizes[i][0]
+            testCase.height = sizes[i][1]
+            login.parent.width = sizes[i][0]
+            login.parent.height = sizes[i][1] - theme.topBarHeight
+            verify(waitForRendering(login))
+            verifyOnePageWithTouchTargets(data.tag + " at " + sizes[i][0] + "x" + sizes[i][1])
+        }
+        for (var j = 0; j < names.length; ++j) {
+            var after = rectOf(names[j])
+            compare(after.x, before[j].x, names[j] + " x")
+            compare(after.y, before[j].y, names[j] + " y")
+            compare(after.width, before[j].width, names[j] + " width")
+            compare(after.height, before[j].height, names[j] + " height")
+        }
+    }
+
+    // A landscape surface (a keyboard folio) stacked the steps, the code and
+    // the actions on two pages: the code was on the second. The code sits
+    // beside the steps, with the other ways to sign in under them, and keeps
+    // the page's height, in every state the code's slot shows.
+    function test_landscapeScanCodeSitsBesideItsSteps_data() {
+        return [{tag: "the Move", width: 1696, height: 954},
+                {tag: "Paper Pro", width: 2160, height: 1620},
+                {tag: "reMarkable 2", width: 1872, height: 1404},
+                {tag: "the Move after a saved sign-in was rejected", width: 1696, height: 954,
+                 saved: "Lichess no longer accepts the saved sign-in. Sign in again."},
+                {tag: "the Move while signing in", width: 1696, height: 954, verifying: true},
+                {tag: "the Move after a failure", width: 1696, height: 954,
+                 failure: "Could not verify your sign-in. Check your connection and try again."}]
+    }
+
+    function test_landscapeScanCodeSitsBesideItsSteps(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        login.parent.width = data.width
+        login.parent.height = data.height - theme.topBarHeight
+        if (data.saved) login.savedSignInError = data.saved
+        login.handleMessage(challenge(73))
+        if (data.verifying)
+            login.handleMessage({type: "LoginVerifying", request_id: login.signInRequestId})
+        if (data.failure)
+            login.handleMessage({type: "LoginFailed", request_id: login.signInRequestId, reason: data.failure})
+        verify(waitForRendering(login))
+        verifyOnePageWithTouchTargets(data.tag)
+        var slot = rectOf("qrSlot")
+        var steps = rectOf("qrSteps")
+        compare(slot.y, steps.y, "the code starts beside the steps")
+        verify(slot.x >= steps.right, "code at " + slot.x + ", steps end at " + steps.right)
+        verify(slot.right <= login.width - theme.pageSideMargin + 0.5)
+        var manual = rectOf("manualEntryButton")
+        verify(manual.y >= steps.bottom && manual.right <= slot.x, "other sign-in under the steps")
+        if (!data.verifying && !data.failure) {
+            var link = rectOf("showSignInLinkButton")
+            verify(link.y >= steps.bottom && link.bottom <= manual.y, "code actions under the steps")
+        }
+        compare(manual.bottom, slot.bottom, "the actions level with the bottom of the code")
+        if (!data.verifying && !data.failure)
+            verify(findChild(login, "loginQrCode").moduleSize >= 6,
+                   "modules " + findChild(login, "loginQrCode").moduleSize)
+    }
+
     // A landscape surface (a keyboard folio) is too short for the steps,
     // the code, the field and Sign in under the title: the first page showed
     // the title alone. The field and Sign in sit beside the steps and code,
@@ -242,6 +325,7 @@ TestCase {
         // The other sign-in sits under the steps, left of the code.
         var back = rectOf("backToScanButton")
         verify(back.y >= steps.bottom && back.right <= plate.x, "other sign-in under the steps")
+        compare(back.bottom, plate.bottom, "other sign-in level with the bottom of the code")
         // One line each: three badges and the gaps between them.
         verify(steps.height <= 3 * 60 + 2 * theme.spacingSmall, "steps " + steps.height)
         verify(findChild(login, "tokenQrCode").moduleSize >= 7)
