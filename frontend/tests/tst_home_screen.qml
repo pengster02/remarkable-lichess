@@ -269,6 +269,27 @@ TestCase {
         home.handleMessage({type: "ChallengeAccepted", game_id: "rapid001"})
         verify(!linger.running)
         verify(!sweep.running)
+        // Nor does its answer's event, which the backend's cached list can
+        // bring before the reply; nor a challenger's cancel, nor a read
+        // that lands while an answer to it is under way.
+        home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
+        home.pendingInvitation = {challengeId: "blitz001", action: "decline"}
+        home.handleMessage({type: "PendingChallenges", challenges: [], cached: true})
+        home.handleMessage({type: "ChallengeDeclined", challenge_id: "blitz001"})
+        home.pendingInvitation = null
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        verify(!linger.running)
+        var cancelled = Object.assign({}, blitz, {id: "cancel01"})
+        home.handleMessage({type: "PendingChallenges", challenges: [cancelled]})
+        home.handleMessage({type: "PendingChallenges", challenges: [], cached: true})
+        verify(!linger.running)
+        var answering = Object.assign({}, blitz, {id: "answer01"})
+        home.handleMessage({type: "PendingChallenges", challenges: [answering]})
+        home.pendingInvitation = {challengeId: "answer01", action: "accept"}
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        home.pendingInvitation = null
+        verify(!linger.running)
+        verify(!sweep.running)
         // One of two going unanswered starts it, though the other still runs the reads.
         var bullet = Object.assign({}, blitz, {id: "bullet01", limit_seconds: 60})
         var third = Object.assign({}, blitz, {id: "blitz003"})

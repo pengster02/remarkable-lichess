@@ -178,15 +178,22 @@ QtObject {
                 last_move: Array.isArray(last) && last.length === 2 ? String(last[0]) + String(last[1]) : ""}
     }
 
+    // Whether a row's placement shows its game. Lichess sends a blank board
+    // for a blindfold player (lila JsonView.maybeFen), which is neither
+    // compared with a board's position nor replaced by it.
+    function showsPosition(fen) {
+        return typeof fen === "string" && fen.indexOf("K") !== -1 && fen.indexOf("k") !== -1
+    }
+
     // A listed row after a turn seen since its read: the side to move, and
-    // the position when known for a row that draws one (a row without
+    // the position when known for a row that shows one (a row without
     // knows no side to turn it to). The saved time left, and whether you
     // had moved, describe a turn before, so they go with it.
     function rowAfterTurn(row, myTurn, thumbnail) {
         var next = Object.assign({}, row, {is_my_turn: myTurn})
         ;["correspondence_seconds_left", "correspondence_age_ms", "clock_seconds_left", "clock_running",
           "unstarted_seconds_left", "unmoved"].forEach(function(field) { delete next[field] })
-        if (thumbnail && typeof next.fen === "string" && next.fen) {
+        if (thumbnail && showsPosition(next.fen)) {
             next.fen = thumbnail.fen
             if (thumbnail.last_move) next.last_move = thumbnail.last_move
             else delete next.last_move
@@ -203,7 +210,7 @@ QtObject {
         if (index === -1) return
         var listed = wait.games[index]
         if ((listed.is_my_turn === true) === myTurn &&
-                !(thumbnail && typeof listed.fen === "string" && listed.fen && thumbnail.fen !== listed.fen)) return
+                !(thumbnail && showsPosition(listed.fen) && thumbnail.fen !== listed.fen)) return
         var games = wait.games.slice()
         games[index] = rowAfterTurn(games[index], myTurn, thumbnail)
         var clocks = Object.assign({}, wait.clocks)

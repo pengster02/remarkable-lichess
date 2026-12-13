@@ -900,7 +900,7 @@ Rectangle {
             if (seen === undefined || seen.request < root.accountGamesCachedThrough) return game
             var movedOn = (game.is_my_turn === true) !== seen.myTurn ||
                 (seen.changedAt >= 0 && seen.changedAt >= root.accountGamesCachedThrough) ||
-                (!!seen.thumbnail && typeof game.fen === "string" && !!game.fen && seen.thumbnail.fen !== game.fen)
+                (!!seen.thumbnail && homeReadState.showsPosition(game.fen) && seen.thumbnail.fen !== game.fen)
             return movedOn ? homeReadState.rowAfterTurn(game, seen.myTurn, seen.thumbnail) : game
         })
         return Object.assign({}, cached, {games: games})
