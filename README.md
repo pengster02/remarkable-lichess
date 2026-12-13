@@ -17,7 +17,9 @@ screen designed for paper rather than pixels.
 > **Status:** functional, but not a packaged release — you build and deploy it
 > yourself. See [Build and deploy](#build-and-deploy-to-a-tablet). A final
 > real-device pass for ghosting, latency, and Paper Pro Move orientation is
-> still outstanding. Screenshots below come from the offscreen capture harness
+> still outstanding. On a landscape surface (xochitl turns with a Type Folio)
+> the live board and Review put the board beside the rest; that layout is
+> checked only in the offscreen harness so far. Screenshots below come from the offscreen capture harness
 > (`scripts/ui-screenshots.sh`) at the device's real 954×1696 canvas, with
 > sample data.
 

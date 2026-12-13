@@ -1165,12 +1165,29 @@ Rectangle {
     function goNext() { gameReviewScreen.currentIndex = Math.min(gameReviewScreen.fens.length - 1, gameReviewScreen.currentIndex + 1) }
     function goLast() { gameReviewScreen.currentIndex = gameReviewScreen.fens.length - 1 }
 
+    // A landscape surface (the reMarkable UI turns with a Type Folio, and
+    // AppLoad sizes the app to it) leaves the stacked board a strip, as on
+    // the live board (BoardScreen.sideLayout): the board then takes the full
+    // height at the left and the header, the navigation, the position panel
+    // and the score sheet stack in a panel beside it. Whichever arrangement
+    // gives the larger board wins. Neither room reads the board's own place.
+    readonly property real stackedBoardRoom: Math.min(gameReviewScreen.width - 2 * theme.pageSideMargin,
+        gameReviewScreen.height - theme.spacingXs -
+        (reviewHeader.height > 0 ? reviewHeader.height + boardArea.spacing : 0) -
+        boardArea.spacing * 2 - navigationStrip.height - positionPanel.minimumHeight -
+        moveList.anchors.topMargin - moveList.anchors.bottomMargin - moveList.reservedHeight)
+    readonly property real sideBoardRoom: Math.min(gameReviewScreen.height - 2 * theme.spacingXs,
+        gameReviewScreen.width - 3 * theme.pageSideMargin - theme.reviewSidePanelMinWidth)
+    readonly property bool sideLayout: sideBoardRoom > stackedBoardRoom
+    readonly property real panelX: sideLayout ? 2 * theme.pageSideMargin + grid.width : theme.pageSideMargin
+
     Column {
         id: boardArea
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: theme.pageSideMargin
+        anchors.leftMargin: gameReviewScreen.panelX
         anchors.topMargin: theme.spacingXs
         spacing: theme.spacingXs
 
@@ -1270,145 +1287,13 @@ Rectangle {
             }
         }
 
+        // The board's place in the stack; beside the board (sideLayout) the
+        // board sits at the left and the column is the panel.
         Item {
-            id: boardSection
+            id: boardSlot
             width: parent.width
-            height: grid.height
-            // Size the board from fixed reservations so neither coordinates,
-            // notices, nor a judgment line can resize or move it; the score
-            // sheet keeps at least `reservedLines` lines and absorbs the rest.
-            readonly property real availableHeight: gameReviewScreen.height - boardArea.y - y -
-                boardArea.spacing * 2 - navigationStrip.height -
-                positionPanel.minimumHeight - moveList.anchors.topMargin -
-                moveList.anchors.bottomMargin - moveList.reservedHeight
-
-            Item {
-                id: boardSurface
-                // Coordinates sit inside the edge squares, so the board needs no
-                // gutter and centers on the canvas.
-                x: Math.round((parent.width - width) / 2)
-                width: grid.width
-                height: grid.height
-
-            Grid {
-                id: grid
-                columns: 8
-                rows: 8
-                // A multiple of eight puts every square on whole pixels.
-                // Same rule as the live board: content width or the room left,
-                // so a finished game opens its review at the size it was played.
-                width: Math.max(0, Math.floor(Math.min(
-                    boardArea.width,
-                    boardSection.availableHeight
-                ) / 8) * 8)
-                height: width
-
-                Repeater {
-                    model: 64
-                    BoardSquare {
-                        required property int index
-                        objectName: "boardSquare-" + squareName
-                        width: grid.width / 8
-                        height: grid.height / 8
-                        property int fileIdx: index % 8
-                        property int rankIdx: Math.floor(index / 8)
-                        squareName: gameReviewScreen.fr.files[fileIdx] + gameReviewScreen.fr.ranks[rankIdx]
-                        isLight: (fileIdx + rankIdx) % 2 === 0
-                        darkMode: gameReviewScreen.darkMode
-                        lightSquareColor: boardStyle.lightSquare
-                        darkSquareColor: boardStyle.darkSquare
-                        checkSquareColor: boardStyle.checkSquare
-                        lastMoveSquareColor: boardStyle.lastMoveSquare
-                        inkColor: boardStyle.ink
-                        rankLabel: gameReviewScreen.showCoordinates && fileIdx === 0 ? gameReviewScreen.fr.ranks[rankIdx] : ""
-                        fileLabel: gameReviewScreen.showCoordinates && rankIdx === 7 ? gameReviewScreen.fr.files[fileIdx] : ""
-                        pieceSet: gameReviewScreen.pieceSet
-                        pieceCode: gameReviewScreen.pieceCodeFor(gameReviewScreen.currentPieceMap[squareName] || "")
-                        isHighlighted: isSelected || isLegalDestination
-                        isSelected: gameReviewScreen.exploreMode &&
-                            gameReviewScreen.selectedSquare === squareName
-                        isLegalDestination: gameReviewScreen.exploreMode &&
-                            !gameReviewScreen.minimalHighlights &&
-                            gameReviewScreen.selectedDestinationLookup[squareName] === true
-                        isLastMove: gameReviewScreen.highlightLastMove &&
-                            gameReviewScreen.lastMoveSquareLookup[squareName] === true
-                        isCheckSquare: squareName === gameReviewScreen.checkedSquare
-                        flashRefresh: gameReviewScreen.flashSquareLookup[squareName] === true
-                    }
-                }
-            }
-
-            MouseArea {
-                anchors.fill: grid
-                enabled: gameReviewScreen.exploreMode
-                property string pressSquare: ""
-                property real pressX: 0
-                property real pressY: 0
-                preventStealing: true
-                onPressed: (mouse) => {
-                    pressSquare = gameReviewScreen.squareAtBoardPoint(mouse.x, mouse.y)
-                    pressX = mouse.x
-                    pressY = mouse.y
-                }
-                onReleased: (mouse) => {
-                    var releaseSquare = gameReviewScreen.squareAtBoardPoint(mouse.x, mouse.y)
-                    var dx = mouse.x - pressX
-                    var dy = mouse.y - pressY
-                    if (dx * dx + dy * dy < theme.boardDragThreshold * theme.boardDragThreshold) {
-                        releaseSquare = pressSquare
-                    }
-                    gameReviewScreen.onExplorationGesture(pressSquare, releaseSquare)
-                    pressSquare = ""
-                }
-                onCanceled: pressSquare = ""
-            }
-
-            // Static marks over the squares, repainted only when the
-            // overlay changes. No input: taps reach the board beneath.
-            BoardArrows {
-                id: reviewArrows
-                objectName: "reviewBoardArrows"
-                anchors.fill: grid
-                arrows: gameReviewScreen.overlayArrows
-                displayOrder: gameReviewScreen.fr
-                outerInk: theme.reviewArrowHalo
-                innerInk: theme.reviewBestArrow
-            }
-
-            // The judged move's glyph in its destination's top-right corner,
-            // where no coordinate sits: a paper disc with an ink ring.
-            Rectangle {
-                id: judgmentBadge
-                objectName: "reviewJudgmentBadge"
-                readonly property var place: gameReviewScreen.overlayBadge
-                    ? gameReviewScreen.badgeRect(gameReviewScreen.overlayBadge.square) : null
-                readonly property string square: gameReviewScreen.overlayBadge
-                    ? gameReviewScreen.overlayBadge.square : ""
-                visible: place !== null
-                x: place ? place.x : 0
-                y: place ? place.y : 0
-                width: gameReviewScreen.badgeDiameter
-                height: width
-                radius: width / 2
-                color: theme.reviewBadgePaper
-                border.width: theme.reviewBadgeRingWidth
-                border.color: theme.reviewBadgeRing
-
-                Text {
-                    objectName: "reviewJudgmentBadgeGlyph"
-                    anchors.fill: parent
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    text: gameReviewScreen.overlayBadge ? gameReviewScreen.overlayBadge.glyph : ""
-                    font.family: theme.fontFamily
-                    font.pixelSize: Math.max(theme.fontCaption, Math.round(parent.width * 0.58))
-                    font.bold: true
-                    color: gameReviewScreen.badgeInk(gameReviewScreen.overlayBadge
-                        ? gameReviewScreen.overlayBadge.judgment : "")
-                }
-            }
-
-            }
+            height: gameReviewScreen.sideLayout ? 0 : grid.height
+            visible: !gameReviewScreen.sideLayout
         }
 
         // Navigation directly under the board (first, previous, next, last as
@@ -1843,6 +1728,150 @@ Rectangle {
         }
     }
 
+    Item {
+        id: boardSection
+        x: gameReviewScreen.sideLayout ? theme.pageSideMargin : boardArea.x
+        y: boardArea.y + (gameReviewScreen.sideLayout ? 0 : boardSlot.y)
+        width: gameReviewScreen.sideLayout ? grid.width : boardArea.width
+        height: grid.height
+        // Size the board from fixed reservations so neither coordinates,
+        // notices, nor a judgment line can resize or move it; the score
+        // sheet keeps at least `reservedLines` lines and absorbs the rest.
+        readonly property real availableHeight: gameReviewScreen.height - boardArea.y - boardSlot.y -
+            boardArea.spacing * 2 - navigationStrip.height -
+            positionPanel.minimumHeight - moveList.anchors.topMargin -
+            moveList.anchors.bottomMargin - moveList.reservedHeight
+
+        Item {
+            id: boardSurface
+            // Coordinates sit inside the edge squares, so the board needs no
+            // gutter and centers on the canvas.
+            x: Math.round((parent.width - width) / 2)
+            width: grid.width
+            height: grid.height
+
+        Grid {
+            id: grid
+            columns: 8
+            rows: 8
+            // A multiple of eight puts every square on whole pixels.
+            // Same rule as the live board: content width or the room left,
+            // so a finished game opens its review at the size it was played.
+            width: Math.max(0, Math.floor((gameReviewScreen.sideLayout ? gameReviewScreen.sideBoardRoom : Math.min(
+                boardArea.width,
+                boardSection.availableHeight
+            )) / 8) * 8)
+            height: width
+
+            Repeater {
+                model: 64
+                BoardSquare {
+                    required property int index
+                    objectName: "boardSquare-" + squareName
+                    width: grid.width / 8
+                    height: grid.height / 8
+                    property int fileIdx: index % 8
+                    property int rankIdx: Math.floor(index / 8)
+                    squareName: gameReviewScreen.fr.files[fileIdx] + gameReviewScreen.fr.ranks[rankIdx]
+                    isLight: (fileIdx + rankIdx) % 2 === 0
+                    darkMode: gameReviewScreen.darkMode
+                    lightSquareColor: boardStyle.lightSquare
+                    darkSquareColor: boardStyle.darkSquare
+                    checkSquareColor: boardStyle.checkSquare
+                    lastMoveSquareColor: boardStyle.lastMoveSquare
+                    inkColor: boardStyle.ink
+                    rankLabel: gameReviewScreen.showCoordinates && fileIdx === 0 ? gameReviewScreen.fr.ranks[rankIdx] : ""
+                    fileLabel: gameReviewScreen.showCoordinates && rankIdx === 7 ? gameReviewScreen.fr.files[fileIdx] : ""
+                    coordinateMinimumSize: theme.fontSmall
+                    pieceSet: gameReviewScreen.pieceSet
+                    pieceCode: gameReviewScreen.pieceCodeFor(gameReviewScreen.currentPieceMap[squareName] || "")
+                    isHighlighted: isSelected || isLegalDestination
+                    isSelected: gameReviewScreen.exploreMode &&
+                        gameReviewScreen.selectedSquare === squareName
+                    isLegalDestination: gameReviewScreen.exploreMode &&
+                        !gameReviewScreen.minimalHighlights &&
+                        gameReviewScreen.selectedDestinationLookup[squareName] === true
+                    isLastMove: gameReviewScreen.highlightLastMove &&
+                        gameReviewScreen.lastMoveSquareLookup[squareName] === true
+                    isCheckSquare: squareName === gameReviewScreen.checkedSquare
+                    flashRefresh: gameReviewScreen.flashSquareLookup[squareName] === true
+                }
+            }
+        }
+
+        MouseArea {
+            anchors.fill: grid
+            enabled: gameReviewScreen.exploreMode
+            property string pressSquare: ""
+            property real pressX: 0
+            property real pressY: 0
+            preventStealing: true
+            onPressed: (mouse) => {
+                pressSquare = gameReviewScreen.squareAtBoardPoint(mouse.x, mouse.y)
+                pressX = mouse.x
+                pressY = mouse.y
+            }
+            onReleased: (mouse) => {
+                var releaseSquare = gameReviewScreen.squareAtBoardPoint(mouse.x, mouse.y)
+                var dx = mouse.x - pressX
+                var dy = mouse.y - pressY
+                if (dx * dx + dy * dy < theme.boardDragThreshold * theme.boardDragThreshold) {
+                    releaseSquare = pressSquare
+                }
+                gameReviewScreen.onExplorationGesture(pressSquare, releaseSquare)
+                pressSquare = ""
+            }
+            onCanceled: pressSquare = ""
+        }
+
+        // Static marks over the squares, repainted only when the
+        // overlay changes. No input: taps reach the board beneath.
+        BoardArrows {
+            id: reviewArrows
+            objectName: "reviewBoardArrows"
+            anchors.fill: grid
+            arrows: gameReviewScreen.overlayArrows
+            displayOrder: gameReviewScreen.fr
+            outerInk: theme.reviewArrowHalo
+            innerInk: theme.reviewBestArrow
+        }
+
+        // The judged move's glyph in its destination's top-right corner,
+        // where no coordinate sits: a paper disc with an ink ring.
+        Rectangle {
+            id: judgmentBadge
+            objectName: "reviewJudgmentBadge"
+            readonly property var place: gameReviewScreen.overlayBadge
+                ? gameReviewScreen.badgeRect(gameReviewScreen.overlayBadge.square) : null
+            readonly property string square: gameReviewScreen.overlayBadge
+                ? gameReviewScreen.overlayBadge.square : ""
+            visible: place !== null
+            x: place ? place.x : 0
+            y: place ? place.y : 0
+            width: gameReviewScreen.badgeDiameter
+            height: width
+            radius: width / 2
+            color: theme.reviewBadgePaper
+            border.width: theme.reviewBadgeRingWidth
+            border.color: theme.reviewBadgeRing
+
+            Text {
+                objectName: "reviewJudgmentBadgeGlyph"
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: gameReviewScreen.overlayBadge ? gameReviewScreen.overlayBadge.glyph : ""
+                font.family: theme.fontFamily
+                font.pixelSize: Math.max(theme.fontCaption, Math.round(parent.width * 0.58))
+                font.bold: true
+                color: gameReviewScreen.badgeInk(gameReviewScreen.overlayBadge
+                    ? gameReviewScreen.overlayBadge.judgment : "")
+            }
+        }
+
+        }
+    }
+
     // The paged dialog keeps the board fixed. Inline lines displace notation,
     // while a separate screen loses the position being explored.
     VariationDialog {
@@ -2053,7 +2082,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: theme.pageSideMargin
+        anchors.leftMargin: gameReviewScreen.panelX
         anchors.rightMargin: theme.pageSideMargin
         anchors.bottomMargin: theme.spacingXs
         contentHeight: moveRowsColumn.height

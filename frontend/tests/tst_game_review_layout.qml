@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import QtTest 1.2
+import "../ui"
 import "../ui/VariationTree.js" as VariationTree
 
 // Review layout: the score sheet, navigation strip, position panel, cloud
@@ -15,6 +16,7 @@ TestCase {
     property var app
     property var endpoint
     property var screen
+    Theme { id: reviewTheme }
     property string startFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
     readonly property string e4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
     readonly property string e5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
@@ -280,6 +282,91 @@ TestCase {
         review.showCoordinates = false
         compare(square.mapToItem(review, 0, 0), origin)
         compare(pager.mapToItem(review, 0, 0).y, sheetTop)
+    }
+
+    // A landscape surface (the reMarkable UI turns with a Type Folio) puts
+    // the board at the left and the header, navigation, position panel and
+    // score sheet in a panel beside it; the sheet still pages whole lines.
+    function test_aLandscapeReviewPutsTheBoardBesideThePanel_data() {
+        return [
+            {tag: "Paper Pro Move", width: 1696, height: 954},
+            {tag: "Paper Pro", width: 2160, height: 1620},
+            {tag: "reMarkable 2", width: 1872, height: 1404}
+        ]
+    }
+
+    function test_aLandscapeReviewPutsTheBoardBesideThePanel(data) {
+        width = data.width
+        height = data.height
+        var review = openReview({game_id: "landscape", opponent_name: "Owl"}, longGame(54))
+        verify(review.sideLayout)
+        var theme = reviewTheme
+        var a8 = findChild(review, "boardSquare-a8")
+        var h1 = findChild(review, "boardSquare-h1")
+        var origin = a8.mapToItem(review, 0, 0)
+        var boardRight = h1.mapToItem(review, h1.width, 0).x
+        var boardBottom = h1.mapToItem(review, 0, h1.height).y
+        compare(a8.width, Math.floor(a8.width))
+        compare(origin.x, theme.pageSideMargin)
+        compare(origin.y, theme.spacingXs)
+        verify(boardBottom <= review.height)
+        verify(a8.width * 8 > review.stackedBoardRoom)
+        verify(a8.coordinateFontSize >= theme.fontSmall)
+
+        var pager = findChild(review, "reviewMoveList")
+        var panel = [findChild(review, "reviewResult"), findChild(review, "reviewMenuButton"),
+                     findChild(review, "reviewPositionPanel"), pager]
+        for (var i = 0; i < panel.length; i++) {
+            var x = panel[i].mapToItem(review, 0, 0).x
+            verify(Math.abs(x - (boardRight + theme.pageSideMargin)) < 0.5, "panel item " + i + " at " + x)
+        }
+        var sheetRight = pager.mapToItem(review, pager.width, 0).x
+        fuzzyCompare(sheetRight, review.width - theme.pageSideMargin, 0.5)
+        verify(pager.width >= theme.reviewSidePanelMinWidth - 0.5)
+        verify(pager.pairsPerLine >= 2)
+        for (var name of ["reviewMenuButton", "beginExplorationButton", "reviewFirstButton",
+                          "reviewPreviousButton", "reviewNextButton", "reviewLastButton"]) {
+            var button = findChild(review, name)
+            verify(button && button.visible, name)
+            verify(button.width >= theme.touchTarget - 0.5, name + " is " + button.width + " px wide")
+        }
+
+        verifyWholeLinePages(review)
+        for (var index = 1; index <= 3; index++) {
+            review.currentIndex = index
+            compare(a8.mapToItem(review, 0, 0), origin)
+        }
+
+        // The board still takes Explore's taps.
+        review.currentIndex = 0
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: review.exploreFen, fen: startFen, legal_moves: [{from: "e2", to: "e4"}]})
+        var e2 = findChild(review, "boardSquare-e2")
+        mouseClick(e2, e2.width / 2, e2.height / 2)
+        compare(review.selectedSquare, "e2")
+        verify(findChild(review, "boardSquare-e4").isLegalDestination)
+    }
+
+    // Whichever arrangement gives the larger board wins: the portrait
+    // canvases keep the stack.
+    function test_portraitReviewKeepsTheStack_data() {
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1696},
+            {tag: "Paper Pro", width: 1620, height: 2160},
+            {tag: "reMarkable 2", width: 1404, height: 1872}
+        ]
+    }
+
+    function test_portraitReviewKeepsTheStack(data) {
+        width = data.width
+        height = data.height
+        var review = openReview({game_id: "portrait", opponent_name: "Owl"}, longGame(30))
+        verify(!review.sideLayout)
+        var a8 = findChild(review, "boardSquare-a8").mapToItem(review, 0, 0)
+        var pager = findChild(review, "reviewMoveList")
+        verify(pager.mapToItem(review, 0, 0).y > a8.y + findChild(review, "boardSquare-a8").width * 8)
+        compare(pager.mapToItem(review, 0, 0).x, reviewTheme.pageSideMargin)
     }
 
     function test_headerSummarizesWithoutWrapping() {

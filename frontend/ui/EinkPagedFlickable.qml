@@ -88,13 +88,25 @@ Item {
     readonly property int currentPage: (keepRowsTogether ? pageViewport.rowPageIndex : pageIndexFor(contentY)) + 1
     readonly property int pageCount: effectivePageStops.length
 
+    // The block showPageContaining() last turned to, kept until the reader
+    // turns a page or something else moves the view. A page plan that
+    // changes while the layout settles (the page bar taking its room as a
+    // dialog opens, rows filling in) turns to the page that now holds it;
+    // the view would otherwise stay at a former page start, between pages,
+    // with the block cut by the bottom edge.
+    property var pageTarget: null
+    property bool turningToTarget: false
+
     onMaximumContentYChanged: {
-        if (!keepRowsTogether && contentY > maximumContentY) moveTo(maximumContentY)
+        if (!keepRowsTogether && pager.pageTarget !== null) turnToTarget()
+        else if (!keepRowsTogether && contentY > maximumContentY) moveTo(maximumContentY)
     }
     onEffectivePageStopsChanged: {
         if (keepRowsTogether && viewport) {
             if (pager.replanAnchor) moveTo(pager.replanAnchor(viewport.contentY))
             else moveTo(effectivePageStops[Math.min(pageViewport.rowPageIndex, pageCount - 1)])
+        } else if (pager.pageTarget !== null && viewport) {
+            turnToTarget()
         }
     }
 
@@ -107,6 +119,7 @@ Item {
     }
 
     function moveTo(y) {
+        if (!pager.turningToTarget) pager.pageTarget = null
         pager.freePosition = false
         if (keepRowsTogether) {
             pageViewport.rowPageIndex = pageIndexFor(y)
@@ -412,13 +425,22 @@ Item {
     }
 
     function showPageContaining(y, itemHeight) {
+        pager.pageTarget = {y: y, height: itemHeight}
+        turnToTarget()
+    }
+
+    function turnToTarget() {
         // Page origins keep Prev and Next aligned. Scrolling to the row can split adjacent rows, while a fixed row count misses layout changes.
+        var y = pager.pageTarget.y
+        var itemHeight = pager.pageTarget.height
         var stops = effectivePageStops
         var index = pageIndexFor(y)
         while (index > 0 && y + itemHeight <= pageVisibleBottom(index - 1) + positionTolerance) {
             index--
         }
+        pager.turningToTarget = true
         moveTo(stops[index])
+        pager.turningToTarget = false
     }
 
     function shows(y, itemHeight) {

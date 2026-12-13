@@ -430,6 +430,37 @@ TestCase {
         compare(rowPager.visiblePageHeight, stops[1])
     }
 
+    // A page plan that changes after showPageContaining() (a dialog's page
+    // bar taking its room as the dialog opens) turns to the page that now
+    // holds the row: staying at a former page start left the view between
+    // pages, with the row cut by the bottom edge. A page the reader turns
+    // to, or any other move, ends that.
+    function test_aReplannedPageKeepsTheRowItWasAskedToShow() {
+        rowPager.height = 380
+        rowPager.pageStops = rowPager.rowPageStops(rowColumn.children, true)
+        compare(rowPager.effectivePageStops, [0, 270, 540, 810])
+        rowPager.showPageContaining(990, 90)
+        compare(rowPager.contentY, 810)
+        rowPager.height = 340
+        rowPager.pageStops = rowPager.rowPageStops(rowColumn.children, true)
+        compare(rowPager.effectivePageStops, [0, 180, 360, 540, 720, 900])
+        compare(rowPager.contentY, 900)
+        verify(rowPager.shows(990, 90))
+        rowPager.pageUp()
+        compare(rowPager.contentY, 720)
+        compare(rowPager.pageTarget, null)
+        rowPager.showPageContaining(990, 90)
+        verify(rowPager.pageTarget !== null)
+        rowPager.moveTo(0)
+        compare(rowPager.pageTarget, null)
+        rowPager.height = 380
+        rowPager.pageStops = rowPager.rowPageStops(rowColumn.children, true)
+        compare(rowPager.contentY, 0)
+        rowPager.height = 600
+        rowPager.pageStops = []
+        rowPager.firstPage()
+    }
+
     function test_autoPageBreaksCanBeDisabled() {
         blockPager.autoPageBreaks = false
         compare(blockPager.pageBoundaries.indexOf(false) > 0, true)
