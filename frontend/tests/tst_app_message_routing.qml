@@ -7403,6 +7403,59 @@ TestCase {
         compare(snapshotRequests(), before + 2)
     }
 
+    // With the live clock off nothing counts the deadline down, so a timer
+    // set from the board asks for it at the deadline.
+    function test_aSwissDeadlineAsksWithTheLiveClockOff_data() {
+        return [
+            {tag: "Swiss", event: "swiss", asks: true},
+            {tag: "arena", event: "arena", asks: false}
+        ]
+    }
+
+    function test_aSwissDeadlineAsksWithTheLiveClockOff(data) {
+        app.setLiveClockEnabled(false)
+        app.openGame("deadline")
+        var snapshot = boardState("deadline")
+        snapshot.initial_clock_ms = 180000
+        snapshot.white_time_ms = 180000
+        snapshot.black_time_ms = 180000
+        snapshot.first_move_time_ms = 400
+        snapshot.main_clock_paused = true
+        snapshot.paired_event = data.event
+        function snapshotRequests() {
+            return endpoint.sentMessages.filter(function(sent) {
+                return sent.type === "RequestBoardSnapshot" && sent.game_id === "deadline"
+            }).length
+        }
+        var before = snapshotRequests()
+        endpoint.reply(snapshot)
+        var board = screen.item
+        var timer = findChild(board, "swissDeadlineTimer")
+        compare(timer.running, data.asks)
+        if (!data.asks) {
+            wait(800)
+            compare(snapshotRequests(), before)
+            app.setLiveClockEnabled(true)
+            return
+        }
+        compare(snapshotRequests(), before)
+        tryCompare(timer, "running", false, 2000)
+        compare(snapshotRequests(), before + 1)
+        // An answer from before Lichess's deadline names it again.
+        endpoint.reply(Object.assign({}, snapshot, {first_move_time_ms: 300}))
+        verify(timer.running)
+        tryVerify(function() { return snapshotRequests() === before + 2 }, 2000)
+        // The answer with the clock running ends the wait.
+        endpoint.reply(Object.assign({}, snapshot, {first_move_time_ms: null, main_clock_paused: false}))
+        verify(!timer.running)
+        wait(600)
+        compare(snapshotRequests(), before + 2)
+        // With the live clock on, its countdown asks instead.
+        app.setLiveClockEnabled(true)
+        endpoint.reply(Object.assign({}, snapshot, {first_move_time_ms: 3000}))
+        verify(!timer.running)
+    }
+
     function test_liveClockCadenceAtExactAges_data() {
         return [
             {tag: "main clock at one minute", mainMs: 60400, firstMoveMs: null,
