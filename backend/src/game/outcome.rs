@@ -6,17 +6,20 @@ pub(crate) fn outcome(status: &str, winner: GameWinner) -> GameOutcome {
     // Winnerless statuses settle the live outcome. Trusting a stale color
     // invents a win, while discarding the packet loses the final position.
     let result = match (status, winner) {
-        ("aborted" | "unknownFinish", _) => status,
+        // An imported game's unknownFinish can still name a winner (lila ParseImport).
+        ("aborted", _) | ("unknownFinish", GameWinner::Missing) => status,
         ("draw" | "stalemate" | "insufficientMaterialClaim", _) => "draw",
         (_, GameWinner::Color(color)) => color.fold_wb("white", "black"),
         (_, GameWinner::Invalid) => "unknown",
         ("timeout" | "outoftime", GameWinner::Missing) => "draw",
         _ => status,
     };
-    // The loser is the side that left or never moved (lila GameUi.gameEndStatus).
-    // The status alone cannot say which, so those labels stay generic without a winner.
+    // The loser is the side that resigned, flagged, left or never moved (lila
+    // GameUi.gameEndStatus). The status alone cannot say which, so those labels
+    // stay generic without a winner.
     let reason = match (status, winner) {
-        ("outoftime", GameWinner::Color(_)) => termination_label(status),
+        ("resign", GameWinner::Color(winner)) => format!("{} resigned", color_name(!winner)),
+        ("outoftime", GameWinner::Color(winner)) => ran_out_of_time(!winner),
         ("outoftime", _) => "Time expired".to_string(),
         ("timeout", GameWinner::Color(winner)) => left_the_game(!winner),
         ("noStart", GameWinner::Color(winner)) => format!("{} didn't move", color_name(!winner)),
@@ -37,8 +40,13 @@ fn left_the_game(color: Color) -> String {
     format!("{} left the game", color_name(color))
 }
 
-/// What only the final position can tell: the cause of a `draw` and who left a
-/// drawn `timeout` (the side to move, as in lila GameUi.gameEndStatus). The
+fn ran_out_of_time(color: Color) -> String {
+    format!("{} ran out of time", color_name(color))
+}
+
+/// What only the final position can tell: the cause of a `draw`, and who left
+/// a drawn `timeout` or flagged in a drawn `outoftime` (the side to move, as in
+/// lila GameUi.gameEndStatus). The
 /// standing draw offer of an agreed draw is still set on the final frame.
 pub(crate) fn final_position_reason(
     status: &str,
@@ -50,6 +58,7 @@ pub(crate) fn final_position_reason(
     match (status, winner) {
         ("draw", _) => draw_reason(position, fens, draw_offered).map(str::to_owned),
         ("timeout", GameWinner::Missing) => Some(left_the_game(position.turn())),
+        ("outoftime", GameWinner::Missing) => Some(ran_out_of_time(position.turn())),
         _ => None,
     }
 }
@@ -105,7 +114,7 @@ fn termination_label(status: &str) -> String {
         "draw" => "Draw".to_string(),
         "cheat" => "Cheat detected".to_string(),
         "noStart" => "First move deadline missed".to_string(),
-        "unknownFinish" => "Unknown finish".to_string(),
+        "unknownFinish" => "Finished".to_string(),
         "insufficientMaterialClaim" => "Insufficient material".to_string(),
         "variantEnd" => "Variant ending".to_string(),
         other => humanize_identifier(other),
@@ -186,13 +195,22 @@ mod game_over_result_tests {
                 ("draw", "draw", "Draw"),
                 ("stalemate", "draw", "Stalemate"),
                 ("insufficientMaterialClaim", "draw", "Insufficient material"),
-                ("unknownFinish", "unknownFinish", "Unknown finish"),
             ] {
                 let settled = outcome(status, winner).with_rating_diff(Some(0));
                 assert_eq!(settled.result, result, "{status} {winner:?}");
                 assert_eq!(settled.reason, reason);
                 assert_eq!(settled.rating_diff, Some(0));
             }
+        }
+    }
+
+    // lila ParseImport finishes a result without a termination as
+    // unknownFinish, winner kept, and the site names that winner.
+    #[test]
+    fn an_unknown_finish_keeps_a_named_winner() {
+        for (winner, result) in [(Won(White), "white"), (Won(Black), "black"), (Missing, "unknownFinish"), (Invalid, "unknown")] {
+            let settled = outcome("unknownFinish", winner);
+            assert_eq!((settled.result.as_str(), settled.reason.as_str()), (result, "Finished"), "{winner:?}");
         }
     }
 
@@ -212,10 +230,15 @@ mod game_over_result_tests {
             outcome("outoftime", Won(Black)),
             GameOutcome {
                 result: "black".to_string(),
-                reason: "Time forfeit".to_string(),
+                reason: "White ran out of time".to_string(),
                 rating_diff: None,
             }
         );
+        // As lichess.org says it (lila GameUi.gameEndStatus): who lost, and how.
+        assert_eq!(outcome("resign", Won(White)).reason, "Black resigned");
+        assert_eq!(outcome("resign", Won(Black)).reason, "White resigned");
+        assert_eq!(outcome("outoftime", Won(White)).reason, "Black ran out of time");
+        assert_eq!(outcome("resign", Missing).reason, "Resignation");
     }
 
     #[test]
@@ -232,7 +255,7 @@ mod game_over_result_tests {
             ("outoftime", "Time forfeit"),
             ("cheat", "Cheat detected"),
             ("noStart", "First move deadline missed"),
-            ("unknownFinish", "Unknown finish"),
+            ("unknownFinish", "Finished"),
             ("insufficientMaterialClaim", "Insufficient material"),
             ("variantEnd", "Variant ending"),
         ];
@@ -293,6 +316,10 @@ mod game_over_result_tests {
             Some("Black left the game"));
         assert_eq!(super::final_position_reason("timeout", Won(Black), &position, &fens, false), None);
         assert_eq!(super::final_position_reason("resign", Won(Black), &position, &fens, true), None);
+        // A flag against bare material is drawn, and names who flagged.
+        assert_eq!(super::final_position_reason("outoftime", Missing, &position, &fens, false).as_deref(),
+            Some("Black ran out of time"));
+        assert_eq!(super::final_position_reason("outoftime", Won(White), &position, &fens, false), None);
     }
 
     #[test]

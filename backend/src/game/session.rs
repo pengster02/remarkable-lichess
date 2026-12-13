@@ -702,12 +702,19 @@ impl GameSession {
 
     #[cfg(any(feature = "transport", test))]
     pub(crate) fn refused_after_finish(
-        game_id: String, session: Option<&Self>, rated: Option<bool>, aborted: bool, my_id: &str,
+        game_id: String, session: Option<&Self>, rated: Option<bool>, aborted: bool,
+        finish: Option<(&str, crate::lichess::models::GameWinner)>, my_id: &str,
     ) -> BackendMessage {
         let session = session.filter(|session| session.game_id == game_id);
         let your_color = session.and_then(|session| session.verified_local_color(my_id));
+        // gameFinish's own status and winner settle a result the board never saw.
+        let finished = finish.filter(|(status, _)| !matches!(*status, "started" | "created"))
+            .map(|(status, winner)| outcome(status, winner))
+            .filter(|settled| !matches!(settled.result.as_str(), "unknown" | "aborted"));
         let result = if aborted {
             outcome("aborted", crate::lichess::models::GameWinner::Missing)
+        } else if let Some(settled) = finished {
+            settled
         } else {
             GameOutcome { result: "unknown".into(), reason: "Result unavailable".into(), rating_diff: None }
         };
@@ -1392,7 +1399,7 @@ mod tests {
         assert!(legal_moves.is_empty());
         assert!(!can_offer_draw);
         assert!(!can_offer_takeback);
-        assert_eq!(outcome.unwrap().reason, "Resignation");
+        assert_eq!(outcome.unwrap().reason, "Black resigned");
     }
 
     #[test]
@@ -1474,7 +1481,7 @@ mod tests {
             };
             assert_eq!(game_id, "g1");
             assert_eq!(outcome.result, "black");
-            assert_eq!(outcome.reason, "Resignation");
+            assert_eq!(outcome.reason, "White resigned");
             assert!(review_supported);
             assert_eq!(rated, Some(true));
             assert_eq!(outcome.rating_diff, expected_diff);
@@ -1539,7 +1546,7 @@ mod tests {
     #[test]
     fn a_refused_finished_board_uses_only_verified_mode_and_side() {
         let game_id = "finished".to_owned();
-        let cold = GameSession::refused_after_finish(game_id.clone(), None, None, false, "my-id");
+        let cold = GameSession::refused_after_finish(game_id.clone(), None, None, false, None, "my-id");
         assert!(matches!(cold, BackendMessage::FinalPositionUnavailable {
             game_id: id, rated: None, outcome, review_supported: true, your_color: None, opponent: None, ..
         } if id == game_id && outcome.result == "unknown" && outcome.rating_diff.is_none()));
@@ -1550,17 +1557,29 @@ mod tests {
         full.white.rating_diff = Some(8);
         full.variant.key = "fromPosition".into();
         let (session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
-        let warm = GameSession::refused_after_finish(game_id.clone(), Some(&session), Some(false), false, "my-id");
+        let warm = GameSession::refused_after_finish(game_id.clone(), Some(&session), Some(false), false, None, "my-id");
         assert!(matches!(warm, BackendMessage::FinalPositionUnavailable {
             rated: Some(false), outcome, your_color: Some("white"), opponent: Some(_),
             review_requires_initial_fen: Some(true), ..
         } if outcome.result == "unknown" && outcome.rating_diff.is_none()));
-        let unrelated = GameSession::refused_after_finish("another1".into(), Some(&session), None, false, "my-id");
+        let unrelated = GameSession::refused_after_finish("another1".into(), Some(&session), None, false, None, "my-id");
         assert!(matches!(unrelated, BackendMessage::FinalPositionUnavailable { rated: None, your_color: None, .. }));
-        let aborted = GameSession::refused_after_finish(game_id, None, Some(true), true, "my-id");
+        let aborted = GameSession::refused_after_finish(game_id.clone(), None, Some(true), true, None, "my-id");
         assert!(matches!(aborted, BackendMessage::FinalPositionUnavailable {
             rated: Some(true), outcome, your_color: None, ..
         } if outcome.result == "aborted" && outcome.rating_diff.is_none()));
+        // gameFinish named the result, so the refused board still has it.
+        use crate::lichess::models::GameWinner::{Color as Won, Invalid, Missing};
+        let result = |finish| match GameSession::refused_after_finish(game_id.clone(), None, None, false, Some(finish), "my-id") {
+            BackendMessage::FinalPositionUnavailable { outcome, .. } => (outcome.result, outcome.reason),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(result(("mate", Won(shakmaty::Color::White))), ("white".into(), "Checkmate".into()));
+        assert_eq!(result(("resign", Won(shakmaty::Color::White))), ("white".into(), "Black resigned".into()));
+        assert_eq!(result(("stalemate", Missing)), ("draw".into(), "Stalemate".into()));
+        // An unreadable winner or an unfinished status settles nothing.
+        assert_eq!(result(("resign", Invalid)), ("unknown".into(), "Result unavailable".into()));
+        assert_eq!(result(("started", Missing)), ("unknown".into(), "Result unavailable".into()));
     }
 
     #[test]

@@ -368,6 +368,8 @@ struct HomeGameList {
 struct FinishedHomeGame {
     id: String,
     aborted: bool,
+    // gameFinish's status and winner, for a board Lichess then refuses.
+    result: Option<(String, crate::lichess::models::GameWinner)>,
     // Partial repeats must preserve known mode. Using just the latest event
     // loses casual exclusions; a separate mode cache could expire independently.
     rated: Option<bool>,
@@ -512,6 +514,12 @@ impl HomeGameList {
         self.finished.iter().find(|finished| finished.id == id)
     }
 
+    fn note_finish_result(&mut self, id: &str, status: &str, winner: crate::lichess::models::GameWinner) {
+        if let Some(finished) = self.finished.iter_mut().find(|finished| finished.id == id) {
+            finished.result = Some((status.to_owned(), winner));
+        }
+    }
+
     fn finish(&mut self, id: &str, rated: Option<bool>, aborted: bool) -> FinishObservation {
         if let Some(previous) = self.finished.iter_mut().find(|finished| finished.id == id) {
             let rated = if rated == Some(false) { rated } else { previous.rated.or(rated) };
@@ -525,7 +533,7 @@ impl HomeGameList {
         if self.finished.len() == 128 {
             self.finished.pop_front();
         }
-        self.finished.push_back(FinishedHomeGame { id: id.to_owned(), aborted, rated });
+        self.finished.push_back(FinishedHomeGame { id: id.to_owned(), aborted, rated, result: None });
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.games.retain(|game| game.game_id != id);
         }
@@ -3877,6 +3885,9 @@ async fn read_account_events(
                         };
                         let aborted = game.status.as_ref().is_some_and(|status| status.name == "aborted");
                         let finish = report_game_finish(replier, write_lock, &games.list, &game.id, rated, aborted, game.rating_diff);
+                        if let Some(status) = &game.status {
+                            games.list.lock().expect("home game list lock poisoned").note_finish_result(&game.id, &status.name, game.winner);
+                        }
                         if let (Some(session), Some(rated)) = (session, finish.rated) {
                             session.rated = rated;
                         }
@@ -6131,7 +6142,8 @@ fn spawn_game_stream(
                     let games = account.home_games.list.lock().expect("home game list lock poisoned");
                     let reply = if let Some(finished) = games.finished_game(&game_id) {
                         GameSession::refused_after_finish(
-                            game_id, cached.as_ref(), finished.rated, finished.aborted, &account.player_id,
+                            game_id, cached.as_ref(), finished.rated, finished.aborted,
+                            finished.result.as_ref().map(|(status, winner)| (status.as_str(), *winner)), &account.player_id,
                         )
                     } else {
                         BackendMessage::GameStreamFailed { game_id, message: message.into() }
@@ -7837,13 +7849,13 @@ mod history_summary_tests {
             "myuser",
         ).unwrap();
         assert_eq!(by_resignation.result, "win");
-        assert_eq!(by_resignation.termination, "Resignation");
+        assert_eq!(by_resignation.termination, "Black resigned");
 
         let by_timeout = history_game_to_summary(
             game_with_status(human("myuser", "MyUser", 1500), human("bob", "Bob", 1480), "outoftime"),
             "myuser",
         ).unwrap();
-        assert_eq!(by_timeout.termination, "Time forfeit");
+        assert_eq!(by_timeout.termination, "Black ran out of time");
     }
 
     #[test]
@@ -7853,7 +7865,7 @@ mod history_summary_tests {
             ("outoftime", Missing, "draw", "Time expired"),
             ("timeout", Missing, "draw", "Disconnection"),
             ("insufficientMaterialClaim", Missing, "draw", "Insufficient material"),
-            ("outoftime", Won(Color::White), "win", "Time forfeit"),
+            ("outoftime", Won(Color::White), "win", "Black ran out of time"),
             ("timeout", Won(Color::Black), "loss", "White left the game"),
             ("noStart", Won(Color::Black), "loss", "White didn't move"),
             ("aborted", Missing, "aborted", "Aborted"),
