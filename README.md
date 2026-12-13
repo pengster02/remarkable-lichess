@@ -549,8 +549,10 @@ REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games_survive -
 
 Saved PGN exports check against real ones as well. POST the same ids to
 `https://lichess.org/api/games/export/_ids?clocks=true&evals=true&opening=true&literate=true`
-with `Accept: application/x-chess-pgn`, and point `REAL_PGNS` at the folder
-of `.pgn` files: every game must keep, byte for byte:
+with `Accept: application/x-chess-pgn` (an arena's games come the same way,
+variants included, from its `/api/tournament/{id}/games`), and point
+`REAL_PGNS` at the folder of `.pgn` files: every game must keep, byte for
+byte:
 
 ```bash
 REAL_PGNS=/path/to/pgns cargo test --release --lib real_lichess_exports -- --ignored
