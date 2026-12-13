@@ -1938,25 +1938,41 @@ fn a_boards_rules_are_read_from_the_game_stream() {
         "id": "g1", "variant": "standard", "speed": "rapid", "perf": "rapid", "rated": false, "source": "api",
         "createdAt": 1_700_000_000_000u64, "rules": ["noAbort", "noRematch"],
     });
-    lichess.route_raw(RULES, 200, format!("{first_line}\n"), &[("content-type", "application/x-ndjson")]);
     let reads = || lichess.requests().iter().filter(|request| request.as_str() == RULES).count();
+    let reach = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while reads() < count {
+            assert!(Instant::now() < deadline, "the rules were not read: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let reconnect = |frontend: &mut Frontend| {
+        lichess.close(GAME);
+        lichess.push(GAME, game_full(&[], human()));
+        frontend.read_until("the reconnected board", |replies| {
+            replies.iter().any(|reply| reply["type"] == "BoardState" && reply["from_game_stream"] == true)
+        })
+    };
+    // Lichess limits these streams per address: a refused read is tried again
+    // at the board's next start.
+    lichess.route(RULES, 429, json!({}));
     let opened = resume(&lichess, &mut frontend, &[], human());
+    assert_eq!(opened.last["can_abort"], true, "{}", opened.last);
+    reach(1);
+
+    lichess.route_raw(RULES, 200, format!("{first_line}\n"), &[("content-type", "application/x-ndjson")]);
     let no_abort = |reply: &Value| reply["type"] == "BoardState" && reply["can_abort"] == false;
-    if !no_abort(&opened.last) {
+    if !reconnect(&mut frontend).iter().any(no_abort) {
         frontend.read_until("the board's rules", |replies| replies.iter().any(no_abort));
     }
-    assert_eq!(reads(), 1, "{:#?}", lichess.requests());
+    assert_eq!(reads(), 2, "{:#?}", lichess.requests());
 
-    lichess.close(GAME);
-    lichess.push(GAME, game_full(&[], human()));
-    let replies = frontend.read_until("the reconnected board", |replies| {
-        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["from_game_stream"] == true)
-    });
+    let replies = reconnect(&mut frontend);
     let board = replies.iter().rev().find(|reply| reply["type"] == "BoardState").unwrap();
     assert_eq!(board["can_abort"], false, "the rules are kept: {board}");
     let settle = Instant::now() + Duration::from_millis(400);
     frontend.read_until("the reconnect to settle", |_| Instant::now() >= settle);
-    assert_eq!(reads(), 1, "read once: {:#?}", lichess.requests());
+    assert_eq!(reads(), 2, "read once: {:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 

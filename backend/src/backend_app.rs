@@ -447,6 +447,11 @@ impl AccountGames {
         true
     }
 
+    /// A read that failed is tried again at the board's next start.
+    fn release_rules_read(&self, id: &str) {
+        self.rules_read.lock().expect("rules read lock poisoned").retain(|known| known != id);
+    }
+
     fn arena_refuses_berserk(&self, tournament_id: &str) -> bool {
         self.arenas_without_berserk.lock().expect("arena lock poisoned").contains(tournament_id)
     }
@@ -6522,24 +6527,23 @@ async fn read_game_rules(
         #[serde(default)]
         rules: Vec<String>,
     }
+    let failed = |error: &dyn std::fmt::Display| {
+        log::debug!("couldn't read game {game_id}'s rules: {error}");
+        games.release_rules_read(&game_id);
+    };
     let mut lines = match client.stream_lines(&format!("/api/stream/game/{game_id}")).await {
         Ok(lines) => lines,
-        Err(error) => {
-            log::debug!("couldn't read game {game_id}'s rules: {error}");
-            return;
-        }
+        Err(error) => return failed(&error),
     };
     let rules = loop {
         match next_stream_line(&mut lines, GAME_RULES_READ_TIMEOUT).await {
             Ok(Some(line)) if line.trim().is_empty() => continue,
             Ok(Some(line)) => match serde_json::from_str::<ImmutableGame>(&line) {
                 Ok(game) => break ChallengeRules::from_keys(game.rules.iter().map(String::as_str)),
-                Err(error) => {
-                    log::debug!("couldn't read game {game_id}'s rules: {error}");
-                    return;
-                }
+                Err(error) => return failed(&error),
             },
-            _ => return,
+            Ok(None) => return failed(&"the stream ended"),
+            Err(error) => return failed(&error),
         }
     };
     drop(lines);
