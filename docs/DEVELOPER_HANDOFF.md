@@ -731,7 +731,13 @@ Minimum emulator smoke test:
   An unmade first move aborts the game, except in a Swiss: there Lichess
   starts the mover's clock at the deadline (lila `RoundAsyncActor` NoStart)
   and the Board API stream says nothing, so `swissFirstMoveLapsed` asks the
-  backend for a board once, and its answer carries the running clock.
+  backend for a board once, and its answer carries the running clock: the
+  backend (`swiss_clock_started_at_deadline` in `game/session.rs`) charges the
+  mover from the deadline, and a move then pays for that time and gets its
+  increment, as scalachess `Clock.step` does on a running clock. A Swiss
+  frame without `expiration` before the second ply, such as a reconnect after
+  the deadline, also has a running clock: Lichess names the deadline only
+  while the clock waits (`Game.expirable`).
 - Use tap and drag. `Theme.boardDragThreshold` prevents pen jitter from becoming
   an accidental drag.
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer
@@ -905,6 +911,28 @@ under `/home/root/xovi/exthome/appload-backups`.
 If the connection drops during installation, inspect the staging path printed by
 the script before retrying. Recheck XOVI/AppLoad compatibility with the tablet's
 current firmware before deployment.
+
+Before copying a build to the tablet, check the cross-built backend on the
+host:
+
+```bash
+./scripts/arm-smoke.py --build
+```
+
+It builds the backend for aarch64 with the shipped features, using the plain
+`aarch64-linux-gnu-gcc` linker instead of `cross`. On an x86_64 machine it runs
+the result under qemu-user with the cross toolchain's loader. Then it speaks
+AppLoad's socket protocol to the binary. It checks that the binary starts
+signed out and makes its settings folder. It checks that the binary reports
+the `Cargo.toml` version, opens a local port and draws the sign-in QR code. It
+checks that a saved setting comes back after a restart, and that the binary
+logs through the production logger. It checks that the binary exits 0 when the
+frontend closes and 1 without a socket. `--online` also sends a random token
+to lichess.org and expects Lichess to reject it, which tests TLS and
+certificate roots in the target build, and checks that the token stays out of
+the log. The script lists the packages it needs. It does not run the QML
+frontend, the e-ink screen, AppLoad, Wi-Fi or sleep, so it does not replace
+the pass on the tablet below.
 
 ## Highest-value remaining work
 
