@@ -406,8 +406,13 @@ Minimum emulator smoke test:
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`
-  would put it: real-time before correspondence, your turn first, leading its
-  group (`home_rank` in `backend_app.rs`, `HomeReadState.homeRank` in QML).
+  would put it: real-time before correspondence, your turn first. Among your
+  turns a game with under 30 seconds left (aged to now) stays ahead of it,
+  then it leads the games you have not moved in, then moved ones by time
+  left; on the opponent's turn it is the freshest and leads
+  (`home_goes_before` in `backend_app.rs`, `HomeReadState.goesBefore` in
+  QML). A summary has no clock before your first move, so an unmoved
+  UltraBullet game counts as under 30 seconds and any other as over.
   A real-time row shows your clock only on your turn after your first move,
   as lila's lobby does; before it, "Your turn". An invitation from someone
   not signed in is from "Anonymous", and a list row that does not parse is
