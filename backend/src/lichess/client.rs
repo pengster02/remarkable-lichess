@@ -1,5 +1,5 @@
 use crate::lichess::models::{
-    Account, ChallengeDetails, ChallengeListResponse, ChallengeOpenJson, ChallengeTerms, CloudEvaluation, CreatedGame, GameExport,
+    Account, AccountPreferences, AccountPreferencesReply, ChallengeDetails, ChallengeListResponse, ChallengeOpenJson, ChallengeTerms, CloudEvaluation, CreatedGame, GameExport,
     GameHistoryFilters, HistoryGame, IncomingChallenge, OpeningExplorerSourceMove, PlayingGame,
     PlayingResponse, UserStatus,
 };
@@ -587,6 +587,18 @@ impl LichessClient {
             .send_with_service_wait("get_account", self.no_redirect_http.get(format!("{}/api/account", self.base_url)))
             .await?;
         Ok(resp.json::<Account>().await?)
+    }
+
+    /// The account's site preferences (scope preference:read). None when
+    /// Lichess sent no preferences object.
+    pub async fn get_account_preferences(&self) -> Result<Option<AccountPreferences>> {
+        let resp = self
+            .send_with_service_wait(
+                "get_account_preferences",
+                self.no_redirect_http.get(format!("{}/api/account/preferences", self.base_url)),
+            )
+            .await?;
+        Ok(resp.json::<AccountPreferencesReply>().await?.prefs)
     }
 
     #[cfg(any(feature = "transport", test))]
@@ -1761,6 +1773,49 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let account = client.get_account().await.unwrap();
         assert_eq!(account.username, "testuser");
+    }
+
+    #[tokio::test]
+    async fn account_preferences_read_each_value_on_its_own() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/account/preferences"))
+            .and(header("Authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "prefs": {
+                    "dark": true, "theme": "blue", "pieceSet": "merida", "autoQueen": 3, "premove": false,
+                    "captured": false, "highlight": true, "destination": false, "coords": 0, "submitMove": 18,
+                    // An odd value is dropped without losing the rest.
+                    "confirmResign": "yes",
+                },
+                "language": "en-GB",
+            })))
+            .mount(&server)
+            .await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let prefs = client.get_account_preferences().await.unwrap().unwrap();
+        assert_eq!(prefs, AccountPreferences {
+            theme: Some("blue".into()), piece_set: Some("merida".into()), auto_queen: Some(3), premove: Some(false),
+            captured: Some(false), highlight: Some(true), destination: Some(false), coords: Some(0), submit_move: Some(18),
+        });
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api/account/preferences"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "prefs": {"autoQueen": "always", "premove": 1, "coords": 300, "submitMove": -1, "theme": 7},
+            })))
+            .mount(&server)
+            .await;
+        assert_eq!(client.get_account_preferences().await.unwrap(), Some(AccountPreferences::default()));
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api/account/preferences"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({"error": "Missing scope"})))
+            .mount(&server)
+            .await;
+        assert!(client.get_account_preferences().await.is_err(), "a refusal is an error, not defaults");
     }
 
     #[tokio::test]

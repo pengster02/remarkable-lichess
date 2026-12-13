@@ -17,7 +17,7 @@ use crate::lichess::models::{
     Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
-use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
+use crate::lichess::models::{AccountPreferences, GameHistoryFilters, HistoryGame, Perfs};
 use crate::pgn_export::PgnGameId;
 use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
@@ -1774,7 +1774,44 @@ impl LichessBackend {
         self.send(replier, &BackendMessage::TokenVerified {
             username, request_id: request.request_id,
         });
+        // A new sign-in on a tablet with nothing chosen yet starts from the
+        // account's Lichess preferences rather than the tablet's defaults.
+        if request.method != SignInMethod::Saved && !self.settings_path.exists() {
+            if let (Some(client), Some(account_id)) = (self.client.clone(), self.my_id.clone()) {
+                self.spawn_settings_seed(replier, client, account_id);
+            }
+        }
         self.spawn_account_stream(replier.clone(), ratings);
+    }
+
+    fn spawn_settings_seed(&self, replier: &BackendReplier<Self>, client: LichessClient, account_id: String) {
+        let replier = replier.clone();
+        tokio::spawn(async move {
+            let prefs = match client.get_account_preferences().await {
+                Ok(Some(prefs)) => prefs,
+                Ok(None) => return,
+                Err(error) => {
+                    log::info!("starting from the tablet's settings: {error}");
+                    return;
+                }
+            };
+            // Under the backend lock, so no settings save or sign-out is
+            // handled between the check and the reply.
+            let backend = replier.backend.lock().await;
+            backend.seed_settings(&replier, &account_id, &prefs);
+        });
+    }
+
+    fn seed_settings(&self, replier: &BackendReplier<Self>, account_id: &str, prefs: &AccountPreferences) {
+        if self.my_id.as_deref() != Some(account_id) {
+            return;
+        }
+        let settings = settings_from_account_preferences(prefs);
+        match crate::settings::seed(&self.settings_path, &settings) {
+            Ok(true) => self.send(replier, &BackendMessage::SettingsState { request_id: None, settings }),
+            Ok(false) => {}
+            Err(error) => log::warn!("could not save the account's Lichess preferences: {error}"),
+        }
     }
 
     fn is_current_sign_in(&self, request: SignInRequest) -> bool {
@@ -3419,6 +3456,46 @@ mod challenge_board_support_tests {
     }
 }
 
+/// The tablet settings an account's Lichess preferences make: the defaults,
+/// with each preference the tablet has a setting for and a value it knows.
+/// Dark mode stays as it is: it inverts an e-ink screen, which a site theme
+/// says nothing about. So do the live clock and the extra resign guard, which
+/// Lichess has no preference for.
+fn settings_from_account_preferences(prefs: &AccountPreferences) -> crate::settings::AppSettings {
+    use crate::settings::{AutoQueen, ConfirmMoves};
+    let mut settings = crate::settings::AppSettings::default();
+    if let Some(choice) = prefs.auto_queen.and_then(AutoQueen::from_lichess) {
+        settings.auto_queen = choice;
+    }
+    if let Some(bits) = prefs.submit_move {
+        settings.confirm_moves = ConfirmMoves::from_lichess(bits);
+    }
+    if let Some(premove) = prefs.premove {
+        settings.premoves_enabled = premove;
+    }
+    // lila Pref.Coords: 0 none, 1 inside, 2 outside; the tablet draws them inside.
+    if let Some(coords) = prefs.coords {
+        settings.show_coordinates = coords != 0;
+    }
+    if let Some(highlight) = prefs.highlight {
+        settings.highlight_last_move = highlight;
+    }
+    if let Some(captured) = prefs.captured {
+        settings.show_captured_pieces = captured;
+    }
+    if let Some(destination) = prefs.destination {
+        settings.minimal_highlights = !destination;
+    }
+    // A theme or piece set the tablet lacks keeps its default.
+    if let Some(theme) = &prefs.theme {
+        settings.board_theme = theme.clone();
+    }
+    if let Some(piece_set) = &prefs.piece_set {
+        settings.piece_set = piece_set.clone();
+    }
+    settings.normalized()
+}
+
 async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<VerifiedSignIn, SignInError> {
     let client = LichessClient::for_router(token.clone());
     let account = profile.read(&client).await.map_err(|error| match error {
@@ -3987,6 +4064,36 @@ mod challenge_list_tests {
         assert_eq!(named.challenger, "Owl");
         assert_eq!((named.challenger_title, named.challenger_rating, named.challenger_provisional), (None, None, false));
         assert_eq!((named.your_color, named.rules), (None, Vec::<String>::new()));
+    }
+
+    // A first sign-in starts from the account's own Lichess choices; what the
+    // tablet has no setting or value for keeps the tablet's default.
+    #[test]
+    fn account_preferences_become_the_first_settings() {
+        use super::{settings_from_account_preferences, AccountPreferences};
+        use crate::settings::{AppSettings, AutoQueen, ConfirmMoves};
+        let prefs = AccountPreferences {
+            theme: Some("green".into()), piece_set: Some("chessnut".into()), auto_queen: Some(1), premove: Some(false),
+            captured: Some(false), highlight: Some(false), destination: Some(false), coords: Some(0), submit_move: Some(3),
+        };
+        assert_eq!(settings_from_account_preferences(&prefs), AppSettings {
+            board_theme: "green".into(), piece_set: "chessnut".into(), auto_queen: AutoQueen::Never,
+            premoves_enabled: false, show_captured_pieces: false, highlight_last_move: false,
+            minimal_highlights: true, show_coordinates: false, confirm_moves: ConfirmMoves::CorrespondenceUnlimited,
+            ..AppSettings::default()
+        });
+        // Lichess's own defaults are the tablet's, outside coordinates show,
+        // and a theme the tablet lacks keeps its default.
+        let lichess_defaults = AccountPreferences {
+            theme: Some("wood".into()), piece_set: Some("alpha".into()), auto_queen: Some(2), premove: Some(true),
+            captured: Some(true), highlight: Some(true), destination: Some(true), coords: Some(2), submit_move: Some(2),
+        };
+        assert_eq!(settings_from_account_preferences(&lichess_defaults), AppSettings::default());
+        assert_eq!(settings_from_account_preferences(&AccountPreferences::default()), AppSettings::default());
+        let odd = AccountPreferences { auto_queen: Some(9), submit_move: Some(16), ..AccountPreferences::default() };
+        assert_eq!(settings_from_account_preferences(&odd), AppSettings {
+            confirm_moves: ConfirmMoves::Always, ..AppSettings::default()
+        });
     }
 
     // What Lichess shows of an invitation: the challenger's title and rating

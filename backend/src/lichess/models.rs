@@ -36,6 +36,44 @@ pub struct Account {
     pub perfs: Option<Perfs>,
 }
 
+/// `GET /api/account/preferences`: the account's site preferences under
+/// "prefs" (lila `controllers.Pref.apiGet`).
+#[derive(Debug, Deserialize)]
+pub struct AccountPreferencesReply {
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub prefs: Option<AccountPreferences>,
+}
+
+/// The preferences the tablet has settings for (lila `pref.JsonView`). Each
+/// is read on its own: a missing or unexpected value is None, and leaves the
+/// tablet's own default in place.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountPreferences {
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub theme: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub piece_set: Option<String>,
+    /// lila `Pref.AutoQueen`: 1 never, 2 when premoving, 3 always.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub auto_queen: Option<u8>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub premove: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub captured: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub highlight: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub destination: Option<bool>,
+    /// lila `Pref.Coords`: 0 none, 1 inside the board, 2 outside it.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub coords: Option<u8>,
+    /// lila `Pref.SubmitMove` bits: unlimited 1, correspondence 2,
+    /// classical 4, rapid 8, blitz 16.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub submit_move: Option<u32>,
+}
+
 // Keep the upstream row separate so only a position-checked move reaches the UI.
 // A required SAN would drop usable rows, and a default SAN could leak a blank label.
 #[derive(Debug, Deserialize)]

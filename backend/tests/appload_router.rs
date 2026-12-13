@@ -63,6 +63,7 @@ fn main() {
             garbled_stream_lines_leave_the_game_playable,
             challenges_to_a_friend_by_link_and_declined,
             a_pasted_token_signs_in_and_settings_survive_a_restart,
+            a_first_sign_in_starts_from_the_accounts_lichess_preferences,
             a_reloaded_frontend_picks_the_game_up_again,
             slow_history_and_exports_can_be_cancelled,
             a_saved_sign_in_waits_out_lichess_being_down,
@@ -3895,6 +3896,92 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
     let replies = restarted.read_until("the settings after a restart", |replies| has_type(replies, "SettingsState"));
     let reloaded = settings(replies.into_iter().find(|reply| reply["type"] == "SettingsState").unwrap());
     assert_eq!(reloaded, saved, "settings survive a restart");
+}
+
+/// A first sign-in on a tablet with nothing chosen starts from the account's
+/// Lichess preferences: the screen is told and they are saved. A tablet with
+/// settings of its own keeps them, and the saved sign-in at the next start
+/// reads no preferences.
+#[cfg(feature = "test-endpoint")]
+fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
+    const PREFERENCES: &str = "GET /api/account/preferences";
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    lichess.route("POST /api/token/test", 200, json!({"lip_good": {"userId": "me", "scopes": "board:play,preference:read"}}));
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": []}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.route("GET /api/users/status", 200, json!([]));
+    lichess.stream("/api/stream/event");
+    lichess.route(PREFERENCES, 200, json!({"prefs": {
+        "dark": true, "theme": "blue", "pieceSet": "merida", "autoQueen": 3, "premove": false, "captured": true,
+        "highlight": true, "destination": false, "coords": 0, "submitMove": 16, "confirmResign": 1,
+    }, "language": "en-GB"}));
+    let url = lichess.url();
+    let preference_reads = || lichess.requests().iter().filter(|request| request.starts_with(PREFERENCES)).count();
+    let sign_in = |frontend: &mut Frontend, request_id: u32| {
+        frontend.send_raw(NEW_COORDINATOR, "");
+        frontend.read_until("the sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+        frontend.send(json!({"type": "SaveToken", "token": "lip_good", "request_id": request_id}));
+        frontend.read_until("the verified token", |replies| {
+            replies.iter().any(|reply| reply["type"] == "SignInReady" && reply["request_id"] == request_id)
+        });
+        frontend.send(json!({"type": "CompleteSignIn", "request_id": request_id}));
+        frontend.read_until("the signed-in account", |replies| has_type(replies, "TokenVerified"))
+    };
+    let unprompted_settings = |replies: &[Value]| {
+        replies.iter().any(|reply| reply["type"] == "SettingsState" && reply["request_id"].is_null())
+    };
+
+    let mut frontend = Frontend::start_with("lichess-preferences", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]);
+    let mut replies = sign_in(&mut frontend, 801);
+    if !unprompted_settings(&replies) {
+        replies = frontend.read_until("the account's preferences", unprompted_settings);
+    }
+    let mut seeded = replies.into_iter().find(|reply| reply["type"] == "SettingsState").unwrap();
+    seeded.as_object_mut().unwrap().remove("type");
+    for (key, value) in [
+        ("auto_queen", json!("always")), ("confirm_moves", json!("always")), ("premoves_enabled", json!(false)),
+        ("minimal_highlights", json!(true)), ("show_coordinates", json!(false)), ("show_captured_pieces", json!(true)),
+        ("highlight_last_move", json!(true)), ("board_theme", json!("blue")), ("piece_set", json!("merida")),
+        // A site theme says nothing about an e-ink screen, and the tablet's
+        // own resign guard stays as it was.
+        ("dark_mode", json!(false)), ("confirm_resign", json!(false)), ("live_clock_enabled", json!(true)),
+    ] {
+        assert_eq!(seeded[key], value, "{key} in {seeded}");
+    }
+    let settings_file = frontend.config_dir().join("settings.json");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
+    assert_eq!(saved, seeded, "the screen is shown what is saved");
+    assert_eq!(preference_reads(), 1);
+
+    // The saved sign-in at the next start leaves even a missing file alone.
+    let saved_dir = frontend.config_dir().to_owned();
+    let mut restarted = Frontend::start_with("lichess-preferences-restarted", |dir| {
+        std::fs::copy(saved_dir.join("token"), dir.join("token")).unwrap();
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]
+    });
+    drop(frontend);
+    restarted.send_raw(NEW_COORDINATOR, "");
+    restarted.read_until("the saved sign-in", |replies| has_type(replies, "TokenVerified"));
+    let settle = Instant::now() + Duration::from_millis(1500);
+    let later = restarted.read_until("the backend to settle", |_| Instant::now() >= settle);
+    assert!(!unprompted_settings(&later), "{later:#?}");
+    assert_eq!(preference_reads(), 1, "{:#?}", lichess.requests());
+    assert!(!restarted.config_dir().join("settings.json").exists());
+    drop(restarted);
+
+    // Settings chosen on the tablet are kept.
+    let chosen = r#"{"dark_mode":true,"show_coordinates":true,"piece_set":"chessnut"}"#;
+    let mut chosen_tablet = Frontend::start_with("lichess-preferences-chosen", |dir| {
+        std::fs::write(dir.join("settings.json"), chosen).unwrap();
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]
+    });
+    let replies = sign_in(&mut chosen_tablet, 802);
+    let settle = Instant::now() + Duration::from_millis(1500);
+    let later = chosen_tablet.read_until("the backend to settle", |_| Instant::now() >= settle);
+    assert!(!unprompted_settings(&replies) && !unprompted_settings(&later), "{replies:#?} {later:#?}");
+    assert_eq!(std::fs::read_to_string(chosen_tablet.config_dir().join("settings.json")).unwrap(), chosen);
+    assert_eq!(preference_reads(), 1, "{:#?}", lichess.requests());
 }
 
 /// Challenges made from the tablet: one to a friend is declined, with the

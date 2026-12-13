@@ -46,6 +46,27 @@ impl ConfirmMoves {
     pub fn resolve(choice: Option<&str>, switch: Option<bool>) -> Option<Self> {
         choice.and_then(Self::parse).or(switch.map(Self::from_switch))
     }
+
+    /// The choice an account's "submitMove" bits make, as Lichess's mobile
+    /// app reads them (lila `Pref.SubmitMove.lichobile.serverToApp`): any
+    /// clock speed means every move, correspondence with or without unlimited
+    /// games its own choice, and anything else none.
+    pub fn from_lichess(bits: u32) -> Self {
+        const UNLIMITED: u32 = 1;
+        const CORRESPONDENCE: u32 = 2;
+        const CLOCK_SPEEDS: u32 = 4 | 8 | 16;
+        if bits & CLOCK_SPEEDS != 0 {
+            Self::Always
+        } else if bits & CORRESPONDENCE != 0 {
+            if bits & UNLIMITED != 0 {
+                Self::CorrespondenceUnlimited
+            } else {
+                Self::Correspondence
+            }
+        } else {
+            Self::Never
+        }
+    }
 }
 
 /// When a promotion becomes a queen without the piece picker: lichess's
@@ -68,6 +89,17 @@ impl AutoQueen {
             "never" => Some(Self::Never),
             "premove" => Some(Self::Premove),
             "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+
+    /// An account's "autoQueen" value (lila `Pref.AutoQueen`: 1 never,
+    /// 2 when premoving, 3 always), or None for anything else.
+    pub fn from_lichess(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Never),
+            2 => Some(Self::Premove),
+            3 => Some(Self::Always),
             _ => None,
         }
     }
@@ -232,6 +264,13 @@ pub fn load(path: &Path) -> AppSettings {
 pub fn save(path: &Path, settings: &AppSettings) -> std::io::Result<()> {
     let json = serde_json::to_vec(&settings.clone().normalized()).expect("AppSettings always serializes");
     crate::storage::replace(path, &json)
+}
+
+/// Saves the settings only while none are saved: a choice already made on the
+/// tablet is never replaced. Returns whether these were saved.
+pub fn seed(path: &Path, settings: &AppSettings) -> std::io::Result<bool> {
+    let json = serde_json::to_vec(&settings.clone().normalized()).expect("AppSettings always serializes");
+    crate::storage::create(path, &json)
 }
 
 #[cfg(test)]
@@ -519,5 +558,47 @@ mod tests {
         std::fs::write(&path, r#"{"board_theme":"../../bad","piece_set":"unknown"}"#).unwrap();
         assert_eq!(load(&path), AppSettings::default());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reads_an_accounts_submit_move_bits_as_lichess_mobile_does() {
+        // lila Pref.SubmitMove: unlimited 1, correspondence 2, classical 4, rapid 8, blitz 16.
+        for (bits, expected) in [
+            (0, ConfirmMoves::Never),
+            (1, ConfirmMoves::Never),
+            (2, ConfirmMoves::Correspondence),
+            (3, ConfirmMoves::CorrespondenceUnlimited),
+            (4, ConfirmMoves::Always),
+            (8, ConfirmMoves::Always),
+            (16, ConfirmMoves::Always),
+            (2 | 16, ConfirmMoves::Always),
+            (31, ConfirmMoves::Always),
+        ] {
+            assert_eq!(ConfirmMoves::from_lichess(bits), expected, "submitMove {bits}");
+        }
+    }
+
+    #[test]
+    fn reads_an_accounts_auto_queen_value() {
+        assert_eq!(AutoQueen::from_lichess(1), Some(AutoQueen::Never));
+        assert_eq!(AutoQueen::from_lichess(2), Some(AutoQueen::Premove));
+        assert_eq!(AutoQueen::from_lichess(3), Some(AutoQueen::Always));
+        assert_eq!(AutoQueen::from_lichess(0), None);
+        assert_eq!(AutoQueen::from_lichess(4), None);
+    }
+
+    #[test]
+    fn a_seed_is_saved_only_while_no_settings_are() {
+        let path = std::env::temp_dir().join(format!("remarkable-lichess-settings-test-seed-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let seeded = AppSettings { show_coordinates: false, piece_set: "unknown".into(), ..AppSettings::default() };
+        assert!(seed(&path, &seeded).unwrap());
+        assert_eq!(load(&path), AppSettings { show_coordinates: false, ..AppSettings::default() }, "normalized");
+
+        let chosen = AppSettings { dark_mode: true, ..AppSettings::default() };
+        save(&path, &chosen).unwrap();
+        assert!(!seed(&path, &seeded).unwrap(), "a choice made on the tablet is kept");
+        assert_eq!(load(&path), chosen);
+        std::fs::remove_file(path).unwrap();
     }
 }
