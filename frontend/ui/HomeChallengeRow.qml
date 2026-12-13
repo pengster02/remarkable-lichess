@@ -12,6 +12,8 @@ Rectangle {
     required property int index
     property var modelData: ({})
     property bool darkMode: false
+    property string boardTheme: "brown"
+    property string pieceSet: "cburnett"
     property string details: ""
     property bool canRespond: true
     property bool canAccept: true
@@ -52,14 +54,35 @@ Rectangle {
         color: challengeRow.boardSupported ? theme.accentBackground : theme.divider
     }
 
+    // A From Position challenge's start, turned to the side you would play
+    // (white when the side is random), as lila's challenge menu draws it.
+    MiniBoard {
+        id: positionBoard
+        objectName: "homeChallengeBoard"
+        visible: valid
+        anchors.left: parent.left
+        anchors.leftMargin: challengeRow.horizontalPadding + theme.sectionRailWidth
+        anchors.top: parent.top
+        anchors.topMargin: challengeRow.verticalPadding
+        width: theme.homeMiniBoardSize
+        height: theme.homeMiniBoardSize
+        darkMode: challengeRow.darkMode
+        boardTheme: challengeRow.boardTheme
+        pieceSet: challengeRow.pieceSet
+        highlightLastMove: false
+        fen: challengeRow.modelData.initial_placement || ""
+        orientation: challengeRow.modelData.your_color === "black" ? "black" : "white"
+    }
+
     // A Column, not an anchor chain: the positioner lays the wrapped reason
     // line out once its width is known, so the row's height never feeds back
     // into itself while the delegate is created (Qt reported a binding loop
     // for a reason long enough to wrap).
     Column {
         id: textLines
-        anchors.left: parent.left
-        anchors.leftMargin: challengeRow.horizontalPadding + theme.sectionRailWidth
+        anchors.left: positionBoard.visible ? positionBoard.right : parent.left
+        anchors.leftMargin: positionBoard.visible ? theme.spacingSmall
+            : challengeRow.horizontalPadding + theme.sectionRailWidth
         anchors.right: parent.right
         anchors.rightMargin: challengeRow.horizontalPadding
         anchors.top: parent.top
@@ -129,13 +152,15 @@ Rectangle {
         }
     }
 
-    // Two half-width targets filling the row; Accept is the primary action.
+    // Two half-width targets filling the row, under the text and any board;
+    // Accept is the primary action.
     Row {
         id: actions
-        anchors.left: textLines.left
+        anchors.left: parent.left
+        anchors.leftMargin: challengeRow.horizontalPadding + theme.sectionRailWidth
         anchors.right: textLines.right
-        anchors.top: textLines.bottom
-        anchors.topMargin: theme.spacingSmall
+        y: Math.max(textLines.y + textLines.height,
+                    positionBoard.visible ? positionBoard.y + positionBoard.height : 0) + theme.spacingSmall
         spacing: theme.spacingSmall
 
         CardAction {

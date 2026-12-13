@@ -418,7 +418,9 @@ Minimum emulator smoke test:
   No abort"). The side follows lila's `ui/challenge` view: the opposite of
   `finalColor`, or "Random side" when the challenger chose random, except
   from a position, where the side is already fixed (`challenge_your_color`
-  in `backend_app.rs`).
+  in `backend_app.rs`). A From Position invitation also draws its start
+  (`initial_placement`) beside the text, turned to that side, as lila's
+  challenge menu does.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after

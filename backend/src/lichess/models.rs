@@ -408,6 +408,9 @@ pub struct IncomingChallenge {
     // lila GameRule keys the challenger set (noAbort, noEarlyDraw, ...).
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     pub rules: Option<Vec<String>>,
+    // The starting position of a From Position challenge.
+    #[serde(default, rename = "initialFen", deserialize_with = "deserialize_optional_metadata")]
+    pub initial_fen: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

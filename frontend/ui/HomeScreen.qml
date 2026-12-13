@@ -668,6 +668,8 @@ Rectangle {
                     HomeChallengeRow {
                         modelData: challengeCardIds.rowsById.get(cardId) || ({})
                         darkMode: homeScreen.darkMode
+                        boardTheme: homeScreen.boardTheme
+                        pieceSet: homeScreen.pieceSet
                         details: homeScreen.invitationDetails(modelData)
                         canRespond: homeScreen.canRespondToChallenge
                         canAccept: homeScreen.canAcceptChallenge(modelData)

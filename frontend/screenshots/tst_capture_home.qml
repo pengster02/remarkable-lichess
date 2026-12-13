@@ -94,7 +94,10 @@ TestCase {
             {id: "c2", challenger: "FastPlayer", challenger_rating: 1500, challenger_provisional: true,
              your_color: "random", time_control: "clock", limit_seconds: 60, increment_seconds: 0,
              variant: "standard", rated: true, board_supported: false,
-             board_unavailable_reason: "Lichess allows Blitz or slower for invitations played on the tablet."}
+             board_unavailable_reason: "Lichess allows Blitz or slower for invitations played on the tablet."},
+            {id: "c3", challenger: "Composer", challenger_rating: 1890, your_color: "black",
+             variant: "fromPosition", initial_placement: "r3k2r/ppp2ppp/2n5/3qp3/3P4/2N2N2/PPP2PPP/R2QK2R",
+             time_control: "correspondence", days_per_turn: 2, rated: false, board_supported: true}
         ]
     }
 

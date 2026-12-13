@@ -3851,6 +3851,9 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
         challenger_provisional: challenger.as_ref().and_then(|user| user.provisional).unwrap_or(false),
         your_color,
         rules,
+        initial_placement: c.initial_fen.as_deref()
+            .filter(|_| variant.as_deref() == Some("fromPosition"))
+            .and_then(thumbnail_placement),
         limit_seconds: clock.limit,
         increment_seconds: clock.increment,
         time_control,
@@ -4000,7 +4003,15 @@ mod challenge_list_tests {
             row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             challenge_info(serde_json::from_value(row).unwrap()).0
         };
-        let invitation = info(serde_json::json!({"rules": ["noEarlyDraw", "future", "noAbort"]}));
+        let invitation = info(serde_json::json!({"rules": ["noEarlyDraw", "future", "noAbort"],
+                                                 "initialFen": "8/8/8/8/8/8/8/K6k w - - 0 1"}));
+        assert_eq!(invitation.initial_placement, None, "a standard game's position is not drawn");
+        let position = info(serde_json::json!({"variant": {"key": "fromPosition", "name": "From Position"},
+                                               "initialFen": "4k3/8/8/8/8/8/8/4K2R w K - 0 1"}));
+        assert_eq!(position.initial_placement.as_deref(), Some("4k3/8/8/8/8/8/8/4K2R"));
+        let unreadable = info(serde_json::json!({"variant": {"key": "fromPosition", "name": "From Position"},
+                                                 "initialFen": "not a position"}));
+        assert_eq!(unreadable.initial_placement, None);
         assert_eq!(invitation.challenger_title.as_deref(), Some("IM"));
         assert_eq!((invitation.challenger_rating, invitation.challenger_provisional), (Some(1500), true));
         assert_eq!(invitation.rules, ["noAbort", "noEarlyDraw"], "lila's order; unknown rules dropped");

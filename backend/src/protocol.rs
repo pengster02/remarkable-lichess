@@ -414,6 +414,10 @@ pub struct ChallengeInfo {
     // Known lila GameRule keys, in Lichess's order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
+    // A From Position challenge's starting placement (the FEN's validated
+    // first field), drawn as lila's challenge menu draws it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_placement: Option<String>,
     pub limit_seconds: Option<u32>,
     pub increment_seconds: Option<u32>,
     pub time_control: ChallengeTimeControlKind,
