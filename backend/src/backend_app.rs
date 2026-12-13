@@ -1303,13 +1303,39 @@ struct VerifiedSignIn {
     my_id: String,
     username: String,
     ratings: Vec<RatingSummary>,
+    // Set for a token this sign-in minted; revoked unless it is installed.
+    minted: Option<MintedToken>,
+}
+
+/// A token the QR sign-in minted. Lichess keeps it 12 months, past any cap
+/// on the tablet's ever-changing redirect origin (lila AccessTokenApi.create),
+/// and only the tablet holds it: one never installed is revoked, not dropped.
+/// A pasted token is the player's own and is never revoked here.
+struct MintedToken(Option<String>);
+
+impl MintedToken {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for MintedToken {
+    fn drop(&mut self) {
+        let Some(token) = self.0.take() else { return };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move {
+            if let Err(error) = LichessClient::for_router(token).revoke_token().await {
+                log::warn!("could not revoke an unused sign-in token: {error}");
+            }
+        });
+    }
 }
 
 // Keep verified credentials in memory until the screen confirms. Saving first
 // can restore an abandoned login; keeping both stages alive retains old secrets.
 enum SignInAttempt {
     Working { request: SignInRequest, task: tokio::task::JoinHandle<()> },
-    Ready { request: SignInRequest, verified: VerifiedSignIn },
+    Ready { request: SignInRequest, verified: Box<VerifiedSignIn> },
 }
 
 impl SignInAttempt {
@@ -1334,7 +1360,10 @@ impl From<anyhow::Error> for SignInError {
     fn from(error: anyhow::Error) -> Self {
         if let Some(wait) = RetryWait::after_error(&error) {
             Self::CredentialCoolingDown(wait)
-        } else if is_auth_rejection(&error) {
+        } else if is_unauthorized(&error) {
+            // lila answers 403 only for a missing scope (LilaController
+            // handleScopedFail), which neither sign-in read needs: a 403
+            // there is a block in front of Lichess, not a bad token.
             Self::Rejected
         } else {
             Self::Verification(lichess_answered(&error).then(|| user_facing_reason(&error)))
@@ -1863,7 +1892,7 @@ impl LichessBackend {
         self.pending_sign_in = None;
         match (result, request.request_id) {
             (Ok(verified), Some(request_id)) => {
-                self.pending_sign_in = Some(SignInAttempt::Ready { request, verified });
+                self.pending_sign_in = Some(SignInAttempt::Ready { request, verified: Box::new(verified) });
                 self.send(replier, &BackendMessage::SignInReady { request_id });
             }
             (Ok(verified), None) => self.install_sign_in(replier, request, verified).await,
@@ -1878,12 +1907,12 @@ impl LichessBackend {
             return;
         }
         if let Some(SignInAttempt::Ready { request, verified }) = self.pending_sign_in.take() {
-            self.install_sign_in(replier, request, verified).await;
+            self.install_sign_in(replier, request, *verified).await;
         }
     }
 
     async fn install_sign_in(&mut self, replier: &BackendReplier<Self>, request: SignInRequest, verified: VerifiedSignIn) {
-        let VerifiedSignIn { token, client, my_id, username, ratings } = verified;
+        let VerifiedSignIn { token, client, my_id, username, ratings, minted } = verified;
         if let Err(error) = credentials::save(&self.token_path, &token) {
             log::warn!("could not persist verified sign-in: {error}");
             if request.request_id.is_some() {
@@ -1894,6 +1923,9 @@ impl LichessBackend {
                 });
                 return;
             }
+        }
+        if let Some(minted) = minted {
+            minted.keep();
         }
         self.stop_account_activity().await;
         self.client = Some(client);
@@ -2071,10 +2103,15 @@ impl LichessBackend {
                 Err(_) => return Err(SignInError::Qr("The sign-in code expired. Start again.".into())),
             };
             drop(pending);
+            // From here the token exists at Lichess: a failure, or a cancel
+            // that drops this task, revokes it.
+            let minted = MintedToken(Some(token.clone()));
             if let Some(request_id) = request_id {
                 send_locked(&progress_replier, &write_lock, &BackendMessage::LoginVerifying { request_id });
             }
-            verify_sign_in(token, profile).await
+            let mut verified = verify_sign_in(token, profile).await?;
+            verified.minted = Some(minted);
+            Ok(verified)
         });
     }
 
@@ -3725,7 +3762,10 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
     })?;
     // Account access needs no scope. A live Board stream needs a game, and
     // attempting matchmaking to check the scope would change account state.
-    let grant = client.get_token_grant().await?.ok_or(SignInError::Rejected)?;
+    // lila reads the grant from a replica (AccessTokenApi.test), and the
+    // account read has just taken the token: no grant yet is lag, not refusal.
+    let grant = client.get_token_grant().await?
+        .ok_or_else(|| SignInError::Verification(Some("Lichess has not confirmed this token yet. Try again in a moment.".into())))?;
     if grant.user_id != account.id {
         return Err(SignInError::Verification(Some("Lichess named another account for this token.".into())));
     }
@@ -3734,6 +3774,7 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
     }
     Ok(VerifiedSignIn {
         token, client, my_id: account.id, username: account.username, ratings: ratings_from_perfs(account.perfs),
+        minted: None,
     })
 }
 

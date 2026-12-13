@@ -432,12 +432,13 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 lichess.org and its opening explorer:
 
 - Signing in: a QR sign-in from the phone, a pasted token and tokens Lichess
-  refuses or grants to another account, settings kept across a restart, a
-  first sign-in starting from the account's Lichess preferences, an
-  outage at start-up, a reload during the sign-in check, a revoked token, a
-  rate-limited sign-in or token check, storage that cannot be read or written
-  (at sign-out too), the emulator's token-only sign-in while Lichess is
-  unreachable.
+  refuses or grants to another account, a token Lichess has not confirmed
+  yet, a QR token revoked when it goes unused, settings kept across a
+  restart, a first sign-in starting from the account's Lichess preferences,
+  an outage at start-up, a reload during the sign-in check, a revoked token,
+  a rate-limited sign-in or token check, storage that cannot be read or
+  written (at sign-out too), the emulator's token-only sign-in while Lichess
+  is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion, a game against Stockfish, draw offers,
   takebacks that follow the account's preference, abort, time gifts (one
