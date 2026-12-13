@@ -240,11 +240,13 @@ Rectangle {
     // In correspondence Lichess gives nothing until the opponent has used an
     // hour of their turn (lila Moretimer), and no board marks that hour: the
     // backend says when in give_time_available_in_ms, with the days the gift
-    // will restore, and the action comes back here. Each newer board stops
-    // the wait and speaks for itself, as with the takeback wait. The hour
-    // runs on the wall clock, through the tablet's sleep, which Qt's count of
-    // time awake leaves out: the wait keeps its deadline on the clocks' time
-    // and looks at it at least once a minute awake.
+    // will restore. Each newer board stops the wait and speaks for itself,
+    // as with the takeback wait. The hour runs through the tablet's sleep,
+    // which Qt's count of time awake leaves out, so the wait keeps its
+    // deadline on the clocks' time and looks at it at least once a minute
+    // awake. That time also jumps when the clock is set, so a lapsed wait
+    // asks the backend, whose clock counts sleep and no setting, for a board:
+    // it brings the action back, or the rest of the wait.
     Timer {
         id: giveTimeWait
         objectName: "giveTimeWait"
@@ -266,8 +268,8 @@ Rectangle {
             return
         }
         giveTimeWait.stop()
-        if (boardScreen.gameplayAvailable && boardScreen.giveTimeResetsDays > 0)
-            boardScreen.canGiveTime = true
+        if (boardScreen.gameplayAvailable && boardScreen.giveTimeResetsDays > 0 && boardScreen.backendSender)
+            boardScreen.backendSender({type: "RequestBoardSnapshot", game_id: boardScreen.gameId})
     }
     // In correspondence, Give time restarts the opponent's turn with the
     // game's full days per move (lila Moretimer) instead of adding 15 s.
@@ -3298,6 +3300,10 @@ Rectangle {
         boardScreen.yourStreaming = false
         boardScreen.yourPatron = false
         boardScreen.yourFlair = ""
+        boardScreen.resetOpponentStatuses()
+    }
+
+    function resetOpponentStatuses() {
         boardScreen.opponentStatusTitle = ""
         boardScreen.opponentStatusKnown = false
         boardScreen.opponentOnline = false
@@ -3363,6 +3369,7 @@ Rectangle {
         }
         boardScreen.clearGameInput()
         boardScreen.returnToLive()
+        giveTimeWait.stop()
         // The result card docks over the board; Show board must show it. A
         // Review asked from Game actions carries on: the card's own action
         // shows it opening, and Show board cancels it as for one asked there.
@@ -3497,6 +3504,26 @@ Rectangle {
             boardScreen.moveHistory = []
             boardScreen.positionHistory = []
             boardScreen.historyIndex = -1
+            // Nor does it name the game's event, clock, players or last
+            // move: the old game's go, as a new board has none.
+            boardScreen.pairedEvent = ""
+            boardScreen.yourName = ""
+            boardScreen.yourRating = null
+            boardScreen.yourId = ""
+            boardScreen.yourTitle = ""
+            boardScreen.yourProvisional = false
+            boardScreen.opponentAiLevel = 0
+            boardScreen.initialClockMs = null
+            boardScreen.gameSpeed = ""
+            boardScreen.liveClock = ({whiteMs: 0, blackMs: 0, firstMoveMs: null, paused: false, receivedAt: 0})
+            boardScreen.turn = "white"
+            boardScreen.liveTurn = "white"
+            boardScreen.lastMove = null
+            boardScreen.liveLastMove = null
+            boardScreen.inCheck = false
+            boardScreen.liveInCheck = false
+            boardScreen.livePositionId = undefined
+            boardScreen.captureHistory = null
             boardScreen.gameId = msg.game_id
         }
         var color = chessDisplay.verifiedSide(msg.your_color) || ""
@@ -3508,6 +3535,12 @@ Rectangle {
             // Review read the title and the provisional mark.
             boardScreen.opponentTitle = opponent.title || ""
             boardScreen.opponentProvisional = opponent.provisional === true
+        }
+        // With no side the board cannot say which player was the opponent:
+        // what Lichess said of their account goes with the name.
+        if (!color) {
+            boardScreen.resetOpponentStatuses()
+            boardScreen.opponentId = ""
         }
         if (color) boardScreen.yourColor = color
         boardScreen.yourColorUnverified = !color

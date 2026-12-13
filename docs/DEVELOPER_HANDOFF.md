@@ -708,9 +708,13 @@ Minimum emulator smoke test:
   false for `takeback_available_in_ms` (lila `TakebackState`) and no board
   comes when that lapses, so `BoardScreen`'s `takebackWait` turns the action
   back on then, unless a newer board or the game's end came first. The
-  correspondence gift works the same way with `give_time_available_in_ms`
-  (the opponent's first hour, lila Moretimer) and `giveTimeWait`; that board
-  also carries `give_time_resets_days` for the label. A gift completing on a
+  correspondence gift waits on `give_time_available_in_ms` (the opponent's
+  first hour, lila Moretimer) in `giveTimeWait`, but the board does not turn
+  the action on itself: the hour runs through the tablet's sleep and the
+  wall clock can be set, so the lapsed wait sends `RequestBoardSnapshot`, and
+  the backend's board, from its clock that counts sleep, brings the action
+  back or the rest of the wait. That board also carries
+  `give_time_resets_days` for the label. A gift completing on a
   board reopened after the opponent moved has no days left to name, so its
   notice reads "Opponent's clock reset", never seconds.
 - Cached `GameSession::board_state` advances the active clock from the last
