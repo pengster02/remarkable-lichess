@@ -3087,6 +3087,39 @@ fn an_opponents_rematch_offer_is_listed_and_accepted() {
     let replies = frontend.read_until("the read after the withdrawal", |replies| replies.iter().any(read_reply));
     assert!(ids(replies.iter().find(|reply| read_reply(reply)).unwrap()).is_empty(), "{replies:#?}");
 
+    // A quick pairing keeps its source in a rematch, and Lichess keeps a
+    // Blitz game from a pool off the Board API: the board says so, and
+    // refuses it without asking Lichess.
+    lichess.push(EVENTS, json!({"type": "gameStart", "game": {
+        "id": "pool1234", "gameId": "pool1234", "fullId": "pool1234abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "pool", "speed": "rapid", "rated": false, "status": {"id": 20, "name": "started"},
+        "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    frontend.read_until("the pool game", |replies| has_type(replies, "GameStarted"));
+    let mut blitz = offer("blitz123", "me");
+    blitz["challenge"]["rematchOf"] = json!("pool1234");
+    blitz["challenge"]["speed"] = json!("blitz");
+    blitz["challenge"]["timeControl"] = json!({"type": "clock", "limit": 180, "increment": 2, "show": "3+2"});
+    lichess.push(EVENTS, blitz);
+    let replies = frontend.read_until("the blitz rematch offer", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply) == ["blitz123"])
+    });
+    let listed = replies.iter().find(|reply| reply["type"] == "PendingChallenges" && ids(reply) == ["blitz123"]).unwrap();
+    let row = &listed["challenges"][0];
+    assert_eq!((&row["board_supported"], &row["board_unavailable_reason"]),
+        (&json!(false), &json!("Lichess allows Rapid or slower for a rematch of a lobby game on the tablet.")), "{row}");
+    frontend.send(json!({"type": "AcceptChallenge", "id": "blitz123", "request_id": 899}));
+    let replies = frontend.read_until("the refused blitz rematch", |replies| answered(replies, 899));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 899).unwrap();
+    assert_ne!(refused["type"], "ChallengeAccepted", "{refused}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/api/challenge/blitz123")), "{:#?}", lichess.requests());
+    lichess.push(EVENTS, json!({"type": "challengeCanceled", "challenge": {"id": "blitz123", "status": "canceled"}}));
+    frontend.read_until("the withdrawn blitz offer", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply).is_empty())
+    });
+
     // Withdrawn without a cancel (Lichess drops the offer before it could
     // say so): offered again under a new id, the new offer replaces it.
     lichess.push(EVENTS, offer("stale123", "me"));
