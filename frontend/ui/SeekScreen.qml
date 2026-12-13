@@ -63,7 +63,11 @@ Rectangle {
     readonly property bool showingShare: mode === "open" && openChallengeUrls !== null
     property bool matchCreationCoolingDown: false
     property bool matchCreationUnavailable: false
+    // Lichess limits challenges to a player per account: seeks, open
+    // challenges and computer games can still start meanwhile.
+    property bool challengeCreationCoolingDown: false
     readonly property bool canSubmit: !waiting && pendingAction.length === 0 && !matchCreationCoolingDown
+    readonly property bool canSubmitChallenge: canSubmit && !challengeCreationCoolingDown
     // The game-starting action on screen, or "" while a status or a link
     // replaces the setup. It names the docked button that shows.
     readonly property string primaryAction: showingSetup ? (showingShare ? "" : mode)
@@ -79,6 +83,8 @@ Rectangle {
         ? (matchCreationUnavailable
             ? "Lichess game creation is temporarily unavailable. Try again shortly."
             : "Lichess is limiting game creation. Try again shortly.")
+        : mode === "challenge" && challengeCreationCoolingDown
+        ? "Lichess is limiting challenges from this account. Try again shortly."
         : formError
     property Item setupRetryItem: null
     // Immediate feedback keeps the form in view. A shared floor rejects valid
@@ -629,7 +635,7 @@ Rectangle {
     }
 
     function submitChallenge() {
-        if (!showingSetup || !canSubmit) return
+        if (!showingSetup || !canSubmitChallenge) return
         mode = "challenge"
         if (!validateTimeControl(challengeClockLimits)) return
         var username = usernameField.text.trim()
@@ -848,7 +854,7 @@ Rectangle {
                 : "Send challenge"
             highlighted: true
             visible: seekScreen.primaryAction === "challenge"
-            enabled: seekScreen.canSubmit
+            enabled: seekScreen.canSubmitChallenge
             onClicked: seekScreen.submitChallenge()
         }
 

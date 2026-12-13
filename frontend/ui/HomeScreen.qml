@@ -1075,6 +1075,12 @@ Rectangle {
                 return challenge.id !== id
             })
         } else if (msg.type === "ChallengeActionFailed") {
+            // Lichess no longer has it: it goes now, and no read brings it back.
+            if (msg.gone === true) {
+                homeScreen.pendingChallenges = homeScreen.pendingChallenges.filter(function(challenge) {
+                    return challenge.id !== msg.challenge_id
+                })
+            }
             homeScreen.actionError = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
                 ? ""
                 : msg.message || "Lichess could not complete that action."

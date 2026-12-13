@@ -766,6 +766,36 @@ TestCase {
         if (data.menu) compare(board.statusText, result)
     }
 
+    // An offer Lichess no longer has (gone: true) leaves the card with its
+    // refusal: the card offers a rematch of its own again, and a list read
+    // before Lichess dropped it does not bring it back. Without the mark the
+    // offer stays until a read leaves it out.
+    function test_aGoneRematchOfferLeavesTheCard_data() {
+        return [{tag: "gone", gone: true}, {tag: "not marked gone", gone: false}]
+    }
+
+    function test_aGoneRematchOfferLeavesTheCard(data) {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        var button = resultButton("rematchButton")
+        mouseClick(button)
+        var accept = sentOfType("AcceptChallenge")[0]
+        var failure = {type: "ChallengeActionFailed", challenge_id: "next1234", request_id: accept.request_id,
+                       message: "This rematch offer is no longer available."}
+        if (data.gone) failure.gone = true
+        endpoint.reply(failure)
+        verify(resultButton("rematchRefusalNotice").visible)
+        compare(resultButton("rematchRefusalNotice").text, "This rematch offer is no longer available.")
+        compare(app.rematchOffers.map(function(offer) { return offer.id }), data.gone ? [] : ["next1234"])
+        compare(board.rematchOffer === null, data.gone)
+        compare(button.text, data.gone ? "Rematch" : "Accept rematch")
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()], cached: true})
+        compare(board.rematchOffer === null, data.gone)
+        verify(resultButton("rematchRefusalNotice").visible)
+    }
+
     // A wait shows for as long as Lichess holds replies back, on the card
     // and in the status line, and the result comes back after it.
     function test_aWaitGoesWhenItEnds_data() {

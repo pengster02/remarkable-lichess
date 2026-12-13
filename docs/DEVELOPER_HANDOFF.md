@@ -504,6 +504,18 @@ Minimum emulator smoke test:
   main.qml's `handleChallengeResponse` whichever screen shows by then) and
   no read listed it again meanwhile. An opponent's rematch offer does not count: lila makes it
   up for the event stream from its rematch cache, so the list never has it.
+  An accept Lichess answers "not found" comes back with `gone: true`: that
+  invitation (or rematch offer) is no longer Lichess's, so it leaves Home's
+  list and the board's card at once, joins `resolvedChallengeIds` so that a
+  read already on its way cannot bring it back, and starts no linger.
+- New game holds its actions for Lichess's game-creation waits. An outage
+  holds every route (`matchCreationCooldown`); a rate limit on a challenge to
+  a player holds only that action, as Lichess limits those per account and
+  seeks, computer games and open challenges per address
+  (`challengeCreationCooldown`, from a rate-limited `ChallengeCreateFailed`
+  or a replayed `MatchCreationCooldown` with `challenges_only`). Like the
+  backend's, that wait is kept through a sign-out and dropped when another
+  account signs in.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after
