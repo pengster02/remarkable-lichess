@@ -100,6 +100,8 @@ fn main() {
             switching_between_two_games_follows_the_open_one,
             a_home_with_several_games_shows_each_as_it_stands,
             a_removed_aborted_game_opens_as_aborted,
+            an_account_stream_wait_holds_only_that_account,
+            a_limited_challenge_details_read_leaves_declining_open,
         ];
         signed_in.iter().for_each(|scenario| scenario());
         println!("appload_router: {} scenarios passed in {:?}", signed_out.len() + signed_in.len(), started.elapsed());
@@ -1868,6 +1870,77 @@ fn a_removed_aborted_game_opens_as_aborted() {
     let replies = frontend.read_until("the missing game", |replies| has_type(replies, "GameStreamFailed"));
     let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
     assert_eq!((&failed["game_id"], &failed["message"]), (&json!("miss0001"), &json!("Lichess couldn't find this game.")), "{failed}");
+    drop((frontend, lichess));
+}
+
+/// Lichess limits the account event stream per account
+/// (Limiters.eventStreamApi): a wait one account earned holds its own stream
+/// only. Another account signed in meanwhile hears its events at once, and the
+/// first account, back, still waits it out.
+#[cfg(feature = "test-endpoint")]
+fn an_account_stream_wait_holds_only_that_account() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, mut frontend) = signed_in("stream-waits");
+    let opened = || lichess.requests().iter().filter(|request| **request == format!("GET {EVENTS}")).count();
+    let reach = |count: usize, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while opened() < count {
+            assert!(Instant::now() < deadline, "{what}: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    reach(1, "the event stream was never opened");
+    lichess.end_stream(EVENTS, 429, json!({}));
+    reach(2, "the stream was not retried");
+    let limited = opened();
+
+    lichess.stream(EVENTS);
+    lichess.route("DELETE /api/token", 204, json!({}));
+    lichess.route("POST /api/token/test", 200, json!({
+        "lip_other": {"userId": "other", "scopes": "board:play"}, "lip_me": {"userId": "me", "scopes": "board:play"},
+    }));
+    let switch = |frontend: &mut Frontend, token: &str, account: &str, request_id: u32| {
+        frontend.send(json!({"type": "LogOut"}));
+        frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+        lichess.route("GET /api/account", 200, json!({"id": account, "username": account, "perfs": {}}));
+        frontend.send(json!({"type": "SaveToken", "token": token, "request_id": request_id}));
+        frontend.read_until("the pasted token", |replies| has_type(replies, "SignInReady"));
+        frontend.send(json!({"type": "CompleteSignIn", "request_id": request_id}));
+        frontend.read_until("the sign-in", |replies| has_type(replies, "TokenVerified"));
+    };
+    switch(&mut frontend, "lip_other", "other", 140);
+    reach(limited + 1, "another account's stream waited out the first one's limit");
+    lichess.push(EVENTS, json!({"type": "notAnEventWeKnow"}));
+
+    let before = opened();
+    switch(&mut frontend, "lip_me", "me", 141);
+    let settle = Instant::now() + Duration::from_millis(1500);
+    frontend.read_until("the account's own wait", |_| Instant::now() >= settle);
+    assert_eq!(opened(), before, "the limited account still waits: {:#?}", lichess.requests());
+    drop((frontend, lichess));
+}
+
+/// Lichess limiting challenge-detail reads holds only those reads: the accept
+/// says so, and a decline, which needs no details, is still posted.
+#[cfg(feature = "test-endpoint")]
+fn a_limited_challenge_details_read_leaves_declining_open() {
+    let (lichess, mut frontend) = signed_in("details-limit");
+    let act = |frontend: &mut Frontend, kind: &str, id: &str, request_id: u64| {
+        frontend.send(json!({"type": kind, "id": id, "request_id": request_id}));
+        let replies = frontend.read_until("the invitation reply", |replies| answered(replies, request_id));
+        replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+    };
+    lichess.route("GET /api/challenge/busy0001/show", 429, json!({}));
+    let waiting = act(&mut frontend, "AcceptChallenge", "busy0001", 610);
+    assert_eq!(waiting["type"], "ChallengeActionFailed", "{waiting}");
+    assert_eq!(waiting["message"], "Lichess is limiting challenge details. Try again in 60s.", "{waiting}");
+    assert!(waiting["details_retry_after_ms"].as_u64().is_some_and(|wait| (55_000..=60_000).contains(&wait)), "{waiting}");
+    assert!(waiting.get("retry_after_ms").is_none(), "declining stays open: {waiting}");
+    lichess.route("POST /api/challenge/busy0001/decline", 200, json!({"ok": true}));
+    let declined = act(&mut frontend, "DeclineChallenge", "busy0001", 611);
+    assert_eq!(declined["type"], "ChallengeDeclined", "{declined}");
+    let posts = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/busy0001/")).count();
+    assert_eq!(posts, 1, "{:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 

@@ -1589,7 +1589,7 @@ struct ChallengeRequest {
 
 enum ChallengeResponseError {
     Request(anyhow::Error),
-    DetailsCoolingDown(Duration),
+    DetailsCoolingDown(Duration, ReadWaitReason),
 }
 
 impl ChallengeRequest {
@@ -1610,13 +1610,14 @@ impl ChallengeRequest {
         )
     }
 
-    fn details_cooling_down(&self, remaining: Duration) -> BackendMessage {
+    fn details_cooling_down(&self, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
         let retry_after_ms = retry_wait_ms(remaining);
         let seconds = retry_after_ms.div_ceil(1000);
-        self.failed_reply(
-            format!("Lichess challenge details are temporarily unavailable. Try again in {seconds}s."),
-            None, Some(retry_after_ms), None,
-        )
+        let cause = match reason {
+            ReadWaitReason::RateLimited => "Lichess is limiting challenge details.",
+            ReadWaitReason::Unavailable => "Lichess challenge details are temporarily unavailable.",
+        };
+        self.failed_reply(format!("{cause} Try again in {seconds}s."), None, Some(retry_after_ms), None)
     }
 
     fn failed_reply(
@@ -1842,7 +1843,9 @@ pub struct LichessBackend {
     account_stream: Option<AccountStream>,
     // A task-local deadline is lost on replacement. A shared limit across stream
     // families could block a Board connection when only account events were limited.
-    account_stream_cooldown: HeaderRetryCooldown,
+    // Lichess limits the event stream per user (Limiters.eventStreamApi), so
+    // each account keeps its own wait: another account's stream connects.
+    account_stream_cooldowns: Arc<std::sync::Mutex<HashMap<String, HeaderRetryCooldown>>>,
     board_read_cooldowns: BoardReadCooldowns,
     game_memory: GameMemories,
     pending_challenge_action: Option<GameRequest>,
@@ -1930,7 +1933,7 @@ impl LichessBackend {
             challenge_creation_cooldown: AccountWait::default(),
             account_chat_presets: HashMap::new(),
             account_stream: None,
-            account_stream_cooldown: HeaderRetryCooldown::default(),
+            account_stream_cooldowns: Arc::default(),
             board_read_cooldowns: BoardReadCooldowns::default(),
             game_memory: GameMemories::default(),
             pending_challenge_action: None,
@@ -3498,9 +3501,10 @@ impl LichessBackend {
         let rejected = credential_rejected.clone();
         let challenge_declines = Arc::new(ChallengeDeclines::default());
         let declines = challenge_declines.clone();
-        let cooldown = self.account_stream_cooldown.clone();
-        let list_cooldown = self.challenge_list_cooldown.clone();
         let player_id = self.my_id.clone().unwrap_or_default();
+        let cooldown = self.account_stream_cooldowns.lock().expect("account stream wait lock poisoned")
+            .entry(player_id.clone()).or_default().clone();
+        let list_cooldown = self.challenge_list_cooldown.clone();
         let task = tokio::spawn(async move {
             // Both futures drop together when the account is replaced or signed out.
             let refresh = async {
@@ -3718,8 +3722,8 @@ impl LichessBackend {
                     None if gone && rematch => (Some(request.failure("This rematch offer is no longer available.".into())), true),
                     None => (Some(request.failure(challenge_response_reason(&error))), lichess_answered(&error)),
                 },
-                Err(ChallengeResponseError::DetailsCoolingDown(remaining)) => {
-                    (Some(request.details_cooling_down(remaining)), false)
+                Err(ChallengeResponseError::DetailsCoolingDown(remaining, reason)) => {
+                    (Some(request.details_cooling_down(remaining, reason)), false)
                 }
             };
             if let Some(mut reply) = failure {
@@ -3770,13 +3774,15 @@ async fn accept_playable_challenge(
     let board_support = match cached {
         Some(support) => support,
         None => {
-            if let Some(remaining) = details_cooldown.remaining() {
-                return Err(ChallengeResponseError::DetailsCoolingDown(remaining));
+            if let Some((remaining, reason)) = details_cooldown.remaining_with_reason() {
+                return Err(ChallengeResponseError::DetailsCoolingDown(remaining, reason));
             }
+            // A wait on the read holds only reads of terms: an accept of a
+            // listed invitation, and any decline, go to other routes.
             let terms = client.get_challenge_terms(id).await.map_err(|error| {
-                if let Some(wait @ RetryWait { reason: ReadWaitReason::Unavailable, .. }) = RetryWait::after_error(&error) {
+                if let Some(wait) = RetryWait::after_error(&error) {
                     details_cooldown.set(wait);
-                    return ChallengeResponseError::DetailsCoolingDown(wait.duration);
+                    return ChallengeResponseError::DetailsCoolingDown(wait.duration, wait.reason);
                 }
                 ChallengeResponseError::Request(error.context("Couldn't verify the challenge details"))
             })?;
