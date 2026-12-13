@@ -658,10 +658,15 @@ Minimum emulator smoke test:
   an accidental drag.
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer
   abort, Berserk, draw, takeback, or time-gift eligibility independently in QML.
-  The one timed exception: after a declined takeback, `can_offer_takeback` is
+  The timed exceptions: after a declined takeback, `can_offer_takeback` is
   false for `takeback_available_in_ms` (lila `TakebackState`) and no board
   comes when that lapses, so `BoardScreen`'s `takebackWait` turns the action
-  back on then, unless a newer board or the game's end came first.
+  back on then, unless a newer board or the game's end came first. The
+  correspondence gift works the same way with `give_time_available_in_ms`
+  (the opponent's first hour, lila Moretimer) and `giveTimeWait`; that board
+  also carries `give_time_resets_days` for the label. A gift completing on a
+  board reopened after the opponent moved has no days left to name, so its
+  notice reads "Opponent's clock reset", never seconds.
 - Cached `GameSession::board_state` advances the active clock from the last
   stream snapshot. As on Lichess, main clocks start with the second ply. Keep that correction when changing Resume behavior; stream
   clocks update on game events, not once per second.

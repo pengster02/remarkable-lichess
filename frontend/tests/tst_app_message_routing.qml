@@ -6899,12 +6899,17 @@ TestCase {
     // In correspondence, Lichess's Give time restarts the opponent's turn with
     // the game's full days per move (lila Moretimer); the action and its
     // result say so instead of 15 seconds, also for a gift still posting when
-    // the board reopens. A clock game keeps the 15 s gift.
+    // the board reopens. Reopened after the opponent has moved, the board no
+    // longer knows the days but still never speaks of seconds. A clock game
+    // keeps the 15 s gift.
     function test_aCorrespondenceGiftResetsTheOpponentsDays_data() {
-        return [{tag: "three days", days: 3, label: "3 days"},
-                {tag: "one day", days: 1, label: "1 day"},
-                {tag: "posting when the board reopens", days: 3, label: "3 days", reopen: true},
-                {tag: "a clock game", days: 0}]
+        return [{tag: "three days", days: 3, label: "3 days", notice: "Opponent's clock reset to 3 days"},
+                {tag: "one day", days: 1, label: "1 day", notice: "Opponent's clock reset to 1 day"},
+                {tag: "posting when the board reopens", days: 3, label: "3 days", reopen: true,
+                 notice: "Opponent's clock reset to 3 days"},
+                {tag: "reopened after the opponent moved", days: 3, label: "3 days", reopen: true,
+                 opponentMoved: true, notice: "Opponent's clock reset"},
+                {tag: "a clock game", days: 0, notice: "15 seconds added to opponent"}]
     }
 
     function test_aCorrespondenceGiftResetsTheOpponentsDays(data) {
@@ -6926,6 +6931,8 @@ TestCase {
         if (data.reopen) {
             app.navigateTo("HomeScreen.qml")
             app.openGame("corrA")
+            // Once the opponent has moved it is our turn: no gift, no days.
+            if (data.opponentMoved) state = correspondenceState("corrA", {turn: "white", can_give_time: false})
             state.pending_game_action = {action: "AddTime", request_id: request.request_id, seconds: 15}
             endpoint.reply(state)
             board = screen.item
@@ -6933,8 +6940,40 @@ TestCase {
         }
         endpoint.reply({type: "GameActionCompleted", game_id: "corrA", action: "AddTime",
                         request_id: request.request_id, seconds: 15})
-        compare(board.boardNotice.text, data.days ? "Opponent's clock reset to " + data.label
-                                                  : "15 seconds added to opponent")
+        compare(board.boardNotice.text, data.notice)
+    }
+
+    // Lichess gives nothing until the opponent has used an hour of their turn,
+    // and no board marks the hour: the gift comes back when the backend's
+    // give_time_available_in_ms lapses. A newer board restarts or ends the wait.
+    function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour_data() {
+        return [{tag: "the wait lapses", next: null, shown: true},
+                {tag: "a newer board restarts it", shown: false,
+                 next: {turn: "black", legal_moves: [], can_give_time: false, give_time_resets_days: 3,
+                        give_time_available_in_ms: 600000}},
+                {tag: "a newer board without the wait", shown: false,
+                 next: {turn: "black", legal_moves: [], can_give_time: false, give_time_resets_days: 3}},
+                {tag: "the opponent moves first", shown: false, next: {turn: "white", can_give_time: false}},
+                {tag: "the game ends first", shown: false,
+                 next: {turn: "black", legal_moves: [], can_give_time: false, outcome: {result: "black", reason: "Resignation"}}}]
+    }
+
+    function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour(data) {
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: false,
+                                                     give_time_resets_days: 3, give_time_available_in_ms: 200}))
+        var board = screen.item
+        board.showGameActions = true
+        var gift = findChild(board, "giveTimeAction")
+        verify(gift && !gift.visible)
+        if (data.next) endpoint.reply(correspondenceState("corrA", data.next))
+        if (data.shown) {
+            tryCompare(gift, "visible", true)
+            compare(gift.actionText, "Reset opponent's clock to 3 days")
+        } else {
+            wait(400)
+            verify(!gift.visible)
+        }
     }
 
     function test_pendingBoardActionSurvivesReopenAndRejectsOldReplies() {

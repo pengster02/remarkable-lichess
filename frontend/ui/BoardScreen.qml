@@ -237,6 +237,16 @@ Rectangle {
     readonly property bool offerResponseEnabled: boardScreen.pendingGameAction.length === 0 &&
         !boardScreen.gameActionCoolingDown
     property bool canGiveTime: false
+    // In correspondence Lichess gives nothing until the opponent has used an
+    // hour of their turn (lila Moretimer), and no board marks that hour: the
+    // backend says when in give_time_available_in_ms, with the days the gift
+    // will restore, and the action comes back here. Each newer board stops
+    // the wait and speaks for itself, as with the takeback wait.
+    Timer {
+        id: giveTimeWait
+        onTriggered: if (boardScreen.gameplayAvailable && boardScreen.giveTimeResetsDays > 0)
+            boardScreen.canGiveTime = true
+    }
     // In correspondence, Give time restarts the opponent's turn with the
     // game's full days per move (lila Moretimer) instead of adding 15 s.
     property int giveTimeResetsDays: 0
@@ -3821,9 +3831,15 @@ Rectangle {
                 takebackWait.interval = Math.min(msg.takeback_available_in_ms, 2147483647)
                 takebackWait.start()
             }
+            giveTimeWait.stop()
             boardScreen.canGiveTime = msg.can_give_time || false
             boardScreen.giveTimeResetsDays = typeof msg.give_time_resets_days === "number" &&
                 msg.give_time_resets_days > 0 ? Math.floor(msg.give_time_resets_days) : 0
+            if (!boardScreen.canGiveTime && boardScreen.giveTimeResetsDays > 0 &&
+                    typeof msg.give_time_available_in_ms === "number" && msg.give_time_available_in_ms > 0) {
+                giveTimeWait.interval = Math.min(msg.give_time_available_in_ms, 2147483647)
+                giveTimeWait.start()
+            }
             var yourPlayer = msg.your_player || {}
             var opponentPlayer = msg.opponent_player || {}
             boardScreen.yourName = yourPlayer.name || ""
@@ -3929,6 +3945,10 @@ Rectangle {
                 boardScreen.boardNotice = {text: "Opponent's clock reset to " +
                     (pendingAction.resetsDays === 1 ? "1 day" : pendingAction.resetsDays + " days"),
                     positionBound: true, confirmation: true}
+            } else if (msg.action === "AddTime" && boardScreen.noRealtimeClock) {
+                // Only correspondence offers a gift without a clock. A board
+                // reopened on our turn no longer has the days, never seconds.
+                boardScreen.boardNotice = {text: "Opponent's clock reset", positionBound: true, confirmation: true}
             } else if (msg.action === "AddTime" && typeof msg.seconds === "number") {
                 boardScreen.boardNotice = {text: msg.seconds + " seconds added to opponent", positionBound: true,
                                            confirmation: true}
