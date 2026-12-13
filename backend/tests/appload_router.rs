@@ -1644,7 +1644,11 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(done["type"], "GameActionCompleted", "{done}");
     let after = replies.iter().rfind(|reply| reply["type"] == "BoardState").unwrap();
     assert_eq!(after["can_give_time"], false, "{after}");
-    assert!(after.get("give_time_resets_days").is_none_or(Value::is_null), "{after}");
+    // No frame marks their next hour passing, so the board says when the
+    // gift comes back.
+    assert_eq!(after["give_time_resets_days"], 1, "{after}");
+    let wait = after["give_time_available_in_ms"].as_u64();
+    assert!(wait.is_some_and(|wait| (3_590_000..=3_602_000).contains(&wait)), "{after}");
     assert!(after["correspondence_time_ms"].as_u64().is_some_and(|time| time > 86_000_000), "a full day again: {after}");
 }
 

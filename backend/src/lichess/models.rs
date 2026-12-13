@@ -612,6 +612,9 @@ pub struct GamePlayerUser {
     pub ai_level: Option<u8>,
     #[serde(default, rename = "ratingDiff", deserialize_with = "deserialize_optional_metadata")]
     pub rating_diff: Option<i32>,
+    // Lichess writes such a rating "1555?" in game lists and analysis.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub provisional: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_player_analysis")]
     pub analysis: Option<PlayerAnalysisSummary>,
 }
@@ -1008,7 +1011,10 @@ impl GameExport {
         let name = display_name.or_else(|| opponent.archive_id_label());
         let name_is_fallback = name_is_fallback && name.is_some();
         (name.is_some() || opponent.rating.is_some())
-            .then_some(crate::protocol::ReviewOpponent { name, rating: opponent.rating, name_is_fallback })
+            .then_some(crate::protocol::ReviewOpponent {
+                name, rating: opponent.rating, name_is_fallback,
+                provisional: opponent.rating.is_some() && opponent.provisional == Some(true),
+            })
     }
 
     pub(crate) fn review_analysis(&self, account_id: &str) -> Option<crate::protocol::GameAnalysisSummary> {
@@ -2046,6 +2052,19 @@ mod tests {
             assert_eq!(opponent.as_ref().is_some_and(|player| player.name_is_fallback), name == Some("owl"));
             assert_eq!(opponent.and_then(|player| player.rating), rating);
             assert_eq!(export.moves.as_deref(), Some("e4 e5"));
+        }
+        // A provisional rating ("1611?" on Lichess) is marked, only beside a
+        // rating and only for the opponent.
+        let provisional = json!({"user": {"id": "owl", "name": "Owl"}, "rating": 1611, "provisional": true});
+        let unrated = json!({"user": {"id": "owl", "name": "Owl"}, "provisional": true});
+        let unsure_me = json!({"user": {"id": "player"}, "rating": 1430, "provisional": true});
+        for (players, marked) in [
+            (json!({"white": provisional, "black": account}), true),
+            (json!({"white": unrated, "black": account}), false),
+            (json!({"white": display, "black": unsure_me}), false),
+        ] {
+            let export: GameExport = serde_json::from_value(json!({"id": "abcd1234", "players": players})).unwrap();
+            assert_eq!(export.review_opponent("player").unwrap().provisional, marked, "{players}");
         }
         let duplicate: GameExport = serde_json::from_str(r#"{
             "id":"abcd1234","moves":"e4 e5",
