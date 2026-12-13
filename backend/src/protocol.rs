@@ -1189,6 +1189,11 @@ pub enum BackendMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draw_claim: Option<&'static str>,
         can_offer_takeback: bool,
+        // How long until Lichess takes another takeback proposal after one it
+        // saw declined (lila TakebackState: min(n, 10)² × 10 s); meanwhile
+        // can_offer_takeback is false. No board is sent when it lapses.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        takeback_available_in_ms: Option<u64>,
         can_give_time: bool,
         // Move/position history, delivered incrementally. On a full sync (game
         // load, resume, reconnect, or a takeback that rewrote the line) both
@@ -2638,6 +2643,7 @@ mod tests {
             can_offer_draw: false,
             draw_claim: None,
             can_offer_takeback: false,
+            takeback_available_in_ms: None,
             can_give_time: true,
             move_history: Some(vec![].into_boxed_slice()),
             position_history: Some(vec!["startpos".into()].into_boxed_slice()),

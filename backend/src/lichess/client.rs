@@ -1,5 +1,5 @@
 use crate::lichess::models::{
-    Account, ChallengeDetails, ChallengeListResponse, ChallengeOpenJson, ChallengeTerms, CloudEvaluation, CreatedGame, GameExport,
+    Account, AccountPreferences, ChallengeDetails, ChallengeListResponse, ChallengeOpenJson, ChallengeTerms, CloudEvaluation, CreatedGame, GameExport,
     GameHistoryFilters, HistoryGame, IncomingChallenge, OpeningExplorerSourceMove, PlayingGame,
     PlayingResponse, UserStatus,
 };
@@ -580,6 +580,16 @@ impl LichessClient {
                 Err(e.into())
             }
         }
+    }
+
+    /// The account's takeback preference (lila Pref.Takeback), or None
+    /// when the reply names none it knows.
+    pub async fn get_takeback_preference(&self) -> Result<Option<u8>> {
+        let resp = self
+            .send_with_service_wait("get_preferences", self.no_redirect_http.get(format!("{}/api/account/preferences", self.base_url)))
+            .await?;
+        let prefs = resp.json::<AccountPreferences>().await?;
+        Ok(prefs.prefs.and_then(|prefs| prefs.takeback).filter(|value| (1..=3).contains(value)))
     }
 
     pub async fn get_account(&self) -> Result<Account> {
@@ -1761,6 +1771,29 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let account = client.get_account().await.unwrap();
         assert_eq!(account.username, "testuser");
+    }
+
+    // lila Pref.Takeback: 1 never, 2 casual games only, 3 always.
+    #[tokio::test]
+    async fn the_takeback_preference_is_read_from_the_account_preferences() {
+        for (body, expected) in [
+            (serde_json::json!({"prefs": {"takeback": 3, "moretime": 2}, "language": "en-GB"}), Some(3)),
+            (serde_json::json!({"prefs": {"takeback": 1}}), Some(1)),
+            (serde_json::json!({"prefs": {"takeback": 7}}), None),
+            (serde_json::json!({"prefs": {"takeback": "always"}}), None),
+            (serde_json::json!({"prefs": {}}), None),
+            (serde_json::json!({}), None),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/account/preferences"))
+                .and(header("Authorization", "Bearer test-token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body.clone()))
+                .mount(&server)
+                .await;
+            let client = LichessClient::with_base_url("test-token".into(), server.uri());
+            assert_eq!(client.get_takeback_preference().await.unwrap(), expected, "{body}");
+        }
     }
 
     #[tokio::test]

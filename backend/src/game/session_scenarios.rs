@@ -247,13 +247,20 @@ fn check_offers(session: &GameSession, message: &BackendMessage, context: &str) 
         draw_offered_by_opponent, takeback_offered_by_you, takeback_offered_by_opponent, can_abort, .. } = message
         else { unreachable!() };
     let active = session.state.status == "started" && !session.awaiting_final_position;
-    if !active || session.move_history.len() < 2 {
-        assert!(!can_offer_draw && !can_offer_takeback, "{context}: no offers before two plies or after the end");
+    let plies = session.move_history.len();
+    // Draws count lila's absolute ply, from the start position's move number.
+    if !active || session.start_ply + plies < 2 {
+        assert!(!can_offer_draw, "{context}: no draw before ply 2 or after the end");
+    }
+    if !active || plies < 2 && !session.opponent_is_ai {
+        assert!(!can_offer_takeback, "{context}: no takeback before both have moved or after the end");
     }
     if session.opponent_is_ai {
         assert!(!can_offer_draw, "{context}: Lichess ignores draw offers to Stockfish");
-        // Lichess takes a move back against Stockfish without asking anyone.
-        let expected = active && session.move_history.len() >= 2 && !session.is_tournament;
+        // Lichess takes your move back against Stockfish without asking
+        // anyone: one ply on its turn, two on yours.
+        let ai_to_move = session.position.turn().fold_wb("white", "black") != session.your_color;
+        let expected = active && plies >= if ai_to_move { 1 } else { 2 } && !session.is_tournament;
         assert_eq!(*can_offer_takeback, expected, "{context}: takeback against Stockfish");
     }
     if session.rated && !session.opponent_is_ai {

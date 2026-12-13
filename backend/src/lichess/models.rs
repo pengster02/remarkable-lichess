@@ -37,6 +37,21 @@ pub struct Account {
     pub perfs: Option<Perfs>,
 }
 
+/// GET /api/account/preferences (scope preference:read): only the takeback
+/// preference is read, as lila Pref.Takeback's 1 (never), 2 (casual games
+/// only) or 3 (always).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct AccountPreferences {
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub prefs: Option<TakebackPreferenceField>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct TakebackPreferenceField {
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub takeback: Option<u8>,
+}
+
 // Keep the upstream row separate so only a position-checked move reaches the UI.
 // A required SAN would drop usable rows, and a default SAN could leak a blank label.
 #[derive(Debug, Deserialize)]

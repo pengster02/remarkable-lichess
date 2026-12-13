@@ -295,9 +295,16 @@ struct AccountGames {
     finish_observed: Notify,
     // Challenges this sign-in accepted, by game id, when Lichess said so.
     accepted_at: std::sync::Mutex<HashMap<String, Instant>>,
+    // The account's takeback preference (lila Pref.Takeback 1-3), 0 until
+    // read; read once per sign-in, as boards open after it.
+    takeback_preference: std::sync::atomic::AtomicU8,
 }
 
 impl AccountGames {
+    fn takeback_preference(&self) -> Option<u8> {
+        Some(self.takeback_preference.load(Ordering::Relaxed)).filter(|value| *value != 0)
+    }
+
     fn has_finished(&self, id: &str) -> bool {
         self.list.lock().expect("home game list lock poisoned").has_finished(id)
     }
@@ -3199,6 +3206,24 @@ impl LichessBackend {
                     if stop { break; }
                 }
             };
+            // Rated takebacks follow the account's preference. A failed read
+            // (a token without preference:read) keeps casual games only.
+            let preference = async {
+                match client.get_takeback_preference().await {
+                    Ok(Some(value)) => {
+                        games.takeback_preference.store(value, Ordering::Relaxed);
+                        // A board opened before the reply takes it now.
+                        if let Some(session) = board_session.lock().await.as_mut() {
+                            if session.takeback_preference != Some(value) {
+                                session.takeback_preference = Some(value);
+                                send_board_update_locked(&replier, &write_lock, session.board_update());
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => log::info!("takeback preference unavailable: {error}"),
+                }
+            };
             tokio::join!(
                 read_account_events(&client, &replier, &write_lock, &event_refresh, AccountEventScope {
                     games: &games, challenges: &list, board_session: &board_session,
@@ -3206,6 +3231,7 @@ impl LichessBackend {
                     player_id: &player_id,
                 }),
                 refresh,
+                preference,
             );
         });
         self.account_stream = Some(AccountStream {
@@ -5609,15 +5635,17 @@ fn spawn_game_stream(
                                     let paired_event = account.home_games.list.lock()
                                         .expect("home game list lock poisoned").paired_event(&game_id);
                                     match GameSession::from_game_full(&full, &account.player_id) {
-                                        Ok((mut s, mut board_msg)) => {
+                                        Ok((mut s, _)) => {
                                             readiness.accept_state(full.state.awaiting_start(), Instant::now());
                                             s.from_seek = from_seek;
                                             s.paired_event = paired_event;
+                                            s.takeback_preference = account.home_games.takeback_preference();
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
                                             }) {
                                                 s.player_statuses = previous.player_statuses.take();
+                                                s.takeback_declines = previous.takeback_declines;
                                                 s.from_seek |= previous.from_seek;
                                                 awaiting_final_position |= previous.awaiting_final_position();
                                                 if previous.berserked {
@@ -5629,11 +5657,10 @@ fn spawn_game_stream(
                                                 final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
                                                 s.wait_for_final_position();
                                             }
-                                            // A finished snapshot's terms name the seek it came from.
-                                            if s.berserked || s.paired_event.is_some() || opponent_departure.is_some() || s.awaiting_final_position() ||
-                                                    (is_over && s.from_seek) {
-                                                board_msg = s.board_state();
-                                            }
+                                            // The snapshot's own board predates what the stream
+                                            // and account know: the source, event, preference,
+                                            // a departure, earlier declines or a berserk.
+                                            let mut board_msg = s.board_state();
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
                                             }) {

@@ -83,6 +83,7 @@ fn main() {
             an_invitation_lichess_no_longer_has_leaves_the_list,
             an_opponents_rematch_offer_is_listed_and_accepted,
             a_swiss_game_keeps_lichess_mandatory_rules,
+            rated_takebacks_follow_the_account_preference,
             action_waits_reach_a_reloaded_screen,
             a_tablet_that_cannot_save_says_so,
             account_events_withdraw_invitations_finish_casually_and_wait_out_outages,
@@ -520,6 +521,8 @@ fn signed_in(name: &str) -> (mock_lichess::MockLichess, Frontend) {
     }]}));
     lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
     lichess.route("GET /api/users/status", 200, json!([]));
+    // Lichess's default takeback preference: always (Pref.Takeback.ALWAYS).
+    lichess.route("GET /api/account/preferences", 200, json!({"prefs": {"takeback": 3, "moretime": 2}, "language": "en-GB"}));
     lichess.stream("/api/stream/event");
     lichess.stream(GAME);
 
@@ -2925,6 +2928,27 @@ fn a_swiss_game_keeps_lichess_mandatory_rules() {
     let over = over.iter().rfind(|reply| reply["type"] == "BoardState" && reply["outcome"].is_object()).unwrap();
     assert!(over.get("rematch").is_none(), "{over}");
     assert!(!lichess.requests().iter().any(|request| request.ends_with("/chat")), "{:#?}", lichess.requests());
+    drop((frontend, lichess));
+}
+
+/// Rated takebacks follow the account's own takeback preference, read once
+/// per sign-in: Lichess allows one when both players' preferences say
+/// always (Takebacker.isAllowedByPrefs), its default.
+#[cfg(feature = "test-endpoint")]
+fn rated_takebacks_follow_the_account_preference() {
+    const RATED: &str = "/api/board/game/stream/rt000001";
+    let (lichess, mut frontend) = signed_in("rated-takeback");
+    lichess.wait_for_request("GET /api/account/preferences");
+    lichess.stream(RATED);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "rt000001"}));
+    let mut full = game_full(&["e2e4", "e7e5"], human());
+    full["id"] = json!("rt000001");
+    full["rated"] = json!(true);
+    lichess.push(RATED, full);
+    let at = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "rt000001";
+    let replies = frontend.read_until("the rated board", |replies| replies.iter().any(at));
+    let board = replies.iter().rfind(|reply| at(reply)).unwrap();
+    assert_eq!((&board["rated"], &board["can_offer_takeback"]), (&json!(true), &json!(true)), "{board}");
     drop((frontend, lichess));
 }
 
