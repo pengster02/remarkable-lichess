@@ -648,7 +648,8 @@ Minimum emulator smoke test:
   next pairing is lost if not moved in time (`Game.timeForFirstMove`). An
   arena or Swiss pairing that arrives before the board shows its game over
   (`heldEventPairing`) is followed once it does, unless the board moved to
-  another game or screen first; a simul host's other boards are not held.
+  another game or screen first, or the paired game finished first (aborted
+  for no first move, say); a simul host's other boards are not held.
 - A challenge's rules reach the board from the backend: `can_abort` is false
   under noAbort, and `resign_unavailable` hides Resign too until both
   players have moved (Lichess refuses both then); the actions card says why.

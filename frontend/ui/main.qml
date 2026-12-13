@@ -1075,7 +1075,8 @@ Rectangle {
     }
 
     // A pairing waiting on the board's finish; dropped once that board shows
-    // another game, or another screen opens (screenLoader's onSourceChanged).
+    // another game, another screen opens (screenLoader's onSourceChanged) or
+    // the paired game itself finishes first.
     property var heldEventPairing: null
     Connections {
         target: root.heldEventPairing ? root.heldEventPairing.board : null
@@ -1565,6 +1566,10 @@ Rectangle {
                 if (msg.type === "GameFinished") {
                     root.applyFinishToReview(msg)
                     root.refreshRatingsAfterGame(msg)
+                    // A held pairing that ended first (aborted for no first
+                    // move, say) is no game to follow.
+                    if (root.heldEventPairing && root.heldEventPairing.msg.game_id === msg.game_id)
+                        root.heldEventPairing = null
                 }
                 // A reconnect replays game starts but not the finishes missed
                 // while the stream was down. Home re-reads on its own; a board

@@ -5866,7 +5866,10 @@ TestCase {
             {tag: "simul", event: "simul", follows: false},
             {tag: "left for Home first", event: "arena", follows: false, leave: true},
             {tag: "the board moved to another game", event: "arena", follows: false, otherGame: true},
-            {tag: "another kind of event", event: "arena", next: "swiss", follows: false}
+            {tag: "another kind of event", event: "arena", next: "swiss", follows: false},
+            // Aborted for no first move, say, before the board's finish shows.
+            {tag: "the pairing finished first", event: "arena", follows: false, finishedFirst: "event2"},
+            {tag: "another game finished first", event: "arena", follows: true, finishedFirst: "other9"}
         ]
     }
 
@@ -5896,6 +5899,10 @@ TestCase {
             other.opponent_player = {id: "rival", name: "Rival"}
             other.paired_event = data.event
             endpoint.reply(other)
+        }
+        if (data.finishedFirst) {
+            endpoint.reply({type: "GameFinished", game_id: data.finishedFirst})
+            compare(app.heldEventPairing === null, data.finishedFirst === "event2")
         }
         endpoint.reply({type: "GameOver", game_id: data.otherGame ? "event3" : "event1", result: "white",
                         reason: "Checkmate"})
