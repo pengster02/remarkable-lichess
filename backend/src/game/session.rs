@@ -898,6 +898,12 @@ impl GameSession {
                 moves.strip_prefix(previous.moves.as_str()).is_some_and(|rest| rest.starts_with(' '));
             // The side to move just had its standing offer declined by that move.
             let to_move = self.position.turn();
+            // Lichess sends no "back" for a Board or bot opponent, only for a
+            // web player's socket (RoundAsyncActor.setOnline). Their move is
+            // the sign; one still away is re-sent within a tick.
+            if extends && to_move.fold_wb("white", "black") == self.your_color {
+                self.opponent_departure = None;
+            }
             let declined = to_move.fold_wb(previous.wdraw && state.wdraw, previous.bdraw && state.bdraw);
             self.lapsed_draw_offer = (extends && declined).then(|| (moves.clone(), to_move));
             // A takeback forgets offers from the plies it removes (lila Rewind).
@@ -3042,6 +3048,19 @@ mod lichess_round_tests {
         session.opponent_departure = Some(gone);
         let moved = session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
         assert!(matches!(moved, BackendMessage::BoardState { opponent_departure: Some(_), .. }));
+        // The opponent's own move shows they are back (Lichess sends no
+        // "back" for a Board or bot player), so the claim goes with it.
+        let state = |moves: &str| serde_json::from_value::<GameState>(serde_json::json!({
+            "moves": moves, "wtime": 590000, "btime": 590000, "winc": 0, "binc": 0, "status": "started",
+        })).unwrap();
+        session.apply_state_update(state("e2e4 e7e5 g1f3 b8c6")).unwrap();
+        assert_eq!(session.opponent_departure, None);
+        // Our own move keeps a standing departure, and a takeback does too.
+        session.opponent_departure = Some(gone);
+        session.apply_state_update(state("e2e4 e7e5 g1f3 b8c6 f1c4")).unwrap();
+        assert_eq!(session.claimable_departure(), Some(gone));
+        session.apply_state_update(state("e2e4 e7e5 g1f3")).unwrap();
+        assert_eq!(session.opponent_departure, Some(gone));
     }
 
     #[test]

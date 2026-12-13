@@ -54,6 +54,14 @@ const ACCEPTED_GAME_CREATION_WINDOW: Duration = Duration::from_secs(3);
 const ACCEPTED_GAME_RETRY_DELAY: Duration = Duration::from_millis(250);
 const MOVE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(2);
 const FINAL_POSITION_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+// Lichess re-sends opponentGone every round tick (RoundSocket tickSeconds = 5)
+// while the opponent is away, and sends no "back" for a Board or bot player
+// who returns. A departure not refreshed within two ticks has ended. The
+// router tests (test-endpoint builds only) wait out a shorter window.
+#[cfg(not(feature = "test-endpoint"))]
+const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(12);
+#[cfg(feature = "test-endpoint")]
+const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(4);
 const START_SNAPSHOT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const CLOUD_QUEUE_CAPACITY: usize = 4;
@@ -5522,6 +5530,7 @@ fn spawn_game_stream(
                 let connected_at = Instant::now();
                 let mut readiness = GameStreamReadiness::AwaitingSnapshot(connected_at + STREAM_IDLE_TIMEOUT);
                 let mut opponent_departure = None;
+                let mut departure_expiry: Option<Instant> = None;
                 awaiting_final_position |= account.home_games.has_finished(&game_id);
                 let mut final_deadline = awaiting_final_position.then_some(connected_at + FINAL_POSITION_REFRESH_INTERVAL);
                 loop {
@@ -5543,6 +5552,19 @@ fn spawn_game_stream(
                             {
                                 awaiting_final_position = true;
                                 final_deadline = Some(Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
+                            }
+                            continue;
+                        }
+                        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(departure_expiry.unwrap_or(now))),
+                            if departure_expiry.is_some() => {
+                            departure_expiry = None;
+                            opponent_departure = None;
+                            let mut guard = session_handle.lock().await;
+                            if let Some(s) = guard.as_mut().filter(|s| s.game_id == game_id && s.opponent_departure.is_some()) {
+                                s.opponent_departure = None;
+                                send_locked(&replier, &write_lock, &BackendMessage::OpponentGone {
+                                    game_id: game_id.clone(), gone: false, claim_win_in_seconds: None,
+                                });
                             }
                             continue;
                         }
@@ -5660,6 +5682,10 @@ fn spawn_game_stream(
                                         let result = match s.apply_stream_update(state) {
                                             Ok(Some(msg)) => {
                                                 readiness.accept_state(awaiting_start, Instant::now());
+                                                // An opponent's move ends their departure.
+                                                if s.opponent_departure.is_none() {
+                                                    (opponent_departure, departure_expiry) = (None, None);
+                                                }
                                                 Some(msg)
                                             }
                                             Ok(None) => None,
@@ -5687,6 +5713,7 @@ fn spawn_game_stream(
                                     opponent_departure = gone.gone.then_some(OpponentDeparture {
                                         claim_win_in_seconds: gone.claim_win_in_seconds,
                                     });
+                                    departure_expiry = gone.gone.then(|| Instant::now() + DEPARTURE_REFRESH_WINDOW);
                                     guard.as_mut()
                                         .filter(|s| s.game_id == game_id && s.is_stream_connected() && !s.awaiting_final_position())
                                         .map(|s| {

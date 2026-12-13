@@ -1291,16 +1291,33 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     assert_eq!(lines[0]["username"], "Opp");
     assert_eq!(lines[0]["text"], "you too! gg wp", "control and direction marks are gone");
 
+    // A Board-API opponent who leaves and comes back gets no "back" event
+    // (RoundAsyncActor.setOnline serves web players only); their move ends
+    // the departure, so our next turn offers no stale claim.
+    let is_gone = |reply: &Value| reply["type"] == "OpponentGone" && reply["gone"] == true;
+    lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
+    frontend.read_until("the first departure", |replies| replies.iter().any(is_gone));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5"], "started", None));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "started", None));
+    let after = |reply: &Value| reply["type"] == "BoardState" && reply["last_move"] == json!(["g1", "f3"]);
+    let replies = frontend.read_until("our move after their return", |replies| replies.iter().any(after));
+    let board_after = replies.iter().rfind(|reply| after(reply)).unwrap();
+    assert!(board_after.get("opponent_departure").is_none_or(Value::is_null), "{board_after}");
+    // A departure Lichess stops refreshing (every 5 s while away) has ended.
+    lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 20}));
+    frontend.read_until("a countdown", |replies| replies.iter().any(is_gone));
+    let back = |reply: &Value| reply["type"] == "OpponentGone" && reply["gone"] == false;
+    frontend.read_until("the lapsed departure", |replies| replies.iter().any(back));
+
     // The opponent leaves on their move; Lichess opens the claim at once.
     lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
-    let is_gone = |reply: &Value| reply["type"] == "OpponentGone" && reply["gone"] == true;
     let replies = frontend.read_until("the opponent gone", |replies| replies.iter().any(is_gone));
     let gone = replies.iter().find(|reply| is_gone(reply)).unwrap();
     assert_eq!(gone["claim_win_in_seconds"], 0, "{gone}");
     lichess.route("POST /api/board/game/g1/claim-victory", 200, json!({"ok": true}));
     frontend.send(json!({"type": "ClaimVictory", "request_id": 140, "expected_game_id": "g1"}));
     lichess.wait_for_request("POST /api/board/game/g1/claim-victory");
-    lichess.push(GAME, game_state(&["e2e4"], "timeout", Some("white")));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "timeout", Some("white")));
     let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
     let replies = frontend.read_until("the claimed win", |replies| replies.iter().any(finished));
     let last = replies.iter().find(|reply| finished(reply)).unwrap();
