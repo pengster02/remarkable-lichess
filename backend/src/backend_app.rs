@@ -8464,3 +8464,60 @@ mod chat_tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 }
+
+#[cfg(test)]
+mod real_review_backtest {
+    use super::review_move_analysis;
+    use crate::lichess::models::GameExport;
+
+    /// Real analysed games through Review. Point `REAL_GAMES` at an NDJSON
+    /// export with `evals=true` (`/api/tournament/{id}/games?moves=true&
+    /// evals=true`, say): each analysed standard or From Position game must
+    /// replay, every judgment Lichess made must reach its move, each player's
+    /// badges must add up to Lichess's own counts, and every best move and
+    /// suggested line Lichess sent must survive the legality checks.
+    #[test]
+    #[ignore]
+    fn real_analysed_games_review_as_lichess_judged_them() {
+        let Ok(path) = std::env::var("REAL_GAMES") else { return };
+        let (mut reviewed, mut judged, mut lines) = (0, 0, 0);
+        for line in std::fs::read_to_string(&path).unwrap().lines().filter(|line| !line.trim().is_empty()) {
+            let raw: serde_json::Value = serde_json::from_str(line).unwrap();
+            if !matches!(raw["variant"].as_str(), Some("standard" | "fromPosition")) || raw["analysis"].is_null() {
+                continue;
+            }
+            let id = raw["id"].as_str().unwrap().to_owned();
+            let export: GameExport = serde_json::from_value(raw.clone()).unwrap_or_else(|error| panic!("{id}: {error}"));
+            let sans: Vec<&str> = raw["moves"].as_str().unwrap_or("").split_whitespace().collect();
+            let replay = crate::game::replay::replay_export(raw["variant"].as_str(), raw["initialFen"].as_str(), &sans)
+                .unwrap_or_else(|error| panic!("{id}: {error:#}"));
+            let analysis = review_move_analysis(&export.analysis, &replay.fens, replay.moves.len());
+            let first_white = replay.fens[0].split(' ').nth(1) == Some("w");
+            for color in ["white", "black"] {
+                let Some(summary) = raw["players"][color]["analysis"].as_object() else { continue };
+                let mover = |ply: usize| (ply.is_multiple_of(2) == first_white) == (color == "white");
+                for (key, name) in [("inaccuracy", "Inaccuracy"), ("mistake", "Mistake"), ("blunder", "Blunder")] {
+                    let badges = analysis.iter().enumerate()
+                        .filter(|(ply, entry)| mover(*ply) && entry.judgment.as_deref() == Some(name)).count();
+                    assert_eq!(Some(badges as u64), summary[key].as_u64(), "{id} {color} {key}");
+                }
+            }
+            for (ply, (entry, sent)) in analysis.iter().zip(raw["analysis"].as_array().unwrap()).enumerate() {
+                assert_eq!(entry.judgment.as_deref(), sent["judgment"]["name"].as_str(), "{id} ply {ply}");
+                if sent["best"].is_string() {
+                    assert!(entry.best.is_some(), "{id} ply {ply}: best {} dropped", sent["best"]);
+                }
+                if sent["variation"].is_string() && entry.judgment.is_some() {
+                    let line = entry.best_line.as_ref()
+                        .unwrap_or_else(|| panic!("{id} ply {ply}: line {} dropped", sent["variation"]));
+                    let sent_plies = sent["variation"].as_str().unwrap().split_whitespace().count();
+                    assert_eq!(line.len(), sent_plies.min(20), "{id} ply {ply}: the whole line replays");
+                    lines += 1;
+                }
+                judged += usize::from(entry.judgment.is_some());
+            }
+            reviewed += 1;
+        }
+        eprintln!("{reviewed} analysed games reviewed, {judged} judgments, {lines} suggested lines");
+    }
+}

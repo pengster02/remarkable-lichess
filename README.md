@@ -504,6 +504,14 @@ clocks and end, and Review must reach the same line:
 REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games -- --ignored
 ```
 
+Exported with `evals=true` as well, the analysed games check Review: every
+judgment reaches its move, each player's badges add up to Lichess's counts,
+and every best move and suggested line survives the legality checks:
+
+```bash
+REAL_GAMES=/path/to/games.ndjson cargo test --release --features transport --lib real_analysed -- --ignored
+```
+
 Check the lockfile against the RustSec advisory database before a release
 (install the tool once with `cargo install cargo-audit --locked`):
 
