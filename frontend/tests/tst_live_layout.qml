@@ -1517,6 +1517,39 @@ TestCase {
         testCase.height = 1696
     }
 
+    // A stopped-updates notice long enough to wrap differently at the new
+    // width used to re-enter the board's size binding as the tablet turned,
+    // leaving the board its old size until the height changed too.
+    function test_turningWithAWrappingNoticeKeepsTheBoardsSize_data() {
+        return [{tag: "Move to Paper Pro", from: [954, 1696], to: [1620, 2160]},
+                {tag: "Move to landscape", from: [954, 1696], to: [1696, 954]},
+                {tag: "Paper Pro to rM2", from: [1620, 2160], to: [1404, 1872]},
+                {tag: "rM2 to the Move", from: [1404, 1872], to: [954, 1696]},
+                {tag: "landscape to Paper Pro", from: [1696, 954], to: [1620, 2160]},
+                {tag: "only wider", from: [954, 1696], to: [1620, 1696]}]
+    }
+
+    function test_turningWithAWrappingNoticeKeepsTheBoardsSize(data) {
+        failOnWarning(/Binding loop/)
+        testCase.width = data.from[0]
+        testCase.height = data.from[1]
+        open({game_stream_connected: true})
+        endpoint.reply({type: "GameStreamFailed", game_id: "layout",
+                        message: "Updates stopped. Reference " + "LongReference".repeat(10) +
+                                 ". Return to Home and reopen this game."})
+        verify(board.loadedStreamNotice.length > 0)
+        testCase.width = data.to[0]
+        testCase.height = data.to[1]
+        verify(waitForRendering(board))
+        var grid = findChild(board, "boardSquare-a8").parent
+        var expected = board.sideLayout ? board.sideBoardSize : Math.floor(Math.max(0, Math.min(
+            testCase.width - 2 * theme.pageSideMargin, grid.heightAboveBack,
+            board.streamFailureNeedsDetails ? Infinity : grid.heightWithNotice)) / 8) * 8
+        compare(grid.width, expected)
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
     // On a short landscape surface a docked prompt that fits neither under
     // the cards nor over your card takes both cards' place: never part of one.
     function test_aShortSurfaceDockTakesWholeCards_data() {

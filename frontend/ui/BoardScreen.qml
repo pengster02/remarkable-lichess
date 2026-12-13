@@ -2257,7 +2257,12 @@ Rectangle {
                         (waitingReviewAction.visible ? waitingReviewAction.height + theme.spacingXs : 0) -
                         topPlayerBar.height - boardColumn.spacing - bottomPlayerBar.height -
                         boardToolbar.height - boardToolbar.anchors.topMargin - theme.spacingXs
-                    readonly property real widthWithoutNotice: Math.min(boardColumn.width, heightAboveBack)
+                    // From the screen's width, not boardColumn.width: the
+                    // column follows a turn through its anchors, and the
+                    // notice's wrapped height is laid out when first read, so
+                    // reading both here re-entered this binding mid-turn.
+                    readonly property real widthWithoutNotice: Math.min(
+                        boardScreen.width - 2 * theme.pageSideMargin, heightAboveBack)
                     readonly property real heightWithNotice: heightAboveBack -
                         streamFailureNotice.implicitHeight - streamFailureNotice.anchors.topMargin
                     // Whole-pixel squares: fractional ones blur piece edges and
