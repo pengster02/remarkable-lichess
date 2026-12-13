@@ -13250,6 +13250,39 @@ TestCase {
         compare(findChild(archiveRows(returned)[0], "historyOpponentRating").text, data.text)
     }
 
+    // Found by a random-input run: a finish without its final position on a
+    // second board, after the same on a first, cleared the status while the
+    // notice filled the details beside it. The status width followed its own
+    // Fit-sized implicitWidth, which the details' room followed in turn, and
+    // Qt reported a binding loop on PlayerBar's status text.
+    function test_aSecondUnavailableFinishLaysOutTheStatusInOnePass() {
+        failOnWarning(/Binding loop/)
+        app.openGame("first01")
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "first01",
+                        outcome: {result: "black", reason: "Checkmate"}})
+        app.openGame("second1")
+        endpoint.reply({type: "BoardState", game_id: "second1",
+                        fen: "r3k2r/1ppppppp/p7/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 2", your_color: "white",
+                        turn: "white", white_time_ms: 300000, black_time_ms: 300000,
+                        legal_moves: [{from: "e1", to: "g1", promotion: null}, {from: "e1", to: "c1", promotion: null}],
+                        position_history: ["r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1",
+                                           "r3k2r/1ppppppp/p7/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 2"],
+                        move_history: ["a6"]})
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "second1", your_color: "white",
+                        outcome: {result: "black", reason: "Checkmate", rating_diff: -5},
+                        opponent: {name: "Owl", rating: 1750}})
+        var board = screen.item
+        verify(waitForRendering(board))
+        compare(board.gameResult, "loss")
+        var notice = findChild(board, "finalPositionNoticeText")
+        compare(notice.text, "Final position unavailable · showing last loaded position")
+        // The status keeps the line first, and the details never overlap it.
+        var status = findChild(board, "playerStatusText")
+        var detail = findChild(board, "statusDetail")
+        if (status.visible && detail.width > 0)
+            verify(status.mapToItem(board, status.width, 0).x <= detail.mapToItem(board, 0, 0).x + 0.5)
+    }
+
     function test_aFinishedBoardsReviewKeepsTheProvisionalMark_data() {
         return [
             {tag: "provisional", provisional: true, text: "(1555?)"},
