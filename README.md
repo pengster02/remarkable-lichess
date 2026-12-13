@@ -232,8 +232,10 @@ Settings already saved on the tablet are never replaced.
 - Player titles, provisional ratings, and one-shot presence/profile metadata
 - Draw and takeback offers (takebacks also against Stockfish, which Lichess
   applies at once), abort, resign, opponent-left claims, time gifts
-- The opponent's chat line and one-tap preset messages, once per game
-- Berserk in eligible arena games
+- The opponent's chat line and one-tap preset messages, once per game (not in
+  arena, Swiss or simul games, which have the event's chat)
+- Berserk in eligible arena games; after an arena or Swiss game the board
+  opens the next pairing, as Lichess does
 - Reconnect and game-over handling
 - Rematch (same terms, colors swapped) and New opponent for seek games, from
   the result card

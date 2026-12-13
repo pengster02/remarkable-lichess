@@ -4021,6 +4021,8 @@ fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
     }
     let mut seeded = replies.into_iter().find(|reply| reply["type"] == "SettingsState").unwrap();
     seeded.as_object_mut().unwrap().remove("type");
+    // Marked, so a save the screen has on its way is not taken as answered.
+    assert_eq!(seeded.as_object_mut().unwrap().remove("from_lichess"), Some(json!(true)), "{seeded}");
     for (key, value) in [
         ("auto_queen", json!("always")), ("confirm_moves", json!("always")), ("premoves_enabled", json!(false)),
         ("minimal_highlights", json!(true)), ("show_coordinates", json!(false)), ("show_captured_pieces", json!(true)),

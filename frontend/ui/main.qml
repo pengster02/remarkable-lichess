@@ -1047,6 +1047,20 @@ Rectangle {
         if (SeekMemory.takeClosedSeekMatch(msg)) root.openGame(msg.game_id, true)
     }
 
+    // An arena, Swiss or simul pairs the next game while the last result
+    // shows, and a player who does not move in time loses it (lila
+    // Game.timeForFirstMove). Lichess takes its players from the finished
+    // game to the next (the round's redirect); so does a board showing a
+    // finished game of the same kind of event.
+    function followEventPairing(msg) {
+        if (typeof msg.paired_event !== "string" || msg.paired_event.length === 0 || msg.board_supported === false)
+            return
+        var board = screenLoader.item
+        if (!board || !board.hasOwnProperty("pairedEvent") || board.pairedEvent !== msg.paired_event) return
+        if (!board.finishedGameSelected || board.gameId === msg.game_id) return
+        root.openGame(msg.game_id, true)
+    }
+
     // Lichess answers an accepted rematch before the game exists, and its
     // board stream refuses it until then ("No such game"). The game's
     // start says it is live now: the board showing that refusal asks again,
@@ -1450,6 +1464,12 @@ Rectangle {
                     if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""
                     screenLoader.item.handleMessage(msg)
                 }
+            } else if (msg.type === "SettingsState" && msg.from_lichess === true) {
+                // Settings a first sign-in started from the account's Lichess
+                // preferences answer no request: a save on its way replaces
+                // them on disk and its own reply stands, so they apply only
+                // without one, and count as no older backend's reply.
+                if (root.pendingSettingsSaveId === 0) root.applySettings(msg)
             } else if (msg.type === "SettingsState" || msg.type === "SettingsSaveFailed") {
                 var saving = root.pendingSettingsSaveId !== 0
                 if (!root.acceptSettingsReply(msg)) return
@@ -1544,7 +1564,10 @@ Rectangle {
                         (msg.type === "GameFinished" && msg.game_id === root.selectedGameId))) {
                     accountScreen.handleMessage(msg, receivedAtMs)
                 }
-                if (newStart) root.openClosedSeekMatch(msg)
+                if (newStart) {
+                    root.openClosedSeekMatch(msg)
+                    root.followEventPairing(msg)
+                }
                 // An accepted rematch retried on its start has had its one retry.
                 if (msg.type === "GameStarted" && root.retryRefusedStream(msg.game_id) &&
                         msg.game_id === root.acceptedRematchId)

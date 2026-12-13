@@ -5797,6 +5797,52 @@ TestCase {
         compare(homeReads(), settled, "Home's read already answered the reconnect")
     }
 
+    // An arena or Swiss pairs the next game while the last result shows, and
+    // Lichess takes its players there; so does a finished event game's board.
+    // Event games also have no players' chat.
+    function test_aFinishedEventBoardFollowsTheNextPairing_data() {
+        return [
+            {tag: "arena", event: "arena", next: "arena", follows: true},
+            {tag: "swiss", event: "swiss", next: "swiss", follows: true},
+            {tag: "another kind of event", event: "swiss", next: "arena", follows: false},
+            {tag: "not an event game", event: "", next: "arena", follows: false},
+            {tag: "a start outside events", event: "arena", next: "", follows: false},
+            {tag: "still playing", event: "arena", next: "arena", follows: false, playing: true},
+            {tag: "a game the tablet cannot play", event: "arena", next: "arena", follows: false, unsupported: true},
+            {tag: "the finished game's own start", event: "arena", next: "arena", follows: false, sameGame: true}
+        ]
+    }
+
+    function test_aFinishedEventBoardFollowsTheNextPairing(data) {
+        app.openGame("event1")
+        var state = boardState("event1")
+        state.opponent_player = {id: "rival", name: "Rival"}
+        if (data.event) state.paired_event = data.event
+        endpoint.reply(state)
+        var board = screen.item
+        compare(board.pairedEvent, data.event)
+        compare(findChild(board, "gameChat").available, !data.event)
+        if (!data.playing) endpoint.reply({type: "GameOver", game_id: "event1", result: "white", reason: "Checkmate"})
+        var start = {type: "GameStarted", game_id: data.sameGame ? "event1" : "event2", speed: "blitz",
+                     board_supported: !data.unsupported}
+        if (data.next) start.paired_event = data.next
+        endpoint.reply(start)
+        var resumed = endpoint.sentMessages.filter(function(message) {
+            return message.type === "ResumeGame" && message.game_id === start.game_id
+        })
+        compare(resumed.length, data.follows || data.sameGame ? 1 : 0, "the board's own ResumeGame only")
+        compare(screen.item === board, !data.follows)
+        compare(app.selectedGameId, data.follows ? "event2" : "event1")
+        // A start already seen is not followed again.
+        if (data.follows) {
+            app.openGame("event1")
+            endpoint.reply(state)
+            endpoint.reply({type: "GameOver", game_id: "event1", result: "white", reason: "Checkmate"})
+            endpoint.reply(start)
+            compare(app.selectedGameId, "event1")
+        }
+    }
+
     // Next game moves between boards without passing Home, so a game that
     // starts meanwhile must join its list.
     function test_aGameStartedOnABoardJoinsNextGame() {
@@ -10614,6 +10660,39 @@ TestCase {
         if (data.scoped) acknowledge(second)
         compare(screen.item.pieceSet, "merida")
         verify(!screen.item.showCoordinates)
+    }
+
+    // Settings a first sign-in starts from the account's Lichess preferences
+    // answer no request: they show when nothing is being saved, and a save on
+    // its way, which replaces them on disk, keeps its own reply.
+    function test_settingsFromLichessYieldToASaveOnItsWay_data() {
+        return [{tag: "request IDs", scoped: true}, {tag: "legacy ordered replies", scoped: false}]
+    }
+
+    function test_settingsFromLichessYieldToASaveOnItsWay(data) {
+        endpoint.reply({type: "SettingsState", board_theme: "brown", piece_set: "cburnett"})
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "SettingsState", from_lichess: true, board_theme: "blue", piece_set: "merida",
+                        show_coordinates: false})
+        compare(screen.item.pieceSet, "merida")
+        verify(!screen.item.showCoordinates)
+
+        app.setBoardTheme("green")
+        var save = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        endpoint.reply({type: "SettingsState", from_lichess: true, board_theme: "mono", piece_set: "chessnut",
+                        show_coordinates: true})
+        compare(screen.item.boardTheme, "green")
+        compare(screen.item.pieceSet, "merida")
+        verify(!screen.item.showCoordinates)
+        var reply = Object.assign({}, save, {type: "SettingsState"})
+        if (!data.scoped) delete reply.request_id
+        endpoint.reply(reply)
+        compare(screen.item.boardTheme, "green")
+        compare(screen.item.pieceSet, "merida")
+        // The save's reply was taken as its own: a later read applies.
+        endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "chessnut"})
+        compare(screen.item.pieceSet, "chessnut")
     }
 
     function test_legacySettingsReadbackYieldsToANewerEdit() {

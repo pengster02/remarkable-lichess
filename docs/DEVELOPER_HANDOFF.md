@@ -439,7 +439,11 @@ Minimum emulator smoke test:
   picker replaces the queued premove as it opens (chessground sets a premove
   before lila's picker shows), so Cancel leaves none queued; the picker stays
   open through the opponent's move, and the piece then chosen plays the
-  premove if it is still legal.
+  premove if it is still legal. One opened on your move's preview records it
+  (`previewFen`, `previewRequestId`) and goes as a queued premove does: it
+  closes when the preview is rolled back (a rejected or unlanded move, in
+  `rollbackMovePreview`) and stays through the preview and reply landing in
+  one snapshot (`confirmsPreviewAndReply`).
 - Abort, draw offer, resignation, and Berserk use `ConfirmAction`; keep their
   confirmation and cancel behavior shared instead of duplicating armed-state
   button pairs.
@@ -510,8 +514,11 @@ Minimum emulator smoke test:
   tablet has them. Dark mode, the live clock and the resign guard keep their
   defaults. The seed is written with `storage::create` (a hard link, so a file
   saved meanwhile is never replaced) under the backend lock, then sent as an
-  untagged `SettingsState`. The saved sign-in at start-up never seeds, and a
-  failed read leaves the defaults.
+  untagged `SettingsState` with `from_lichess: true`. `main.qml` applies that
+  only while no save is pending (the save replaces it on disk and its own
+  reply stands) and never counts it as an older backend's ordered reply. The
+  saved sign-in at start-up never seeds, and a failed read leaves the
+  defaults.
 - A move parked for Confirm is shown played. `BoardScreen.requestMove` sends
   the stateless `MakeAnalysisMove` from the live FEN, and its `AnalysisMove`
   reply (`fen`, `in_check`) becomes `confirmationPreview`: the board shows
@@ -619,7 +626,14 @@ Minimum emulator smoke test:
   swapped. New opponent is a `CreateSeek` with the same clock and mode, only for
   `lobby`/`pool` games at Rapid or slower; `gameFull` has no `source`, so
   `HomeGameList` records it from the playing list and `gameStart`. No terms are
-  sent for arena games, unlimited or part-minute clocks, or an unverified side.
+  sent for arena, Swiss or simul games (`paired_event`), unlimited or
+  part-minute clocks, or an unverified side.
+- `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`
+  marks an event game. The board offers no chat presets there (lila
+  `RoundGame.hasChat`; the backend refuses them too), and a board showing a
+  finished event game opens a new start of the same kind of event
+  (`main.qml` `followEventPairing`), as Lichess redirects its players: the
+  next pairing is lost if not moved in time (`Game.timeForFirstMove`).
   BoardScreen queues the request in `SeekMemory.js` and opens New game, which
   takes it once (after `main.qml` connects the screen) and submits it through
   its own form; during Lichess's game-creation cooldown it only fills the

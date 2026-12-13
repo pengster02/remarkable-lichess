@@ -1407,6 +1407,10 @@ pub enum BackendMessage {
     SettingsState {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
+        // Started from the account's Lichess preferences at a first sign-in:
+        // a reply to nothing the screen asked, which a pending save outranks.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        from_lichess: bool,
         // A flat snapshot preserves the wire format. A nested field would break readers, and duplicate fields can drift from the store.
         #[serde(flatten)]
         settings: crate::settings::AppSettings,
@@ -1940,6 +1944,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<FrontendMessage>(r#"{"type":"LogOut"}"#).unwrap(), FrontendMessage::LogOut);
         let json = serde_json::to_string(&BackendMessage::SettingsState {
             request_id: Some(17),
+            from_lichess: false,
             settings: crate::settings::AppSettings {
                 dark_mode: true,
                 auto_queen: crate::settings::AutoQueen::Always,
@@ -1957,6 +1962,7 @@ mod tests {
         .unwrap();
         assert!(json.contains(r#""type":"SettingsState""#));
         assert!(json.contains(r#""request_id":17"#));
+        assert!(!json.contains("from_lichess"), "only a seed says so");
         assert!(json.contains(r#""dark_mode":true"#));
         assert!(json.contains(r#""auto_queen":"always""#));
         assert!(!json.contains("auto_queen_promotion"));

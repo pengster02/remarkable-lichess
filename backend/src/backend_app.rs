@@ -1815,7 +1815,7 @@ impl LichessBackend {
         }
         let settings = settings_from_account_preferences(prefs);
         match crate::settings::seed(&self.settings_path, &settings) {
-            Ok(true) => self.send(replier, &BackendMessage::SettingsState { request_id: None, settings }),
+            Ok(true) => self.send(replier, &BackendMessage::SettingsState { request_id: None, from_lichess: true, settings }),
             Ok(false) => {}
             Err(error) => log::warn!("could not save the account's Lichess preferences: {error}"),
         }
@@ -2748,7 +2748,7 @@ impl LichessBackend {
 
     fn handle_request_settings(&self, replier: &BackendReplier<Self>) {
         let settings = crate::settings::load(&self.settings_path);
-        self.send(replier, &BackendMessage::SettingsState { request_id: None, settings });
+        self.send(replier, &BackendMessage::SettingsState { request_id: None, from_lichess: false, settings });
     }
 
     fn send_analysis_failure(&self, replier: &BackendReplier<Self>, request_id: Option<u32>, message: String) {
@@ -2834,7 +2834,7 @@ impl LichessBackend {
         // Echoed back rather than assumed -- the frontend already optimistically
         // shows the new toggle state, but this confirms the write actually
         // succeeded instead of silently drifting from what's on disk.
-        self.send(replier, &BackendMessage::SettingsState { request_id, settings });
+        self.send(replier, &BackendMessage::SettingsState { request_id, from_lichess: false, settings });
     }
 
     async fn handle_log_out(&mut self, replier: &BackendReplier<Self>) {

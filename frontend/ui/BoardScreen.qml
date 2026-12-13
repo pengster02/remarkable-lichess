@@ -52,7 +52,10 @@ Rectangle {
         objectName: "gameChat"
         memory: boardScreen.chatMemory
         gameId: boardScreen.gameId
-        available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified
+        // An arena, Swiss or simul game has the event's chat, not the
+        // players' (lila RoundGame.hasChat), and the backend refuses lines.
+        available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified &&
+            boardScreen.pairedEvent.length === 0
         onSendRequested: (message) => { if (boardScreen.backendSender) boardScreen.backendSender(message) }
     }
     // lila's two preset groups (ui/lib/src/chat/preset.ts), chosen as
@@ -205,6 +208,9 @@ Rectangle {
     property bool takebackOfferedByYou: false
     property bool canAbort: false
     property bool canBerserk: false
+    // "arena", "swiss" or "simul" for a game an event paired (BoardState's
+    // paired_event); main.qml follows such an event's next pairing.
+    property string pairedEvent: ""
     property bool canOfferDraw: false
     // "threefold" while the draw action claims instead of offering (backend draw_claim).
     property string drawClaim: ""
@@ -628,6 +634,11 @@ Rectangle {
     function rollbackMovePreview(deferRefresh) {
         if (boardScreen.previewFen.length === 0) return
         var previous = deferRefresh ? null : boardScreen.captureBoardAppearance()
+        // A premove's piece picker planned on this preview goes with it:
+        // choosing would otherwise play the premove as the move instead.
+        var picker = boardScreen.pendingPromotion
+        if (picker && picker.premove === true && picker.previewFen === boardScreen.previewFen)
+            boardScreen.pendingPromotion = null
         boardScreen.previewFen = ""
         boardScreen.confirmationPreview = null
         boardScreen.fen = boardScreen.liveFen
@@ -1410,12 +1421,18 @@ Rectangle {
                 // The new move replaces the queued one at once, as
                 // chessground sets a premove before lila's picker opens, so
                 // Cancel leaves none queued.
+                // Planned on your move's preview, it goes as a queued
+                // premove would: with a rejected preview, or kept through
+                // the preview and reply landing together.
+                var pending = moveRequestGate.pending
                 boardScreen.pendingPremove = null
                 boardScreen.pendingPromotion = {
                     from: from,
                     to: to,
                     options: ["q", "r", "b", "n"],
-                    premove: true
+                    premove: true,
+                    previewFen: boardScreen.previewFen,
+                    previewRequestId: pending ? pending.id : null
                 }
             }
         } else {
@@ -3634,8 +3651,23 @@ Rectangle {
                 // A premove's piece picker stays open through the opponent's
                 // move, as lichess's does; the piece then chosen plays the
                 // move if it is still legal (executePendingPremove).
-                var premovePicker = continuesLine && !msg.outcome && boardScreen.pendingPromotion !== null &&
+                var premovePicker = !msg.outcome && boardScreen.pendingPromotion !== null &&
                     boardScreen.pendingPromotion.premove === true ? boardScreen.pendingPromotion : null
+                if (premovePicker !== null) {
+                    // Kept as a queued premove is (below): through the next
+                    // position, or through the preview and reply together.
+                    var keepsPicker = continuesLine
+                    if (premovePicker.previewFen &&
+                            moveRequestGate.matches(nextGameId, premovePicker.previewRequestId)) {
+                        if (continuesLine && msg.fen === premovePicker.previewFen) {
+                            premovePicker.previewFen = ""
+                        } else {
+                            keepsPicker = !startChanged && !gameChanged && !wasIncomplete && hasFullHistory &&
+                                boardScreen.confirmsPreviewAndReply(msg, premovePicker)
+                        }
+                    }
+                    if (!keepsPicker) premovePicker = null
+                }
                 if (!boardScreen.exploring) boardScreen.clearMovePrompts()
                 if (premovePicker !== null) boardScreen.pendingPromotion = premovePicker
                 if (promptScopeChanged && !keepViewedPosition) boardScreen.clearAnnotations()
@@ -3745,6 +3777,7 @@ Rectangle {
             boardScreen.takebackOfferedByYou = msg.takeback_offered_by_you || false
             boardScreen.canAbort = msg.can_abort || false
             boardScreen.canBerserk = msg.can_berserk || false
+            boardScreen.pairedEvent = typeof msg.paired_event === "string" ? msg.paired_event : ""
             boardScreen.canOfferDraw = msg.can_offer_draw || false
             boardScreen.drawClaim = msg.draw_claim || ""
             boardScreen.canOfferTakeback = msg.can_offer_takeback || false
