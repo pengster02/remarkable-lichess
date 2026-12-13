@@ -110,6 +110,9 @@ pub struct GameSession {
     // The challenge's own rules, which gameFull leaves out; kept from the
     // challenge the account was sent.
     pub rules: ChallengeRules,
+    // An arena created without berserk (lila Tournament.noBerserk), once its
+    // tournament is read; the Board API then ignores a berserk silently.
+    pub berserk_refused: bool,
     // The start position's ply (lila Game.ply counts from the FEN's move
     // number), for rules that count plies that way.
     start_ply: usize,
@@ -127,6 +130,7 @@ pub struct GameSession {
 
 
 // lila Game.swissPreventsDraw.
+pub const MAX_INCREMENT_SECONDS: u32 = 180;
 const SWISS_DRAW_MIN_PLIES: usize = 60;
 
 // scalachess Clock.moretimeable: a player at 2 hours gets no more.
@@ -199,9 +203,8 @@ fn you<'a>(full: &'a GameFull, your_color: &str) -> &'a crate::lichess::models::
 // form, which a rematch fills, cannot carry the time control: unlimited games,
 // and clocks that are not whole minutes. The challenge API takes both (no clock
 // and no days; a 15, 30, 45 or 90 s limit), but the form offers neither, so
-// the app creates no such game either. The opponent is left out where the
-// challenge specs refuse the increment (above 60 s), which a lobby seek allows
-// up to 180 s.
+// the app creates no such game either. The opponent is left out where lila
+// refuses the increment (above 180 s), which no Lichess game has.
 // lila's absolute ply of a start position: (fullmove - 1) × 2, plus one
 // with Black to move. The standard start is ply 0.
 fn start_ply(initial_fen: &str) -> usize {
@@ -227,7 +230,9 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
     };
     let opponent = opponent(full, your_color);
     let fen = (full.variant.key == "fromPosition" && full.initial_fen != "startpos").then(|| full.initial_fen.clone());
-    let challengeable = increment.is_none_or(|seconds| seconds <= 60);
+    // lila's API challenge forms take increments up to 180 s, as its lobby
+    // does (SetupForm.api.clockMapping, HookConfig.validateIncrement).
+    let challengeable = increment.is_none_or(|seconds| seconds <= MAX_INCREMENT_SECONDS);
     // Lichess's own capitalization reads better in the waiting panel; the
     // ID still names the account if the name is something else.
     let username = opponent.id.as_ref()
@@ -489,7 +494,10 @@ fn to_board_state(
         resign_unavailable: active && move_count < 2 && !session.is_mandatory() && session.rules.no_abort,
         // As Lichess (Game.berserkable, ui berserkableBy): until both players
         // have moved, whichever side the start position gives the move.
-        can_berserk: active && session.is_tournament && !session.berserked && move_count < 2,
+        // And only with a clock that allows it (Clock.Config.berserkable), in an
+        // arena that does (Tournament.berserkable).
+        can_berserk: active && session.is_tournament && !session.berserked && move_count < 2
+            && session.clock_berserkable() && !session.berserk_refused,
         can_offer_draw: offers.draw.can_offer,
         // Lichess's draw endpoint ends a threefold position at once, but only
         // for a player it would let offer (BotPlayer.offerDraw, Drawer.yes).
@@ -627,6 +635,7 @@ impl GameSession {
             takeback_declines: TakebackDeclines::default(),
             takeback_preference: None,
             rules: ChallengeRules::default(),
+            berserk_refused: false,
             start_ply: start_ply(&full.initial_fen),
             rematch: rematch_terms(full, known_color),
             from_seek: false,
@@ -728,6 +737,12 @@ impl GameSession {
     // stream lists the configured increment.
     fn berserk_penalty(&self) -> Option<(u64, u64)> {
         self.initial_clock_ms.map(|initial| (initial, if initial < 40 * self.state.winc { 0 } else { initial / 2 }))
+    }
+
+    // scalachess Clock.Config.berserkable: a clock of increment alone has
+    // nothing to halve.
+    fn clock_berserkable(&self) -> bool {
+        self.initial_clock_ms.is_some_and(|initial| initial > 0 || self.state.winc == 0)
     }
 
     // A rebuilt session (after a restart) has only the clock: before both
@@ -2628,6 +2643,23 @@ mod tests {
             BackendMessage::BoardState { can_berserk, .. } => assert!(!can_berserk),
             _ => panic!("expected BoardState"),
         }
+
+        // Not with increment alone (Clock.Config.berserkable), nor in an arena
+        // made without berserk.
+        let can_berserk = |session: &GameSession| matches!(session.board_state(),
+            BackendMessage::BoardState { can_berserk: true, .. });
+        let mut arena = sample_full("");
+        arena.tournament_id = Some("arena-id".into());
+        let (mut session, _) = GameSession::from_game_full(&arena, "my-id").unwrap();
+        assert!(can_berserk(&session));
+        session.berserk_refused = true;
+        assert!(!can_berserk(&session), "a no-berserk arena");
+        let mut increment_only = arena.clone();
+        increment_only.clock.as_mut().unwrap().initial = 0;
+        (increment_only.state.wtime, increment_only.state.btime) = (2_000, 2_000);
+        (increment_only.state.winc, increment_only.state.binc) = (2_000, 2_000);
+        increment_only.clock.as_mut().unwrap().increment = 2_000;
+        assert!(!can_berserk(&GameSession::from_game_full(&increment_only, "my-id").unwrap().0), "0+2");
     }
 
     // After a restart the snapshot's clock is the only record of a berserk:
@@ -2792,7 +2824,8 @@ mod tests {
     }
 
     // lila Game.playerCanOfferDraw counts g.ply from the start position's
-    // move number, so a custom start (a thematic arena) allows one at once.
+    // move number, so a thematic arena allows one at once; any other game is
+    // abortable, and so not drawable, until both have moved in it.
     #[test]
     fn a_draw_can_be_offered_from_the_first_move_of_a_later_position() {
         assert_eq!(start_ply("startpos"), 0);
@@ -2805,23 +2838,17 @@ mod tests {
                 full.variant.key = "fromPosition".into();
                 full.initial_fen = fen.into();
             }
-            if arena {
-                full.tournament_id = Some("arena-id".into());
-            }
+            full.tournament_id = arena.then(|| "arena-id".into());
             actions(&GameSession::from_game_full(&full, "my-id").unwrap().0).1
         };
         assert!(!draw(None, "e2e4", false));
         assert!(draw(None, "e2e4 e7e5", false));
-        // An arena game is never abortable (lila nonMandatory), so a later
-        // position allows a draw from its first move.
+        assert!(!draw(None, "e2e4", true), "a standard start counts from ply 0");
         let later = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
         assert!(draw(Some(later), "", true));
         assert!(draw(Some(later), "f1c4", true));
-        assert!(!draw(None, "e2e4", true));
-        // Elsewhere the first two plies leave the game abortable, which lila's
-        // Board API takes no draw offer in (Game.drawable needs !abortable).
-        assert!(!draw(Some(later), "", false));
-        assert!(!draw(Some(later), "f1c4", false));
+        assert!(!draw(Some(later), "", false), "a friend game is still abortable");
+        assert!(!draw(Some(later), "f1c4", false), "a friend game is still abortable");
         assert!(draw(Some(later), "f1c4 g8f6", false));
     }
 
@@ -3521,16 +3548,19 @@ mod rematch_tests {
     }
 
     // GameSource.yaml's lobby and pool games can seek again with the same
-    // clock and mode. A challenge takes at most 60 s per move, a seek 180 s.
+    // clock and mode. Challenges and seeks take up to 180 s per move.
     #[test]
     fn a_seek_game_also_offers_a_new_opponent() {
         assert_eq!(rematch(&finished(json!({})), true), json!({
             "username": "Bob", "minutes": 10, "increment": 5, "rated": true, "color": "black", "new_opponent": true,
         }));
         let slow_increment = finished(json!({"clock": {"initial": 600000, "increment": 120000}}));
-        assert!(rematch(&slow_increment, false).is_null());
+        assert_eq!(rematch(&slow_increment, false),
+            json!({"username": "Bob", "minutes": 10, "increment": 120, "rated": true, "color": "black"}));
         assert_eq!(rematch(&slow_increment, true),
-            json!({"minutes": 10, "increment": 120, "rated": true, "color": "black", "new_opponent": true}));
+            json!({"username": "Bob", "minutes": 10, "increment": 120, "rated": true, "color": "black", "new_opponent": true}));
+        let beyond = finished(json!({"clock": {"initial": 600000, "increment": 181000}}));
+        assert!(rematch(&beyond, false).is_null());
         let anonymous = finished(json!({"black": {"name": "Anonymous"}}));
         assert_eq!(rematch(&anonymous, true),
             json!({"minutes": 10, "increment": 5, "rated": true, "color": "black", "new_opponent": true}));

@@ -983,6 +983,25 @@ impl LichessClient {
         Ok(detail.terms)
     }
 
+    /// Whether an arena allows berserk. lila's tournament view writes
+    /// `berserkable` only when true (Tournament.berserkable: no noBerserk and
+    /// a clock that allows it).
+    pub async fn get_arena_berserkable(&self, id: &str) -> Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Arena {
+            id: String,
+            #[serde(default)]
+            berserkable: bool,
+        }
+        let mut url = reqwest::Url::parse(&self.base_url)?;
+        url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
+            .pop_if_empty().extend(["api", "tournament", id]);
+        let arena = self.send_with_service_wait("get_arena_berserkable", self.no_redirect_http.get(url)).await?
+            .json::<Arena>().await?;
+        anyhow::ensure!(arena.id == id, "Lichess returned another tournament");
+        Ok(arena.berserkable)
+    }
+
     pub async fn accept_challenge(&self, id: &str) -> Result<()> {
         self.post_with_service_wait("accept_challenge", &format!("/api/challenge/{id}/accept")).await
     }

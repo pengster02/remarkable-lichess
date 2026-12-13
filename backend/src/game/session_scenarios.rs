@@ -248,9 +248,11 @@ fn check_offers(session: &GameSession, message: &BackendMessage, context: &str) 
         else { unreachable!() };
     let active = session.state.status == "started" && !session.awaiting_final_position;
     let plies = session.move_history.len();
-    // Draws count lila's absolute ply, from the start position's move number.
-    if !active || session.start_ply + plies < 2 {
-        assert!(!can_offer_draw, "{context}: no draw before ply 2 or after the end");
+    // Draws count lila's absolute ply, from the start position's move number,
+    // and need a game no longer abortable (Game.drawable): a mandatory one, or
+    // one both players have moved in.
+    if !active || session.start_ply + plies < 2 || plies < 2 && !session.is_tournament && session.paired_event.is_none() {
+        assert!(!can_offer_draw, "{context}: no draw before ply 2, while abortable, or after the end");
     }
     if !active || plies < 2 && !session.opponent_is_ai {
         assert!(!can_offer_takeback, "{context}: no takeback before both have moved or after the end");
