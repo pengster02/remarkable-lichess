@@ -294,6 +294,13 @@ TestCase {
         snapshot.white_time_ms = 299000
         endpoint.reply(snapshot)
         verify(!findChild(board, "offerResponse").visible)
+        if (row.action === "Takeback" && row.accept) {
+            // Accepted, the move goes back: moves wait for the board to show it.
+            compare(board.topStatusText(), "Waiting for the takeback…")
+            endpoint.reply(state([start, afterE4], ["e4"], "black"))
+            compare(board.topStatusText(), "Waiting for opponent")
+            return
+        }
         compare(board.topStatusText(), "Your move")
     }
 
@@ -1324,6 +1331,150 @@ TestCase {
         endpoint.reply(rewound)
         verify(!board.takebackPosting)
         compare(findChild(board, "takebackLandingWait").running, false)
+    }
+
+    // While an answered offer or accept waits for its board, the takeback
+    // controls wait too: a second offer would take the first one's board for
+    // its own, and a decline (of an offer that crossed it, or of the offer
+    // just accepted) would end the wait with the move not yet back.
+    function test_takebackControlsWaitForTheBoardToShowATakeback_data() {
+        return [
+            {tag: "a second offer", ai: true},
+            {tag: "a decline of a crossing offer", crossing: true},
+            {tag: "a decline on the status line after an accept", accepts: true}
+        ]
+    }
+
+    function test_takebackControlsWaitForTheBoardToShowATakeback(row) {
+        var before = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        before.position_id = 90
+        before.can_offer_takeback = !row.accepts
+        before.takeback_offered_by_opponent = row.accepts === true
+        if (row.ai) before.opponent_player = {name: "Stockfish level 3", ai_level: 3}
+        before.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(before)
+        if (row.accepts) board.respondToOffer("accept")
+        else board.requestOfferAction("Takeback", "offer")
+        compare(sentTakebacks().length, 1)
+        if (!row.accepts) compare(board.topStatusText(), "Waiting for the takeback…", "while it is sent")
+        answerTakeback(false)
+        verify(board.takebackAwaitingBoard)
+        // The accepted offer stands on the status line, its answers held,
+        // until the board shows the move gone back.
+        compare(board.topStatusText(), row.accepts ? "Takeback offered" : "Waiting for the takeback…")
+        if (row.crossing) {
+            var crossing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+            crossing.position_id = 90
+            crossing.takeback_offered_by_opponent = true
+            crossing.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+            endpoint.reply(crossing)
+            verify(board.takebackAwaitingBoard)
+        }
+
+        board.showGameActions = true
+        if (row.ai) {
+            var offer = findChild(board, "offerTakebackButton")
+            tryVerify(function() { return offer !== null && offer.visible })
+            verify(!offer.enabled)
+        } else {
+            var accept = findChild(board, "acceptTakebackButton")
+            var decline = findChild(board, "declineTakebackButton")
+            tryVerify(function() { return accept !== null && accept.visible && decline.visible })
+            verify(!accept.enabled && !decline.enabled)
+            verify(!findChild(board, "offerAcceptButton").enabled)
+            verify(!findChild(board, "offerDeclineButton").enabled)
+            board.respondToOffer("decline")
+            board.respondToOffer("accept")
+        }
+        board.requestOfferAction("Takeback", row.ai ? "offer" : "decline")
+        compare(sentTakebacks().length, 1, "nothing more is sent while the board waits")
+        board.showGameActions = false
+        verify(board.takebackAwaitingBoard)
+        board.onBoardGesture("g1", "f3")
+        compare(sentMoves().length, 0)
+
+        var rewound = row.ai ? state([start], [], "white") : state([start, afterE4], ["e4"], "black")
+        rewound.position_id = 91
+        rewound.can_offer_takeback = false
+        endpoint.reply(rewound)
+        verify(!board.takebackAwaitingBoard)
+        compare(board.topStatusText(), row.ai ? "Your move" : "Waiting for opponent")
+    }
+
+    // A takeback answered as the game stream drops: the reconnect's snapshot
+    // may show it gone back, so the wait outlasts its timer until the stream
+    // is back, and a premove queued on the old board never fires on it.
+    function test_aTakebackWaitOutlastsAStreamReconnect() {
+        var before = state([start, afterE4], ["e4"], "black")
+        before.position_id = 90
+        before.can_offer_takeback = true
+        before.opponent_player = {name: "Stockfish level 3", ai_level: 3}
+        endpoint.reply(before)
+        board.premovesEnabled = true
+        board.requestOfferAction("Takeback", "offer")
+        board.onSquareTapped("d2")
+        board.onSquareTapped("d4")
+        verify(board.pendingPremove !== null)
+        var replied = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        replied.position_id = 91
+        replied.opponent_player = {name: "Stockfish level 3", ai_level: 3}
+        replied.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        endpoint.reply(replied)
+        answerTakeback(false)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
+        verify(board.streamReconnecting)
+        var wait = findChild(board, "takebackLandingWait")
+        wait.triggered()
+        verify(board.takebackAwaitingBoard, "a reconnecting stream holds the wait")
+        verify(wait.running)
+        compare(sentMoves().length, 0)
+
+        var snapshot = state([start], [], "white")
+        snapshot.position_id = 92
+        snapshot.game_stream_connected = true
+        snapshot.opponent_player = {name: "Stockfish level 3", ai_level: 3}
+        snapshot.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        endpoint.reply(snapshot)
+        verify(!board.streamReconnecting)
+        verify(!board.takebackAwaitingBoard)
+        compare(board.pendingPremove, null)
+        compare(sentMoves().length, 0)
+    }
+
+    // A refusal that names a wait leaves a notice the request's own answer
+    // raised: a premove canceled as it came due.
+    function test_aRefusalWithAWaitKeepsAPremoveNotice() {
+        var before = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        before.position_id = 90
+        before.takeback_offered_by_you = true
+        before.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(before)
+        board.premovesEnabled = true
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, 1)
+        var moved = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+        moved.position_id = 91
+        moved.takeback_offered_by_you = true
+        moved.legal_moves = []
+        endpoint.reply(moved)
+        board.onSquareTapped("f1")
+        board.onSquareTapped("a6")
+        compare(board.pendingPremove.to, "a6")
+        compare(board.topStatusText(), "Premove queued · f1–a6", "a cancel is no takeback to wait for")
+        var replied = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+        replied.position_id = 92
+        replied.takeback_offered_by_you = true
+        replied.legal_moves = [{from: "f1", to: "c4", promotion: null}]
+        endpoint.reply(replied)
+        verify(board.pendingPremove !== null, "held while the request is out")
+        var sent = sentTakebacks()
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Takeback",
+                        request_id: sent[0].request_id, message: "Lichess is limiting actions.",
+                        retry_after_ms: 5000})
+        compare(board.pendingPremove, null)
+        verify(board.boardNotice !== null && board.boardNotice.text.indexOf("Premove canceled") === 0,
+               JSON.stringify(board.boardNotice))
+        compare(sentMoves().length, 0)
     }
 
     // A resumed takeback request names no intent, so its answer is watched
