@@ -1082,6 +1082,10 @@ pub enum BackendMessage {
         // A separate notice can miss a deadline update. Error text is display copy.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // Lichess no longer has the invitation, so no later read brings it
+        // back. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
     },
     ChallengeActionCooldown {
         retry_after_ms: u64,
@@ -2617,24 +2621,29 @@ mod tests {
     fn invitation_cooldown_does_not_change_ordinary_failure_payload() {
         let ordinary = BackendMessage::ChallengeActionFailed {
             challenge_id: "invite01".into(), request_id: 42, message: "Expired".into(), retry_after_ms: None,
-            details_retry_after_ms: None, wait_reason: None,
+            details_retry_after_ms: None, wait_reason: None, gone: false,
         };
         assert_eq!(serde_json::to_value(ordinary).unwrap(), serde_json::json!({
             "type": "ChallengeActionFailed", "challenge_id": "invite01", "request_id": 42, "message": "Expired",
         }));
         let limited = BackendMessage::ChallengeActionFailed {
             challenge_id: "invite01".into(), request_id: 43, message: "Wait".into(), retry_after_ms: Some(60000),
-            details_retry_after_ms: None, wait_reason: None,
+            details_retry_after_ms: None, wait_reason: None, gone: false,
         };
         assert_eq!(serde_json::to_value(limited).unwrap()["retry_after_ms"], 60000);
         let details_wait = BackendMessage::ChallengeActionFailed {
             challenge_id: "invite01".into(), request_id: 44, message: "Unavailable".into(), retry_after_ms: None,
-            details_retry_after_ms: Some(4000), wait_reason: None,
+            details_retry_after_ms: Some(4000), wait_reason: None, gone: false,
         };
         assert_eq!(serde_json::to_value(details_wait).unwrap(), serde_json::json!({
             "type": "ChallengeActionFailed", "challenge_id": "invite01", "request_id": 44,
             "message": "Unavailable", "details_retry_after_ms": 4000,
         }));
+        let gone = BackendMessage::ChallengeActionFailed {
+            challenge_id: "invite01".into(), request_id: 45, message: "Gone".into(), retry_after_ms: None,
+            details_retry_after_ms: None, wait_reason: None, gone: true,
+        };
+        assert_eq!(serde_json::to_value(gone).unwrap()["gone"], true);
         let maintenance = BackendMessage::ChallengeActionCooldown {
             retry_after_ms: 4000, wait_reason: Some(ReadWaitReason::Unavailable),
         };

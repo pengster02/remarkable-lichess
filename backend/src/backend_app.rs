@@ -1522,6 +1522,7 @@ impl ChallengeRequest {
         match self.request_id {
             Some(request_id) => BackendMessage::ChallengeActionFailed {
                 challenge_id: self.challenge_id.clone(), request_id, message, retry_after_ms, details_retry_after_ms, wait_reason,
+                gone: false,
             },
             None => BackendMessage::ErrorMsg { message },
         }
@@ -3557,8 +3558,11 @@ impl LichessBackend {
                     (Some(request.details_cooling_down(remaining)), false)
                 }
             };
-            if let Some(reply) = failure {
+            if let Some(mut reply) = failure {
                 drop(done);
+                if let BackendMessage::ChallengeActionFailed { gone: reply_gone, .. } = &mut reply {
+                    *reply_gone = gone;
+                }
                 send_locked(&replier, &write_lock, &reply);
                 if gone {
                     let mut list = list.lock().expect("challenge list lock poisoned");
@@ -7820,6 +7824,7 @@ mod history_summary_tests {
             opening: Some(GameOpening { name: "Italian Game".to_string() }),
             clock: None,
             days_per_turn: None,
+            last_fen: None,
         }
     }
 

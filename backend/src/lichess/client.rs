@@ -721,6 +721,8 @@ impl LichessClient {
             ("opening".to_string(), "true".to_string()),
             ("accuracy".to_string(), "true".to_string()),
             ("moves".to_string(), "false".to_string()),
+            // The final position names who flagged or left in a drawn ending.
+            ("lastFen".to_string(), "true".to_string()),
         ];
         if let Some(rated) = filters.rated {
             query.push(("rated".to_string(), rated.to_string()));
@@ -927,9 +929,9 @@ impl LichessClient {
             OpeningDatabase::Masters => "masters",
             OpeningDatabase::Lichess => "lichess",
         };
-        // Since March 2026 the explorer answers only signed-in requests, the
-        // masters database as well as the rated one (Lichess's API spec, after
-        // "The opening explorer now requires authentication").
+        // Lichess's API spec lists OAuth2 on both databases since March 2026
+        // ("The opening explorer now requires authentication"). The rated one
+        // refuses anonymous reads; masters still answered them in December.
         let mut request = self.bearer(self.no_redirect_http.get(format!("{base_url}/{route}")))
             .query(&[("fen", root_fen), ("moves", "12"), ("topGames", "0")]);
         if !play.is_empty() {
@@ -2186,6 +2188,7 @@ mod tests {
             .and(query_param("opening", "true"))
             .and(query_param("accuracy", "true"))
             .and(query_param("moves", "false"))
+            .and(query_param("lastFen", "true"))
             .and(header("Accept", "application/x-ndjson"))
             .respond_with(ResponseTemplate::new(200).set_body_string(format!("{analyzed}\n{unanalyzed}\n")))
             .mount(&server)

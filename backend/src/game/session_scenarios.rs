@@ -571,6 +571,10 @@ fn real_games_replay_as_lichess_streamed_them() {
         let fen = game["initialFen"].as_str().unwrap_or("startpos").to_owned();
         let id = game["id"].as_str().unwrap().to_owned();
         let status = game["status"].as_str().unwrap().to_owned();
+        // A game still being played has no end to check.
+        if matches!(status.as_str(), "created" | "started") {
+            continue;
+        }
         let winner = match game["winner"].as_str() {
             Some("white") => GameWinner::Color(Color::White),
             Some("black") => GameWinner::Color(Color::Black),
@@ -665,6 +669,14 @@ fn real_games_replay_as_lichess_streamed_them() {
             _ => {}
         }
         *reasons.entry(format!("{variant} {status}: {}", result.reason)).or_default() += 1;
+        // History's row, which has the final position but not the moves, ends
+        // the same way, short of what only the moves show.
+        let mut row = game.clone();
+        row["lastFen"] = Fen::from_position(&session.position, EnPassantMode::Legal).to_string().into();
+        let row: crate::lichess::models::HistoryGame = serde_json::from_value(row).unwrap();
+        let (_, termination) = row.history_outcome(Some(Color::White));
+        let moves_only = matches!(result.reason.as_str(), "Threefold repetition" | "Draw by agreement");
+        assert_eq!(termination, if moves_only { "Draw" } else { result.reason.as_str() }, "{context}: History's row");
         // Review of the export reaches the line the finished board announced.
         let archive_fen = (variant == "fromPosition").then_some(fen.as_str());
         let replay = crate::game::replay::replay_export(Some(&variant), archive_fen, &client.moves)

@@ -2026,6 +2026,7 @@ fn a_challenge_withdrawn_while_we_accept() {
     let reply = replies.iter().find(|reply| failed(reply)).unwrap();
     assert_eq!(reply["message"], "This challenge is no longer available.", "{reply}");
     assert_eq!(reply["challenge_id"], "c2", "{reply}");
+    assert_eq!(reply["gone"], true, "no read brings it back: {reply}");
     let calls: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("POST /api/challenge/")).collect();
     assert_eq!(calls, [ACCEPT], "accepted once and nothing declined: {calls:#?}");
     assert!(!has_type(&replies, "GameStarted") && !has_type(&replies, "ChallengeAccepted"), "{replies:#?}");
@@ -3283,6 +3284,7 @@ fn an_opponents_rematch_offer_is_listed_and_accepted() {
     let refused = replies.iter().find(|reply| reply["request_id"] == 901).unwrap();
     assert_eq!((&refused["type"], &refused["message"]),
         (&json!("ChallengeActionFailed"), &json!("This rematch offer is no longer available.")), "{refused}");
+    assert_eq!(refused["gone"], true, "{refused}");
     drop((frontend, lichess));
 }
 
@@ -3349,6 +3351,7 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
     let mut replies = frontend.read_until("the refused accept", |replies| answered(replies, 760) && replies.iter().any(without));
     let refused = replies.iter().find(|reply| reply["request_id"] == 760).unwrap();
     assert_eq!((&refused["type"], &refused["message"]), (&json!("ChallengeActionFailed"), &json!("This challenge is no longer available.")), "{refused}");
+    assert_eq!(refused["gone"], true, "{refused}");
     let changed = replies.iter().find(|reply| without(reply)).unwrap();
     assert_eq!(changed["cached"], true, "the kept list trimmed, not a read: {changed}");
     lichess.release(LIST);
@@ -3454,6 +3457,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     let refused = act(&mut frontend, "AcceptChallenge", "bullet01", 600);
     assert_eq!(refused["type"], "ChallengeActionFailed", "{refused}");
     assert_eq!(refused["message"], "Lichess allows Blitz or slower for challenges played on the tablet.", "{refused}");
+    assert!(refused.get("gone").is_none(), "a refusal on the tablet leaves it listed: {refused}");
     assert_eq!(posts("bullet01"), 0, "a game the board cannot play is not accepted");
 
     lichess.route("GET /api/challenge/rapid001/show", 200, terms("rapid001", "rapid", 600));
