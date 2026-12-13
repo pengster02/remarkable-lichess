@@ -1200,6 +1200,10 @@ pub enum BackendMessage {
         draw_offered_by_you: bool,
         takeback_offered_by_you: bool,
         can_abort: bool,
+        // A challenge's noAbort rule: Lichess takes neither abort nor resign
+        // until both players have moved, so Resign is not offered either.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resign_unavailable: bool,
         can_berserk: bool,
         can_offer_draw: bool,
         // "threefold" while the draw action would claim a draw instead of
@@ -2663,6 +2667,7 @@ mod tests {
             draw_offered_by_you: false,
             takeback_offered_by_you: false,
             can_abort: true,
+            resign_unavailable: false,
             can_berserk: false,
             can_offer_draw: false,
             draw_claim: None,

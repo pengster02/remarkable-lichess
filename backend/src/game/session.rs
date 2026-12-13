@@ -107,6 +107,9 @@ pub struct GameSession {
     // The account's own takeback preference (lila Pref.Takeback): 1 never,
     // 2 casual games only, 3 always; None until read, or if unreadable.
     pub takeback_preference: Option<u8>,
+    // The challenge's own rules, which gameFull leaves out; kept from the
+    // challenge the account was sent.
+    pub rules: ChallengeRules,
     // The start position's ply (lila Game.ply counts from the FEN's move
     // number), for rules that count plies that way.
     start_ply: usize,
@@ -260,6 +263,36 @@ struct GameOffers {
     takeback: OfferState,
     // Takebacks the account could propose but for a recent decline.
     takeback_wait: Option<Duration>,
+}
+
+/// The lila GameRules a challenge can set that change what the board offers.
+/// noGiveTime does not: the Board API's add-time forces past it
+/// (Round.apiAddTime). Nor does noClaimWin: Lichess then streams no departure
+/// (Game.forceResignable gates the round's gone notices).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChallengeRules {
+    // Game.abortableByUser; and resign, which aborts in its place, is
+    // refused too until both players have moved.
+    pub no_abort: bool,
+    // Rematcher.couldRematch.
+    pub no_rematch: bool,
+    // Game.rulePreventsDraw: no draw before ply 60.
+    pub no_early_draw: bool,
+}
+
+impl ChallengeRules {
+    pub fn from_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut rules = Self::default();
+        for key in keys {
+            match key {
+                "noAbort" => rules.no_abort = true,
+                "noRematch" => rules.no_rematch = true,
+                "noEarlyDraw" => rules.no_early_draw = true,
+                _ => {}
+            }
+        }
+        rules
+    }
 }
 
 /// The account's declined takebacks (lila TakebackState): after one, the
@@ -450,7 +483,10 @@ fn to_board_state(
         takeback_offered_by_opponent: offers.takeback.by_opponent,
         draw_offered_by_you: offers.draw.by_you,
         takeback_offered_by_you: offers.takeback.by_you,
-        can_abort: active && move_count < 2 && !session.is_mandatory(),
+        can_abort: active && move_count < 2 && !session.is_mandatory() && !session.rules.no_abort,
+        // BotPlayer.resign aborts in place of resigning while the game is
+        // abortable, so a noAbort rule leaves neither until both have moved.
+        resign_unavailable: active && move_count < 2 && !session.is_mandatory() && session.rules.no_abort,
         // As Lichess (Game.berserkable, ui berserkableBy): until both players
         // have moved, whichever side the start position gives the move.
         can_berserk: active && session.is_tournament && !session.berserked && move_count < 2,
@@ -590,6 +626,7 @@ impl GameSession {
             own_draw_offer_ply: None,
             takeback_declines: TakebackDeclines::default(),
             takeback_preference: None,
+            rules: ChallengeRules::default(),
             start_ply: start_ply(&full.initial_fen),
             rematch: rematch_terms(full, known_color),
             from_seek: false,
@@ -612,8 +649,8 @@ impl GameSession {
     // The finish can correct the mode (see the account stream), and only the
     // stream knows the source. Nothing to offer leaves the card as it was.
     fn finished_rematch_terms(&self) -> Option<RematchTerms> {
-        // Rematcher.couldRematch needs nonMandatory.
-        if self.is_mandatory() {
+        // Rematcher.couldRematch needs nonMandatory and no noRematch rule.
+        if self.is_mandatory() || self.rules.no_rematch {
             return None;
         }
         let mut terms = self.rematch.clone()?;
@@ -802,7 +839,9 @@ impl GameSession {
         // 60 (playerCanOfferDraw). Its ply count starts from the position's
         // move number, so a custom start allows one from the first move.
         let swiss_prevents_draw = self.paired_event == Some(PairedEvent::Swiss) && plies < SWISS_DRAW_MIN_PLIES;
-        let eligible = started && self.start_ply + plies >= 2 && self.opponent_is_human && !swiss_prevents_draw;
+        let rule_prevents_draw = self.rules.no_early_draw && plies < SWISS_DRAW_MIN_PLIES;
+        let eligible = started && self.start_ply + plies >= 2 && self.opponent_is_human
+            && !swiss_prevents_draw && !rule_prevents_draw;
         // Against Stockfish a takeback needs only your own move: one ply on
         // its turn, two on yours (Takebacker playableByAi, opponent.isAi). A
         // human opponent must have moved too (bothPlayersHaveMoved), and both
@@ -2676,6 +2715,31 @@ mod tests {
         }
     }
 
+    // A challenge's rules, kept from the challenge: lila Game.abortableByUser,
+    // BotPlayer.resign, Game.rulePreventsDraw and Rematcher.couldRematch.
+    #[test]
+    fn a_challenges_rules_limit_what_the_board_offers() {
+        let rules = ChallengeRules::from_keys(["noAbort", "noEarlyDraw", "noRematch", "noGiveTime", "future"]);
+        assert_eq!(rules, ChallengeRules { no_abort: true, no_rematch: true, no_early_draw: true });
+        let shuffle = |plies: usize| ["g1f3", "g8f6", "f3g1", "f6g8"].iter().cycle().take(plies)
+            .copied().collect::<Vec<_>>().join(" ");
+        let board = |plies: usize, rules: ChallengeRules| {
+            let (mut session, _) = GameSession::from_game_full(&sample_full(&shuffle(plies)), "my-id").unwrap();
+            session.rules = rules;
+            let resign_unavailable = matches!(session.board_state(),
+                BackendMessage::BoardState { resign_unavailable: true, .. });
+            (actions(&session), resign_unavailable)
+        };
+        let ((can_abort, _, _, can_give_time), resign_unavailable) = board(0, rules);
+        assert_eq!((can_abort, resign_unavailable, can_give_time), (false, true, true), "neither abort nor resign");
+        assert!(!board(0, ChallengeRules::default()).1);
+        let ((can_abort, can_offer_draw, ..), resign_unavailable) = board(2, rules);
+        assert_eq!((can_abort, resign_unavailable, can_offer_draw), (false, false, false));
+        assert!(!board(58, rules).0.1, "no draw before ply 60");
+        assert!(board(60, rules).0.1);
+        assert!(board(2, ChallengeRules::default()).0.1);
+    }
+
     // lila TakebackState: a declined proposal makes the proposer wait
     // min(n, 10)² × 10 s; an accepted takeback starts afresh.
     #[test]
@@ -3429,6 +3493,17 @@ mod rematch_tests {
         assert_eq!((&arena["paired_event"], &arena["rematch"]), (&json!("arena"), &Value::Null));
         let friend = board(json!({}), None);
         assert!(friend.get("paired_event").is_none() && friend["rematch"].is_object(), "{friend}");
+    }
+
+    #[test]
+    fn a_no_rematch_challenge_offers_no_rematch() {
+        let rematch = |rules: ChallengeRules| {
+            let (mut session, _) = GameSession::from_game_full(&finished(json!({})), "my-id").unwrap();
+            session.rules = rules;
+            serde_json::to_value(session.board_state()).unwrap()["rematch"].clone()
+        };
+        assert!(rematch(ChallengeRules { no_rematch: true, ..ChallengeRules::default() }).is_null());
+        assert!(rematch(ChallengeRules { no_abort: true, no_early_draw: true, ..ChallengeRules::default() }).is_object());
     }
 
     // GameSource.yaml's lobby and pool games can seek again with the same
