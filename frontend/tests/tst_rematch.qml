@@ -91,6 +91,14 @@ TestCase {
                  return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 5, increment: 3,
                          rated: true, color: "black"}
              }},
+            // Lichess takes increments up to 180 s (lila SetupForm.api).
+            {tag: "friend, a long increment",
+             request: {kind: "challenge", username: "Rival", minutes: 10, increment: 120, rated: true, color: "white"},
+             mode: "challenge", summary: "Rival · 10+120 Classical · Rated · White",
+             expected: function(id) {
+                 return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 10, increment: 120,
+                         rated: true, color: "white"}
+             }},
             {tag: "friend, correspondence",
              request: {kind: "challenge", username: "Rival", days: 3, rated: false, color: "white"},
              mode: "challenge", summary: "Rival · 3 days per move · Casual · White",
@@ -121,6 +129,12 @@ TestCase {
              mode: "computer",
              expected: function(id) {
                  return {type: "ChallengeAi", request_id: id, level: 3, minutes: 10, increment: 5, color: "black"}
+             }},
+            {tag: "computer, a long increment",
+             request: {kind: "computer", level: 5, minutes: 5, increment: 180, rated: false, color: "white"},
+             mode: "computer",
+             expected: function(id) {
+                 return {type: "ChallengeAi", request_id: id, level: 5, minutes: 5, increment: 180, color: "white"}
              }},
             {tag: "computer, from a position by correspondence",
              request: {kind: "computer", level: 8, days: 14, color: "white", fen: testCase.odds},

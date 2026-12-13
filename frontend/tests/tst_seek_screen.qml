@@ -496,9 +496,12 @@ TestCase {
         compare(findChild(seek, "incrementField").text, "10")
     }
 
+    // Every Lichess form stops increments at 180 s (lila HookConfig).
     function test_incrementStepperStopsAtTheModeLimit_data() {
         return [{tag: "quick pairing", mode: "seek", limit: 180},
-                {tag: "challenge", mode: "challenge", limit: 60}]
+                {tag: "challenge", mode: "challenge", limit: 180},
+                {tag: "share link", mode: "open", limit: 180},
+                {tag: "computer", mode: "computer", limit: 180}]
     }
 
     function test_incrementStepperStopsAtTheModeLimit(data) {
@@ -537,19 +540,32 @@ TestCase {
         verify(seek.formError.length > 0)
     }
 
-    function test_incrementLimitMatchesTheChosenAction() {
-        findChild(seek, "minutesField").text = "1"
-        findChild(seek, "incrementField").text = "120"
-        seek.submitSeek()
-        compare(sentMessages.length, 1)
-        compare(sentMessages[0].type, "CreateSeek")
+    // Lichess's seek, challenge and computer forms all take increments up
+    // to 180 s (lila SetupForm.api.clockMapping), so a rematch of a 10+120
+    // game, say, is not turned down here.
+    function test_incrementLimitMatchesLichess_data() {
+        return [
+            {tag: "public seek", mode: "seek", submit: "submitSeek", type: "CreateSeek"},
+            {tag: "direct challenge", mode: "challenge", submit: "submitChallenge", type: "CreateChallenge"},
+            {tag: "share link", mode: "open", submit: "submitOpenChallenge", type: "CreateOpenChallenge"},
+            {tag: "computer", mode: "computer", submit: "submitComputerGame", type: "ChallengeAi"}
+        ]
+    }
 
-        seek.pendingAction = ""
-        sentMessages = []
+    function test_incrementLimitMatchesLichess(data) {
+        seek.selectMode(data.mode)
+        findChild(seek, "minutesField").text = "10"
         findChild(seek, "usernameField").text = "opponent"
-        seek.submitChallenge()
+        findChild(seek, "incrementField").text = "181"
+        seek[data.submit]()
         compare(sentMessages.length, 0)
-        compare(seek.formError, "Increment must be between 0 and 60.")
+        compare(seek.formError, "Increment must be between 0 and 180.")
+
+        findChild(seek, "incrementField").text = "180"
+        seek[data.submit]()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].type, data.type)
+        compare(sentMessages[0].increment, 180)
     }
 
     function test_clockMinimumMatchesTheChosenAction_data() {

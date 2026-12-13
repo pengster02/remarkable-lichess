@@ -90,7 +90,7 @@ Rectangle {
         speedError: "Choose Rapid or slower for matchmaking, such as 8+0 or 5+5."
     })
     readonly property var challengeClockLimits: ({
-        maximumIncrement: 60,
+        maximumIncrement: 180,
         minimumEstimateSeconds: 180,
         speedError: "Choose Blitz or slower for tablet play, such as 3+0 or 1+3."
     })
