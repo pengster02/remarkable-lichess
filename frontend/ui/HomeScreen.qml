@@ -152,6 +152,21 @@ Rectangle {
         running: homeScreen.ratingsRefreshQueued && !homeScreen.ratingsRefreshBlocked
         onTriggered: homeScreen.refreshRatings()
     }
+    // Lichess marks a real-time invitation Offline once its challenger has
+    // been away for 20 s (ChallengeApi.sweep) and leaves it out of its list
+    // until they are back (setSeenAgain), with nothing on the event stream;
+    // accepting it anyway starts a game they may never see. While one is
+    // listed Home reads the list again now and then, as Lichess's own page
+    // refreshes; an ordinary read shows nothing while it runs.
+    Timer {
+        objectName: "challengeSweepTimer"
+        interval: 25000
+        repeat: true
+        running: homeScreen.visible && !homeScreen.challengeRefreshPaused &&
+            homeScreen.challengesError.length === 0 && !homeScreen.pendingInvitation &&
+            homeScreen.pendingChallenges.some(function(challenge) { return challenge.time_control === "clock" })
+        onTriggered: homeScreen.refreshChallenges()
+    }
     RequestCooldown {
         id: gameRetryDelay
         objectName: "homeGamesCooldown"

@@ -128,6 +128,50 @@ TestCase {
         verify(!status.visible)
     }
 
+    // Lichess drops a real-time invitation from its list, with no event,
+    // once the challenger has been away 20 s, so Home reads the list again
+    // while one is listed. Correspondence and untimed ones are never swept.
+    function test_aRealTimeInvitationIsReadAgainUntilItGoes() {
+        var sweep = findChild(home, "challengeSweepTimer")
+        verify(sweep.interval <= 30000)
+        verify(sweep.repeat)
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "corr0001", challenger: "Slow Owl", time_control: "correspondence", days_per_turn: 3},
+            {id: "untimed1", challenger: "Calm Owl", time_control: "unlimited"}
+        ]})
+        verify(!sweep.running)
+        var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
+        verify(sweep.running)
+        sentMessages = []
+        sweep.triggered()
+        compare(sentMessages, [{type: "RequestChallenges"}])
+        // Never on top of a read already under way.
+        home.challengesLoading = true
+        sentMessages = []
+        sweep.triggered()
+        compare(sentMessages, [])
+        home.challengesLoading = false
+        // Not while an answer to one is being sent, a failure is shown, or
+        // Lichess has asked for a pause.
+        home.pendingInvitation = {challengeId: "blitz001", action: "accept"}
+        verify(!sweep.running)
+        home.pendingInvitation = null
+        verify(sweep.running)
+        home.handleMessage({type: "ChallengesLoadFailed", message: "Couldn't load challenges."})
+        verify(!sweep.running)
+        home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
+        home.challengesError = ""
+        verify(sweep.running)
+        home.challengeListCoolingDown = true
+        verify(!sweep.running)
+        home.challengeListCoolingDown = false
+        // Once Lichess leaves it out, the reads stop.
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        verify(!sweep.running)
+    }
+
     // A retry with nothing cached keeps the failure's card through its read,
     // so the rows do not jump up and back down while it runs.
     function test_aRetryKeepsItsCardUntilTheListAnswers_data() {
