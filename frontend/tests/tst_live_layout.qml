@@ -1351,11 +1351,19 @@ TestCase {
         ]
     }
 
+    // Visible text cut short (elided) under `item`, as the UI audit flags it.
+    function truncatedTexts(item) {
+        return visibleTexts(item).filter(function(text) { return text.truncated === true })
+            .map(function(text) { return text.text })
+    }
+
     function test_aLandscapeSurfacePutsTheBoardBesideTheCards(data) {
         testCase.width = data.width
         testCase.height = data.height
-        open()
+        open({opponent_player: {id: "magnusfan", name: "MagnusFan", title: "FM", rating: 2241}})
         verify(board.sideLayout)
+        // The panel is wide enough for a titled name with its rating.
+        compare(truncatedTexts(board), [])
         var a8 = rectIn(findChild(board, "boardSquare-a8"), board)
         var h1 = rectIn(findChild(board, "boardSquare-h1"), board)
         var boardRight = h1.x + h1.w
@@ -1399,6 +1407,12 @@ TestCase {
         mouseClick(g1, g1.width / 2, g1.height / 2)
         compare(board.selectedSquare, "g1")
         verify(f3.isLegalDestination)
+
+        // The result's chat presets and buttons fit the panel too.
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        verify(findChild(board, "gameOverLoader").item !== null)
+        verify(waitForRendering(board))
+        compare(truncatedTexts(board), [])
         testCase.width = 954
         testCase.height = 1696
     }

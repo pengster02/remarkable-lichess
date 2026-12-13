@@ -326,6 +326,13 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
       squares. `BoardSquare.coordinateMinimumSize` is Theme.fontSmall there;
       before, the labels shrank to 25–28 px.
   - The portrait run's captures are pixel-identical before and after.
+  - The same run in landscape at the Paper Pro's 2160×1620 and the
+    reMarkable 2's 1872×1404 found 5 truncations, all on the live board.
+    There the board grows until the panel reaches its minimum, and at
+    640 px that cut a titled name, the result's chat presets and the
+    rematch buttons. The minimum is now 784 px. That leaves the Move's
+    full-height board and 796 px panel as they were, and gives 0 findings
+    at both sizes.
 
 ## 3. Screen-by-screen critique
 
