@@ -6896,6 +6896,47 @@ TestCase {
         compare(endpoint.sentMessages.length, sent)
     }
 
+    // In correspondence, Lichess's Give time restarts the opponent's turn with
+    // the game's full days per move (lila Moretimer); the action and its
+    // result say so instead of 15 seconds, also for a gift still posting when
+    // the board reopens. A clock game keeps the 15 s gift.
+    function test_aCorrespondenceGiftResetsTheOpponentsDays_data() {
+        return [{tag: "three days", days: 3, label: "3 days"},
+                {tag: "one day", days: 1, label: "1 day"},
+                {tag: "posting when the board reopens", days: 3, label: "3 days", reopen: true},
+                {tag: "a clock game", days: 0}]
+    }
+
+    function test_aCorrespondenceGiftResetsTheOpponentsDays(data) {
+        app.openGame("corrA")
+        var state = data.days ? correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: true,
+                                                              give_time_resets_days: data.days})
+                              : Object.assign(boardState("corrA"), {can_give_time: true, game_stream_connected: true})
+        endpoint.reply(state)
+        var board = screen.item
+        board.showGameActions = true
+        var gift = findChild(board, "giveTimeAction")
+        verify(gift && gift.visible)
+        compare(gift.actionText, data.days ? "Reset opponent's clock to " + data.label : "Give opponent 15s")
+        compare(gift.confirmText, data.days ? "Confirm reset to " + data.label : "Confirm 15s gift")
+        gift.confirmed()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "AddTime")
+        compare(request.seconds, 15)
+        if (data.reopen) {
+            app.navigateTo("HomeScreen.qml")
+            app.openGame("corrA")
+            state.pending_game_action = {action: "AddTime", request_id: request.request_id, seconds: 15}
+            endpoint.reply(state)
+            board = screen.item
+            compare(board.pendingGameAction, "AddTime")
+        }
+        endpoint.reply({type: "GameActionCompleted", game_id: "corrA", action: "AddTime",
+                        request_id: request.request_id, seconds: 15})
+        compare(board.boardNotice.text, data.days ? "Opponent's clock reset to " + data.label
+                                                  : "15 seconds added to opponent")
+    }
+
     function test_pendingBoardActionSurvivesReopenAndRejectsOldReplies() {
         app.openGame("active")
         var snapshot = boardState("active")

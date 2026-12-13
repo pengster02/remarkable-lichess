@@ -289,8 +289,11 @@ Minimum emulator smoke test:
    game awaiting your move.
 6. Verify abort is shown only through the first ply; after both players move,
    verify draw/takeback availability and that resign replaces abort.
-7. In a casual human clock game, verify Give opponent 15s; confirm it is absent
-   for rated, AI, tournament, and untimed games.
+7. In a human clock game, rated or casual, verify Give opponent 15s; confirm it
+   is absent for AI, tournament, and unlimited games and once the opponent has
+   two hours. In a correspondence game, once the opponent has used an hour of
+   their turn, verify it reads Reset opponent's clock to N days and ends with
+   Opponent's clock reset to N days.
 8. Verify incoming draw/takeback accept and decline, outgoing takeback cancel,
    and opponent-left claim actions. Against Stockfish, verify Take back move
    appears after two plies, rewinds the board without a pending offer, and that

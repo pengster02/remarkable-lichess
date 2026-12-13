@@ -237,6 +237,11 @@ Rectangle {
     readonly property bool offerResponseEnabled: boardScreen.pendingGameAction.length === 0 &&
         !boardScreen.gameActionCoolingDown
     property bool canGiveTime: false
+    // In correspondence, Give time restarts the opponent's turn with the
+    // game's full days per move (lila Moretimer) instead of adding 15 s.
+    property int giveTimeResetsDays: 0
+    readonly property string giveTimeDaysText: boardScreen.giveTimeResetsDays === 1 ? "1 day"
+        : boardScreen.giveTimeResetsDays + " days"
     property var opponentDeparture: null
     readonly property bool opponentGone: boardScreen.opponentDeparture !== null &&
         boardScreen.gameplayAvailable && !boardScreen.streamReconnecting && boardScreen.streamError.length === 0
@@ -1124,14 +1129,15 @@ Rectangle {
         : boardScreen.pendingMoveConfirmation ? boardScreen.pendingMoveConfirmation.to
         : (boardScreen.pendingPromotion ? boardScreen.pendingPromotion.to : "")
 
-    function requestGameAction(message, action) {
+    function requestGameAction(message, action, details) {
         if (boardScreen.gameId.length === 0 || boardScreen.awaitingBoard ||
                 !boardScreen.gameplayAvailable || boardScreen.streamError.length > 0 ||
                 boardScreen.gameActionCoolingDown || boardScreen.pendingActionRequest !== null ||
                 !boardScreen.nextRequestId) return
         message.request_id = boardScreen.nextRequestId()
         message.expected_game_id = boardScreen.gameId
-        boardScreen.pendingActionRequest = {action: action, request_id: message.request_id}
+        boardScreen.pendingActionRequest = Object.assign({}, details || {},
+            {action: action, request_id: message.request_id})
         boardScreen.boardNotice = null
         boardScreen.backendSender(message)
         boardScreen.showGameActions = false
@@ -2620,16 +2626,20 @@ Rectangle {
         }
         ConfirmAction {
             id: giveTimeAction
+            objectName: "giveTimeAction"
             width: parent.width
-            actionText: "Give opponent 15s"
-            confirmText: "Confirm 15s gift"
+            readonly property bool resetsDays: boardScreen.giveTimeResetsDays > 0
+            actionText: resetsDays ? "Reset opponent's clock to " + boardScreen.giveTimeDaysText : "Give opponent 15s"
+            confirmText: resetsDays ? "Confirm reset to " + boardScreen.giveTimeDaysText : "Confirm 15s gift"
             cancelText: "Cancel"
-            busyText: "Adding time…"
+            busyText: resetsDays ? "Resetting their clock…" : "Adding time…"
             busy: boardScreen.pendingGameAction === "AddTime"
             enabled: !boardScreen.gameActionCoolingDown
             visible: boardScreen.gameplayAvailable && boardScreen.canGiveTime
+            // Lichess ignores the seconds in correspondence; the request is the same.
             onConfirmed: boardScreen.requestGameAction(
-                {type: "AddTime", seconds: 15}, "AddTime")
+                {type: "AddTime", seconds: 15}, "AddTime",
+                resetsDays ? {resetsDays: boardScreen.giveTimeResetsDays} : null)
         }
         AppButton {
             objectName: "claimVictoryButton"
@@ -3811,6 +3821,8 @@ Rectangle {
                 takebackWait.start()
             }
             boardScreen.canGiveTime = msg.can_give_time || false
+            boardScreen.giveTimeResetsDays = typeof msg.give_time_resets_days === "number" &&
+                msg.give_time_resets_days > 0 ? Math.floor(msg.give_time_resets_days) : 0
             var yourPlayer = msg.your_player || {}
             var opponentPlayer = msg.opponent_player || {}
             boardScreen.yourName = yourPlayer.name || ""
@@ -3854,7 +3866,12 @@ Rectangle {
             }
             boardScreen.finalPositionGameId = ""
             if (msg.pending_game_action && boardScreen.pendingActionRequest === null) {
-                boardScreen.pendingActionRequest = msg.pending_game_action
+                // A gift still posting has not reset the clock yet, so this
+                // board still says what it restores.
+                boardScreen.pendingActionRequest = msg.pending_game_action.action === "AddTime" &&
+                        boardScreen.giveTimeResetsDays > 0
+                    ? Object.assign({}, msg.pending_game_action, {resetsDays: boardScreen.giveTimeResetsDays})
+                    : msg.pending_game_action
             }
             if (moveRequestGate.resolve(boardScreen.gameId, msg.resolved_move_request_id)) {
                 var queued = boardScreen.pendingPremove
@@ -3907,6 +3924,10 @@ Rectangle {
             } else if (msg.action === "Berserk") {
                 boardScreen.canBerserk = false
                 boardScreen.boardNotice = {text: "Berserk activated", positionBound: true, confirmation: true}
+            } else if (msg.action === "AddTime" && pendingAction.resetsDays > 0) {
+                boardScreen.boardNotice = {text: "Opponent's clock reset to " +
+                    (pendingAction.resetsDays === 1 ? "1 day" : pendingAction.resetsDays + " days"),
+                    positionBound: true, confirmation: true}
             } else if (msg.action === "AddTime" && typeof msg.seconds === "number") {
                 boardScreen.boardNotice = {text: msg.seconds + " seconds added to opponent", positionBound: true,
                                            confirmation: true}
