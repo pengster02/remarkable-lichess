@@ -169,6 +169,26 @@ pub fn review_best_move(fen_before: &str, best: &UciMove) -> Option<String> {
     Some(UciMove::from_standard(chess_move).to_string())
 }
 
+/// The most plies of Lichess's suggested line Review shows for a judged move.
+pub const REVIEW_BEST_LINE_PLIES: usize = 20;
+
+/// Lichess's suggested line for a judged ply (the export's `variation`, in
+/// SAN), replayed from `fen_before`: the legal moves up to the first that is
+/// not, at most `REVIEW_BEST_LINE_PLIES`, in the board's own notation. None
+/// when its first move is not legal there, or is not Lichess's best move.
+pub fn review_best_line(fen_before: &str, variation: &str, best: Option<&str>) -> Option<Vec<String>> {
+    let mut position = starting_position(fen_before).ok()?;
+    let mut line = Vec::new();
+    for san in variation.split_whitespace().take(REVIEW_BEST_LINE_PLIES) {
+        let Ok(chess_move) = resolve_san(&position, san) else { break };
+        if line.is_empty() && best.is_some_and(|best| UciMove::from_standard(chess_move).to_string() != best) {
+            return None;
+        }
+        line.push(SanPlus::from_move_and_play_unchecked(&mut position, chess_move).to_string());
+    }
+    (!line.is_empty()).then_some(line)
+}
+
 /// The first move of a validated cloud line from `fen`, in the same board-arrow
 /// form as `review_best_move`.
 pub fn cloud_first_move(fen: &str, line: &str) -> Option<String> {
@@ -184,6 +204,21 @@ pub(crate) fn fen_string(pos: &Chess) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_best_line_is_replayed_and_cut_at_its_first_illegal_move() {
+        let start = fen_string(&Chess::default());
+        let line = |variation: &str, best: Option<&str>| review_best_line(&start, variation, best);
+        assert_eq!(line("e4 e5 Nf3 Nc6 Bb5", Some("e2e4")).unwrap(), ["e4", "e5", "Nf3", "Nc6", "Bb5"]);
+        // The board's own notation: checks marked, as the board marks them.
+        assert_eq!(line("e4 f6 d4 g5 Qh5", None).unwrap(), ["e4", "f6", "d4", "g5", "Qh5#"]);
+        assert_eq!(line("e4 e5 Ke3 Nc6", Some("e2e4")).unwrap(), ["e4", "e5"], "cut at the illegal move");
+        assert_eq!(line("e5 e4", None), None, "a first move that is not legal");
+        assert_eq!(line("d4 d5", Some("e2e4")), None, "a line that is not the best move's");
+        assert_eq!(line("", None), None);
+        let long = ["Nf3", "Nf6", "Ng1", "Ng8"].repeat(8).join(" ");
+        assert_eq!(line(&long, Some("g1f3")).unwrap().len(), REVIEW_BEST_LINE_PLIES);
+    }
 
     #[test]
     fn best_move_is_kept_only_when_legal_before_the_ply() {

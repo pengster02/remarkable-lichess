@@ -640,6 +640,12 @@ pub struct MoveAnalysis {
     // draws it as the judged move's arrow. Omitted when absent or illegal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub best: Option<String>,
+    // Lichess's suggested line from the position before this ply, starting
+    // with `best`, in SAN, replayed legal: at most 20 plies, cut at the first
+    // move that is not legal. Only judged moves have one. Dropped first when
+    // a review is too large to send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_line: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1502,6 +1508,10 @@ pub enum BackendMessage {
         // and counting replay judgments cannot recover Lichess's accuracy.
         #[serde(skip_serializing_if = "Option::is_none")]
         archive_analysis: Option<GameAnalysisSummary>,
+        // The opponent's side of the same summary, when both seats are known.
+        // Dropped before the account's own at the byte limit.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opponent_analysis: Option<GameAnalysisSummary>,
         // The whole group can be dropped at the byte limit. Loose fields
         // complicate reduction, and a History row implies account perspective.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2315,6 +2325,7 @@ mod tests {
             archive_opponent: Some(ReviewOpponent {
                 name: Some("Archive Owl".into()), rating: Some(1611), name_is_fallback: false,
             }),
+            opponent_analysis: None,
             archive_analysis: Some(GameAnalysisSummary {
                 inaccuracies: Some(2), mistakes: Some(0), blunders: None, acpl: Some(32), accuracy: Some(89),
             }),
@@ -2442,16 +2453,19 @@ mod tests {
                 judgment: Some("Blunder".into()),
                 judgment_comment: Some("Blunder. Nxg6 was best.".into()),
                 best: Some("h4g6".into()),
+                best_line: Some(vec!["Nxg6".into(), "hxg6".into()]),
             }, MoveAnalysis {
                 eval_cp: Some(20),
                 mate_in: None,
                 judgment: None,
                 judgment_comment: None,
                 best: None,
+                best_line: None,
             }],
             your_color: None,
             archive_opponent: None,
             archive_analysis: None,
+            opponent_analysis: None,
             archive_details: None,
             archive_rated: None,
             rating_diff: None,
@@ -2476,6 +2490,9 @@ mod tests {
         // Only the ply with a best move carries one.
         assert!(json.contains(r#""best":"h4g6""#));
         assert_eq!(json.matches(r#""best":"#).count(), 1);
+        assert!(json.contains(r#""best_line":["Nxg6","hxg6"]"#));
+        assert_eq!(json.matches(r#""best_line":"#).count(), 1);
+        assert!(!json.contains("opponent_analysis"));
     }
 
     #[test]

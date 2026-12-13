@@ -1139,14 +1139,15 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
         "id": "hist0001", "rated": false, "variant": "standard", "speed": "rapid", "status": "mate", "winner": "white",
         "createdAt": 1_700_000_000_000u64,
         "players": {
-            "white": {"user": {"id": "me", "name": "Me"}, "rating": 1500},
-            "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500},
+            "white": {"user": {"id": "me", "name": "Me"}, "rating": 1500, "analysis": {"inaccuracy": 0, "mistake": 0, "blunder": 0, "acpl": 5}},
+            "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500, "analysis": {"inaccuracy": 0, "mistake": 0, "blunder": 1, "acpl": 140}},
         },
         "moves": "e4 e5 Qh5 Nc6 Bc4 Nf6 Qxf7#",
         // Centiseconds left after each move.
         "clocks": [60_000, 60_000, 59_000, 58_000, 57_500, 56_000, 57_000],
         "analysis": [{"eval": 30}, {"eval": 25}, {"eval": -40}, {"eval": -30}, {"eval": -35},
-            {"mate": 1, "judgment": {"name": "Blunder", "comment": "Checkmate is now unavoidable."}}, {"mate": 0}],
+            {"mate": 1, "best": "g7g6", "variation": "g6 Qf3 Nf6",
+             "judgment": {"name": "Blunder", "comment": "Checkmate is now unavoidable."}}, {"mate": 0}],
         "clock": {"initial": 600, "increment": 0, "totalTime": 600},
     }));
     frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": 130}));
@@ -1162,6 +1163,10 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     assert_eq!(review["analysis"][5]["judgment"], "Blunder");
     assert_eq!(review["analysis"][5]["mate_in"], 1);
     assert_eq!(review["analysis"][0]["eval_cp"], 30);
+    assert_eq!(review["analysis"][5]["best"], "g7g6");
+    assert_eq!(review["analysis"][5]["best_line"], json!(["g6", "Qf3", "Nf6"]), "Lichess's line, replayed");
+    assert_eq!(review["archive_analysis"]["acpl"], 5);
+    assert_eq!(review["opponent_analysis"]["blunders"], 1, "{review}");
 
     let fen = "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3";
     lichess.route("GET /api/cloud-eval", 200, json!({

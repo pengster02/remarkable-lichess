@@ -843,6 +843,9 @@ pub struct GameMoveAnalysis {
     // from-to UCI move. Only its shape is checked here; Review checks it is
     // legal there before drawing it (`game::replay::review_best_move`).
     pub best: Option<UciMove>,
+    // Lichess's suggested line from there, in SAN, starting with `best`.
+    // Bounded here; Review replays it before showing it.
+    pub variation: Option<String>,
 }
 
 // Independent fields admit conflicting scores. Picking a preferred field
@@ -862,6 +865,8 @@ pub struct MoveJudgment {
 // Generated captions are short. Truncating can change the advice, while
 // accepting arbitrary lengths can overwhelm the move sheet and its reply.
 const MAX_JUDGMENT_COMMENT_BYTES: usize = 512;
+// Lichess's variations run to about 20 SAN moves; one far longer is not one.
+const MAX_VARIATION_BYTES: usize = 1024;
 
 // GET /game/export/{id} (Accept: application/json) response -- confirmed
 // against lichess-org/api's games-exportOneGame.json.yaml example and
@@ -975,6 +980,12 @@ impl GameExport {
 
     pub(crate) fn review_analysis(&self, account_id: &str) -> Option<crate::protocol::GameAnalysisSummary> {
         self.players.as_ref()?.player(self.participant_color(account_id)?)
+            .analysis.as_ref().map(Into::into)
+    }
+
+    // The other seat's summary, once the account's own seat is known.
+    pub(crate) fn review_opponent_analysis(&self, account_id: &str) -> Option<crate::protocol::GameAnalysisSummary> {
+        self.players.as_ref()?.player(!self.participant_color(account_id)?)
             .analysis.as_ref().map(Into::into)
     }
 
@@ -1249,7 +1260,10 @@ where
         let best = entry.get("best").and_then(serde_json::Value::as_str)
             .and_then(|uci| uci.parse::<UciMove>().ok())
             .filter(|uci| matches!(uci, UciMove::Normal { .. }));
-        GameMoveAnalysis { score, judgment, best }
+        let variation = entry.get("variation").and_then(serde_json::Value::as_str)
+            .filter(|variation| variation.len() <= MAX_VARIATION_BYTES && !variation.trim().is_empty())
+            .map(str::to_owned);
+        GameMoveAnalysis { score, judgment, best, variation }
     }).collect())
 }
 
@@ -2017,18 +2031,23 @@ mod tests {
         let expected = GameAnalysisSummary {
             inaccuracies: None, mistakes: Some(0), blunders: None, acpl: Some(32), accuracy: Some(89),
         };
-        for (players, summary) in [
-            (json!({"white": account, "black": opponent}), Some(expected.clone())),
-            (json!({"white": opponent, "black": account}), Some(expected)),
-            (json!({"white": account, "black": account}), None),
-            (json!({"white": opponent, "black": opponent}), None),
-            (json!({"white": opponent, "black": {"name": "player", "analysis": {"accuracy": 99}}}), None),
-            (json!({"white": opponent, "black": {"user": {"id": "player"}, "analysis": {"accuracy": 101}}}), None),
+        let theirs = GameAnalysisSummary {
+            inaccuracies: None, mistakes: None, blunders: Some(12), acpl: None, accuracy: Some(46),
+        };
+        for (players, summary, opponent_summary) in [
+            (json!({"white": account, "black": opponent}), Some(expected.clone()), Some(theirs.clone())),
+            (json!({"white": opponent, "black": account}), Some(expected), Some(theirs.clone())),
+            (json!({"white": account, "black": account}), None, None),
+            (json!({"white": opponent, "black": opponent}), None, None),
+            (json!({"white": opponent, "black": {"name": "player", "analysis": {"accuracy": 99}}}), None, None),
+            // The seat is known though its own summary is not valid.
+            (json!({"white": opponent, "black": {"user": {"id": "player"}, "analysis": {"accuracy": 101}}}), None, Some(theirs)),
         ] {
             let export: GameExport = serde_json::from_value(json!({
                 "id": "abcd1234", "moves": "e4 e5", "rated": false, "players": players,
             })).unwrap();
             assert_eq!(export.review_analysis("player"), summary, "{players}");
+            assert_eq!(export.review_opponent_analysis("player"), opponent_summary, "{players}");
         }
     }
 
