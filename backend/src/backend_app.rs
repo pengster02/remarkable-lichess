@@ -7775,6 +7775,47 @@ mod cloud_evaluation_tests {
         }
     }
 
+    // Lichess's own answers, castling as king takes rook (e1h1).
+    #[tokio::test]
+    async fn real_cloud_answers_publish_their_lines() {
+        let server = MockServer::start().await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let cooldown = HeaderRetryCooldown::default();
+        let cases = [
+            ("r1bqk2r/ppp2ppp/2np1n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQK2R w KQkq - 0 6",
+                json!({"moves": "e1h1 e8h8 f1e1 a7a5 c1g5 h7h6 g5h4 c5a7 b1a3 g7g5", "cp": 18})),
+            ("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                json!({"moves": "e7e5 g1f3 b8c6 f1b5 g8f6 e1h1 f6e4 f1e1 e4d6 f3e5", "cp": 18})),
+            ("8/8/8/8/8/5k2/8/4K2q w - - 0 1",
+                json!({"moves": "e1d2 h1h4 d2c3 f3e2 c3b2 h4b4 b2c2 e2e3 c2c1 e3d3", "mate": -6})),
+        ];
+        let mut replies = Vec::new();
+        for (fen, pv) in cases {
+            let _mock = Mock::given(method("GET"))
+                .and(path("/api/cloud-eval"))
+                .and(query_param("fen", fen))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "fen": fen, "knodes": 2216040, "depth": 50, "pvs": [pv],
+                })))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let request = CloudEvaluationRequest { requested_fen: fen.into(), request_id: Some(1) };
+            replies.push(serde_json::to_value(LichessBackend::fetch_cloud_evaluation(&client, request, &cooldown).await).unwrap());
+        }
+        for reply in &replies {
+            assert_eq!(reply["type"], "CloudEvaluation", "{reply}");
+        }
+        let castle = &replies[0]["evaluation"];
+        assert_eq!(castle["best_move"], "e1g1", "the arrow goes to the king's square: {castle}");
+        assert_eq!(castle["best_line"], json!(["O-O", "O-O", "Re1", "a5", "Bg5", "h6", "Bh4", "Ba7", "Na3", "g5"]), "{castle}");
+        let ruy = &replies[1]["evaluation"];
+        assert_eq!(ruy["best_line"], json!(["e5", "Nf3", "Nc6", "Bb5", "Nf6", "O-O", "Nxe4", "Re1", "Nd6", "Nxe5"]), "{ruy}");
+        let mate = &replies[2]["evaluation"];
+        assert_eq!((&mate["mate_in"], &mate["best_move"]), (&json!(-6), &json!("e1d2")), "{mate}");
+        assert_eq!(mate["best_line"].as_array().map(Vec::len), Some(10), "{mate}");
+    }
+
     #[tokio::test]
     async fn cloud_lookup_errors_return_a_short_retry_notice() {
         let server = MockServer::start().await;
