@@ -853,7 +853,10 @@ impl GameSession {
         // move number, so a custom start allows one from the first move.
         let swiss_prevents_draw = self.paired_event == Some(PairedEvent::Swiss) && plies < SWISS_DRAW_MIN_PLIES;
         let rule_prevents_draw = self.rules.no_early_draw && plies < SWISS_DRAW_MIN_PLIES;
-        let eligible = started && self.start_ply + plies >= 2 && self.opponent_is_human
+        // And BotPlayer.offerDraw needs Game.drawable, which an abortable game
+        // is not: until both have moved in it, unless it is mandatory.
+        let abortable = plies < 2 && !self.is_mandatory();
+        let eligible = started && self.start_ply + plies >= 2 && !abortable && self.opponent_is_human
             && !swiss_prevents_draw && !rule_prevents_draw;
         // Against Stockfish a takeback needs only your own move: one ply on
         // its turn, two on yours (Takebacker playableByAi, opponent.isAi). A
@@ -2819,26 +2822,31 @@ mod tests {
     }
 
     // lila Game.playerCanOfferDraw counts g.ply from the start position's
-    // move number, so a custom start (a thematic arena) allows one at once.
+    // move number, so a thematic arena allows one at once; any other game is
+    // abortable, and so not drawable, until both have moved in it.
     #[test]
     fn a_draw_can_be_offered_from_the_first_move_of_a_later_position() {
         assert_eq!(start_ply("startpos"), 0);
         assert_eq!(start_ply("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"), 1);
         assert_eq!(start_ply("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"), 4);
         assert_eq!(start_ply("8/8/8/8/8/8/8/K1k5 w - - 0 0"), 0);
-        let draw = |fen: Option<&str>, moves: &str| {
+        let draw = |fen: Option<&str>, moves: &str, arena: bool| {
             let mut full = sample_full(moves);
             if let Some(fen) = fen {
                 full.variant.key = "fromPosition".into();
                 full.initial_fen = fen.into();
             }
+            full.tournament_id = arena.then(|| "arena-id".into());
             actions(&GameSession::from_game_full(&full, "my-id").unwrap().0).1
         };
-        assert!(!draw(None, "e2e4"));
-        assert!(draw(None, "e2e4 e7e5"));
+        assert!(!draw(None, "e2e4", false));
+        assert!(draw(None, "e2e4 e7e5", false));
+        assert!(!draw(None, "e2e4", true), "a standard start counts from ply 0");
         let later = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
-        assert!(draw(Some(later), ""));
-        assert!(draw(Some(later), "f1c4"));
+        assert!(draw(Some(later), "", true));
+        assert!(draw(Some(later), "f1c4", true));
+        assert!(!draw(Some(later), "f1c4", false), "a friend game is still abortable");
+        assert!(draw(Some(later), "f1c4 g8f6", false));
     }
 
     // Clock.moretimeable: Lichess answers 200 but gives nothing to a player
