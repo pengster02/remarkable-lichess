@@ -2879,7 +2879,31 @@ Rectangle {
                     moveHistoryDialog.showPageContaining(historyRows.itemAt(rowIndex))
                 }
 
-                Component.onCompleted: Qt.callLater(focusDisplayedMove)
+                // The rows change in place: a new move fills in or adds one
+                // row. Rebuilding every row cost time in proportion to the
+                // game's length on each move and redrew the whole page.
+                readonly property var scoreRows: boardScreen.moveRows()
+                property var shownRowKeys: []
+                onScoreRowsChanged: syncRows()
+
+                function syncRows() {
+                    var rows = moveHistoryDialog.scoreRows
+                    var next = []
+                    if (historyRowModel.count > rows.length)
+                        historyRowModel.remove(rows.length, historyRowModel.count - rows.length)
+                    for (var i = 0; i < rows.length; ++i) {
+                        var key = JSON.stringify(rows[i])
+                        next.push(key)
+                        if (i >= historyRowModel.count) historyRowModel.append({row: rows[i]})
+                        else if (shownRowKeys[i] !== key) historyRowModel.set(i, {row: rows[i]})
+                    }
+                    shownRowKeys = next
+                }
+
+                Component.onCompleted: {
+                    syncRows()
+                    Qt.callLater(focusDisplayedMove)
+                }
 
                 Text {
                     objectName: "boardMoveHistoryEmpty"
@@ -2904,16 +2928,16 @@ Rectangle {
                 }
                 Repeater {
                     id: historyRows
-                    model: boardScreen.moveRows()
+                    model: ListModel { id: historyRowModel }
 
                     MoveListRow {
-                        required property var modelData
+                        required property var row
                         objectName: "liveMoveRow"
                         width: parent.width
                         darkMode: boardScreen.darkMode
-                        moveNumber: modelData.number
-                        whiteMove: modelData.white
-                        blackMove: modelData.black
+                        moveNumber: row.number
+                        whiteMove: row.white
+                        blackMove: row.black
                         currentIndex: boardScreen.historyIndex
                         onMoveSelected: (fenIndex) => {
                             boardScreen.showHistoryPosition(fenIndex)

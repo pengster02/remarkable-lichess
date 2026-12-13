@@ -566,6 +566,88 @@ TestCase {
         compare(board.fen, nextFen)
     }
 
+    // A move fills in or adds one row of an open move list, and a takeback
+    // takes back only its own rows: the other rows stay the same objects, so
+    // a long game's list is neither rebuilt nor redrawn on each move.
+    function test_anOpenMoveListChangesOnlyTheRowsAMoveTouches() {
+        app.openGame("rows-in-place")
+        var snapshot = boardState("rows-in-place")
+        var boards = [
+            "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - ",
+            "rnbqkb1r/pppppppp/5n2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - ",
+            "rnbqkb1r/pppppppp/5n2/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - ",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - "
+        ]
+        var notation = ["Nf3", "Nf6", "Ng1", "Ng8"]
+        for (var ply = 1; ply <= 8; ply++) {
+            snapshot.move_history.push(notation[(ply - 1) % 4])
+            snapshot.position_history.push(boards[(ply - 1) % 4] + ply + " " + (1 + Math.floor(ply / 2)))
+        }
+        snapshot.fen = snapshot.position_history[8]
+        endpoint.reply(snapshot)
+        var board = screen.item
+        var loader = findChild(board, "moveHistoryLoader")
+        board.showMoves = true
+        tryVerify(function() { return loader.item !== null })
+        function rowsNow() {
+            var rows = []
+            function collect(item) {
+                if (item.objectName === "liveMoveRow") rows.push(item)
+                for (var i = 0; i < item.children.length; i++) collect(item.children[i])
+            }
+            collect(loader.item)
+            rows.sort(function(a, b) { return a.moveNumber - b.moveNumber })
+            return rows
+        }
+        var first = rowsNow()
+        compare(first.length, 4)
+        compare(first[3].blackMove.san, "Ng8")
+        var firstRowUpdates = 0
+        function countFirstRowUpdate() { firstRowUpdates += 1 }
+        first[0].rowChanged.connect(countFirstRowUpdate)
+
+        endpoint.reply(Object.assign({}, snapshot, {
+            fen: boards[0] + "9 5", turn: "black",
+            move_history: null, position_history: null, appended_move: "Nf3"
+        }))
+        var rows = rowsNow()
+        compare(rows.length, 5)
+        for (var i = 0; i < 4; i++) verify(rows[i] === first[i], "row " + (i + 1) + " was rebuilt")
+        compare(rows[4].moveNumber, 5)
+        compare(rows[4].whiteMove.san, "Nf3")
+        compare(rows[4].blackMove, null)
+        var added = rows[4]
+
+        endpoint.reply(Object.assign({}, snapshot, {
+            fen: boards[1] + "10 6", turn: "white",
+            move_history: null, position_history: null, appended_move: "Nf6"
+        }))
+        rows = rowsNow()
+        compare(rows.length, 5)
+        verify(rows[4] === added, "the filled-in row was rebuilt")
+        compare(rows[4].blackMove.san, "Nf6")
+        verify(findChild(rows[4], "blackMoveCell").isCurrent)
+        verify(!findChild(rows[4], "whiteMoveCell").isCurrent)
+        for (i = 0; i < 4; i++) verify(rows[i] === first[i], "row " + (i + 1) + " was rebuilt")
+
+        // Lichess takes back the last three plies.
+        var back = Object.assign({}, snapshot, {
+            fen: snapshot.position_history[7], turn: "black",
+            move_history: snapshot.move_history.slice(0, 7),
+            position_history: snapshot.position_history.slice(0, 8)
+        })
+        endpoint.reply(back)
+        rows = rowsNow()
+        compare(board.moveHistory.length, 7)
+        compare(rows.length, 4)
+        for (i = 0; i < 4; i++) verify(rows[i] === first[i], "row " + (i + 1) + " was rebuilt")
+        compare(rows[3].whiteMove.san, "Ng1")
+        compare(rows[3].blackMove, null)
+        verify(findChild(rows[3], "whiteMoveCell").isCurrent)
+        compare(firstRowUpdates, 0)
+        first[0].rowChanged.disconnect(countFirstRowUpdate)
+    }
+
     function test_liveMovesEmptyOrShortHistoryFitsWithoutPaging_data() {
         return [{tag: "empty", plies: 0}, {tag: "one move", plies: 1}]
     }

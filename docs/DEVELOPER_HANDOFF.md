@@ -375,6 +375,11 @@ Minimum emulator smoke test:
 - Result, termination, speed, variant, clock, annotation, and move-row display
   mappings live in `ChessDisplay.qml`. Live and review history both render the
   same `MoveListRow`; do not reintroduce screen-specific move tokens.
+  The live Moves dialog keeps its rows in a `ListModel` that `syncRows()`
+  changes in place: a move fills in or adds one row and a takeback removes
+  only its own, so an open list neither rebuilds nor redraws the other rows.
+  Binding the Repeater to `moveRows()` rebuilt every row on each move, which
+  took 1.7 s per move at 600 plies on a desktop.
   Game History cards keep result and ratings in view, elide long opponent
   names, and omit the analysis line when the game has no analysis.
 - `EinkPagedFlickable` uses the same page starts for navigation and numbering.
