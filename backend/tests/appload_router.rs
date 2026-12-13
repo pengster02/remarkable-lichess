@@ -1245,7 +1245,8 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
 /// with clocks and Lichess's analysis, and positions get cloud evaluations,
 /// or a plain "unavailable" when Lichess has none. A side line saved in the
 /// review is there again when the game is reviewed anew. Evaluations still
-/// waiting when the review drops its queue are never answered.
+/// waiting when the review drops its queue, or when another review replaces
+/// it, are never answered.
 #[cfg(feature = "test-endpoint")]
 fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let (lichess, mut frontend) = signed_in("review");
@@ -1398,6 +1399,30 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let replies = frontend.read_until("an evaluation after the cancel", |replies| answered(replies, 140));
     let cloud = replies.iter().find(|reply| reply["request_id"] == 140).unwrap();
     assert_eq!((&cloud["type"], &cloud["evaluation"]["best_line"]), (&json!("CloudEvaluation"), &json!(["Nf6"])), "{cloud}");
+
+    // A new review replaces the open one without a cancel: its queue hangs
+    // up too, and what waited in it is never sent or answered.
+    let hung_up = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {CLOUD}")).count();
+    let (asked, closed) = (cloud_reads(), hung_up());
+    lichess.stream(CLOUD);
+    evaluate(&frontend, 145, 136);
+    evaluate(&frontend, 146, 136);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cloud_reads() == asked {
+        assert!(Instant::now() < deadline, "the slow evaluation was never read: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0001", "request_id": 147}));
+    let replies = frontend.read_until("the replacing review", |replies| answered(replies, 147));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while hung_up() == closed {
+        assert!(Instant::now() < deadline, "the replaced review's evaluation was never hung up: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let later = settle(&mut frontend, "the replaced review's evaluations");
+    let stale = |reply: &Value| [145, 146].contains(&reply["request_id"].as_u64().unwrap_or(0));
+    assert!(!replies.iter().chain(&later).any(stale), "{replies:#?} {later:#?}");
+    assert_eq!(cloud_reads(), asked + 1, "the queued evaluation is dropped, not sent: {:#?}", lichess.requests());
 }
 
 /// The social side of a live game: a chat preset goes to Lichess once, any
