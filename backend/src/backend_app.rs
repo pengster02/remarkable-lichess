@@ -4080,13 +4080,31 @@ async fn read_account_events(
                         }
                         let board_supported = game_start_board_support(&game);
                         let paired_event = game.paired_event();
-                        let mut list = games.list.lock().expect("home game list lock poisoned");
-                        list.note_source(&game.id, game.source.as_deref());
-                        list.note_event(&game.id, paired_event);
-                        let home_game = ongoing_game_from_start(&game, board_supported)
-                            .filter(|_| previewed_games.insert(game.id.clone()))
-                            .and_then(|preview| list.record_preview(attachment_requested_at, crate::boot_clock::now(), preview, !first_announcement))
-                            .map(Box::new);
+                        let home_game = {
+                            let mut list = games.list.lock().expect("home game list lock poisoned");
+                            list.note_source(&game.id, game.source.as_deref());
+                            list.note_event(&game.id, paired_event);
+                            ongoing_game_from_start(&game, board_supported)
+                                .filter(|_| previewed_games.insert(game.id.clone()))
+                                .and_then(|preview| list.record_preview(attachment_requested_at, crate::boot_clock::now(), preview, !first_announcement))
+                                .map(Box::new)
+                        };
+                        // A game's own stream names an arena (tournamentId) but
+                        // never a Swiss, nor a seek, so a board opened before
+                        // this announcement (from Home's cache, just after
+                        // start-up) takes them now: an event's rules and
+                        // first-move clock, and a seek's New opponent at the end.
+                        let from_seek = matches!(game.source.as_deref(), Some("lobby" | "pool")) &&
+                            matches!(game.speed.as_deref(), Some("rapid" | "classical" | "correspondence"));
+                        if paired_event.is_some() || from_seek {
+                            if let Some(session) = board_session.lock().await.as_mut().filter(|session| session.game_id == game.id) {
+                                session.from_seek |= from_seek;
+                                if let Some(event) = paired_event.filter(|_| session.paired_event.is_none()) {
+                                    session.paired_event = Some(event);
+                                    send_board_update_locked(replier, write_lock, session.board_update());
+                                }
+                            }
+                        }
                         if !first_announcement {
                             if let Some(game) = home_game {
                                 send_locked(replier, write_lock, &BackendMessage::HomeGameUpdated { game });

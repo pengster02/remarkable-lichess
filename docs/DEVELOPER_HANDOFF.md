@@ -813,11 +813,16 @@ Minimum emulator smoke test:
   level, with the same clock or days, mode and From Position `fen`, colors
   swapped. New opponent is a `CreateSeek` with the same clock and mode, only for
   `lobby`/`pool` games at Rapid or slower; `gameFull` has no `source`, so
-  `HomeGameList` records it from the playing list and `gameStart`. No terms are
+  `HomeGameList` records it from the playing list and `gameStart`, and a board
+  opened before either takes it from that `gameStart`. No terms are
   sent for arena, Swiss or simul games (`paired_event`), unlimited or
   part-minute clocks, or an unverified side.
 - `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`
-  marks an event game. The board offers no chat presets there (lila
+  marks an event game. `gameFull` names an arena (`tournamentId`) but never a
+  Swiss, so the backend takes the event from the playing list and `gameStart`;
+  a board opened before either (from Home's cache just after start-up) takes
+  it from the `gameStart` that Lichess sends for every ongoing game when the
+  account stream connects. The board offers no chat presets there (lila
   `RoundGame.hasChat`; the backend refuses them too), and a board showing a
   finished event game opens a new start of the same kind of event
   (`main.qml` `followEventPairing`), as Lichess redirects its players: the
