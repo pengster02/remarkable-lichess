@@ -283,10 +283,12 @@ STEPS=3000 ./scripts/monkey.sh 1 2 3 4
 requests with replies harvested from the QML suite's own backend messages,
 injects messages, navigates, and lets time pass (timers fire, the wall clock
 moves on or back). The script harvests once into its scratch directory
-(`FRESH=1` again after protocol changes), runs the seeds in parallel, and
-fails on any exception or warning other than the app's log of an injected
-backend error. A failing seed replays exactly with the same seed, `STEPS`
-and harvest; turn what it finds into a test in `frontend/tests`.
+(`FRESH=1` again after protocol changes). Of each message type it keeps one of
+each shape (the fields filled, and the paired event), then others at random up
+to 40, so rare boards such as a Swiss deadline stay in. It runs the seeds in
+parallel and fails on any exception or warning other than the app's log of an
+injected backend error. A failing seed replays exactly with the same seed,
+`STEPS` and harvest; turn what it finds into a test in `frontend/tests`.
 
 Always also run:
 

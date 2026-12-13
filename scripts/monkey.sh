@@ -54,10 +54,30 @@ for line in open(sys.argv[1], errors="replace"):
         message = json.loads(raw)
     except ValueError:
         continue
-    if isinstance(message, dict) and message.get("type"):
-        by[message["type"]].append(message)
+    if not isinstance(message, dict) or not message.get("type"):
+        continue
+    # A board always carries these (protocol.rs BoardState); a test's
+    # trimmed board is not one the backend can send.
+    if message["type"] == "BoardState" and not all(
+            k in message for k in ("fen", "turn", "white_time_ms", "black_time_ms", "legal_moves")):
+        continue
+    by[message["type"]].append(message)
+# One message of each shape first (the fields it fills, and the event that
+# paired a game), so rare variants such as a Swiss deadline or a finish are
+# not sampled away; then random others, up to 40 a type or one per shape.
+def shape(message):
+    filled = sorted(k for k, v in message.items() if v not in (None, "", [], {}))
+    return (tuple(filled), str(message.get("paired_event")))
 random.seed(1)
-lib = {t: (random.sample(v, 40) if len(v) > 40 else v) for t, v in sorted(by.items())}
+lib = {}
+for kind, messages in sorted(by.items()):
+    shapes = collections.defaultdict(list)
+    for message in messages:
+        shapes[shape(message)].append(message)
+    picked = [random.choice(group) for _, group in sorted(shapes.items())]
+    rest = [m for m in messages if not any(m is p for p in picked)]
+    room = max(0, 40 - len(picked))
+    lib[kind] = picked + random.sample(rest, min(room, len(rest)))
 if not lib:
     sys.exit("monkey.sh: the harvest found no messages; see harvest.log")
 with open(sys.argv[2], "w") as out:
