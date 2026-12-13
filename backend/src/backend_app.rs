@@ -1875,7 +1875,9 @@ pub struct LichessBackend {
     account_profile: Arc<AccountProfile>,
     history_load: Option<GameRequest>,
     // A screen-local timer loses the History wait on reentry, while an
-    // API-wide gate would also block independent game reads.
+    // API-wide gate would also block independent game reads. Lichess limits
+    // these downloads by address (api.ip.download) as well as by user, so
+    // this wait, and the export one, outlast a switch of account.
     history_retry_after: Arc<Mutex<Option<RetryWait>>>,
     pgn_export: Option<GameRequest>,
     // Serialize both formats of the same export route. Per-format gates allow
@@ -1890,7 +1892,8 @@ pub struct LichessBackend {
     opening_cooldown: HeaderRetryCooldown,
     cloud_evaluations: Option<CloudEvaluationQueue>,
     // A per-review wait could be bypassed by opening another game. Sharing
-    // it with other analysis would also stop unrelated requests.
+    // it with other analysis would also stop unrelated requests. Lichess
+    // limits cloud evaluations by address (cloud-eval.api.ip), not account.
     cloud_cooldown: HeaderRetryCooldown,
     // A screen timer misses reloads and separate timers let method switches bypass the wait.
     // A profile-wide gate would hold back Home ratings. Separate grant and
