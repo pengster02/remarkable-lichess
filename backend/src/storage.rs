@@ -18,8 +18,24 @@ pub(crate) fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
     let result = write.and_then(|()| fs::rename(&temporary, path));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
+    } else {
+        sync_parent(path);
     }
     result
+}
+
+// A rename lives in the directory: until that is on disk, a power cut (the
+// tablet's battery running out) can bring the old file back. Best effort,
+// since the file itself is already written.
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
+        if let Ok(directory) = fs::File::open(directory) {
+            let _ = directory.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Writes the file only if none exists yet, all at once: false when one does.
@@ -43,6 +59,9 @@ pub(crate) fn create(path: &Path, contents: &[u8]) -> io::Result<bool> {
         Err(error) => Err(error),
     });
     let _ = fs::remove_file(&temporary);
+    if result.as_ref().is_ok_and(|created| *created) {
+        sync_parent(path);
+    }
     result
 }
 

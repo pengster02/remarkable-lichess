@@ -2252,6 +2252,32 @@ fn a_qr_sign_in_from_the_phone() {
     assert!(!frontend.config_dir().join("token").exists());
 
     lichess.route(TOKEN, 200, json!({"token_type": "Bearer", "access_token": "lio_qr", "expires_in": 31_536_000}));
+    // A minted token lives a year at Lichess: one the sign-in cannot use is
+    // revoked, whether verification fails or the player walks away.
+    lichess.route("DELETE /api/token", 200, json!({}));
+    let revokes = || lichess.requests().iter().filter(|request| *request == "DELETE /api/token").count();
+    let wait_for_revokes = |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while revokes() < count {
+            assert!(Instant::now() < deadline, "the unused token was not revoked: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let grant = json!({"lio_qr": {"userId": "me", "scopes": "board:play,challenge:read,challenge:write"}});
+    lichess.route("POST /api/token/test", 200, json!({"lio_qr": null}));
+    let (redirect, state) = start(&mut frontend, 405);
+    assert!(phone_visits(&redirect, &format!("code=abc&state={state}")).starts_with("HTTP/1.1 200"));
+    let unconfirmed = |reply: &Value| reply["type"] == "LoginFailed" && reply["request_id"] == 405;
+    frontend.read_until("the unconfirmed token", |replies| replies.iter().any(unconfirmed));
+    wait_for_revokes(1);
+    lichess.route("POST /api/token/test", 200, grant.clone());
+    let (redirect, state) = start(&mut frontend, 406);
+    assert!(phone_visits(&redirect, &format!("code=abc&state={state}")).starts_with("HTTP/1.1 200"));
+    frontend.read_until("the verified code", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CancelLogin", "request_id": 406}));
+    wait_for_revokes(2);
+    assert!(!frontend.config_dir().join("token").exists());
+
     let (redirect, state) = start(&mut frontend, 403);
     let before = exchanges();
     assert!(phone_visits(&redirect, "code=abc&state=forged").starts_with("HTTP/1.1 404"), "a forged visit is turned away");
@@ -2267,6 +2293,8 @@ fn a_qr_sign_in_from_the_phone() {
     let replies = frontend.read_until("the sign-in", |replies| has_type(replies, "TokenVerified"));
     assert_eq!(replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap()["username"], "Me");
     assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap().trim(), "lio_qr");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(revokes(), 2, "the installed token is kept: {:#?}", lichess.requests());
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the
@@ -4056,22 +4084,29 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
     assert!(!token_file.exists(), "a refused token is not saved");
 
     let rejected = "Lichess rejected this sign-in. Check the token and its permissions.";
+    // The account read took the token, so a grant not found yet is a
+    // replica behind (lila AccessTokenApi.test reads one), not a refusal.
     lichess.route("POST /api/token/test", 200, json!({"lip_revoked": null}));
     let revoked = refused(&mut frontend, "lip_revoked", 123);
-    assert_eq!(revoked["reason"], rejected, "{revoked}");
+    assert_eq!(revoked["reason"], "Could not verify your sign-in. Lichess has not confirmed this token yet. Try again in a moment.", "{revoked}");
     lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "someone", "scopes": "board:play"}}));
     let other = refused(&mut frontend, "lip_other", 124);
     assert_eq!(other["reason"], "Could not verify your sign-in. Lichess named another account for this token.", "{other}");
     lichess.route("GET /api/account", 401, json!({"error": "No such token"}));
     let unknown = refused(&mut frontend, "lip_unknown", 125);
     assert_eq!(unknown["reason"], rejected, "{unknown}");
+    // The account read needs no scope, so a 403 is a block in front of
+    // Lichess, not a verdict on the token.
+    lichess.route("GET /api/account", 403, json!({"error": "Forbidden"}));
+    let blocked = refused(&mut frontend, "lip_blocked", 126);
+    assert_ne!(blocked["reason"], rejected, "{blocked}");
     lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
     // A screen from before request IDs is told plainly, with no request to match.
     lichess.route("POST /api/token/test", 200, json!({"lip_revoked": null}));
     frontend.send(json!({"type": "SaveToken", "token": "lip_revoked"}));
     let replies = frontend.read_until("the older screen's refusal", |replies| has_type(replies, "TokenInvalid"));
     let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
-    assert_eq!(invalid["reason"], "Lichess rejected the sign-in.", "{invalid}");
+    assert_eq!(invalid["reason"], "Could not verify the token.", "{invalid}");
     assert!(!token_file.exists(), "no refused token is saved");
 
     lichess.route("POST /api/token/test", 200, json!({"lip_good": {"userId": "me", "scopes": "board:play,challenge:read"}}));
