@@ -505,11 +505,23 @@ impl HomeGameList {
                 fill_home_preview_details(&mut game, listed);
                 *listed = game;
             } else {
-                games.push(game);
+                let rank = home_rank(&game);
+                let at = games.iter().position(|listed| home_rank(listed) >= rank).unwrap_or(games.len());
+                games.insert(at, game);
             }
         }
         games
     }
+}
+
+// Where a game a start event adds goes among the listed ones, which keep
+// Lichess's order: lila's Pov.priority puts real-time games before the rest
+// and, within each, your turn first; a game that has just started is the
+// freshest and has not moved, so it leads its group. The finer keys
+// (time left, last move) are not in a summary.
+fn home_rank(game: &OngoingGameSummary) -> u8 {
+    let realtime = game.speed.as_deref().is_some_and(|speed| speed != "correspondence");
+    u8::from(!realtime) * 2 + u8::from(!game.is_my_turn)
 }
 
 // Keep replay and acceptance on the same snapshot. A UI-only copy loses reloads,
@@ -529,8 +541,10 @@ struct ChallengeList {
     announced_games: HashSet<String>,
     // Opponents' rematch offers, which only the account stream announces: a
     // list read never shows them, so each read keeps them listed.
-    // Lichess sends no cancel for an offer withdrawn, declined on lichess.org
-    // or expired, so a newer offer for the game replaces it and age ends it.
+    // A withdrawn offer comes back as challengeCanceled (lila's EventStream
+    // passes RematchCancel on as one), which removes it like any challenge;
+    // nothing announces one that expires or whose cancel was missed, so a
+    // newer offer for the game replaces it and age ends it.
     rematch_offers: Vec<(ChallengeInfo, BoardSupport, Instant)>,
 }
 
@@ -3823,7 +3837,8 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
     let variant = c.terms.variant.map(|variant| variant.key);
     let info = ChallengeInfo {
         id: c.id,
-        challenger: c.challenger.name,
+        // As Lichess's challenge menu names a challenger who is not signed in.
+        challenger: c.challenger.map(|user| user.name).unwrap_or_else(|| "Anonymous".to_owned()),
         limit_seconds: clock.limit,
         increment_seconds: clock.increment,
         time_control,
@@ -3929,6 +3944,19 @@ mod challenge_list_tests {
     use super::{challenge_info, challenge_list_reply, AccountGames, BackendMessage, ChallengeList};
 
     #[test]
+    fn a_challenger_who_is_not_signed_in_is_named_as_lichess_names_them() {
+        let (anonymous, _) = challenge_info(serde_json::from_value(serde_json::json!({
+            "id": "anon0001", "challenger": null, "rated": false, "speed": "correspondence",
+            "variant": {"key": "standard", "name": "Standard"}, "timeControl": {"type": "unlimited"},
+        })).unwrap());
+        assert_eq!(anonymous.challenger, "Anonymous");
+        let (named, _) = challenge_info(serde_json::from_value(serde_json::json!({
+            "id": "named001", "challenger": {"id": "owl", "name": "Owl"},
+        })).unwrap());
+        assert_eq!(named.challenger, "Owl");
+    }
+
+    #[test]
     fn a_rematch_offer_stays_listed_through_reads_until_answered() {
         let mut list = ChallengeList::default();
         let games = AccountGames::default();
@@ -3975,13 +4003,18 @@ mod challenge_list_tests {
         assert_eq!(list.offer_rematch(info, support, now), None);
         assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
 
-        // Lichess sends no cancel when an offer is withdrawn: the next offer
-        // for the same game, under a new id, replaces it.
         let fresh = |id: &str| {
             let (mut info, support) = offer();
             info.id = id.to_owned();
             (info, support)
         };
+        // A withdrawn offer's challengeCanceled takes it off for good.
+        let (info, support) = fresh("withdraw");
+        assert!(list.offer_rematch(info, support, now).is_some());
+        assert_eq!(list.observe_resolution("withdraw").map(|listed| listed.len()), Some(1));
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
+        // When that cancel is missed, the next offer for the same game,
+        // under a new id, replaces it.
         let (info, support) = fresh("first001");
         assert!(list.offer_rematch(info, support, now).is_some());
         let (info, support) = fresh("second01");
@@ -4654,9 +4687,12 @@ fn ongoing_game_summary(game: PlayingGame) -> OngoingGameSummary {
         "ultraBullet" | "bullet" | "blitz" | "rapid" | "classical" | "correspondence"));
     let correspondence = speed.as_deref() == Some("correspondence");
     // Like the deadline, show only the account's own running time: on the
-    // opponent's turn the clock would read as theirs.
+    // opponent's turn the clock would read as theirs. And only once the
+    // account has moved, as lila's lobby shows it (playing.ts: secondsLeft &&
+    // hasMoved, else "Your turn"): before that the clock stands at its start
+    // while Lichess's first-move timer runs.
     let seconds_left = game.seconds_left
-        .filter(|_| game.is_my_turn && speed.is_some())
+        .filter(|_| game.is_my_turn && speed.is_some() && game.has_moved == Some(true))
         .and_then(|seconds| u32::try_from(seconds).ok());
     let clock_seconds_left = seconds_left.filter(|_| !correspondence);
     OngoingGameSummary {
@@ -4677,8 +4713,9 @@ fn ongoing_game_summary(game: PlayingGame) -> OngoingGameSummary {
         last_move: game.last_move.as_deref().and_then(thumbnail_last_move),
         speed,
         // Lichess starts a clock once both sides have moved, so on the
-        // account's turn its own first move is the signal.
-        clock_running: clock_seconds_left.is_some() && game.has_moved == Some(true),
+        // account's turn its own first move is the signal, which every shown
+        // clock has passed.
+        clock_running: clock_seconds_left.is_some(),
         clock_seconds_left,
     }
 }
@@ -4836,7 +4873,7 @@ mod game_board_support_tests {
     fn home_preserves_start_clocks_until_a_newer_list_supersedes_them() {
         let start = |id, turn, compatible| {
             let event = serde_json::from_value(json!({
-                "id": id, "isMyTurn": turn, "speed": "correspondence", "secondsLeft": 90,
+                "id": id, "isMyTurn": turn, "speed": "correspondence", "secondsLeft": 90, "hasMoved": true,
                 "variant": {"key": "standard", "name": "Standard"},
                 "opponent": {"username": "Opponent", "rating": 1575},
                 "compat": {"board": compatible},
@@ -4857,8 +4894,10 @@ mod game_board_support_tests {
 
         let received_at = now + Duration::from_millis(1350);
         let replay = list.replay(received_at).unwrap();
-        assert_eq!(replay.games[0].correspondence_age_ms, Some(1350));
-        assert_eq!(replay.games[1].correspondence_age_ms, Some(350));
+        // The later start leads its group, as the fresher game.
+        assert_eq!(replay.games[0].game_id, "second");
+        assert_eq!(replay.games[0].correspondence_age_ms, Some(350));
+        assert_eq!(replay.games[1].correspondence_age_ms, Some(1350));
         assert!(list.finish("first", None, false).first);
         assert!(list.record_preview(received_at, received_at, first.clone(), true).is_none());
         let rows = list.record(now + Duration::from_millis(500), received_at, vec![first]);
@@ -4874,7 +4913,7 @@ mod game_board_support_tests {
     #[test]
     fn home_orders_reconnect_replays_by_request_and_ages_clocks_from_receipt() {
         let game = |id, my_turn| ongoing_game_summary(serde_json::from_value(json!({
-            "gameId": id, "isMyTurn": my_turn, "speed": "correspondence", "secondsLeft": 100,
+            "gameId": id, "isMyTurn": my_turn, "speed": "correspondence", "secondsLeft": 100, "hasMoved": true,
         })).unwrap());
         let mut list = HomeGameList::default();
         let now = Instant::now();
@@ -4973,7 +5012,7 @@ mod game_board_support_tests {
         ] {
             let game = serde_json::from_value(json!({
                 "gameId": "game1234", "isMyTurn": true, "speed": speed, "source": source,
-                "variant": variant, "opponent": opponent, "secondsLeft": 1200,
+                "variant": variant, "opponent": opponent, "secondsLeft": 1200, "hasMoved": true,
             })).unwrap();
             let summary = ongoing_game_summary(game);
             assert_eq!(summary.board_supported, supported, "{speed}, {source:?}, {opponent}");
@@ -5044,11 +5083,16 @@ mod game_board_support_tests {
         assert!(running.clock_running);
         assert_eq!(running.correspondence_seconds_left, None);
         assert_eq!(running.speed.as_deref(), Some("blitz"));
-        // Before the account's first move Lichess counts the first-move timer.
+        // Before the account's first move the clock stands at its start
+        // while Lichess counts the first-move timer: lila's lobby says "Your
+        // turn" instead of a time, the deadline too.
         for has_moved in [Some(false), None] {
             let waiting = row("rapid", true, has_moved);
-            assert_eq!(waiting.clock_seconds_left, Some(151));
+            assert_eq!(waiting.clock_seconds_left, None);
             assert!(!waiting.clock_running);
+            assert!(waiting.is_my_turn);
+            let unanswered = row("correspondence", true, has_moved);
+            assert_eq!(unanswered.correspondence_seconds_left, None);
         }
         let theirs = row("classical", false, Some(true));
         assert_eq!(theirs.clock_seconds_left, None);
@@ -5057,6 +5101,37 @@ mod game_board_support_tests {
         assert_eq!(correspondence.correspondence_seconds_left, Some(151));
         assert_eq!(correspondence.clock_seconds_left, None);
         assert!(!correspondence.clock_running);
+    }
+
+    #[test]
+    fn a_started_game_joins_the_list_where_lichess_would_put_it() {
+        let game = |id: &str, speed: &str, my_turn: bool| ongoing_game_summary(serde_json::from_value(json!({
+            "gameId": id, "isMyTurn": my_turn, "speed": speed, "secondsLeft": 300, "hasMoved": true,
+        })).unwrap());
+        let ids = |games: Vec<OngoingGameSummary>| games.into_iter().map(|game| game.game_id).collect::<Vec<_>>();
+        let listed = vec![
+            game("rtmine01", "rapid", true), game("rttheirs", "classical", false),
+            game("comine01", "correspondence", true), game("cotheirs", "correspondence", false),
+        ];
+        for (preview, expected) in [
+            // lila Pov.priority: real-time first, then your turn; a new game leads its group.
+            (game("newrtmin", "blitz", true), ["newrtmin", "rtmine01", "rttheirs", "comine01", "cotheirs"]),
+            (game("newrtthr", "rapid", false), ["rtmine01", "newrtthr", "rttheirs", "comine01", "cotheirs"]),
+            (game("newcomin", "correspondence", true), ["rtmine01", "rttheirs", "newcomin", "comine01", "cotheirs"]),
+            (game("newcothr", "correspondence", false), ["rtmine01", "rttheirs", "comine01", "newcothr", "cotheirs"]),
+        ] {
+            let mut list = HomeGameList::default();
+            let now = Instant::now();
+            list.record(now, now, listed.clone());
+            let later = now + Duration::from_millis(10);
+            list.record_preview(later, later, preview, false);
+            assert_eq!(ids(list.replay(later).unwrap().games), expected);
+        }
+        // Listed games keep Lichess's order, whatever it is.
+        let mut list = HomeGameList::default();
+        let now = Instant::now();
+        let odd = vec![game("cotheirs", "correspondence", false), game("rtmine01", "rapid", true)];
+        assert_eq!(ids(list.record(now, now, odd)), ["cotheirs", "rtmine01"]);
     }
 
     #[test]
@@ -6085,6 +6160,7 @@ impl AppLoadBackend for LichessBackend {
             FrontendMessage::SaveSettings {
                 request_id,
                 dark_mode,
+                auto_queen,
                 auto_queen_promotion,
                 confirm_moves,
                 move_confirmation,
@@ -6103,7 +6179,8 @@ impl AppLoadBackend for LichessBackend {
                     request_id,
                     crate::settings::AppSettings {
                         dark_mode: dark_mode.unwrap_or_else(|| crate::settings::load(&self.settings_path).dark_mode),
-                        auto_queen_promotion,
+                        auto_queen: crate::settings::AutoQueen::resolve(auto_queen.as_deref(), auto_queen_promotion)
+                            .unwrap_or_else(|| crate::settings::load(&self.settings_path).auto_queen),
                         // A bad or missing choice keeps the saved one rather
                         // than switching confirmation on or off unasked.
                         confirm_moves: crate::settings::ConfirmMoves::resolve(confirm_moves.as_deref(), move_confirmation)

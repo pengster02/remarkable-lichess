@@ -641,7 +641,7 @@ Rectangle {
         matchRequestId = nextRequestId()
         matchSummary = username + " · " + timeControlDescription() + " · " +
             (rated ? "Rated" : "Casual") + " · " + colorDescription(selectedColor) +
-            (startFenApplies ? " · From position" : "")
+            (startFenApplies ? " · From Position" : "")
         waitingLabel = "Sending challenge…"
         formError = ""
         pendingAction = "challenge"

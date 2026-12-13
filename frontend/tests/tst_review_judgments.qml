@@ -652,6 +652,26 @@ TestCase {
                                        {from: "b7", to: "b8", innerInk: grey, promotion: "n"}])
     }
 
+    // An underpromotion beside a queen arrow on the same squares is another
+    // move (lila matches the whole UCI), so it keeps its own mark.
+    function test_anUnderpromotionBesideAQueenArrowKeepsItsMark() {
+        var pf = ["4k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "1Q2k3/8/8/8/8/8/8/4K3 b - - 0 1",
+                  "1Q6/3k4/8/8/8/8/8/4K3 w - - 1 2"]
+        screen.item.selectGameForReview({game_id: "underpromotion", opponent_name: "Owl", result: "win",
+                                         your_color: "white"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, moves: ["b8=Q+", "Kd7"], fens: pf,
+                        variation_storage: true,
+                        analysis: [{eval_cp: 900, judgment: "Inaccuracy", best: "b7b8q"}, {eval_cp: 900}]})
+        var review = screen.item
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "ReviewVariations", review_id: request.review_id, variations: {positions: [
+            {ply: 0, fen: pf[0], nodes: [{parent: null, san: "b8=N", fen: "1N2k3/8/8/8/8/8/8/4K3 b - - 0 1"}]}]}})
+        review.currentIndex = 0
+        compare(review.overlayArrows, [{from: "b7", to: "b8", innerInk: grey, promotion: "n"},
+                                       {from: "b7", to: "b8", promotion: "q", innerInk: "#315f7c"}])
+    }
+
     // --- Cloud line ----------------------------------------------------------
 
     function cloudReply(review, evaluation) {

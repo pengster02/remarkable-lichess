@@ -375,7 +375,11 @@ pub struct ChallengeTerms {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct IncomingChallenge {
     pub id: String,
-    pub challenger: ChallengeUser,
+    // Null from a challenger who is not signed in (lila Challenger.Anonymous:
+    // challenge JsonView writes challengerUser, which lila's own UI types as
+    // optional). Required, one such row failed the whole list.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub challenger: Option<ChallengeUser>,
     #[serde(flatten)]
     pub terms: ChallengeTerms,
     pub rated: Option<bool>,
@@ -398,7 +402,10 @@ pub struct ChallengeDetails {
 // modeling "in" (challenges targeted at you), matching what this app surfaces.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ChallengeListResponse {
-    #[serde(rename = "in")]
+    // A row this app cannot read drops alone; failing the list would hide
+    // every other invitation until that one expires (two weeks for an
+    // unlimited one).
+    #[serde(rename = "in", deserialize_with = "deserialize_readable_rows")]
     pub incoming: Vec<IncomingChallenge>,
 }
 
@@ -1044,6 +1051,15 @@ impl From<TextValue> for GameWinner {
     }
 }
 
+fn deserialize_readable_rows<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let rows = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(rows.into_iter().filter_map(|row| serde_json::from_value(row).ok()).collect())
+}
+
 fn deserialize_optional_metadata<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1329,8 +1345,14 @@ mod tests {
             panic!("a challenge event keeps its challenge");
         };
         assert_eq!((challenge.id.as_str(), challenge.rematch_of.as_deref()), ("H9fIRZUk", None));
+        // Without a challenger it is one who is not signed in, as Lichess sends it.
+        let json = r#"{"type":"challenge","challenge":{"id":"H9fIRZUk","challenger":null}}"#;
+        let EventStreamMessage::Challenge { challenge: Some(anonymous) } = serde_json::from_str::<EventStreamMessage>(json).unwrap() else {
+            panic!("an anonymous challenge keeps its challenge");
+        };
+        assert_eq!((anonymous.id.as_str(), anonymous.challenger.as_ref()), ("H9fIRZUk", None));
         // An unusable payload still reads as a challenge event, which prompts a list read.
-        for payload in [r#"{"id":"H9fIRZUk"}"#, "42", "null"] {
+        for payload in [r#"{"challenger":{"id":"bot1","name":"Bot1"}}"#, "42", "null"] {
             let json = format!(r#"{{"type":"challenge","challenge":{payload}}}"#);
             assert_eq!(serde_json::from_str::<EventStreamMessage>(&json).unwrap(), EventStreamMessage::Challenge { challenge: None }, "{payload}");
         }
@@ -1661,6 +1683,29 @@ mod tests {
             assert_eq!(parsed.created_at, Some(123));
             assert_eq!(parsed.speed.as_deref(), Some("rapid"));
         }
+    }
+
+    #[test]
+    fn an_anonymous_challenger_or_an_unreadable_row_keeps_the_rest_of_the_list() {
+        let json = r#"{"in":[
+            {"id":"anon0001","status":"created","challenger":null,"destUser":{"id":"me","name":"Me"},
+             "variant":{"key":"standard","name":"Standard"},"rated":false,"speed":"correspondence",
+             "timeControl":{"type":"unlimited"},"color":"random","finalColor":"white"},
+            {"id":"named001","challenger":{"id":"owl","name":"Owl","rating":1500,"provisional":true},
+             "timeControl":{"type":"clock","limit":600,"increment":5}},
+            {"challenger":{"id":"noid","name":"No id"}},
+            {"id":"nouser01"},
+            {"id":"badchall","challenger":"someone"}
+        ],"out":[]}"#;
+        let parsed: ChallengeListResponse = serde_json::from_str(json).unwrap();
+        let ids = parsed.incoming.iter().map(|c| c.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids, ["anon0001", "named001", "nouser01", "badchall"]);
+        assert_eq!(parsed.incoming[0].challenger, None);
+        assert_eq!(parsed.incoming[1].challenger.as_ref().map(|user| user.name.as_str()), Some("Owl"));
+        assert_eq!(parsed.incoming[2].challenger, None);
+        assert_eq!(parsed.incoming[3].challenger, None);
+        // Not a list at all is still an error.
+        assert!(serde_json::from_str::<ChallengeListResponse>(r#"{"in":{}}"#).is_err());
     }
 
     #[test]

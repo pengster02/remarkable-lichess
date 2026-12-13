@@ -176,8 +176,8 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   when a real-time game starts under it; an opponent's offer is named
   ahead of any notice beside its one-tap Accept ("Draw offered · Premove
   canceled…"); a game that ends under Game actions or Moves closes them, so
-  the result card's Show board shows the board, and a premove parked for
-  Confirm closes Game actions and Moves, while a Review asked from Game
+  the result card's Show board shows the board, and a premove that fires
+  (sent at once, as on Lichess) closes Game actions and Moves, while a Review asked from Game
   actions survives the final position arriving; Home shows no "Refreshing
   challenges" card for an ordinary invitation read, so its rows no longer
   jump on every visit, and a retry keeps its card until the list answers;

@@ -3551,7 +3551,7 @@ mod tests {
         let challenges = client.get_challenges().await.unwrap();
         assert_eq!(challenges.len(), 5);
         assert_eq!(challenges[0].id, "c1");
-        assert_eq!(challenges[0].challenger.name, "Opponent");
+        assert_eq!(challenges[0].challenger.as_ref().map(|user| user.name.as_str()), Some("Opponent"));
         let clocks = challenges.iter().filter_map(|c| c.terms.time_control.as_ref()).collect::<Vec<_>>();
         assert_eq!(clocks[0].limit, Some(600));
         assert_eq!(clocks[0].increment, Some(0));

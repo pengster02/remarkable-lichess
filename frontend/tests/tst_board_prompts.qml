@@ -77,14 +77,14 @@ TestCase {
         verify(!board.showGameActions && !board.showMoves)
     }
 
-    // A premove that fires into Confirm while a page is open: the dock
-    // confirms the board's move, so the page closes over it.
-    function test_aPremoveParkedForConfirmationClosesThePageOverTheBoard_data() {
+    // A premove that fires while a page is open is sent unconfirmed, as lila
+    // sends a premove: no dock comes up, so the page stays where it was.
+    function test_aPremoveFiringUnderAPageIsSentAndLeavesThePage_data() {
         return [{tag: "Game actions", page: "showGameActions", loader: "gameActionsLoader"},
                 {tag: "Moves", page: "showMoves", loader: "moveHistoryLoader"}]
     }
 
-    function test_aPremoveParkedForConfirmationClosesThePageOverTheBoard(row) {
+    function test_aPremoveFiringUnderAPageIsSentAndLeavesThePage(row) {
         var line = [start, afterE4, afterE5, afterNf3]
         var moves = ["e4", "e5", "Nf3"]
         endpoint.reply(state(line, moves, "black"))
@@ -98,10 +98,11 @@ TestCase {
         var after = state(line.concat([afterNc6]), moves.concat(["Nc6"]), "white")
         after.legal_moves = [{from: "d2", to: "d4", promotion: null}]
         endpoint.reply(after)
-        verify(board.pendingMoveConfirmation !== null)
-        verify(!board[row.page])
-        verify(!findChild(board, row.loader).active)
-        verify(!board.viewingHistory)
+        compare(board.pendingMoveConfirmation, null)
+        compare(sentMoves().length, 1)
+        compare([sentMoves()[0].from, sentMoves()[0].to], ["d2", "d4"])
+        verify(board[row.page])
+        verify(findChild(board, row.loader).active)
     }
 
     // One-tap Accept answers the offer its line names first, never a
@@ -241,6 +242,7 @@ TestCase {
         var fen = "7k/P7/8/8/8/8/8/4K3 b - - 0 1"
         endpoint.reply(state([fen], [], "black"))
         board.premovesEnabled = true
+        board.autoQueen = "never"
         board.onSquareTapped("a7")
         board.onSquareTapped("a8")
         var picker = findChild(board, "promotionLoader").item
@@ -634,10 +636,21 @@ TestCase {
         compare(board.statusText, "Premove canceled: e4\u2013e5 is no longer legal.")
     }
 
-    function test_opponentMoveClosesAnUnfinishedPremovePromotion() {
+    // A premove's piece picker stays open through the opponent's move, as
+    // lichess's does, and the piece chosen then plays the move if it is still
+    // legal; otherwise the premove is canceled like any other.
+    function test_aPremovePromotionPickerOutlastsTheOpponentsMove_data() {
+        return [{tag: "still legal", legal: true},
+                {tag: "no longer legal", legal: false}]
+    }
+
+    function test_aPremovePromotionPickerOutlastsTheOpponentsMove(row) {
         var promotion = "7k/P7/8/8/8/8/8/4K3 b - - 0 1"
-        endpoint.reply(state([promotion], [], "black"))
+        var before = state([promotion], [], "black")
+        before.position_id = 30
+        endpoint.reply(before)
         board.premovesEnabled = true
+        board.autoQueen = "never"
         board.onSquareTapped("a7")
         board.onSquareTapped("a8")
         var loader = findChild(board, "promotionLoader")
@@ -645,89 +658,130 @@ TestCase {
         verify(board.pendingPromotion.premove)
 
         var advanced = state([promotion, "6k1/P7/8/8/8/8/8/4K3 w - - 1 2"], ["Kg8"], "white")
-        advanced.legal_moves = [{from: "a7", to: "a8", promotion: "n"},
-                                {from: "a7", to: "a8", promotion: "q"}]
+        advanced.position_id = 31
+        advanced.legal_moves = row.legal ? [{from: "a7", to: "a8", promotion: "n"},
+                                            {from: "a7", to: "a8", promotion: "q"}]
+                                         : [{from: "e1", to: "e2", promotion: null}]
         endpoint.reply(advanced)
-        compare(loader.item, null)
+        verify(loader.item !== null)
         compare(board.pendingPremove, null)
         compare(sentMoves().length, 0)
 
-        board.onSquareTapped("a7")
-        board.onSquareTapped("a8")
-        verify(loader.item !== null)
         loader.item.chosen("n")
-        compare(sentMoves().length, 1)
-        compare(sentMoves()[0].promotion, "n")
+        compare(loader.item, null)
+        compare(board.pendingPremove, null)
+        if (row.legal) {
+            compare(sentMoves().length, 1)
+            compare([sentMoves()[0].from, sentMoves()[0].to, sentMoves()[0].promotion], ["a7", "a8", "n"])
+            compare(sentMoves()[0].expected_position_id, 31)
+        } else {
+            compare(sentMoves().length, 0)
+            compare(board.statusText, "Premove canceled: a7\u2013a8 is no longer legal.")
+        }
     }
 
-    function test_cancelLivePromotion_data() {
-        return [
-            {tag: "without move confirmation", confirm: false},
-            {tag: "with move confirmation", confirm: true}
-        ]
-    }
-
-    function test_cancelLivePromotion(row) {
-        var fen = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
-        var snapshot = state([fen], [], "white")
-        snapshot.position_id = 31
-        snapshot.legal_moves = [{from: "a7", to: "a8", promotion: "n"},
-                                {from: "a7", to: "a8", promotion: "q"}]
-        endpoint.reply(snapshot)
-        board.moveConfirmation = row.confirm
+    // A move the opponent's reply does not continue closes the picker.
+    function test_aPremovePromotionPickerClosesOnARewrite() {
+        var promotion = "7k/P7/8/8/8/8/8/4K3 b - - 0 1"
+        endpoint.reply(state([promotion], [], "black"))
+        board.premovesEnabled = true
+        board.autoQueen = "never"
         board.onSquareTapped("a7")
         board.onSquareTapped("a8")
         var loader = findChild(board, "promotionLoader")
-        var cancel = findChild(loader.item, "promotionCancelButton")
-        verify(cancel && waitForRendering(cancel))
-        mouseClick(cancel, cancel.width / 2, cancel.height / 2)
-        compare(loader.item, null)
-        compare(board.selectedSquare, "")
-        compare(board.fen, fen)
-        compare(board.positionHistory, [fen])
-        compare(board.pendingMoveConfirmation, null)
-        compare(sentMoves().length, 0)
-
-        board.onSquareTapped("a7")
-        board.onSquareTapped("a8")
         verify(loader.item !== null)
-        loader.item.chosen("n")
-        if (row.confirm) {
-            compare(board.pendingMoveConfirmation.promotion, "n")
-            compare(sentMoves().length, 0)
-            board.confirmPendingMove()
-        }
-        compare(sentMoves().length, 1)
-        compare(sentMoves()[0].promotion, "n")
-        compare(sentMoves()[0].expected_position_id, 31)
+        var other = "6k1/8/8/8/8/8/8/4K3 w - - 1 2"
+        endpoint.reply(state([other], [], "white"))
+        compare(loader.item, null)
+        compare(sentMoves().length, 0)
     }
 
-    function test_cancelPromotionKeepsThePreviousPremove() {
+    // The piece picker for a premove replaces the queued premove as it opens,
+    // as chessground sets the premove before lila's picker shows, so Cancel
+    // leaves nothing queued.
+    function test_aPremovePromotionReplacesThePreviousPremove() {
         var fen = "7k/P7/8/8/8/8/8/4K3 b - - 0 1"
         endpoint.reply(state([fen], [], "black"))
         board.premovesEnabled = true
+        board.autoQueen = "never"
         board.onSquareTapped("e1")
         board.onSquareTapped("f1")
-        var queued = board.pendingPremove
-        verify(queued !== null)
+        verify(board.pendingPremove !== null)
 
         board.onSquareTapped("a7")
         board.onSquareTapped("a8")
         var loader = findChild(board, "promotionLoader")
+        compare(board.pendingPremove, null)
         var cancel = findChild(loader.item, "promotionCancelButton")
         verify(cancel && waitForRendering(cancel))
         mouseClick(cancel, cancel.width / 2, cancel.height / 2)
         compare(loader.item, null)
         compare(board.selectedSquare, "")
-        verify(board.pendingPremove === queued)
-        compare(sentMoves().length, 0)
+        compare(board.pendingPremove, null)
 
         var after = state([fen, "6k1/P7/8/8/8/8/8/4K3 w - - 1 2"], ["Kg8"], "white")
         after.legal_moves = [{from: "e1", to: "f1", promotion: null}]
         endpoint.reply(after)
-        compare(sentMoves().length, 1)
-        compare(sentMoves()[0].from, "e1")
-        compare(sentMoves()[0].to, "f1")
+        compare(sentMoves().length, 0)
+    }
+
+    // lichess's autoQueen choices: a premove promotes to a queen under "When
+    // premoving" and "Always"; a move on your turn only under "Always".
+    function test_autoQueenFollowsLichesssChoice_data() {
+        return [
+            {tag: "never, premove", choice: "never", premove: true, picker: true},
+            {tag: "when premoving, premove", choice: "premove", premove: true, picker: false},
+            {tag: "always, premove", choice: "always", premove: true, picker: false},
+            {tag: "never, your turn", choice: "never", premove: false, picker: true},
+            {tag: "when premoving, your turn", choice: "premove", premove: false, picker: true},
+            {tag: "always, your turn", choice: "always", premove: false, picker: false}
+        ]
+    }
+
+    function test_autoQueenFollowsLichesssChoice(row) {
+        var fen = row.premove ? "7k/P7/8/8/8/8/8/4K3 b - - 0 1" : "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        var snapshot = state([fen], [], row.premove ? "black" : "white")
+        if (!row.premove) snapshot.legal_moves = [{from: "a7", to: "a8", promotion: "n"},
+                                                  {from: "a7", to: "a8", promotion: "q"}]
+        endpoint.reply(snapshot)
+        board.premovesEnabled = true
+        board.autoQueen = row.choice
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        compare(board.pendingPromotion !== null, row.picker)
+        if (row.picker) return
+        if (row.premove) {
+            compare([board.pendingPremove.from, board.pendingPremove.to, board.pendingPremove.promotion],
+                    ["a7", "a8", "q"])
+        } else {
+            compare(sentMoves().length, 1)
+            compare(sentMoves()[0].promotion, "q")
+        }
+    }
+
+    // Saved from Settings, the choice reaches the board. Lichess's defaults
+    // (auto-queen when premoving, premoves on) hold until a choice is saved.
+    function test_theAutoQueenChoiceReachesTheBoard() {
+        compare(appRoot.autoQueen, "premove")
+        compare(board.autoQueen, "premove")
+        compare(board.premovesEnabled, true)
+        appRoot.setAutoQueen("always")
+        var save = endpoint.sentMessages.filter(function(message) { return message.type === "SaveSettings" }).pop()
+        compare(save.auto_queen, "always")
+        verify(!save.hasOwnProperty("auto_queen_promotion"))
+        compare(board.autoQueen, "always")
+        endpoint.reply({type: "SettingsState", request_id: save.request_id, auto_queen: "never"})
+        compare(board.autoQueen, "never")
+        compare(board.premovesEnabled, true, "a backend that names no premove choice keeps them on")
+        // An older backend's switch reads as its choice.
+        appRoot.setAutoQueen("premove")
+        save = endpoint.sentMessages.filter(function(message) { return message.type === "SaveSettings" }).pop()
+        endpoint.reply({type: "SettingsState", request_id: save.request_id, auto_queen_promotion: true})
+        compare(board.autoQueen, "always")
+        appRoot.setAutoQueen("never")
+        save = endpoint.sentMessages.filter(function(message) { return message.type === "SaveSettings" }).pop()
+        endpoint.reply({type: "SettingsState", request_id: save.request_id, auto_queen: "sometimes"})
+        compare(board.autoQueen, "premove")
     }
 
     function test_promotionClosesWhenItsMoveBecomesUnavailable_data() {
@@ -739,6 +793,7 @@ TestCase {
         var fen = "7k/P7/8/8/8/8/8/4K3 b - - 0 1"
         endpoint.reply(state([fen], [], "black"))
         board.premovesEnabled = true
+        board.autoQueen = "never"
         board.onSquareTapped("a7")
         board.onSquareTapped("a8")
         var loader = findChild(board, "promotionLoader")
@@ -753,28 +808,15 @@ TestCase {
         compare(sentMoves().length, 0)
     }
 
-    function test_autoQueenStillPromotesWithoutOpeningThePicker() {
-        var snapshot = state(["7k/P7/8/8/8/8/8/4K3 w - - 0 1"], [], "white")
-        snapshot.legal_moves = [{from: "a7", to: "a8", promotion: "n"},
-                                {from: "a7", to: "a8", promotion: "q"}]
-        endpoint.reply(snapshot)
-        board.autoQueenPromotion = true
-        board.onSquareTapped("a7")
-        board.onSquareTapped("a8")
-        compare(board.pendingPromotion, null)
-        compare(sentMoves().length, 1)
-        compare(sentMoves()[0].promotion, "q")
-    }
-
     function test_premoveNeedsTheNextPlyOnTheSameLine_data() {
         return [
             {tag: "incremental advance", append: true, full: false, send: true},
-            {tag: "linked premove while viewing history", append: true, historical: true,
-                predecessor: 100, send: true},
-            {tag: "premove confirmation shows the live position", append: true, historical: true,
-                predecessor: 100, confirm: true, send: true},
+            // Going back drops the premove, as lila's jump does.
+            {tag: "linked premove dropped by viewing history", append: true, historical: true,
+                predecessor: 100},
             {tag: "linked advance with omitted history", append: true, omitted: true, predecessor: 100, send: true},
-            {tag: "linked advance still requires confirmation", append: true, omitted: true,
+            // A firing premove is sent unconfirmed, as lila sends it.
+            {tag: "linked advance under move confirmation", append: true, omitted: true,
                 predecessor: 100, confirm: true, send: true},
             {tag: "linked advance with an illegal premove", append: true, omitted: true, predecessor: 100, illegal: true},
             {tag: "linked terminal position", append: true, omitted: true, predecessor: 100, terminal: true},
@@ -809,6 +851,7 @@ TestCase {
         if (row.historical) {
             board.showHistoryPosition(1)
             verify(board.viewingHistory)
+            compare(board.pendingPremove, null)
         }
 
         if (row.full) endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
@@ -833,14 +876,10 @@ TestCase {
         if (row.terminal) verify(board.gameOver && !board.moveInputAvailable)
         if (row.illegal) verify(board.boardNotice.text.indexOf("no longer legal") >= 0)
         if (row.historical) {
-            compare(board.viewingHistory, !row.confirm)
-            compare(board.fen, row.confirm ? afterNc6 : afterE4)
+            verify(board.viewingHistory)
+            compare(board.fen, afterE4)
         }
-        if (row.confirm) {
-            compare(sentMoves().length, 0)
-            verify(board.pendingMoveConfirmation !== null)
-            board.confirmPendingMove()
-        }
+        if (row.confirm) compare(board.pendingMoveConfirmation, null)
         compare(sentMoves().length, row.send ? 1 : 0)
         if (row.send) {
             compare(sentMoves()[0].to, "d4")

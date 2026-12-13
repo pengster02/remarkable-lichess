@@ -243,17 +243,24 @@ pub enum FrontendMessage {
         // Omission preserves an existing choice. Defaulting to light would erase it, while a required field would reject older clients.
         #[serde(default)]
         dark_mode: Option<bool>,
-        auto_queen_promotion: bool,
-        // "never", "correspondence" or "always" (settings::ConfirmMoves), checked
-        // by the backend. A string keeps a bad value from rejecting the whole
-        // save; older clients send only the switch it replaced.
+        // "never", "premove" or "always" (settings::AutoQueen), checked by the
+        // backend like confirm_moves; older clients send only the switch it
+        // replaced, and a save with neither keeps the saved choice.
+        #[serde(default)]
+        auto_queen: Option<String>,
+        #[serde(default)]
+        auto_queen_promotion: Option<bool>,
+        // "never", "correspondence", "correspondence_unlimited" or "always"
+        // (settings::ConfirmMoves), checked by the backend. A string keeps a
+        // bad value from rejecting the whole save; older clients send only the
+        // switch it replaced.
         #[serde(default)]
         confirm_moves: Option<String>,
         #[serde(default)]
         move_confirmation: Option<bool>,
         #[serde(default)]
         minimal_highlights: bool,
-        #[serde(default)]
+        #[serde(default = "default_true")]
         premoves_enabled: bool,
         #[serde(default = "default_true")]
         live_clock_enabled: bool,
@@ -1221,6 +1228,13 @@ pub enum BackendMessage {
         // fixed number of seconds remaining). None for an untimed/correspondence
         // game.
         initial_clock_ms: Option<Box<u64>>,
+        // The game's speed: lichess's key (ultraBullet, bullet, blitz, rapid,
+        // classical, correspondence), with "unlimited" for a game with neither
+        // a clock nor days per move, which lichess's own key calls
+        // correspondence. Move confirmation is scoped by it, as lila's
+        // submitMovePref is; the clock fields alone cannot tell days per move
+        // from unlimited, or bullet from blitz without the increment.
+        speed: &'static str,
         // Pair the outcome with the final position and clocks. Separate messages can
         // execute a queued premove between updates, while a second snapshot type duplicates board data.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1833,11 +1847,12 @@ mod tests {
             FrontendMessage::SaveSettings {
                 request_id: None,
                 dark_mode: None,
-                auto_queen_promotion: true,
+                auto_queen: None,
+                auto_queen_promotion: Some(true),
                 confirm_moves: None,
                 move_confirmation: None,
                 minimal_highlights: false,
-                premoves_enabled: false,
+                premoves_enabled: true,
                 live_clock_enabled: true,
                 board_theme: "brown".to_owned(),
                 piece_set: "cburnett".to_owned(),
@@ -1855,7 +1870,8 @@ mod tests {
             FrontendMessage::SaveSettings {
                 request_id: Some(17),
                 dark_mode: Some(true),
-                auto_queen_promotion: false,
+                auto_queen: None,
+                auto_queen_promotion: Some(false),
                 confirm_moves: None,
                 move_confirmation: Some(true),
                 minimal_highlights: true,
@@ -1874,7 +1890,7 @@ mod tests {
             request_id: Some(17),
             settings: crate::settings::AppSettings {
                 dark_mode: true,
-                auto_queen_promotion: true,
+                auto_queen: crate::settings::AutoQueen::Always,
                 confirm_moves: crate::settings::ConfirmMoves::Always,
                 minimal_highlights: true,
                 premoves_enabled: true,
@@ -1890,7 +1906,8 @@ mod tests {
         assert!(json.contains(r#""type":"SettingsState""#));
         assert!(json.contains(r#""request_id":17"#));
         assert!(json.contains(r#""dark_mode":true"#));
-        assert!(json.contains(r#""auto_queen_promotion":true"#));
+        assert!(json.contains(r#""auto_queen":"always""#));
+        assert!(!json.contains("auto_queen_promotion"));
         assert!(json.contains(r#""confirm_moves":"always""#));
         assert!(!json.contains("move_confirmation"));
         assert!(json.contains(r#""minimal_highlights":true"#));
@@ -1904,16 +1921,21 @@ mod tests {
     fn save_settings_carries_the_confirm_moves_choice_as_sent() {
         // Any string parses; the backend checks it (settings::ConfirmMoves),
         // so a bad value cannot reject the other settings in the same save.
-        for choice in ["never", "correspondence", "always", "sometimes"] {
+        for choice in ["never", "correspondence", "correspondence_unlimited", "always", "sometimes"] {
             let message = serde_json::from_str::<FrontendMessage>(&format!(
-                r#"{{"type":"SaveSettings","auto_queen_promotion":false,"confirm_moves":"{choice}"}}"#
+                r#"{{"type":"SaveSettings","auto_queen":"{choice}","confirm_moves":"{choice}"}}"#
             ))
             .unwrap();
-            let FrontendMessage::SaveSettings { confirm_moves, move_confirmation, .. } = message else {
+            let FrontendMessage::SaveSettings {
+                confirm_moves, move_confirmation, auto_queen, auto_queen_promotion, ..
+            } = message
+            else {
                 panic!("expected SaveSettings");
             };
             assert_eq!(confirm_moves.as_deref(), Some(choice));
             assert_eq!(move_confirmation, None);
+            assert_eq!(auto_queen.as_deref(), Some(choice));
+            assert_eq!(auto_queen_promotion, None);
         }
     }
 
@@ -2614,10 +2636,12 @@ mod tests {
             correspondence_time_ms: None,
             main_clock_paused: false,
             initial_clock_ms: Some(Box::new(600_000)),
+            speed: "rapid",
             outcome: None,
             rematch: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""speed":"rapid""#));
         assert!(json.contains(r#""type":"BoardState""#));
         assert!(!json.contains("rematch"));
         assert!(json.contains(r#""game_id":"g1""#));

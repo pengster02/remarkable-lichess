@@ -283,7 +283,11 @@ TestCase {
             {tag: "correspondence only, real-time", choice: "correspondence", corr: false, parks: false},
             {tag: "correspondence only, correspondence", choice: "correspondence", corr: true, parks: true},
             {tag: "always, real-time", choice: "always", corr: false, parks: true},
-            {tag: "always, correspondence", choice: "always", corr: true, parks: true}
+            {tag: "always, correspondence", choice: "always", corr: true, parks: true},
+            {tag: "correspondence and unlimited, real-time", choice: "correspondence_unlimited", corr: false,
+                parks: false},
+            {tag: "correspondence and unlimited, correspondence", choice: "correspondence_unlimited", corr: true,
+                parks: true}
         ]
     }
 
@@ -301,6 +305,62 @@ TestCase {
         compare(sent("MakeAnalysisMove").length, data.parks ? 1 : 0)
     }
 
+    // Each choice covers the speeds lila's submitMovePref reads from it:
+    // correspondence is days per move, unlimited no clock at all, Always
+    // leaves out bullet (lichess has no bit for it), and no choice confirms
+    // against the computer.
+    function test_eachChoiceConfirmsTheGamesLichessDoes_data() {
+        var rows = []
+        var expected = {
+            never: [],
+            correspondence: ["correspondence"],
+            correspondence_unlimited: ["correspondence", "unlimited"],
+            always: ["correspondence", "unlimited", "classical", "rapid", "blitz"]
+        }
+        var speeds = ["correspondence", "unlimited", "classical", "rapid", "blitz", "bullet", "ultraBullet"]
+        for (var choice in expected) {
+            for (var i = 0; i < speeds.length; ++i) {
+                var parks = expected[choice].indexOf(speeds[i]) !== -1
+                rows.push({tag: choice + ", " + speeds[i], choice: choice, speed: speeds[i], parks: parks})
+                if (parks) rows.push({tag: choice + ", " + speeds[i] + " against the computer", choice: choice,
+                                      speed: speeds[i], ai: 3, parks: false})
+            }
+        }
+        return rows
+    }
+
+    function test_eachChoiceConfirmsTheGamesLichessDoes(data) {
+        app.setConfirmMoves(data.choice)
+        var clocked = data.speed !== "correspondence" && data.speed !== "unlimited"
+        var extra = {speed: data.speed, fen: afterE5, position_history: [afterE5], position_id: 8,
+                     legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}]}
+        if (!clocked) {
+            extra.initial_clock_ms = null
+            if (data.speed === "correspondence") extra.correspondence_time_ms = 172800000
+        }
+        if (data.ai) extra.opponent_player = {name: "Stockfish level 3", ai_level: data.ai}
+        open(realtime(extra))
+        compare(board.gameSpeed, data.speed)
+        compare(board.moveConfirmation, data.parks)
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        compare(board.pendingMoveConfirmation !== null, data.parks)
+        compare(sent("MakeMove").length, data.parks ? 0 : 1)
+    }
+
+    // A backend without the speed key reads a game with no real-time clock
+    // as correspondence, as before.
+    function test_aBoardWithoutTheSpeedReadsNoClockAsCorrespondence() {
+        open(correspondence())
+        compare(board.gameSpeed, "correspondence")
+        verify(board.moveConfirmation)
+        open(realtime({position_id: 8}))
+        compare(board.gameSpeed, "")
+        verify(!board.moveConfirmation)
+        app.setConfirmMoves("always")
+        verify(board.moveConfirmation)
+    }
+
     function test_newUsersConfirmCorrespondenceMovesOnly() {
         compare(app.confirmMoves, "correspondence")
         open(correspondence())
@@ -314,6 +374,8 @@ TestCase {
     function test_settingsReadTheChoiceOrTheOldSwitch_data() {
         return [
             {tag: "choice", reply: {confirm_moves: "always"}, choice: "always"},
+            {tag: "correspondence and unlimited", reply: {confirm_moves: "correspondence_unlimited"},
+                choice: "correspondence_unlimited"},
             {tag: "choice wins over the switch", reply: {confirm_moves: "never", move_confirmation: true},
                 choice: "never"},
             {tag: "old switch on", reply: {move_confirmation: true}, choice: "always"},

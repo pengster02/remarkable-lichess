@@ -56,11 +56,24 @@ QtObject {
         }
     }
 
+    // Where the backend puts a game a start event adds (home_rank): lila
+    // lists real-time games first and, within each, your turn first; a game
+    // that has just started leads its group. Listed rows keep their order.
+    function homeRank(game) {
+        var realtime = typeof game.speed === "string" && game.speed.length > 0 && game.speed !== "correspondence"
+        return (realtime ? 0 : 2) + (game.is_my_turn === true ? 0 : 1)
+    }
+
     function mergePreview(games, clocks, game, receivedAt) {
         var next = games.slice()
         var index = next.findIndex(function(row) { return row.game_id === game.game_id })
-        if (index === -1) next.push(game)
-        else next[index] = game
+        if (index === -1) {
+            var rank = homeRank(game)
+            var at = next.findIndex(function(row) { return homeRank(row) >= rank })
+            next.splice(at === -1 ? next.length : at, 0, game)
+        } else {
+            next[index] = game
+        }
         var nextClocks = Object.assign({}, clocks)
         delete nextClocks[game.game_id]
         recordGameClock(nextClocks, game, 0, receivedAt)

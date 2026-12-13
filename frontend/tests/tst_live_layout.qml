@@ -590,6 +590,41 @@ TestCase {
         verify(rectIn(chip, bar).x > bar.width / 2)
     }
 
+    // An hour's chip keeps the usual width through every tick and turn, in
+    // a smaller face (lila's .time.hour), so its edge and the name beside it
+    // stay put and the two bars line up.
+    function test_anHourClockKeepsItsChip() {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 860, playerName: "Rival", clockMs: 3611000, showClock: true, active: true
+        })
+        var other = createTemporaryObject(playerBarComponent, testCase, {
+            width: 860, playerName: "Player", clockMs: 300000, showClock: true, active: false
+        })
+        verify(bar && other && waitForRendering(bar))
+        var chip = findChild(bar, "playerClockChip")
+        var text = findChild(bar, "playerClockText")
+        var left = rectIn(chip, bar).x
+        verify(text.font.pixelSize < theme.fontClock)
+        var times = [3611000, 3610000, 3609000, 3608000, 3607000, 3606000, 3605000, 3604000, 3603000,
+                     3602000, 3601000, 3600000, 5400000, 7199000, 4444000, 8888000]
+        for (var i = 0; i < times.length; ++i) {
+            for (var active = 0; active < 2; ++active) {
+                bar.clockMs = times[i]
+                bar.active = active === 1
+                compare(chip.width, theme.clockChipWidth, text.text)
+                fuzzyCompare(rectIn(chip, bar).x, left, 0.5)
+                var r = rectIn(text, chip)
+                verify(r.x >= theme.spacingXs - 1 && r.x + r.w <= chip.width - theme.spacingXs + 1,
+                       text.text + " " + JSON.stringify(r))
+            }
+        }
+        fuzzyCompare(rectIn(findChild(other, "playerClockChip"), other).x, left, 0.5)
+        // Under an hour the full face comes back.
+        bar.clockMs = 3599000
+        compare(text.font.pixelSize, theme.fontClock)
+        compare(chip.width, theme.clockChipWidth)
+    }
+
     // Lichess's low-time threshold (clockCtrl.ts emergMs): 1/8 of the start
     // in [10s, 60s], and a fifth of a start under a minute, at least 2s.
     function test_lowTimeFollowsLichess_data() {

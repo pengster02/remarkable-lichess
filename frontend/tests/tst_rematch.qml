@@ -101,7 +101,7 @@ TestCase {
             {tag: "friend, from a position",
              request: {kind: "challenge", username: "Rival", minutes: 10, increment: 0, rated: false,
                        color: "black", fen: testCase.odds},
-             mode: "challenge", summary: "Rival · 10+0 Rapid · Casual · Black · From position",
+             mode: "challenge", summary: "Rival · 10+0 Rapid · Casual · Black · From Position",
              expected: function(id) {
                  return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 10, increment: 0,
                          rated: false, color: "black", fen: testCase.odds}
@@ -111,7 +111,7 @@ TestCase {
             {tag: "friend, a rated game from a position",
              request: {kind: "challenge", username: "Rival", minutes: 10, increment: 0, rated: true,
                        color: "black", fen: testCase.odds},
-             mode: "challenge", summary: "Rival · 10+0 Rapid · Casual · Black · From position",
+             mode: "challenge", summary: "Rival · 10+0 Rapid · Casual · Black · From Position",
              expected: function(id) {
                  return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 10, increment: 0,
                          rated: false, color: "black", fen: testCase.odds}
@@ -665,6 +665,45 @@ TestCase {
         verify(!resultButton("rematchRefusalNotice").visible)
     }
 
+    // A wait names what holds it as it stands: when the other answer comes
+    // back held up by Lichess's challenge details, the notice says so, and
+    // goes when that ends; in the status line too.
+    function test_aWaitNamesItsCauseAsItStands_data() {
+        return [{tag: "on the card", menu: false}, {tag: "in the status line", menu: true}]
+    }
+
+    function test_aWaitNamesItsCauseAsItStands(data) {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        app.respondToChallenge("decline", "other999")
+        var button
+        if (data.menu) {
+            board.showGameOverDialog = false
+            board.showGameActions = true
+            button = findChild(board, "rematchActionButton")
+            verify(waitForRendering(button))
+        } else {
+            tryVerify(function() { return board.resultActionsArmed }, 3000)
+            button = resultButton("rematchButton")
+        }
+        mouseClick(button, button.width / 2, button.height / 2)
+        var shown = function() {
+            return data.menu ? board.statusText : resultButton("rematchRefusalNotice").text
+        }
+        compare(shown(), "Lichess is still answering another invitation. Try again shortly.")
+        var decline = sentOfType("DeclineChallenge")[0]
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "other999", request_id: decline.request_id,
+                        message: "Lichess challenge details are temporarily unavailable. Try again in 1s.",
+                        details_retry_after_ms: 700})
+        verify(board.challengeRepliesWaiting)
+        compare(shown(), "Lichess challenge details are temporarily unavailable. Try again shortly.")
+        if (!data.menu) verify(resultButton("rematchRefusalNotice").visible)
+        tryVerify(function() { return !board.challengeRepliesWaiting }, 5000)
+        if (data.menu) verify(board.statusText !== "Lichess challenge details are temporarily unavailable. Try again shortly.")
+        else verify(!resultButton("rematchRefusalNotice").visible)
+    }
+
     // A refusal belongs to the offer it refused: a newer offer on the board
     // shows without it, on the card and in the status line.
     function test_aRefusalGoesWithItsOffer_data() {
@@ -704,6 +743,11 @@ TestCase {
         }
         compare(button.text, "Accept rematch")
         compare(board.rematchOffer.id, "next5678")
+        verify(!shown())
+        if (data.menu) compare(board.statusText, result)
+        // It stays gone once the newer offer goes as well.
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        compare(board.rematchOffer, null)
         verify(!shown())
         if (data.menu) compare(board.statusText, result)
     }

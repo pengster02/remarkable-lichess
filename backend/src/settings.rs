@@ -2,15 +2,20 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::Path;
 
 /// Which moves wait for Confirm before they are sent: lichess's own
-/// "submitMove" preference (lila `Pref.SubmitMove`), which defaults to
-/// correspondence games only. Correspondence covers every game without a
-/// real-time clock, days per move or unlimited, as lichess's speed does.
+/// "submitMove" preference (lila `Pref.SubmitMove`), with the four choices
+/// Lichess's mobile app offers for it (`Pref.SubmitMove.lichobile`).
+/// Correspondence means days per move, unlimited a game with no clock at all,
+/// as lila's `hasCorrespondenceClock` and `isUnlimited` tell them apart.
+/// Lichess's default is correspondence only. The board applies the choice as
+/// lila's `submitMovePref` does: never against the computer, and Always
+/// leaves bullet out, since Lichess has no bullet bit.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfirmMoves {
     Never,
     #[default]
     Correspondence,
+    CorrespondenceUnlimited,
     Always,
 }
 
@@ -21,6 +26,7 @@ impl ConfirmMoves {
         match value {
             "never" => Some(Self::Never),
             "correspondence" => Some(Self::Correspondence),
+            "correspondence_unlimited" => Some(Self::CorrespondenceUnlimited),
             "always" => Some(Self::Always),
             _ => None,
         }
@@ -42,16 +48,59 @@ impl ConfirmMoves {
     }
 }
 
+/// When a promotion becomes a queen without the piece picker: lichess's
+/// "autoQueen" preference (lila `Pref.AutoQueen`), whose default is when
+/// premoving. A premove promotes as soon as it fires, so asking then would
+/// cost the premove; a move made on your turn can still underpromote.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoQueen {
+    Never,
+    #[default]
+    Premove,
+    Always,
+}
+
+impl AutoQueen {
+    /// The saved or requested choice, or None for anything else.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "never" => Some(Self::Never),
+            "premove" => Some(Self::Premove),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+
+    /// The "Auto-queen promotion" switch this choice replaced: on queened
+    /// every promotion, off asked for every one.
+    pub fn from_switch(enabled: bool) -> Self {
+        if enabled {
+            Self::Always
+        } else {
+            Self::Never
+        }
+    }
+
+    /// A valid choice wins; otherwise the old switch, when one was sent.
+    pub fn resolve(choice: Option<&str>, switch: Option<bool>) -> Option<Self> {
+        choice.and_then(Self::parse).or(switch.map(Self::from_switch))
+    }
+}
+
 // Deserialize goes through the impl below, which migrates the old
-// `move_confirmation` switch. A derived Deserialize would drop that key, and a
-// second struct listing the stored fields could drift from this one.
+// `move_confirmation` and `auto_queen_promotion` switches. A derived
+// Deserialize would drop those keys, and a second struct listing the stored
+// fields could drift from this one.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(remote = "Self")]
 pub struct AppSettings {
     #[serde(default)]
     pub dark_mode: bool,
+    // Replaces the `auto_queen_promotion` switch (true reads as Always, false
+    // as Never, as it behaved). New users get lichess's default.
     #[serde(default)]
-    pub auto_queen_promotion: bool,
+    pub auto_queen: AutoQueen,
     // Replaces the single `move_confirmation` switch (true reads as Always,
     // false as Never). New users get lichess's default, correspondence only:
     // a forced second tap costs real-time play, while a days-long game can
@@ -68,7 +117,10 @@ pub struct AppSettings {
     // a missing file (or one older than this setting) takes the new default.
     #[serde(default)]
     pub minimal_highlights: bool,
-    #[serde(default)]
+    // On by default, as lichess's "premove" preference is (lila Pref). Every
+    // saved file carries the key, so a saved choice is kept; only a missing
+    // file takes the default.
+    #[serde(default = "default_true")]
     pub premoves_enabled: bool,
     #[serde(default = "default_true")]
     pub live_clock_enabled: bool,
@@ -127,10 +179,14 @@ impl<'de> Deserialize<'de> for AppSettings {
         let mut fields = serde_json::Map::deserialize(deserializer)?;
         let choice = fields.remove("confirm_moves");
         let switch = fields.remove("move_confirmation").and_then(|value| value.as_bool());
+        let queen_choice = fields.remove("auto_queen");
+        let queen_switch = fields.remove("auto_queen_promotion").and_then(|value| value.as_bool());
         let mut settings =
             AppSettings::deserialize(serde_json::Value::Object(fields)).map_err(serde::de::Error::custom)?;
         settings.confirm_moves =
             ConfirmMoves::resolve(choice.as_ref().and_then(|value| value.as_str()), switch).unwrap_or_default();
+        settings.auto_queen =
+            AutoQueen::resolve(queen_choice.as_ref().and_then(|value| value.as_str()), queen_switch).unwrap_or_default();
         Ok(settings)
     }
 }
@@ -147,10 +203,10 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             dark_mode: false,
-            auto_queen_promotion: false,
+            auto_queen: AutoQueen::Premove,
             confirm_moves: ConfirmMoves::Correspondence,
             minimal_highlights: false,
-            premoves_enabled: false,
+            premoves_enabled: true,
             live_clock_enabled: true,
             board_theme: default_board_theme(),
             piece_set: default_piece_set(),
@@ -183,8 +239,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_auto_queen_promotion_off() {
-        assert!(!AppSettings::default().auto_queen_promotion);
+    fn defaults_to_auto_queen_when_premoving() {
+        // Lichess's own default (lila Pref.AutoQueen.PREMOVE).
+        assert_eq!(AppSettings::default().auto_queen, AutoQueen::Premove);
+        let settings: AppSettings = serde_json::from_str(r#"{"dark_mode":true}"#).unwrap();
+        assert_eq!(settings.auto_queen, AutoQueen::Premove);
+    }
+
+    #[test]
+    fn the_old_auto_queen_switch_migrates_to_always_or_never() {
+        let on: AppSettings = serde_json::from_str(r#"{"auto_queen_promotion":true}"#).unwrap();
+        assert_eq!(on.auto_queen, AutoQueen::Always);
+        let off: AppSettings = serde_json::from_str(r#"{"auto_queen_promotion":false}"#).unwrap();
+        assert_eq!(off.auto_queen, AutoQueen::Never);
+        for (json, expected) in [
+            (r#"{"auto_queen":"premove","auto_queen_promotion":true}"#, AutoQueen::Premove),
+            (r#"{"auto_queen":"never","auto_queen_promotion":true}"#, AutoQueen::Never),
+            (r#"{"auto_queen_promotion":false,"auto_queen":"always"}"#, AutoQueen::Always),
+            (r#"{"auto_queen":"Always"}"#, AutoQueen::Premove),
+            (r#"{"auto_queen":true,"auto_queen_promotion":false}"#, AutoQueen::Never),
+            (r#"{"auto_queen":"bogus","dark_mode":true}"#, AutoQueen::Premove),
+        ] {
+            let settings: AppSettings = serde_json::from_str(json).unwrap();
+            assert_eq!(settings.auto_queen, expected, "{json}");
+        }
+    }
+
+    #[test]
+    fn auto_queen_requests_resolve_a_choice_or_the_old_switch() {
+        assert_eq!(AutoQueen::resolve(Some("premove"), Some(true)), Some(AutoQueen::Premove));
+        assert_eq!(AutoQueen::resolve(Some("always"), None), Some(AutoQueen::Always));
+        assert_eq!(AutoQueen::resolve(Some("never"), Some(true)), Some(AutoQueen::Never));
+        assert_eq!(AutoQueen::resolve(None, Some(true)), Some(AutoQueen::Always));
+        assert_eq!(AutoQueen::resolve(Some("later"), Some(false)), Some(AutoQueen::Never));
+        assert_eq!(AutoQueen::resolve(Some("later"), None), None);
+        assert_eq!(AutoQueen::resolve(None, None), None);
     }
 
     #[test]
@@ -216,6 +305,7 @@ mod tests {
         for (json, expected) in [
             (r#"{"confirm_moves":"never","move_confirmation":true}"#, ConfirmMoves::Never),
             (r#"{"confirm_moves":"correspondence","move_confirmation":false}"#, ConfirmMoves::Correspondence),
+            (r#"{"confirm_moves":"correspondence_unlimited","move_confirmation":true}"#, ConfirmMoves::CorrespondenceUnlimited),
             (r#"{"move_confirmation":false,"confirm_moves":"always"}"#, ConfirmMoves::Always),
         ] {
             let settings: AppSettings = serde_json::from_str(json).unwrap();
@@ -245,6 +335,10 @@ mod tests {
     fn requests_resolve_a_choice_or_the_old_switch() {
         assert_eq!(ConfirmMoves::resolve(Some("always"), None), Some(ConfirmMoves::Always));
         assert_eq!(ConfirmMoves::resolve(Some("correspondence"), Some(true)), Some(ConfirmMoves::Correspondence));
+        assert_eq!(
+            ConfirmMoves::resolve(Some("correspondence_unlimited"), Some(false)),
+            Some(ConfirmMoves::CorrespondenceUnlimited)
+        );
         assert_eq!(ConfirmMoves::resolve(Some("never"), Some(true)), Some(ConfirmMoves::Never));
         assert_eq!(ConfirmMoves::resolve(None, Some(true)), Some(ConfirmMoves::Always));
         assert_eq!(ConfirmMoves::resolve(Some("later"), Some(false)), Some(ConfirmMoves::Never));
@@ -261,11 +355,13 @@ mod tests {
         std::fs::write(&path, r#"{"move_confirmation":true,"auto_queen_promotion":true}"#).unwrap();
         let migrated = load(&path);
         assert_eq!(migrated.confirm_moves, ConfirmMoves::Always);
-        assert!(migrated.auto_queen_promotion);
+        assert_eq!(migrated.auto_queen, AutoQueen::Always);
         save(&path, &migrated).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.contains(r#""confirm_moves":"always""#), "{written}");
+        assert!(written.contains(r#""auto_queen":"always""#), "{written}");
         assert!(!written.contains("move_confirmation"), "{written}");
+        assert!(!written.contains("auto_queen_promotion"), "{written}");
         assert_eq!(load(&path), migrated);
         std::fs::remove_file(path).unwrap();
     }
@@ -291,8 +387,13 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_premoves_off() {
-        assert!(!AppSettings::default().premoves_enabled);
+    fn defaults_to_premoves_on() {
+        // Lichess's own default (lila Pref premove = true).
+        assert!(AppSettings::default().premoves_enabled);
+        let older: AppSettings = serde_json::from_str(r#"{"dark_mode":true}"#).unwrap();
+        assert!(older.premoves_enabled);
+        let saved: AppSettings = serde_json::from_str(r#"{"premoves_enabled":false}"#).unwrap();
+        assert!(!saved.premoves_enabled);
     }
 
     #[test]
@@ -326,9 +427,14 @@ mod tests {
 
     #[test]
     fn save_then_load_round_trips_move_confirmation() {
-        for (index, choice) in [ConfirmMoves::Never, ConfirmMoves::Correspondence, ConfirmMoves::Always]
-            .into_iter()
-            .enumerate()
+        for (index, choice) in [
+            ConfirmMoves::Never,
+            ConfirmMoves::Correspondence,
+            ConfirmMoves::CorrespondenceUnlimited,
+            ConfirmMoves::Always,
+        ]
+        .into_iter()
+        .enumerate()
         {
             let path = std::env::temp_dir()
                 .join(format!("remarkable-lichess-settings-test-move-confirmation-{index}.json"));
@@ -366,8 +472,8 @@ mod tests {
         let path = std::env::temp_dir().join("remarkable-lichess-settings-test-roundtrip.json");
         let settings = AppSettings {
             dark_mode: true,
-            auto_queen_promotion: true,
-            premoves_enabled: true,
+            auto_queen: AutoQueen::Always,
+            premoves_enabled: false,
             live_clock_enabled: false,
             board_theme: "green".to_owned(),
             piece_set: "merida".to_owned(),
@@ -388,7 +494,7 @@ mod tests {
         save(&path, &previous).unwrap();
         let existing_reader = std::fs::File::open(&path).unwrap();
         let next = AppSettings {
-            premoves_enabled: true,
+            premoves_enabled: false,
             ..AppSettings::default()
         };
 

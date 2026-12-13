@@ -2199,7 +2199,8 @@ TestCase {
         endpoint.reply({type: "GameStarted", game_id: "new", home_game: preview})
         app.navigateTo("HomeScreen.qml")
         home = screen.item
-        compare(home.ongoingGames, [game, preview])
+        // The new game leads its group, as Lichess lists a game not yet moved in.
+        compare(home.ongoingGames, [preview, game])
         compare(home.correspondenceClocks.continuing, originalClock)
         compare(home.correspondenceClocks.new.remainingMs, 40000)
         compare(home.ratings, cachedRatings)
@@ -2943,7 +2944,8 @@ TestCase {
         endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 5000, message: maintenance,
                         cached_games: {games: [oldGame], age_ms: 21250}})
         endpoint.reply({type: "GameStarted", game_id: start.game_id, home_game: start})
-        compare(home.ongoingGames, [oldGame, start])
+        // Where Lichess would list it: a new game leads its group.
+        compare(home.ongoingGames, [start, oldGame])
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
         compare(home.correspondenceTimeLeftMs(start.game_id), 62000)
         var previewClock = home.correspondenceClocks[start.game_id]
@@ -2959,7 +2961,7 @@ TestCase {
         app.navigateTo("HomeScreen.qml")
         home = screen.item
         compare(latestHomeRequest(), request)
-        compare(home.ongoingGames, [oldGame, start])
+        compare(home.ongoingGames, [start, oldGame])
         compare(findChild(home, "homeGamesLoadStatus").text, maintenance + "\nShowing the last loaded games.")
         compare(home.correspondenceTimeLeftMs(oldGame.game_id), 59000)
         compare(home.correspondenceTimeLeftMs(start.game_id), 62000)

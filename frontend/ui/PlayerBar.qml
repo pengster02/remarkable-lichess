@@ -127,12 +127,37 @@ Item {
         var minutes = Math.floor((totalSeconds % 3600) / 60)
         var seconds = totalSeconds % 60
         var tail = (seconds < 10 ? "0" : "") + seconds
-        // An hour or more reads as Lichess shows it (clockView.ts), with hours.
+        // An hour or more shows its hours, as Lichess's clockView.ts does; the
+        // hour drops lila's leading zero ("1:30:00", not "01:30:00") to fit
+        // the chip.
         if (hours > 0) return hours + ":" + (minutes < 10 ? "0" : "") + minutes + ":" + tail
         return minutes + ":" + tail
     }
 
     Theme { id: theme; darkMode: playerBar.darkMode }
+
+    // An hour or more takes a smaller face in the same chip, as lila's
+    // `.time.hour` does (2.3em against 2.8em): sized so "0:00:00" in the
+    // widest digits fits in bold. A chip that followed the text would move
+    // its edge, and the name beside it, on every tick and every turn, since
+    // the face's digits differ in width.
+    FontMetrics {
+        id: clockMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontClock
+        font.bold: true
+    }
+    readonly property int hourClockPixelSize: {
+        // advanceWidth() is a call, which a binding does not follow: reading
+        // the metrics' font ties this to it.
+        if (clockMetrics.font.family !== theme.fontFamily || clockMetrics.height <= 0) return theme.fontClock
+        var widest = 0
+        for (var digit = 0; digit < 10; ++digit) widest = Math.max(widest, clockMetrics.advanceWidth(String(digit)))
+        var template = 5 * widest + 2 * clockMetrics.advanceWidth(":")
+        var room = theme.clockChipWidth - theme.spacingXs * 2
+        return template > 0 ? Math.min(theme.fontClock, Math.floor(theme.fontClock * room / template)) : theme.fontClock
+    }
+    readonly property bool showsHours: playerBar.clockLabel.length === 0 && playerBar.clockMs >= 3600000
     height: playerBar.cardHeight + (playerBar.showStatusLine ? playerBar.statusLineHeight : 0)
 
     Rectangle {
@@ -297,8 +322,8 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: theme.spacingXs
             anchors.verticalCenter: parent.verticalCenter
-            // Wider only for what the usual width cannot hold: a label, or a
-            // clock of an hour or more.
+            // Wider only for what the usual width cannot hold: a label, or
+            // ten hours or more.
             width: Math.max(theme.clockChipWidth, clockText.implicitWidth + theme.spacingXs * 2)
             height: parent.height - theme.spacingXs * 2
             radius: theme.compactControlRadius
@@ -316,7 +341,7 @@ Item {
                 anchors.centerIn: parent
                 text: playerBar.clockLabel || playerBar.formatClock(playerBar.clockMs)
                 font.family: theme.fontFamily
-                font.pixelSize: theme.fontClock
+                font.pixelSize: playerBar.showsHours ? playerBar.hourClockPixelSize : theme.fontClock
                 font.bold: playerBar.active || playerBar.lowTime
                 color: playerBar.active
                     ? theme.background

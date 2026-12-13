@@ -269,10 +269,11 @@ Minimum emulator smoke test:
 12. In a casual computer game, submit a move and immediately tap a second move.
     Verify `Submitting e2–e4` appears, only the first request reaches Lichess,
     and input unlocks when that exact move arrives in `BoardState`.
-13. With Settings → Confirm moves on Correspondence only, play a move in a
+13. With Settings → Confirm moves on Correspondence, play a move in a
     correspondence game: the board shows it played (try a capture, castling
     and a promotion), Cancel restores the game, Confirm sends it without a
-    second repaint. A real-time game sends at once; Always confirms there too.
+    second repaint. A real-time game sends at once; Always confirms there too,
+    but not in bullet, and no choice confirms against the computer.
     In the same game, open Actions → Explore position, try moves for both
     sides, step back with previous, and return with Back to game. Nothing may
     reach Lichess while exploring.
@@ -402,6 +403,14 @@ Minimum emulator smoke test:
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
+- Home lists games in Lichess's order (`/api/account/playing`). A game a
+  start event adds before the next read goes where lila's `Pov.priority`
+  would put it: real-time before correspondence, your turn first, leading its
+  group (`home_rank` in `backend_app.rs`, `HomeReadState.homeRank` in QML).
+  A real-time row shows your clock only on your turn after your first move,
+  as lila's lobby does; before it, "Your turn". An invitation from someone
+  not signed in is from "Anonymous", and a list row that does not parse is
+  skipped rather than losing the list.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after
@@ -415,8 +424,11 @@ Minimum emulator smoke test:
 - Overlays use `AppDialog`, promotion uses `PromotionDialog`, and live/review
   notation uses `MoveListRow`. Extend these components instead of creating
   screen-local popup or button styles.
-  Promotion Cancel discards the draft in live play and Explore. Choosing a
-  promotion for a premove replaces the previous queue only after piece selection.
+  Promotion Cancel discards the draft in live play and Explore. A premove's
+  picker replaces the queued premove as it opens (chessground sets a premove
+  before lila's picker shows), so Cancel leaves none queued; the picker stays
+  open through the opponent's move, and the piece then chosen plays the
+  premove if it is still legal.
 - Abort, draw offer, resignation, and Berserk use `ConfirmAction`; keep their
   confirmation and cancel behavior shared instead of duplicating armed-state
   button pairs.
@@ -452,16 +464,32 @@ Minimum emulator smoke test:
   receipt time and first-move deadline.
   A new position or rewritten line cancels unsent move and promotion prompts.
   A queued premove can execute after the opponent adds one ply to the same line,
-  including through a full reconnect snapshot. Takebacks cancel the queue.
+  including through a full reconnect snapshot. Takebacks cancel the queue, and
+  so does viewing an earlier move (lila's `jump` cancels the move in
+  progress). A premove that fires is sent as it stands, never parked for
+  Confirm, as lila's `sendMove` skips confirmation for premoves.
   A premove can be queued once the preview of your own move shows; a rejected
   move cancels it.
 - Confirm moves is a choice persisted as `confirm_moves` (`never`,
-  `correspondence`, `always`; Lichess's submitMove) and validated in
-  `settings.rs`. `correspondence` is the default and confirms only games
-  without a real-time clock (`noRealtimeClock`). An older settings file keeps
-  its `move_confirmation` switch: true loads as `always`, false as `never`;
-  the next save writes only `confirm_moves`. Settings shows it as a `ListRow`
-  that opens a three-row chooser.
+  `correspondence`, `correspondence_unlimited`, `always`; lichess mobile's
+  choices for lila's `submitMove`) and validated in `settings.rs`. It reads
+  the game's speed from `BoardState.speed` (`GameSession`'s `board_speed`:
+  Lichess's speed key, or scalachess's estimate of limit + 40 × increment,
+  with no-clock games `unlimited` unless they have days per move):
+  `correspondence` (the default) confirms correspondence games,
+  `correspondence_unlimited` adds unlimited ones, and `always` confirms every
+  speed but bullet and ultrabullet, as lila has no bullet bit. Like lila,
+  nothing confirms against the computer (`opponentAiLevel`). A snapshot
+  without `speed` reads no real-time clock as correspondence. An older
+  settings file keeps its `move_confirmation` switch: true loads as `always`,
+  false as `never`; the next save writes only `confirm_moves`.
+- Auto-queen is lila's `autoQueen` choice, persisted as `auto_queen`
+  (`never`, `premove`, `always`; default `premove`): a premove promotion
+  becomes a queen unless the choice is `never`, a move on your turn or in
+  Explore only under `always`. The old `auto_queen_promotion` switch loads as
+  `always` or `never` and is dropped on the next save. Premoves are on by
+  default, as lila's `premove` preference is. Settings shows both choices as a
+  `ListRow` that opens a chooser (`SettingsScreen`'s `ChoiceDialog`).
 - A move parked for Confirm is shown played. `BoardScreen.requestMove` sends
   the stateless `MakeAnalysisMove` from the live FEN, and its `AnalysisMove`
   reply (`fen`, `in_check`) becomes `confirmationPreview`: the board shows
@@ -496,9 +524,11 @@ Minimum emulator smoke test:
   An own piece is a premove target only when the opponent attacks it now (a
   recapture), so tapping it still selects it. Castling premoves need the FEN
   right and no own piece between king and rook. Putting the king on its own
-  rook castles, in live moves and premoves. Tapping an empty square, an
-  opponent piece, or the premove's origin cancels the premove. A piece selected
-  during the opponent's turn stays selected through their move.
+  rook castles, in live moves and premoves. As chessground's press, tapping
+  one of your pieces selects it and keeps the queued premove (a move from it
+  replaces the premove); a tap that sets no premove anywhere else cancels it.
+  A piece selected during the opponent's turn stays selected through their
+  move.
 - One-shot Lichess requests have a 20-second total deadline so move and action
   gates cannot remain pending forever after a dropped response. Held-open event,
   game, seek, and challenge streams use the separate unbounded stream path.
@@ -507,8 +537,9 @@ Minimum emulator smoke test:
 - Move notation is directly tappable and automatically reveals the current move.
 - Clock chips use a fixed shared width so both player bars remain aligned when
   a clock changes from two-digit to one-digit minutes; a clock of an hour or
-  more reads "1:30:00", as Lichess shows hours, and its chip widens to hold
-  it. Low time is Lichess's `emergMs` (ui/lib `clockCtrl.ts`): 1/8 of the
+  more reads "1:30:00", as Lichess shows hours, in a smaller size that fits
+  the same chip (`PlayerBar.hourClockPixelSize`, as lila's `.time.hour` is
+  smaller); only ten hours or more, or a label, widens it. Low time is Lichess's `emergMs` (ui/lib `clockCtrl.ts`): 1/8 of the
   starting clock in [10 s, 60 s], or for a start under a minute a fifth of it,
   at least 2 s. The first-move deadline counts down for whichever side must
   move ("Opponent to move in ~Ns" on theirs), as `view/expiration.ts` does.

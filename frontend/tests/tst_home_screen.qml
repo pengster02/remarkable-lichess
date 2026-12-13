@@ -252,6 +252,39 @@ TestCase {
     // The wall clock set back (the tablet syncing its time), then an update
     // for another game before the next tick: the running clock keeps counting
     // down instead of standing still until the wall clock catches up.
+    // A game the list does not have yet (a start the backend announced)
+    // goes where Lichess would list it; listed rows keep their order.
+    function test_aStartedGameJoinsWhereLichessListsIt_data() {
+        return [
+            {tag: "real-time, your turn", game: {game_id: "newrtmin", is_my_turn: true, speed: "blitz"},
+             order: ["newrtmin", "rtmine01", "rttheirs", "comine01", "cotheirs"]},
+            {tag: "real-time, their turn", game: {game_id: "newrtthr", is_my_turn: false, speed: "rapid"},
+             order: ["rtmine01", "newrtthr", "rttheirs", "comine01", "cotheirs"]},
+            {tag: "correspondence, your turn", game: {game_id: "newcomin", is_my_turn: true, speed: "correspondence"},
+             order: ["rtmine01", "rttheirs", "newcomin", "comine01", "cotheirs"]},
+            {tag: "correspondence, their turn", game: {game_id: "newcothr", is_my_turn: false, speed: "correspondence"},
+             order: ["rtmine01", "rttheirs", "comine01", "newcothr", "cotheirs"]},
+            {tag: "no speed reads as correspondence", game: {game_id: "nospeed1", is_my_turn: true},
+             order: ["rtmine01", "rttheirs", "nospeed1", "comine01", "cotheirs"]}
+        ]
+    }
+
+    function test_aStartedGameJoinsWhereLichessListsIt(data) {
+        home.refresh()
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            {game_id: "rtmine01", is_my_turn: true, speed: "rapid"},
+            {game_id: "rttheirs", is_my_turn: false, speed: "classical"},
+            {game_id: "comine01", is_my_turn: true, speed: "correspondence"},
+            {game_id: "cotheirs", is_my_turn: false, speed: "correspondence"}
+        ]})
+        home.handleMessage({type: "HomeGameUpdated", game: data.game}, SteadyClock.now())
+        compare(home.ongoingGames.map(function(game) { return game.game_id }), data.order)
+        // An update to a listed game keeps its place.
+        home.handleMessage({type: "HomeGameUpdated", game: {game_id: "cotheirs", is_my_turn: true,
+                                                           speed: "correspondence"}}, SteadyClock.now())
+        compare(home.ongoingGames.map(function(game) { return game.game_id }), data.order)
+    }
+
     function test_aClockSetBackKeepsHomeClocksGoing() {
         wallOffset = 0
         SteadyClock.reset(function() { return Date.now() + wallOffset })

@@ -191,10 +191,17 @@ same renderer as gameplay, so what you see in Settings is exactly what you get.
 Four board palettes (brown, blue, green, mono), three piece sets (cburnett,
 merida, chessnut), a dark-first high-contrast theme, and per-user toggles for
 coordinates, captured pieces, last-move highlighting, minimal highlights,
-auto-queen promotion, premoves, the live clock, and an extra resign/abort guard.
-**Confirm moves** is a choice, as on Lichess: **Never**, **Correspondence
-only** (the default) or **Always**. A settings file from before the choice
-keeps its old switch: on becomes Always, off becomes Never.
+premoves (on by default, as on Lichess), the live clock, and an extra
+resign/abort guard. Two settings are choices, as on Lichess:
+
+- **Auto-queen**: **Never**, **When premoving** (the default: a premove
+  promotes to a queen, a move on your turn asks) or **Always**.
+- **Confirm moves**: **Never**, **Correspondence** (the default),
+  **Correspondence and unlimited** or **Always** (every game but bullet).
+  Moves against the computer, and premoves, are sent at once, as on Lichess.
+
+A settings file from before a choice keeps its old switch: on becomes Always,
+off becomes Never.
 
 ---
 
@@ -208,8 +215,8 @@ keeps its old switch: on becomes Always, off becomes Never.
   and go to the next game awaiting your move
 - Games against Stockfish, levels 1–8
 - Tap or drag input, legal-target display, premoves, promotion picker
-- Move confirmation (never, correspondence only, or always) with the move
-  shown on the board before it is sent
+- Move confirmation (never, correspondence, correspondence and unlimited,
+  or always but bullet) with the move shown on the board before it is sent
 - Engine-free Explore of the position in a correspondence or untimed game
 - Clocks with first-move deadlines
 - Player titles, provisional ratings, and one-shot presence/profile metadata

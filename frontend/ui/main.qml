@@ -82,14 +82,19 @@ Rectangle {
     property string settingsSaveError: ""
     property bool darkMode: false
     // Persisted server-side (see backend/src/settings.rs) -- pushed into any
-    // loaded screen that declares it, same pattern as darkMode below.
-    property bool autoQueenPromotion: false
-    // When a move waits for Confirm: "never", "correspondence" (games
-    // without a real-time clock, the default) or "always" -- lichess's
-    // submitMove preference. settings.rs migrates the old on/off switch.
+    // loaded screen that declares it, same pattern as darkMode below. When a
+    // promotion becomes a queen without the picker: "never", "premove" (the
+    // default) or "always" -- lichess's autoQueen preference. settings.rs
+    // migrates the old on/off switch.
+    property string autoQueen: "premove"
+    // When a move waits for Confirm: "never", "correspondence" (days per
+    // move, the default), "correspondence_unlimited" (no real-time clock) or
+    // "always" -- lichess's submitMove preference. settings.rs migrates the
+    // old on/off switch.
     property string confirmMoves: "correspondence"
     property bool minimalHighlights: false
-    property bool premovesEnabled: false
+    // On by default, as lichess's premove preference is.
+    property bool premovesEnabled: true
     property bool liveClockEnabled: true
     property string boardTheme: "brown"
     property string pieceSet: "cburnett"
@@ -98,7 +103,7 @@ Rectangle {
     property bool highlightLastMove: true
     property bool confirmResign: false
     // Set from GameMoves right before navigating to GameReviewScreen -- same
-    // hand-off pattern as darkMode/autoQueenPromotion above, since a freshly
+    // hand-off pattern as darkMode/autoQueen above, since a freshly
     // Loader-created screen has no other way to receive this reply's payload.
     property var reviewMoves: []
     property var reviewFens: []
@@ -1124,7 +1129,7 @@ Rectangle {
             type: "SaveSettings",
             request_id: root.pendingSettingsSaveId,
             dark_mode: root.darkMode,
-            auto_queen_promotion: root.autoQueenPromotion,
+            auto_queen: root.autoQueen,
             confirm_moves: root.confirmMoves,
             minimal_highlights: root.minimalHighlights,
             premoves_enabled: root.premovesEnabled,
@@ -1161,10 +1166,10 @@ Rectangle {
     function applySettings(msg) {
         root.settingsReceived = true
         if (typeof msg.dark_mode === "boolean") root.darkMode = msg.dark_mode
-        root.autoQueenPromotion = msg.auto_queen_promotion || false
+        root.autoQueen = root.autoQueenChoice(msg.auto_queen, msg.auto_queen_promotion)
         root.confirmMoves = root.confirmMovesChoice(msg.confirm_moves, msg.move_confirmation)
         root.minimalHighlights = msg.minimal_highlights !== undefined ? msg.minimal_highlights : false
-        root.premovesEnabled = msg.premoves_enabled || false
+        root.premovesEnabled = typeof msg.premoves_enabled === "boolean" ? msg.premoves_enabled : true
         root.liveClockEnabled = msg.live_clock_enabled !== undefined ? msg.live_clock_enabled : true
         root.boardTheme = msg.board_theme || "brown"
         root.pieceSet = msg.piece_set || "cburnett"
@@ -1174,15 +1179,24 @@ Rectangle {
         root.confirmResign = msg.confirm_resign || false
     }
 
-    function setAutoQueenPromotion(value) {
-        root.autoQueenPromotion = value
+    // A saved choice, else an older backend's switch (on: always, off:
+    // never), else the default -- the same reading as settings.rs.
+    function autoQueenChoice(choice, legacySwitch) {
+        if (choice === "never" || choice === "premove" || choice === "always") return choice
+        if (typeof legacySwitch === "boolean") return legacySwitch ? "always" : "never"
+        return "premove"
+    }
+
+    function setAutoQueen(value) {
+        root.autoQueen = root.autoQueenChoice(value)
         root.persistSettings()
     }
 
     // A saved choice, else an older backend's switch (on: always, off:
     // never), else the default -- the same reading as settings.rs.
     function confirmMovesChoice(choice, legacySwitch) {
-        if (choice === "never" || choice === "correspondence" || choice === "always") return choice
+        if (choice === "never" || choice === "correspondence" || choice === "correspondence_unlimited" ||
+                choice === "always") return choice
         if (typeof legacySwitch === "boolean") return legacySwitch ? "always" : "never"
         return "correspondence"
     }
@@ -1251,9 +1265,9 @@ Rectangle {
     // Same re-sync-the-already-loaded-screen reasoning as onDarkModeChanged --
     // SettingsScreen toggles this from inside itself, so its own local copy
     // needs to be pushed back in by hand, same as dark mode.
-    onAutoQueenPromotionChanged: {
-        if (screenLoader.item && screenLoader.item.hasOwnProperty("autoQueenPromotion")) {
-            screenLoader.item.autoQueenPromotion = root.autoQueenPromotion
+    onAutoQueenChanged: {
+        if (screenLoader.item && screenLoader.item.hasOwnProperty("autoQueen")) {
+            screenLoader.item.autoQueen = root.autoQueen
         }
     }
 
@@ -2026,11 +2040,11 @@ Rectangle {
                 item.saveError = Qt.binding(function() { return root.settingsSaveError })
                 item.dismissSaveError = function() { root.settingsSaveError = "" }
             }
-            if (item.hasOwnProperty("autoQueenPromotion")) {
-                item.autoQueenPromotion = root.autoQueenPromotion
+            if (item.hasOwnProperty("autoQueen")) {
+                item.autoQueen = root.autoQueen
             }
-            if (item.hasOwnProperty("setAutoQueenPromotion")) {
-                item.setAutoQueenPromotion = root.setAutoQueenPromotion
+            if (item.hasOwnProperty("setAutoQueen")) {
+                item.setAutoQueen = root.setAutoQueen
             }
             if (item.hasOwnProperty("confirmMoves")) {
                 item.confirmMoves = root.confirmMoves
@@ -2164,6 +2178,7 @@ Rectangle {
                         ? root.pendingInvitation.challengeId : ""
                 })
                 item.challengeRepliesWaiting = Qt.binding(function() { return root.challengeReplyWait().length > 0 })
+                item.challengeReplyWaitText = Qt.binding(function() { return root.challengeReplyWait() })
                 // Null once sent, else why not: {message, waits}, where a wait
                 // lasts as long as challengeReplyWait names one.
                 item.acceptRematchOffer = function(id) {

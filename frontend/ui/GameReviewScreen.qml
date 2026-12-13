@@ -386,8 +386,13 @@ Rectangle {
                 arrows.push(nextBest)
             }
             // Under the others, and not again for a move they already draw.
+            // A promotion to another piece is another move (lila matches
+            // the whole UCI), so it keeps its own mark.
             var continuations = gameReviewScreen.continuationArrows(appearance).filter(function(line) {
-                return !arrows.some(function(arrow) { return arrow.from === line.from && arrow.to === line.to })
+                return !arrows.some(function(arrow) {
+                    return arrow.from === line.from && arrow.to === line.to &&
+                        (arrow.promotion || "") === (line.promotion || "")
+                })
             })
             arrows = continuations.concat(arrows)
         }
