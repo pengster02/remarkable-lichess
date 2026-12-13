@@ -1656,13 +1656,23 @@ fn a_correspondence_promotion_from_a_set_position() {
     assert_eq!(board.last["can_give_time"], false, "black's turn has only just begun");
 
     // Once black has used more than an hour, a gift restarts their day
-    // (lila Moretimer). Lichess streams nothing back, so the board shows it.
+    // (lila Moretimer). Short of it the board says how long; no frame marks
+    // the hour passing, so the screen asks for the board again then.
     let mut state = game_state(&["e7e8n"], "started", None);
     state["wtime"] = json!(86_400_000);
-    state["btime"] = json!(82_000_000);
+    state["btime"] = json!(86_400_000 - 3_600_500);
     lichess.push(GAME, state);
+    let waiting = |reply: &Value| reply["type"] == "BoardState" && reply["black_time_ms"] == 86_400_000 - 3_600_500;
+    let replies = frontend.read_until("the gift's wait", |replies| replies.iter().any(waiting));
+    let wait = replies.iter().find(|reply| waiting(reply)).unwrap();
+    assert_eq!((&wait["can_give_time"], &wait["give_time_resets_days"]), (&json!(false), &json!(1)), "{wait}");
+    let left = wait["give_time_available_in_ms"].as_u64().expect("the wait is named");
+    assert!(left <= 1_500, "{wait}");
+    std::thread::sleep(Duration::from_millis(left + 100));
+    frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g1"}));
     let giftable = |reply: &Value| reply["type"] == "BoardState" && reply["can_give_time"] == true;
     let replies = frontend.read_until("the gift offered", |replies| replies.iter().any(giftable));
+    assert!(replies.iter().find(|reply| giftable(reply)).unwrap().get("give_time_available_in_ms").is_none(), "{replies:#?}");
     let offered = replies.iter().find(|reply| giftable(reply)).unwrap();
     assert_eq!(offered["give_time_resets_days"], 1, "{offered}");
     lichess.route("POST /api/round/g1/add-time/15", 200, json!({"ok": true}));
@@ -2491,6 +2501,7 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     let cooldown = replies.iter().find(|reply| reply["type"] == "SignInCooldown")
         .unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"));
     assert_eq!(cooldown["account_only"], true, "{cooldown}");
+    assert_eq!(cooldown["message"], "Lichess is limiting requests for this account. Try again in a minute or sign in with another account.");
     lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
     lichess.route("POST /api/token/test", 200, json!({
         "lip_me_again": {"userId": "me", "scopes": "board:play"}, "lip_other": {"userId": "other", "scopes": "board:play"},
@@ -2505,6 +2516,8 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     assert_eq!(refused["type"], "LoginFailed", "{refused}");
     assert!(refused["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{refused}");
     assert_eq!(refused["account_only"], true, "another account can still sign in: {refused}");
+    let account_wait = "Lichess is limiting requests for this account. Try again in a minute or sign in with another account.";
+    assert_eq!(refused["reason"], account_wait, "{refused}");
     assert_eq!(account_reads(), asked, "the account is not read again: {:#?}", lichess.requests());
     frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": 750}));
     let replies = frontend.read_until("another account's paste", |replies| replies.iter().any(settled(750)));
