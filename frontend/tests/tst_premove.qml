@@ -449,4 +449,81 @@ TestCase {
         compare(sentMoves()[1].to, "f3")
         compare(sentMoves()[1].expected_position_id, 3)
     }
+
+    // A premove's piece picker opened on your move's preview goes as a queued
+    // premove would: with a rejected or unlanded move (choosing would play the
+    // promotion as the move, unconfirmed), and kept through the preview and
+    // the opponent's reply landing, together or one by one.
+    function test_aPremovePickerPlannedOnThePreview_data() {
+        return [
+            {tag: "move rejected", rejected: true},
+            {tag: "move settled without landing", settled: true},
+            {tag: "preview then reply", stepwise: true, keeps: true},
+            {tag: "preview and reply together", keeps: true},
+            {tag: "another move landed with a reply", otherMove: true}
+        ]
+    }
+
+    function test_aPremovePickerPlannedOnThePreview(row) {
+        var opening = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        var afterKe2 = "7k/P7/8/8/8/8/4K3/8 b - - 1 1"
+        var afterKd2 = "7k/P7/8/8/8/8/3K4/8 b - - 1 1"
+        var promotions = [{from: "a7", to: "a8", promotion: "q"}, {from: "a7", to: "a8", promotion: "n"},
+                          {from: "a7", to: "a8", promotion: "r"}, {from: "a7", to: "a8", promotion: "b"}]
+        var first = state([opening], [], "white")
+        first.position_id = 1
+        first.legal_moves = [{from: "e1", to: "e2", promotion: null}].concat(promotions)
+        endpoint.reply(first)
+        board.premovesEnabled = true
+        board.autoQueen = "never"
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e2")
+        compare(sentMoves().length, 1)
+        var request = sentMoves()[0]
+        endpoint.reply({type: "MovePreview", game_id: "selected", request_id: request.request_id,
+                        fen: afterKe2, turn: "black", last_move: ["e1", "e2"],
+                        white_time_ms: 300000, black_time_ms: 300000})
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        var loader = findChild(board, "promotionLoader")
+        verify(loader.item !== null && board.pendingPromotion.premove)
+        // Confirm moves is on: a premove still goes unconfirmed, a move would not.
+        board.moveConfirmation = true
+
+        if (row.rejected) {
+            endpoint.reply({type: "MoveRejected", game_id: "selected", request_id: request.request_id,
+                            reason: "Not your turn"})
+        } else if (row.settled) {
+            first.resolved_move_request_id = request.request_id
+            endpoint.reply(first)
+        } else {
+            if (row.stepwise) {
+                var landed = state([opening, afterKe2], ["Ke2"], "black")
+                landed.position_id = 2
+                landed.resolved_move_request_id = request.request_id
+                endpoint.reply(landed)
+                verify(loader.item !== null, "kept through the preview landing")
+            }
+            var own = row.otherMove ? afterKd2 : afterKe2
+            var reply = state([opening, own, own.replace("7k/", "6k1/").replace(" b - - 1 1", " w - - 2 2")],
+                              [row.otherMove ? "Kd2" : "Ke2", "Kg8"], "white")
+            reply.position_id = 3
+            if (!row.stepwise) reply.resolved_move_request_id = request.request_id
+            reply.legal_moves = promotions
+            endpoint.reply(reply)
+        }
+        compare(board.pendingPremove, null)
+        if (!row.keeps) {
+            compare(loader.item, null)
+            compare(board.pendingPromotion, null)
+            compare(sentMoves().length, 1)
+            return
+        }
+        verify(loader.item !== null, "kept through the opponent's reply")
+        loader.item.chosen("n")
+        compare(board.pendingMoveConfirmation, null)
+        compare(sentMoves().length, 2)
+        var fired = sentMoves()[1]
+        compare([fired.from, fired.to, fired.promotion, fired.expected_position_id], ["a7", "a8", "n", 3])
+    }
 }
