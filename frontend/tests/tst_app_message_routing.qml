@@ -8249,6 +8249,42 @@ TestCase {
         verify(!back.visible)
     }
 
+    // A Board API opponent who comes back streams no "gone: false"; Lichess
+    // refusing the claim is how the backend learns it. In its order (the
+    // departure ends, the claim fails, the board follows unchanged), the
+    // claims go and Lichess's refusal stays on the board.
+    function test_aRefusedClaimEndsTheDepartureAndKeepsLichessRefusal_data() {
+        return [{tag: "victory", action: "ClaimVictory", message: "You cannot claim victory in this game"},
+                {tag: "draw", action: "ClaimDraw", message: "You cannot claim draw in this game"}]
+    }
+
+    function test_aRefusedClaimEndsTheDepartureAndKeepsLichessRefusal(data) {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("selected")
+        var snapshot = boardState("selected")
+        snapshot.game_stream_connected = true
+        snapshot.position_id = 7
+        snapshot.opponent_departure = {claim_win_in_seconds: 0}
+        endpoint.reply(snapshot)
+        var board = screen.item
+        verify(board.opponentGone)
+        board.requestGameAction({type: data.action}, data.action)
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, data.action)
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: false})
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", request_id: request.request_id,
+                        action: data.action, message: data.message})
+        snapshot.opponent_departure = null
+        endpoint.reply(snapshot)
+        verify(!board.opponentGone)
+        board.showGameActions = true
+        verify(!findChild(board, "claimVictoryButton").visible)
+        verify(!findChild(board, "claimDrawAction").visible)
+        verify(board.boardNotice !== null)
+        compare(board.boardNotice.text, data.message)
+        verify(board.pendingActionRequest === null)
+    }
+
     function test_cachedOpponentDepartureRestoresClaimsAndRespectsTheServerCountdown() {
         app.navigateTo("HomeScreen.qml")
         app.openGame("selected")
@@ -9512,6 +9548,28 @@ TestCase {
         return Object.assign({type: "GameStarted", game_id: gameId, from_realtime_lobby: true, from_lobby: true,
                               board_supported: true, speed: "rapid", rated: false,
                               home_game: {game_id: gameId, opponent_name: "Rival", is_my_turn: true}}, extra || {})
+    }
+
+    // A seek still waiting when another account signs in belongs to the old
+    // account: closing New game as it goes must not leave a closed seek that
+    // opens the new account's matching lobby game from Home.
+    function test_anotherAccountInheritsNoClosedSeek_data() {
+        return [{tag: "directly", signOut: false}, {tag: "after a sign-out", signOut: true}]
+    }
+
+    function test_anotherAccountInheritsNoClosedSeek(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.submitSeek()
+        endpoint.reply({type: "SeekCreated", request_id: seek.matchRequestId})
+        verify(seek.waiting)
+        if (data.signOut) endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        endpoint.reply(realtimeStart("other001"))
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" }).length, 0)
     }
 
     function test_aMatchJustAfterTheSeekClosedOpensItsGame_data() {
