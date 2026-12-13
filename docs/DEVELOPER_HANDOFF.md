@@ -175,10 +175,10 @@ lichess.org and its opening explorer:
 - History and review: history paging and filters, a game drawn on time named
   from its final position and one drawn by repetition from its moves, a
   provisional opponent rating, a game Lichess no longer has, a page or a game
-  too large to send, PGN export, failed and rate-limited loads, cancelled loads, review with Lichess's suggested lines
-  and both players' summaries, cloud evaluations and a full evaluation queue,
-  a set-position review proven by the board or kept for it, the opening
-  explorer and saved variations.
+  too large to send, PGN export, failed and rate-limited loads, cancelled
+  loads, review with Lichess's suggested lines and both players' summaries,
+  cloud evaluations and a full evaluation queue, a set-position review proven
+  by the board or kept for it, the opening explorer and saved variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`
@@ -429,10 +429,12 @@ Minimum emulator smoke test:
   sends a human-readable termination label such as `Time forfeit` for display.
   As on Lichess, a draw is named from its final position (threefold, fifty
   moves, insufficient material, agreement) and a disconnection names who left.
-  History reads only the final position (`lastFen`), not the moves, so it
-  names every such ending but threefold repetition, which it calls a draw;
-  Review, with the moves, names that too. Over 3,905 real History rows from
-  both seats, that was the only ending in which History and Review differed.
+  History reads the final position (`lastFen`) and, for a draw, the moves,
+  which the backend replays and does not send on, so it names a threefold
+  repetition as the live board and Review do; a draw nothing in the position
+  or the moves explains, an agreement, stays a plain draw. The backend's
+  real-game backtest holds History to the live ending for every draw but an
+  agreement (79 repetitions across 5,816 arena and Swiss games).
 - Live clocks and first-move deadlines refresh every 10 seconds above 60 seconds,
   every 5 seconds above 15 seconds through 60 seconds, and every second at 15
   seconds or less.
