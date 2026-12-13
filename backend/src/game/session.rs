@@ -116,6 +116,8 @@ pub struct GameSession {
     // clock), but its site offers none (tour.berserkable), so neither does
     // the tablet.
     pub berserk_refused: bool,
+    // Lichess refused add-time for this sign-in's token (no challenge:write).
+    pub give_time_refused: bool,
     // The start position's ply (lila Game.ply counts from the FEN's move
     // number), for rules that count plies that way.
     start_ply: usize,
@@ -515,7 +517,8 @@ fn to_board_state(
             && !session.is_mandatory()
             && session.opponent_is_human
             && session.initial_clock_ms.is_some()
-            && session.opponent_clock_ms() < MORETIME_LIMIT_MS,
+            && session.opponent_clock_ms() < MORETIME_LIMIT_MS
+            && !session.give_time_refused,
         capture_update: capture_update.map(Box::new),
         move_history,
         initial_in_check: position_history.as_ref().map(|_| session.initial_in_check),
@@ -639,6 +642,7 @@ impl GameSession {
             takeback_preference: None,
             rules: ChallengeRules::default(),
             berserk_refused: false,
+            give_time_refused: false,
             start_ply: start_ply(&full.initial_fen),
             rematch: rematch_terms(full, known_color),
             from_seek: false,
@@ -2590,6 +2594,20 @@ mod tests {
             BackendMessage::BoardState { takeback_offered_by_opponent, .. } => assert!(takeback_offered_by_opponent),
             _ => panic!("expected BoardState"),
         }
+    }
+
+    // A token Lichess refused add-time for keeps the gift off the board.
+    #[test]
+    fn a_refused_time_gift_is_not_offered_again() {
+        let full = sample_full("e2e4");
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let can_give_time = |session: &GameSession| match session.board_update() {
+            BackendMessage::BoardState { can_give_time, .. } => can_give_time,
+            other => panic!("{other:?}"),
+        };
+        assert!(can_give_time(&session));
+        session.give_time_refused = true;
+        assert!(!can_give_time(&session));
     }
 
     #[test]

@@ -752,6 +752,9 @@ pub struct HistoryGame {
     pub status: ArchiveStatus,
     #[serde(default, rename = "createdAt", deserialize_with = "deserialize_archive_date")]
     pub created_at: Option<i64>,
+    // What a filtered history read is ordered and cut by (see get_game_history_page).
+    #[serde(default, rename = "lastMoveAt", deserialize_with = "deserialize_archive_date")]
+    pub last_move_at: Option<i64>,
     // Empty seats carry no identity evidence. Rejecting a missing seat loses
     // the page, while inferring a seat can attribute a game to the wrong account.
     #[serde(default, deserialize_with = "deserialize_archive_object_or_default")]

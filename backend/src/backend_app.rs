@@ -7,7 +7,7 @@ use crate::game::replay::{
 use crate::game::session::{ChallengeRules, GameSession};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
-    board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial,
+    board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_give_time_denial, lichess_not_found,
     is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
     seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
 };
@@ -303,6 +303,9 @@ struct AccountGames {
     challenge_rules: std::sync::Mutex<VecDeque<(String, ChallengeRules)>>,
     // Arenas read as made without berserk, by tournament id.
     arenas_without_berserk: std::sync::Mutex<HashSet<String>>,
+    // Lichess refused add-time for want of challenge:write: a pasted token
+    // may hold only board:play. Scopes alone can miss other grants.
+    give_time_denied: std::sync::atomic::AtomicBool,
 }
 
 const KEPT_CHALLENGE_RULES: usize = 32;
@@ -2338,6 +2341,9 @@ impl LichessBackend {
                     report_account_rejection(&replier, &credential_rejected);
                     return;
                 }
+                Err(GameExportFailure::Request(error)) if lichess_not_found(&error) => {
+                    pgn_export_failure(&game_id, request_id, GAME_NOT_FOUND, None)
+                }
                 Err(GameExportFailure::Request(error)) => {
                     log::warn!("could not download game PGN: {error}");
                     pgn_export_failure(&game_id, request_id, "Could not download the game's PGN from Lichess.", None)
@@ -2457,6 +2463,10 @@ impl LichessBackend {
                 }
                 Err(GameExportFailure::Request(error)) if is_unauthorized(&error) => {
                     report_account_rejection(&replier, &credential_rejected);
+                    return;
+                }
+                Err(GameExportFailure::Request(error)) if lichess_not_found(&error) => {
+                    fail(GAME_NOT_FOUND, None, None, None);
                     return;
                 }
                 Err(GameExportFailure::Request(error)) => {
@@ -3078,6 +3088,7 @@ impl LichessBackend {
             return;
         };
         let credential_rejected = account.credential_rejected.clone();
+        let home_games = account.home_games.clone();
         if request.seconds.is_some_and(|seconds| !(5..=60).contains(&seconds)) {
             fail("Time gift must be between 5 and 60 seconds");
             return;
@@ -3167,6 +3178,12 @@ impl LichessBackend {
                         _ => false,
                     };
                     (BackendMessage::GameActionCompleted { game_id, request }, marked.then(|| game.board_update()))
+                }
+                Err(GameActionFailure::Rejected(error)) if request.action == GameAction::AddTime && is_give_time_denial(&error) => {
+                    home_games.give_time_denied.store(true, Ordering::Relaxed);
+                    game.give_time_refused = true;
+                    let failure = GameActionFailure::Rejected(anyhow::anyhow!(GIVE_TIME_NEEDS_SCOPE));
+                    (failure.reply(scoped.then_some(game_id.as_str()), request), Some(game.board_update()))
                 }
                 Err(error) => (error.reply(scoped.then_some(game_id.as_str()), request), None),
             };
@@ -3599,6 +3616,9 @@ fn challenge_board_support(terms: &ChallengeTerms) -> BoardSupport {
     }
 }
 
+const GIVE_TIME_NEEDS_SCOPE: &str = "Giving time needs a Lichess token with challenge:write permission.";
+// A 404 from an export: the game is gone (deleted, or never there), so no retry.
+const GAME_NOT_FOUND: &str = "Lichess couldn't find this game.";
 const TOO_FAST_FOR_THE_BOARD: &str = "Lichess allows Blitz or slower for challenges played on the tablet.";
 const SEEK_REMATCH_TOO_FAST: &str = "Lichess allows Rapid or slower for a rematch of a lobby game on the tablet.";
 
@@ -6243,6 +6263,7 @@ fn spawn_game_stream(
                                             s.rules = account.home_games.challenge_rules(&s.game_id);
                                             s.berserk_refused = full.tournament_id.as_deref()
                                                 .is_some_and(|id| account.home_games.arena_refuses_berserk(id));
+                                            s.give_time_refused = account.home_games.give_time_denied.load(Ordering::Relaxed);
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
@@ -7738,6 +7759,7 @@ mod history_summary_tests {
             speed: Some("blitz".to_string()),
             status: ArchiveStatus::Name(status.to_string()),
             created_at: Some(1),
+            last_move_at: None,
             players: GamePlayers { white, black },
             winner: GameWinner::Color(Color::White),
             opening: Some(GameOpening { name: "Italian Game".to_string() }),
