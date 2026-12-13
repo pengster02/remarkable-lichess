@@ -276,4 +276,35 @@ mod tests {
             assert_eq!(export.bytes, pgn.as_bytes());
         }
     }
+
+    /// Real Lichess exports, as the app asks for them (clocks, evals, opening
+    /// and literate comments), all keep. REAL_PGNS names a folder of
+    /// multi-game .pgn files.
+    #[test]
+    #[ignore = "needs REAL_PGNS"]
+    fn real_lichess_exports_are_kept() {
+        let folder = std::env::var("REAL_PGNS").expect("REAL_PGNS");
+        let (mut kept, mut refused) = (0, Vec::new());
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "pgn") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut starts: Vec<usize> = text.match_indices("\n\n[Event ").map(|(at, _)| at + 2).collect();
+            starts.insert(0, 0);
+            starts.push(text.len());
+            for game in starts.windows(2).map(|pair| &text[pair[0]..pair[1]]) {
+                let id = game.lines().find_map(|line| line.strip_prefix("[GameId \"")?.strip_suffix("\"]")).unwrap();
+                let id = PgnGameId::parse(id.to_owned()).unwrap();
+                match PgnExport::from_response(id, game.as_bytes().to_vec()) {
+                    Ok(_) => kept += 1,
+                    Err(error) => refused.push(format!("{error:#}\n{game}")),
+                }
+            }
+        }
+        println!("{kept} kept, {} refused", refused.len());
+        assert!(refused.is_empty(), "{}", refused[..refused.len().min(3)].join("\n----\n"));
+        assert!(kept > 0);
+    }
 }
