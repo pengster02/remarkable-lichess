@@ -793,13 +793,18 @@ struct ChallengeList {
     // Reuse the stream's active IDs for late list reads. Screen-only removal
     // misses replays, and polling for every start adds unrelated requests.
     announced_games: HashSet<String>,
-    // Opponents' rematch offers, which only the account stream announces: a
-    // list read never shows them, so each read keeps them listed.
+    // Opponents' rematch offers, which the account stream announces: a list
+    // read never shows a game's own offer, so each read keeps it listed.
     // A withdrawn offer comes back as challengeCanceled (lila's EventStream
     // passes RematchCancel on as one), which removes it like any challenge;
     // nothing announces one that expires or whose cancel was missed, so a
     // newer offer for the game replaces it and age ends it.
     rematch_offers: Vec<(ChallengeInfo, BoardSupport, Instant)>,
+    // Offers a list read has shown: a stored challenge that names a game
+    // (Lichess mobile's offerRematchForGame) rather than a game's own offer.
+    // Lichess can drop one with no event (a newer challenge from the same
+    // player replaces it, or it expires), so a later read without it ends it.
+    listed_offers: HashSet<String>,
 }
 
 impl ChallengeList {
@@ -814,6 +819,7 @@ impl ChallengeList {
     fn remove(&mut self, id: &str) -> bool {
         self.support.remove(id);
         self.rematch_offers.retain(|(offer, _, _)| offer.id != id);
+        self.listed_offers.remove(id);
         self.snapshot.as_mut().is_some_and(|snapshot| {
             let previous = snapshot.len();
             snapshot.retain(|challenge| challenge.id != id);
@@ -885,6 +891,8 @@ impl ChallengeList {
     // Lichess forgets an offer an hour after making it.
     fn expire_rematch_offers(&mut self, now: Instant) {
         self.rematch_offers.retain(|(_, _, received_at)| now.saturating_duration_since(*received_at) < REMATCH_OFFER_LIFETIME);
+        let offers = &self.rematch_offers;
+        self.listed_offers.retain(|id| offers.iter().any(|(offer, _, _)| offer.id == *id));
     }
 
     fn observe_start(&mut self, id: &str) -> (bool, Option<Vec<ChallengeInfo>>) {
@@ -4660,6 +4668,11 @@ fn challenge_list_reply(
                 .collect();
             list.resolved.retain(|id| challenges.iter().any(|challenge| challenge.id == *id));
             list.expire_rematch_offers(Instant::now());
+            let listed = |id: &str| challenges.iter().any(|challenge| challenge.id == id);
+            let shown_before = std::mem::take(&mut list.listed_offers);
+            list.rematch_offers.retain(|(offer, _, _)| listed(&offer.id) || !shown_before.contains(&offer.id));
+            list.listed_offers = list.rematch_offers.iter().map(|(offer, _, _)| offer.id.clone())
+                .filter(|id| listed(id)).collect();
             for challenge in &challenges {
                 games.record_challenge_rules(&challenge.id, ChallengeRules::from_keys(challenge.rules.iter().map(String::as_str)));
             }
@@ -4950,6 +4963,20 @@ mod challenge_list_tests {
         assert_eq!(list.rematch_offers.len(), 1);
         list.expire_rematch_offers(now + super::REMATCH_OFFER_LIFETIME);
         assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
+
+        // A stored challenge naming a game (Lichess mobile's rematch) is in
+        // the list Lichess reads back; once a read has shown it, a later
+        // read without it ends it, as Lichess drops one with no event when a
+        // newer challenge from the same player replaces it.
+        let (info, support) = fresh("stored01");
+        assert!(list.offer_rematch(info, support, now).is_some());
+        let read_with_stored = || serde_json::from_value(serde_json::json!([
+            {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"}},
+            {"id": "stored01", "challenger": {"id": "opp", "name": "Opp"}, "rematchOf": "g1"},
+        ])).map_err(anyhow::Error::from);
+        assert_eq!(ids(challenge_list_reply(read_with_stored(), &mut list, &games)), ["invite01", "stored01"]);
+        assert_eq!(ids(challenge_list_reply(read(), &mut list, &games)), ["invite01"]);
+        assert!(list.rematch_offers.is_empty() && list.listed_offers.is_empty());
     }
 
     #[test]
