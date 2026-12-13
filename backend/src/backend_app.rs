@@ -9,7 +9,7 @@ use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_fr
 use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_give_time_denial, lichess_not_found,
     is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
-    seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
+    outcome_unknown, seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
@@ -1689,6 +1689,7 @@ enum GameActionFailure {
 
 impl GameActionFailure {
     fn reply(self, game_id: Option<&str>, request: GameActionRequest) -> BackendMessage {
+        let unknown = matches!(&self, Self::Rejected(error) if outcome_unknown(error));
         let (message, retry_after_ms, wait_reason) = match self {
             Self::Rejected(error) => (user_facing_reason(&error), None, None),
             Self::CoolingDown(wait, reason) => {
@@ -1701,7 +1702,7 @@ impl GameActionFailure {
         };
         match game_id {
             Some(id) => BackendMessage::GameActionFailed {
-                game_id: id.to_owned(), request, message, retry_after_ms, wait_reason,
+                game_id: id.to_owned(), request, message, retry_after_ms, wait_reason, outcome_unknown: unknown,
             },
             None => BackendMessage::ErrorMsg { message },
         }
@@ -3390,7 +3391,8 @@ impl LichessBackend {
                 fail("Wait for your move to be sent.");
                 return;
             }
-            let Some(canceled) = game.begin_game_action(request) else {
+            let accept = matches!(request.action, GameAction::Takeback | GameAction::Draw).then_some(!declines);
+            let Some(canceled) = game.begin_game_action(request, accept) else {
                 fail("A board action is already in progress.");
                 return;
             };
@@ -3471,6 +3473,12 @@ impl LichessBackend {
                     });
                     let failure = GameActionFailure::Rejected(error);
                     (failure.reply(scoped.then_some(game_id.as_str()), request), Some(game.board_update()))
+                }
+                // Lichess may have taken it and be going back already
+                // (BotPlayer.setTakeback): moves wait as after an answer.
+                Err(GameActionFailure::Rejected(error)) if takeback_yes && outcome_unknown(&error) => {
+                    game.mark_takeback_sent(asked_at_ply);
+                    (GameActionFailure::Rejected(error).reply(scoped.then_some(game_id.as_str()), request), None)
                 }
                 Err(error) => (error.reply(scoped.then_some(game_id.as_str()), request), None),
             };

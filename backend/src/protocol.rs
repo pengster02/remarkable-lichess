@@ -379,6 +379,17 @@ pub struct GameActionRequest {
     pub seconds: Option<u32>,
 }
 
+/// A board action still on its way, as a resumed board shows it.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct PendingGameActionView {
+    #[serde(flatten)]
+    pub request: GameActionRequest,
+    /// For a takeback or draw: an offer or acceptance (true), or a decline or
+    /// withdrawal (false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<bool>,
+}
+
 impl GameActionRequest {
     pub fn new(action: GameAction, request_id: Option<u32>) -> Self {
         Self { action, request_id, seconds: None }
@@ -1213,7 +1224,7 @@ pub enum BackendMessage {
         resolved_move_request_id: Option<u32>,
         // A resumed board needs the current action. Local-only state forgets it on remount and a separate event can race the snapshot.
         #[serde(skip_serializing_if = "Option::is_none")]
-        pending_game_action: Option<Box<GameActionRequest>>,
+        pending_game_action: Option<Box<PendingGameActionView>>,
         // Include the latest departure in the same snapshot as the position.
         // A separate resume event can arrive late, while inferring it from
         // profile presence can expose claim buttons without a game event.
@@ -1386,6 +1397,9 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // The request may have reached Lichess: no answer came back.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        outcome_unknown: bool,
     },
     // A failure reply can disappear when the action is settled. The move
     // cooldown would also pause otherwise legal moves.

@@ -8,7 +8,7 @@ use crate::lichess::client::CORRESPONDENCE_DAYS;
 use crate::lichess::models::{GameFull, GameState, ParticipantPerspective};
 use crate::protocol::{
     BackendMessage, CaptureHistoryUpdate, GameAction, GameActionRequest, GameOutcome, HistoryCapture,
-    LegalMove, OfferIntent, OfferRequest, OpponentDeparture, PairedEvent, PlayerIdentity, PlayerStatusSummary,
+    LegalMove, OfferIntent, OfferRequest, OpponentDeparture, PairedEvent, PendingGameActionView, PlayerIdentity, PlayerStatusSummary,
     PositionId, RematchTerms,
 };
 use shakmaty::{uci::UciMove, Chess, Color, Move, Position, Square};
@@ -24,8 +24,15 @@ struct PendingMove {
 
 struct PendingGameAction {
     request: GameActionRequest,
+    accept: Option<bool>,
     // Keep the action through reconnects and drop it with the session. A detached POST can reply after teardown; a queue can replay duplicate gestures.
     _cancel_on_drop: oneshot::Sender<()>,
+}
+
+impl PendingGameAction {
+    fn view(&self) -> Box<PendingGameActionView> {
+        Box::new(PendingGameActionView { request: self.request, accept: self.accept })
+    }
 }
 
 pub struct GameSession {
@@ -522,8 +529,7 @@ fn to_board_state(
         awaiting_final_position: awaiting_final_position.then_some(true),
         awaiting_game_start: awaiting_start.then_some(true),
         resolved_move_request_id: None,
-        pending_game_action: session.pending_game_action.as_ref().filter(|_| active)
-            .map(|pending| Box::new(pending.request)),
+        pending_game_action: session.pending_game_action.as_ref().filter(|_| active).map(PendingGameAction::view),
         opponent_departure: if active { session.claimable_departure().map(Box::new) } else { None },
         fen: shakmaty::fen::Fen::from_position(&session.position, shakmaty::EnPassantMode::Legal)
             .to_string(),
@@ -1293,19 +1299,20 @@ impl GameSession {
         if self.state.status == "started" && !self.awaiting_final_position {
             self.pending_game_action = previous.pending_game_action.take();
             if let BackendMessage::BoardState { pending_game_action, .. } = board {
-                *pending_game_action = self.pending_game_action.as_ref().map(|pending| Box::new(pending.request));
+                *pending_game_action = self.pending_game_action.as_ref().map(PendingGameAction::view);
             }
         } else {
             previous.cancel_game_action();
         }
     }
 
-    pub fn begin_game_action(&mut self, request: GameActionRequest) -> Option<oneshot::Receiver<()>> {
+    /// `accept` says, for a takeback or draw, whether it offers or accepts.
+    pub fn begin_game_action(&mut self, request: GameActionRequest, accept: Option<bool>) -> Option<oneshot::Receiver<()>> {
         if self.pending_game_action.is_some() || self.state.status != "started" || self.awaiting_final_position {
             return None;
         }
         let (cancel_on_drop, canceled) = oneshot::channel();
-        self.pending_game_action = Some(PendingGameAction { request, _cancel_on_drop: cancel_on_drop });
+        self.pending_game_action = Some(PendingGameAction { request, accept, _cancel_on_drop: cancel_on_drop });
         Some(canceled)
     }
 
@@ -2161,22 +2168,35 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_takeback_says_whether_it_offers_or_declines() {
+        use crate::protocol::GameAction;
+        let pending = |action, accept| {
+            let (mut session, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5"), "my-id").unwrap();
+            let _canceled = session.begin_game_action(GameActionRequest::new(action, Some(4)), accept).unwrap();
+            serde_json::to_value(session.board_state()).unwrap()["pending_game_action"].clone()
+        };
+        assert_eq!(pending(GameAction::Takeback, Some(false)), serde_json::json!({"action": "Takeback", "request_id": 4, "accept": false}));
+        assert_eq!(pending(GameAction::Draw, Some(true))["accept"], true);
+        assert!(pending(GameAction::Resign, None).get("accept").is_none());
+    }
+
+    #[test]
     fn active_action_is_shared_with_resumed_boards_until_game_end() {
         use crate::protocol::GameAction;
 
         let full = sample_full("");
         let (mut previous, _) = GameSession::from_game_full(&full, "my-id").unwrap();
         let request = GameActionRequest { action: GameAction::AddTime, request_id: Some(21), seconds: Some(15) };
-        let mut canceled = previous.begin_game_action(request).unwrap();
-        assert!(previous.begin_game_action(request).is_none());
+        let mut canceled = previous.begin_game_action(request, None).unwrap();
+        assert!(previous.begin_game_action(request, None).is_none());
         assert!(matches!(previous.board_state(),
-            BackendMessage::BoardState { pending_game_action: Some(current), .. } if *current == request));
+            BackendMessage::BoardState { pending_game_action: Some(current), .. } if current.request == request && current.accept.is_none()));
 
         let next = sample_full("e2e4");
         let (mut reconnected, mut snapshot) = GameSession::from_game_full(&next, "my-id").unwrap();
         reconnected.inherit_pending_requests(&mut previous, &mut snapshot);
         assert!(matches!(snapshot,
-            BackendMessage::BoardState { pending_game_action: Some(current), .. } if *current == request));
+            BackendMessage::BoardState { pending_game_action: Some(current), .. } if current.request == request && current.accept.is_none()));
         assert_eq!(canceled.try_recv(), Err(oneshot::error::TryRecvError::Empty));
 
         let mut terminal = next.state;
@@ -2195,12 +2215,12 @@ mod tests {
         let (mut session, original) = GameSession::from_game_full(&full, "my-id").unwrap();
         let (_, mut move_cancel) = session.begin_move("e2e4", Some(11)).unwrap();
         let request = GameActionRequest { action: GameAction::AddTime, request_id: Some(12), seconds: Some(15) };
-        let mut action_cancel = session.begin_game_action(request).unwrap();
+        let mut action_cancel = session.begin_game_action(request, None).unwrap();
         session.wait_for_final_position();
         assert_eq!(move_cancel.try_recv(), Err(oneshot::error::TryRecvError::Closed));
         assert_eq!(action_cancel.try_recv(), Err(oneshot::error::TryRecvError::Closed));
         assert!(session.begin_move("e2e4", Some(13)).is_err());
-        assert!(session.begin_game_action(request).is_none());
+        assert!(session.begin_game_action(request, None).is_none());
         assert!(session.apply_accepted_move("", "e2e4").unwrap().is_none());
         let BackendMessage::BoardState { fen, position_id, .. } = original else { panic!("expected BoardState") };
         assert!(matches!(session.board_state(), BackendMessage::BoardState {

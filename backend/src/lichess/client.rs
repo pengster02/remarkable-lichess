@@ -197,6 +197,19 @@ pub(crate) fn lichess_answered(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<HttpResponseError>() || cause.is::<serde_json::Error>())
 }
 
+/// Whether a request may have reached Lichess though no answer came back: a
+/// timeout, or a connection lost once the request was on its way. A connect
+/// error says it never left; a status or a reply says Lichess answered.
+#[cfg(any(feature = "transport", test))]
+pub(crate) fn outcome_unknown(error: &anyhow::Error) -> bool {
+    if lichess_answered(error) {
+        return false;
+    }
+    error.chain().any(|cause| cause.is::<HeadersTimeout>())
+        || error.chain().find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+            .is_some_and(|transport| !transport.is_connect() && (transport.is_timeout() || transport.is_request()))
+}
+
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn is_auth_rejection(error: &anyhow::Error) -> bool {
     error.downcast_ref::<HttpResponseError>().is_some_and(|error| {
@@ -2050,6 +2063,38 @@ mod tests {
         drop(taken);
         let client = LichessClient::with_base_url("test-token".into(), dead);
         assert!(client.revoke_token().await.is_err());
+    }
+
+    // A takeback lost on its way back may already be rewinding the board:
+    // only a failure that proves where the request got to is a plain one.
+    #[tokio::test]
+    async fn a_request_lost_after_it_was_sent_has_an_unknown_outcome() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/game/g1/takeback/true"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(500)))
+            .mount(&server).await;
+        Mock::given(method("POST")).and(path("/api/board/game/g2/takeback/true"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "No takeback to accept"})))
+            .mount(&server).await;
+        let mut client = LichessClient::with_base_url("tok".into(), server.uri());
+        client.request_timeout = Duration::from_millis(20);
+        assert!(outcome_unknown(&client.takeback("g1", true).await.unwrap_err()), "no answer in time");
+        assert!(!outcome_unknown(&client.takeback("g2", true).await.unwrap_err()), "Lichess answered");
+
+        // The connection closes once the request has arrived.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let closer = tokio::spawn(async move { drop(accept_http_request(listener).await) });
+        let error = LichessClient::with_base_url("tok".into(), endpoint).takeback("g1", true).await.unwrap_err();
+        closer.await.unwrap();
+        assert!(outcome_unknown(&error), "{error:#}");
+
+        // Nothing listens: the request never left.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let error = LichessClient::with_base_url("tok".into(), endpoint).takeback("g1", true).await.unwrap_err();
+        assert!(!outcome_unknown(&error), "{error:#}");
     }
 
     #[tokio::test]

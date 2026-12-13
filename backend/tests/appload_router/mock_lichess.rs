@@ -7,7 +7,7 @@
 //! Requests are logged in arrival order, as is a client hanging up a stream
 //! ("CLOSED METHOD /path"); unknown routes get a 404. Stream paths are GETs
 //! unless they start with a method ("POST /api/board/seek"). A held route
-//! answers only once released, as a slow Lichess would.
+//! answers only once released, as a slow Lichess would; a hung-up one never.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -29,6 +29,8 @@ struct State {
     stream_types: HashMap<String, String>,
     /// Routes ("METHOD /path") that answer only once released: a slow reply.
     held: HashSet<String>,
+    /// Routes ("METHOD /path") that close the connection unanswered.
+    hung_up: HashSet<String>,
     /// "METHOD /path?query" to the body it carried, for requests that had one.
     bodies: Vec<(String, String)>,
 }
@@ -141,6 +143,12 @@ impl MockLichess {
         self.state.lock().unwrap().held.insert(method_and_path.to_owned());
     }
 
+    /// Closes each request's connection unanswered, as a dropped network
+    /// would once the request is out.
+    pub fn hang_up(&self, method_and_path: &str) {
+        self.state.lock().unwrap().hung_up.insert(method_and_path.to_owned());
+    }
+
     /// Sends the held answer, as the route then stands.
     pub fn release(&self, method_and_path: &str) {
         self.state.lock().unwrap().held.remove(method_and_path);
@@ -225,6 +233,9 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
         while state.lock().unwrap().held.contains(&key) {
             tokio::time::sleep(Duration::from_millis(10)).await;
             route = state.lock().unwrap().routes.get(&key).cloned();
+        }
+        if state.lock().unwrap().hung_up.contains(&key) {
+            return;
         }
         let (status, body, headers) = route.unwrap_or_else(|| {
             (404, r#"{"error":"Not found"}"#.to_owned(), "content-type: application/json\r\n".to_owned())
