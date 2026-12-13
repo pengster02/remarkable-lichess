@@ -3346,7 +3346,7 @@ impl LichessBackend {
                 }
             };
             // One read per arena. A failed read keeps berserk on offer, as
-            // before the read; Lichess then ignores a refused berserk.
+            // before the read; Lichess itself still takes a berserk there.
             let arenas = async {
                 let mut read = HashSet::new();
                 while let Some((game_id, tournament_id)) = arena_games.recv().await {
