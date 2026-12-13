@@ -134,17 +134,20 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 lichess.org and its opening explorer:
 
 - Signing in: a QR sign-in from the phone, a pasted token and tokens Lichess
-  refuses or grants to another account, settings kept across a restart, an
+  refuses or grants to another account, settings kept across a restart, a
+  first sign-in starting from the account's Lichess preferences, an
   outage at start-up, a reload during the sign-in check, a revoked token, a
   rate-limited sign-in or token check, storage that cannot be read or written
   (at sign-out too), the emulator's token-only sign-in while Lichess is
   unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion, a game against Stockfish, draw offers,
-  takebacks, abort, time gifts and a second action while one posts, resigning,
-  an arena berserk, a Swiss game's mandatory rules, a refused draw claim, chat
-  and a claimed win, leaving a board, switching between two games, the
-  Chess960 refusal.
+  takebacks that follow the account's preference, abort, time gifts and a
+  second action while one posts, resigning, an arena berserk and an arena
+  without one, a Swiss game's mandatory rules, a challenge's own rules, a
+  refused draw claim, chat and a claimed win, leaving a board, switching
+  between two games, the Chess960 refusal and a starting position the board
+  cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move,
   replies that overtake a slow move or resignation, garbled stream lines, an
@@ -166,9 +169,9 @@ lichess.org and its opening explorer:
   maintenance and rate limits, even across a reload.
 - History and review: history paging and filters, a page or a game too large
   to send, PGN export, failed and rate-limited loads, cancelled loads, review
-  with cloud evaluations and a full evaluation queue, a set-position review
-  proven by the board or kept for it, the opening explorer and saved
-  variations.
+  with Lichess's suggested lines and both players' summaries, cloud
+  evaluations and a full evaluation queue, a set-position review proven by the
+  board or kept for it, the opening explorer and saved variations.
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`
