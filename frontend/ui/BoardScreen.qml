@@ -298,7 +298,71 @@ Rectangle {
     // refuses either beside the other; the board sends no move while a
     // takeback request is on its way (a premove waits for it), and offers or
     // accepts no takeback while a move is.
-    readonly property bool takebackPosting: boardScreen.pendingGameAction === "Takeback"
+    // Lichess answers a takeback request once its round has been told, not
+    // once it has gone back (BotPlayer.setTakeback), so after an offer or an
+    // accept is answered the board waits on until it shows the takeback: a
+    // board with fewer plies than when it was sent, or the offer standing.
+    // An offer Lichess drops shows nothing, so the wait ends after
+    // takebackLandingWait whatever comes.
+    readonly property bool takebackPosting: boardScreen.pendingGameAction === "Takeback" ||
+        boardScreen.takebackAwaitingBoard
+    // The live position's ply when the offer or accept went (-1: none), and
+    // whether a board has shown it since.
+    property int takebackWatchPly: -1
+    property bool takebackLanded: false
+    property bool takebackAwaitingBoard: false
+    Timer {
+        id: takebackLandingWait
+        objectName: "takebackLandingWait"
+        interval: 2500
+        onTriggered: {
+            boardScreen.stopTakebackWatch()
+            boardScreen.executePendingPremove()
+        }
+    }
+
+    function fenPly(fen) {
+        var fields = (fen || "").split(" ")
+        var fullmove = parseInt(fields[5], 10)
+        return Math.max(0, ((fullmove > 0 ? fullmove : 1) - 1) * 2 + (fields[1] === "b" ? 1 : 0))
+    }
+
+    function watchTakeback(fen) {
+        boardScreen.takebackWatchPly = boardScreen.fenPly(fen)
+        boardScreen.takebackLanded = false
+        boardScreen.takebackAwaitingBoard = false
+        takebackLandingWait.stop()
+    }
+
+    function stopTakebackWatch() {
+        boardScreen.takebackWatchPly = -1
+        boardScreen.takebackLanded = false
+        boardScreen.takebackAwaitingBoard = false
+        takebackLandingWait.stop()
+    }
+
+    // A takeback request answered. A refusal, a decline or a cancel moves
+    // nothing, so a premove that came due meanwhile goes now; an answered
+    // offer or accept (or one resumed, whose intent is unknown) holds moves
+    // until a board shows it.
+    function settleTakebackRequest(msg, pending) {
+        var asks = pending.intent === undefined || boardScreen.asksTakeback("Takeback", pending.intent)
+        if (msg.type === "GameActionCompleted" && asks && !boardScreen.takebackLanded) {
+            boardScreen.takebackAwaitingBoard = true
+            takebackLandingWait.restart()
+            return
+        }
+        boardScreen.stopTakebackWatch()
+        boardScreen.executePendingPremove()
+    }
+
+    // Called with each board of this game, before it is applied.
+    function noteTakebackLanding(msg) {
+        if (boardScreen.takebackWatchPly < 0) return
+        if (msg.takeback_offered_by_you !== true && boardScreen.fenPly(msg.fen) >= boardScreen.takebackWatchPly) return
+        if (boardScreen.takebackAwaitingBoard) boardScreen.stopTakebackWatch()
+        else boardScreen.takebackLanded = true
+    }
     property bool gameActionCoolingDown: false
     property bool gameActionUnavailable: false
     onGameActionCoolingDownChanged: {
@@ -1228,12 +1292,15 @@ Rectangle {
             accept: intent === "offer" || intent === "accept",
             offer_intent: intent,
             expected_position_id: boardScreen.livePositionId
-        }, action)
+        }, action, {intent: intent})
         // As lila's takebackYes, which proposes and accepts: the premove and
-        // the piece choice planned on the move going back are dropped.
+        // the game's piece choice planned on the move going back are dropped.
+        // Explore's own picker is not the game's.
         if (sent && asks) {
+            boardScreen.watchTakeback(boardScreen.liveFen)
             boardScreen.cancelPremove()
-            boardScreen.pendingPromotion = null
+            if (boardScreen.pendingPromotion !== null && boardScreen.pendingPromotion.explore !== true)
+                boardScreen.pendingPromotion = null
         }
     }
 
@@ -3082,6 +3149,9 @@ Rectangle {
                 pieceCodeFor: function(piece) {
                     return boardScreen.promotionPieceCode(piece)
                 }
+                // A move's choice waits for a takeback request (see onChosen).
+                choicesEnabled: !(boardScreen.takebackPosting && boardScreen.pendingPromotion !== null &&
+                    !boardScreen.pendingPromotion.premove && !boardScreen.pendingPromotion.explore)
                 onDismissed: boardScreen.clearMovePrompts()
                 onChosen: (piece) => {
                     var move = boardScreen.pendingPromotion
@@ -3425,6 +3495,7 @@ Rectangle {
         boardScreen.pendingPremove = null
         boardScreen.resetGameActionControls()
         boardScreen.pendingActionRequest = null
+        boardScreen.stopTakebackWatch()
         boardScreen.boardNotice = null
     }
 
@@ -3739,6 +3810,7 @@ Rectangle {
             var nextLastMove = msg.last_move || null
             var nextGameId = msg.game_id || ""
             var gameChanged = boardScreen.gameId !== nextGameId
+            if (!gameChanged) boardScreen.noteTakebackLanding(msg)
             var hasFullHistory = chessDisplay.hasFullBoardHistory(msg)
             var terminalLineHash = chessDisplay.terminalBoardLineHash(msg)
             var repairsFinishedHistory = !gameChanged && boardScreen.gameOver &&
@@ -3830,6 +3902,7 @@ Rectangle {
                 }
                 if (boardScreen.abortedGameId !== nextGameId) boardScreen.abortedGameId = ""
                 boardScreen.pendingActionRequest = null
+                boardScreen.stopTakebackWatch()
                 boardScreen.captureHistory = null
             }
             boardScreen.gameId = nextGameId
@@ -4049,6 +4122,8 @@ Rectangle {
                         boardScreen.giveTimeResetsDays > 0
                     ? Object.assign({}, msg.pending_game_action, {resetsDays: boardScreen.giveTimeResetsDays})
                     : msg.pending_game_action
+                // Its intent is not told, so it is watched as an offer would be.
+                if (msg.pending_game_action.action === "Takeback") boardScreen.watchTakeback(msg.fen)
             }
             if (moveRequestGate.resolve(boardScreen.gameId, msg.resolved_move_request_id)) {
                 var queued = boardScreen.pendingPremove
@@ -4095,6 +4170,7 @@ Rectangle {
                     boardScreen.gameOver || pendingAction === null ||
                     msg.request_id !== pendingAction.request_id || msg.action !== pendingAction.action) return
             boardScreen.pendingActionRequest = null
+            if (msg.action === "Takeback") boardScreen.settleTakebackRequest(msg, pendingAction)
             if (msg.type === "GameActionFailed") {
                 boardScreen.boardNotice = msg.retry_after_ms > 0 ? null
                     : {text: msg.message, positionBound: true}
@@ -4113,8 +4189,6 @@ Rectangle {
                 boardScreen.boardNotice = {text: msg.seconds + " seconds added to opponent", positionBound: true,
                                            confirmation: true}
             }
-            // A premove that came due while the takeback request was sent.
-            if (pendingAction.action === "Takeback") boardScreen.executePendingPremove()
         } else if (msg.type === "MovePreview") {
             if (msg.game_id !== boardScreen.gameId || boardScreen.liveFen.length === 0 ||
                     boardScreen.viewingHistory || !boardScreen.moveInputAvailable || boardScreen.streamError.length > 0) return
@@ -4169,6 +4243,7 @@ Rectangle {
             boardScreen.cancelPremove()
             boardScreen.clearMovePrompts()
             boardScreen.pendingActionRequest = null
+            boardScreen.stopTakebackWatch()
             boardScreen.boardNotice = null
             boardScreen.showGameActions = false
             boardScreen.streamReconnecting = false
