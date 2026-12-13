@@ -7864,7 +7864,7 @@ mod history_summary_tests {
         for (status, winner, result, reason) in [
             ("outoftime", Missing, "draw", "Time expired"),
             ("timeout", Missing, "draw", "Disconnection"),
-            ("insufficientMaterialClaim", Missing, "draw", "Insufficient material"),
+            ("insufficientMaterialClaim", Missing, "draw", "Draw claimed: insufficient material"),
             ("outoftime", Won(Color::White), "win", "Black ran out of time"),
             ("timeout", Won(Color::Black), "loss", "White left the game"),
             ("noStart", Won(Color::Black), "loss", "White didn't move"),

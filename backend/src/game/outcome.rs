@@ -115,7 +115,7 @@ fn termination_label(status: &str) -> String {
         "cheat" => "Cheat detected".to_string(),
         "noStart" => "First move deadline missed".to_string(),
         "unknownFinish" => "Finished".to_string(),
-        "insufficientMaterialClaim" => "Insufficient material".to_string(),
+        "insufficientMaterialClaim" => "Draw claimed: insufficient material".to_string(),
         "variantEnd" => "Variant ending".to_string(),
         other => humanize_identifier(other),
     }
@@ -180,7 +180,7 @@ mod game_over_result_tests {
             ("stalemate", "Stalemate"),
             ("timeout", "Disconnection"),
             ("outoftime", "Time expired"),
-            ("insufficientMaterialClaim", "Insufficient material"),
+            ("insufficientMaterialClaim", "Draw claimed: insufficient material"),
         ] {
             let settled = outcome(status, Missing);
             assert_eq!(settled.result, "draw", "{status}");
@@ -194,7 +194,7 @@ mod game_over_result_tests {
             for (status, result, reason) in [
                 ("draw", "draw", "Draw"),
                 ("stalemate", "draw", "Stalemate"),
-                ("insufficientMaterialClaim", "draw", "Insufficient material"),
+                ("insufficientMaterialClaim", "draw", "Draw claimed: insufficient material"),
             ] {
                 let settled = outcome(status, winner).with_rating_diff(Some(0));
                 assert_eq!(settled.result, result, "{status} {winner:?}");
@@ -256,7 +256,7 @@ mod game_over_result_tests {
             ("cheat", "Cheat detected"),
             ("noStart", "First move deadline missed"),
             ("unknownFinish", "Finished"),
-            ("insufficientMaterialClaim", "Insufficient material"),
+            ("insufficientMaterialClaim", "Draw claimed: insufficient material"),
             ("variantEnd", "Variant ending"),
         ];
 
