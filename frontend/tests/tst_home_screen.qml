@@ -286,31 +286,35 @@ TestCase {
     }
 
     // lila's Pov.priority on your turn: under 30 seconds before over, then
-    // a game you have not moved in (Home shows no time), then less time.
+    // a game you have not moved in, then less time. Before the first move
+    // Home has the time the clock starts from (never shown).
     function test_aStartedGameWaitsBehindYourGamesUnder30Seconds_data() {
         var listed = ["lowclock", "unmoved1", "highclck", "rttheirs", "colow001", "counmovd"]
         function placed(id, at) { var order = listed.slice(); order.splice(at, 0, id); return order }
+        function unmoved(id, speed, seconds) {
+            return {game_id: id, is_my_turn: true, speed: speed, unstarted_seconds_left: seconds}
+        }
+        function moved(id, seconds) {
+            return {game_id: id, is_my_turn: true, speed: "rapid", clock_seconds_left: seconds, clock_running: true}
+        }
         return [
-            {tag: "an unmoved game after one under 30 seconds",
-             game: {game_id: "newblitz", is_my_turn: true, speed: "blitz"}, order: placed("newblitz", 1)},
-            {tag: "UltraBullet starts under 30 seconds",
-             game: {game_id: "newultra", is_my_turn: true, speed: "ultraBullet"}, order: placed("newultra", 0)},
-            {tag: "two under 30 seconds, more time",
-             game: {game_id: "moved025", is_my_turn: true, speed: "rapid", clock_seconds_left: 25, clock_running: true},
-             order: placed("moved025", 1)},
-            {tag: "two under 30 seconds, less time",
-             game: {game_id: "moved010", is_my_turn: true, speed: "rapid", clock_seconds_left: 10, clock_running: true},
-             order: placed("moved010", 0)},
-            {tag: "a moved game over 30 seconds follows the unmoved ones",
-             game: {game_id: "moved100", is_my_turn: true, speed: "rapid", clock_seconds_left: 100, clock_running: true},
+            {tag: "an unmoved game after one under 30 seconds, the listed one first at equal time",
+             game: unmoved("newblitz", "blitz", 180), order: placed("newblitz", 2)},
+            {tag: "an unmoved game with less time first", game: unmoved("newfast1", "blitz", 120),
+             order: placed("newfast1", 1)},
+            {tag: "an UltraBullet clock starts under 30 seconds", game: unmoved("newultra", "ultraBullet", 15),
+             order: placed("newultra", 0)},
+            {tag: "so does a 0+2 bullet clock", game: unmoved("newzero2", "bullet", 3),
+             order: placed("newzero2", 0)},
+            {tag: "two under 30 seconds, more time", game: moved("moved025", 25), order: placed("moved025", 1)},
+            {tag: "two under 30 seconds, less time", game: moved("moved010", 10), order: placed("moved010", 0)},
+            {tag: "a moved game over 30 seconds follows the unmoved ones", game: moved("moved100", 100),
              order: placed("moved100", 2)},
-            {tag: "the listed game first at equal time",
-             game: {game_id: "moved200", is_my_turn: true, speed: "rapid", clock_seconds_left: 200, clock_running: true},
-             order: placed("moved200", 3)},
+            {tag: "the listed game first at equal time", game: moved("moved200", 200), order: placed("moved200", 3)},
             {tag: "the freshest first on the opponent's turn",
              game: {game_id: "newthrbl", is_my_turn: false, speed: "blitz"}, order: placed("newthrbl", 3)},
-            {tag: "correspondence deadlines",
-             game: {game_id: "newcorr1", is_my_turn: true, speed: "correspondence"}, order: placed("newcorr1", 5)}
+            {tag: "correspondence deadlines", game: unmoved("newcorr1", "correspondence", 86400),
+             order: placed("newcorr1", 5)}
         ]
     }
 
@@ -318,13 +322,42 @@ TestCase {
         home.refresh()
         home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
             {game_id: "lowclock", is_my_turn: true, speed: "blitz", clock_seconds_left: 20, clock_running: true},
-            {game_id: "unmoved1", is_my_turn: true, speed: "blitz"},
+            {game_id: "unmoved1", is_my_turn: true, speed: "blitz", unstarted_seconds_left: 180},
             {game_id: "highclck", is_my_turn: true, speed: "rapid", clock_seconds_left: 200, clock_running: true},
             {game_id: "rttheirs", is_my_turn: false, speed: "ultraBullet"},
             {game_id: "colow001", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 20},
-            {game_id: "counmovd", is_my_turn: true, speed: "correspondence"}
+            {game_id: "counmovd", is_my_turn: true, speed: "correspondence", unstarted_seconds_left: 259200}
         ]})
         home.handleMessage({type: "HomeGameUpdated", game: data.game}, home.correspondenceClocks.lowclock.receivedAtMs)
+        compare(home.ongoingGames.map(function(game) { return game.game_id }), data.order)
+        // The time before the first move orders rows; Home shows none.
+        compare(home.correspondenceClocks.unmoved1, undefined)
+    }
+
+    // A game with no clock (unlimited) counts as endless time; with none on
+    // either side the new game goes first.
+    function test_aStartedGameWithoutAClockCountsAsEndlessTime_data() {
+        var unlimited = {game_id: "unlimitd", is_my_turn: true, speed: "correspondence"}
+        var timed = {game_id: "counmovd", is_my_turn: true, speed: "correspondence", unstarted_seconds_left: 259200}
+        var newTimed = {game_id: "newcorr1", is_my_turn: true, speed: "correspondence", unstarted_seconds_left: 86400}
+        var newUnlimited = {game_id: "newunlim", is_my_turn: true, speed: "correspondence"}
+        return [
+            {tag: "a timed game before an unlimited one", listed: unlimited, game: newTimed,
+             order: ["newcorr1", "unlimitd"]},
+            {tag: "two unlimited games", listed: unlimited, game: newUnlimited, order: ["newunlim", "unlimitd"]},
+            {tag: "an unlimited game after a timed one", listed: timed, game: newUnlimited,
+             order: ["counmovd", "newunlim"]},
+            // Endless time is over 30 seconds: a deadline under it goes first.
+            {tag: "an unlimited game after a deadline under 30 seconds",
+             listed: {game_id: "colow001", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 20},
+             game: newUnlimited, order: ["colow001", "newunlim"]}
+        ]
+    }
+
+    function test_aStartedGameWithoutAClockCountsAsEndlessTime(data) {
+        home.refresh()
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [data.listed]})
+        home.handleMessage({type: "HomeGameUpdated", game: data.game}, SteadyClock.now())
         compare(home.ongoingGames.map(function(game) { return game.game_id }), data.order)
     }
 
@@ -339,8 +372,11 @@ TestCase {
             {tag: "a moved game's time from its event", seconds: 35, waitMs: 10000, first: "listed01", newSeconds: 28},
             {tag: "a deadline just read", seconds: 35, waitMs: 0, first: "newblitz", correspondence: true},
             {tag: "a deadline read 10 seconds ago", seconds: 35, waitMs: 10000, first: "listed01", correspondence: true},
-            // An unmoved UltraBullet game starts under 30 seconds.
-            {tag: "an unmoved UltraBullet game", waitMs: 0, first: "listed01", ultraBullet: true}
+            // An unmoved game's clock stands still at its start.
+            {tag: "an unmoved UltraBullet game", seconds: 15, waitMs: 0, first: "listed01", ultraBullet: true},
+            // 45 seconds unmoved a minute ago is still over 30, behind a moved 20.
+            {tag: "an unmoved game read long ago", seconds: 45, waitMs: 60000, first: "moved028", unmoved: true,
+             newSeconds: 20}
         ]
     }
 
@@ -350,13 +386,16 @@ TestCase {
         var speed = data.correspondence ? "correspondence" : "blitz"
         var listed = {game_id: "listed01", is_my_turn: true, speed: data.ultraBullet ? "ultraBullet" : speed}
         if (data.correspondence) listed.correspondence_seconds_left = data.seconds
-        else if (!data.ultraBullet) { listed.clock_seconds_left = data.seconds; listed.clock_running = true }
+        else if (data.ultraBullet || data.unmoved) listed.unstarted_seconds_left = data.seconds
+        else { listed.clock_seconds_left = data.seconds; listed.clock_running = true }
+        var listedAt = SteadyClock.now()
         home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
             listed, {game_id: "rttheirs", is_my_turn: false, speed: "blitz"}
         ]})
-        var listedAt = data.ultraBullet ? SteadyClock.now() : home.correspondenceClocks.listed01.receivedAtMs
+        if (home.correspondenceClocks.listed01) listedAt = home.correspondenceClocks.listed01.receivedAtMs
         var started = {game_id: data.newSeconds ? "moved028" : "newblitz", is_my_turn: true, speed: speed}
         if (data.newSeconds) { started.clock_seconds_left = data.newSeconds; started.clock_running = true }
+        else started.unstarted_seconds_left = data.correspondence ? 86400 : 180
         home.handleMessage({type: "HomeGameUpdated", game: started}, listedAt + data.waitMs)
         home.liveClockEnabled = true
         compare(home.ongoingGames[0].game_id, data.first)

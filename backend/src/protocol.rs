@@ -488,6 +488,12 @@ pub struct OngoingGameSummary {
     pub clock_seconds_left: Option<u32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub clock_running: bool,
+    // Your time on your turn before your first move (the clock's or the
+    // deadline's start), which Lichess sends but its lobby never shows: the
+    // first-move timer runs instead. Only for placing a started game where
+    // Lichess's order (Pov.priority) would, never for a label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unstarted_seconds_left: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1702,6 +1708,7 @@ mod tests {
             correspondence_seconds_left: None, correspondence_age_ms: None, variant: None,
             board_supported: None, board_unavailable_reason: None, fen: None, color: None,
             last_move: None, speed: None, clock_seconds_left: None, clock_running: false,
+            unstarted_seconds_left: None,
         };
         // An older-style row serializes exactly as before.
         assert_eq!(serde_json::to_value(&game).unwrap(), serde_json::json!({

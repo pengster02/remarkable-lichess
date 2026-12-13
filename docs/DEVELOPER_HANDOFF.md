@@ -414,8 +414,10 @@ Minimum emulator smoke test:
   then it leads the games you have not moved in, then moved ones by time
   left; on the opponent's turn it is the freshest and leads
   (`home_goes_before` in `backend_app.rs`, `HomeReadState.goesBefore` in
-  QML). A summary has no clock before your first move, so an unmoved
-  UltraBullet game counts as under 30 seconds and any other as over.
+  QML). Before your first move a summary carries the time its clock starts
+  from (`unstarted_seconds_left`, which Lichess sends as `secondsLeft`) for
+  this order only: it is never shown and does not age. A game with no clock
+  counts as endless time.
   A real-time row shows your clock only on your turn after your first move,
   as lila's lobby does; before it, "Your turn". An invitation from someone
   not signed in is from "Anonymous", and a list row that does not parse is
