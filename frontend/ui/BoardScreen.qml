@@ -303,10 +303,12 @@ Rectangle {
     // accept is answered the board waits on until it shows the takeback: a
     // board with fewer plies than when it was sent, or the offer standing.
     // An offer Lichess drops shows nothing, so the wait ends after
-    // takebackLandingWait whatever comes, unless the game stream is
-    // reconnecting: its snapshot may yet show the takeback. Meanwhile the
-    // takeback controls hold too: a second request would take the first
-    // one's board for its own, and a decline would end the wait.
+    // takebackLandingWait whatever comes. If the game stream is reconnecting
+    // then, its snapshot may yet show the takeback: a premove planned on the
+    // old board is dropped rather than played on it, while your own moves go
+    // free, as they do through a reconnect. Meanwhile the takeback controls
+    // hold too: a second request would take the first one's board for its
+    // own, and a decline would end the wait.
     readonly property bool takebackPosting: boardScreen.pendingGameAction === "Takeback" ||
         boardScreen.takebackAwaitingBoard
     // The live position's ply when the offer or accept went (-1: none), and
@@ -314,14 +316,18 @@ Rectangle {
     property int takebackWatchPly: -1
     property bool takebackLanded: false
     property bool takebackAwaitingBoard: false
+    // A request resumed from the backend names no intent: a decline or a
+    // cancel is watched as an ask would be, so the status line names no
+    // takeback for it.
+    property bool takebackWatchResumed: false
     Timer {
         id: takebackLandingWait
         objectName: "takebackLandingWait"
         interval: 2500
         onTriggered: {
-            if (boardScreen.streamReconnecting) {
-                restart()
-                return
+            if (boardScreen.streamReconnecting && boardScreen.pendingPremove !== null) {
+                boardScreen.cancelPremove()
+                boardScreen.boardNotice = {text: "Premove canceled while the board reconnects.", positionBound: true}
             }
             boardScreen.stopTakebackWatch()
             boardScreen.executePendingPremove()
@@ -334,8 +340,9 @@ Rectangle {
         return Math.max(0, ((fullmove > 0 ? fullmove : 1) - 1) * 2 + (fields[1] === "b" ? 1 : 0))
     }
 
-    function watchTakeback(fen) {
+    function watchTakeback(fen, resumed) {
         boardScreen.takebackWatchPly = boardScreen.fenPly(fen)
+        boardScreen.takebackWatchResumed = resumed === true
         boardScreen.takebackLanded = false
         boardScreen.takebackAwaitingBoard = false
         takebackLandingWait.stop()
@@ -1218,7 +1225,8 @@ Rectangle {
                 (pending.promotion ? "=" + pending.promotion.toUpperCase() : ""))
         }
         // Moves wait while a takeback is asked for and until the board shows it.
-        if (boardScreen.takebackPosting && boardScreen.takebackWatchPly >= 0) return "Waiting for the takeback…"
+        if (boardScreen.takebackPosting && boardScreen.takebackWatchPly >= 0)
+            return boardScreen.takebackWatchResumed ? "Waiting for Lichess…" : "Waiting for the takeback…"
         if (boardScreen.pendingPremove !== null) {
             return "Premove queued · " + boardScreen.pendingPremove.from + "–" +
                 boardScreen.pendingPremove.to
@@ -2763,7 +2771,7 @@ Rectangle {
             objectName: "cancelTakebackButton"
             width: parent.width
             text: "Cancel takeback offer"
-            enabled: !boardScreen.gameActionCoolingDown
+            enabled: !boardScreen.gameActionCoolingDown && !boardScreen.takebackAwaitingBoard
             visible: boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByYou
             onClicked: boardScreen.requestOfferAction("Takeback", "cancel")
         }
@@ -4137,7 +4145,7 @@ Rectangle {
                     ? Object.assign({}, msg.pending_game_action, {resetsDays: boardScreen.giveTimeResetsDays})
                     : msg.pending_game_action
                 // Its intent is not told, so it is watched as an offer would be.
-                if (msg.pending_game_action.action === "Takeback") boardScreen.watchTakeback(msg.fen)
+                if (msg.pending_game_action.action === "Takeback") boardScreen.watchTakeback(msg.fen, true)
             }
             if (moveRequestGate.resolve(boardScreen.gameId, msg.resolved_move_request_id)) {
                 var queued = boardScreen.pendingPremove

@@ -676,16 +676,19 @@ Minimum emulator smoke test:
   hold lasts until a board shows the takeback: fewer plies than when it was
   sent (`takebackWatchPly`, from the FEN: a computer's takeback, an accept) or
   the offer standing. An offer Lichess drops shows nothing, so
-  `takebackLandingWait` ends the hold after 2.5 s, unless the game stream is
-  reconnecting: its snapshot may yet show the takeback, so the hold lasts
-  until the stream is back. While an answered offer or accept waits
-  (`takebackAwaitingBoard`), the takeback's own controls wait too (Offer,
-  Accept and Decline, in Game actions and on the status line): a second
-  request would take the first one's board for its own, and a decline would
-  end the hold with the move not yet back. The status line reads "Waiting for
-  the takeback…" from the ask until the hold ends. A refusal that names a
+  `takebackLandingWait` ends the hold after 2.5 s. If the game stream is
+  reconnecting then, its snapshot may yet show the takeback, so a premove
+  planned on the old board is dropped with a notice rather than played; your
+  own moves go free, as through any reconnect. While an answered offer or
+  accept waits (`takebackAwaitingBoard`), the takeback's own controls wait
+  too (Offer, Accept, Decline and Cancel, in Game actions and on the status
+  line): a second request would take the first one's board for its own, and
+  a decline would end the hold with the move not yet back. The status line
+  reads "Waiting for the takeback…" from the ask until the hold ends (a
+  reconnect or a standing offer's line takes it). A refusal that names a
   wait leaves a notice raised meanwhile (a premove canceled as it came due).
-  A resumed request names no intent and is watched as an offer would be.
+  A resumed request names no intent and is watched as an offer would be; its
+  line reads "Waiting for Lichess…", as it may be a decline or a cancel.
   While your move is sent
   (`moveSending`), Offer takeback and Accept takeback are off, in Game actions
   and on the status line; Decline, Cancel and a draw's answer are not held.
