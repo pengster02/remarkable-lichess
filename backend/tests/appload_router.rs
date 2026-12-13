@@ -1502,6 +1502,19 @@ fn castling_posts_the_kings_move_and_chess960_is_refused() {
     let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
     assert_eq!(failed["message"], "Couldn't load this game: Chess960 games are not supported yet", "{failed}");
     assert!(!has_type(&replies, "BoardState"), "no half-supported board: {replies:#?}");
+    drop((frontend, lichess));
+
+    // A set position the board cannot replay is named, not left as a parser error.
+    let (lichess, mut frontend) = signed_in("kingless");
+    let mut full = game_full(&[], human());
+    full["variant"] = json!({"key": "fromPosition", "name": "From Position"});
+    full["initialFen"] = json!("8/8/8/8/8/8/8/8 w - - 0 1");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let replies = frontend.read_until("the refused position", |replies| has_type(replies, "GameStreamFailed"));
+    let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
+    assert_eq!(failed["message"], "Couldn't load this game: its starting position can't be played on the tablet", "{failed}");
+    assert!(!has_type(&replies, "BoardState"), "no board: {replies:#?}");
 }
 
 /// A one-day correspondence game from a set position: the board names the
