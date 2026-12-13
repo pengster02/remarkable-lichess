@@ -1102,7 +1102,13 @@ pub enum BackendMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
     },
-    ChallengeDetailsCooldown { retry_after_ms: u64 },
+    ChallengeDetailsCooldown {
+        retry_after_ms: u64,
+        // Unlike action waits, a details wait without a reason is Lichess
+        // being unavailable: only a rate limit is named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_reason: Option<ReadWaitReason>,
+    },
     // Replays a sign-in wait to a reloaded, signed-out screen, whose token
     // prompt would otherwise offer a paste the backend will refuse.
     SignInCooldown {
@@ -2689,6 +2695,12 @@ mod tests {
         assert_eq!(serde_json::to_value(maintenance).unwrap(), serde_json::json!({
             "type": "ChallengeActionCooldown", "retry_after_ms": 4000, "wait_reason": "unavailable",
         }));
+        let details = BackendMessage::ChallengeDetailsCooldown { retry_after_ms: 4000, wait_reason: None };
+        assert_eq!(serde_json::to_value(details).unwrap(), serde_json::json!({
+            "type": "ChallengeDetailsCooldown", "retry_after_ms": 4000,
+        }));
+        let limited = BackendMessage::ChallengeDetailsCooldown { retry_after_ms: 60000, wait_reason: Some(ReadWaitReason::RateLimited) };
+        assert_eq!(serde_json::to_value(limited).unwrap()["wait_reason"], "rate_limited");
     }
 
     #[test]

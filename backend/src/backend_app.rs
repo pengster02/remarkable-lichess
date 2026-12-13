@@ -63,6 +63,14 @@ const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(12);
 #[cfg(feature = "test-endpoint")]
 const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(4);
 const START_SNAPSHOT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+// How soon after a board opens, and then how often while its clock may be
+// running unseen (GameSession::needs_clock_start_probe), the playing list is
+// read for the account's clock. The router tests wait out a shorter interval.
+const SILENT_CLOCK_FIRST_PROBE: Duration = Duration::from_secs(2);
+#[cfg(not(feature = "test-endpoint"))]
+const SILENT_CLOCK_PROBE_INTERVAL: Duration = Duration::from_secs(20);
+#[cfg(feature = "test-endpoint")]
+const SILENT_CLOCK_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const CLOUD_QUEUE_CAPACITY: usize = 4;
 const LICHESS_RATE_LIMIT_DELAY: Duration = Duration::from_secs(60);
@@ -110,6 +118,9 @@ impl StreamReconnectDelay {
 struct BoardReadCooldowns {
     stream: HeaderRetryCooldown,
     player_statuses: HeaderRetryCooldown,
+    // Home's wait on the playing list, which the silent clock-start probe
+    // reads too: the same route, so the same wait.
+    playing: HeaderRetryCooldown,
 }
 
 // Home and sign-in share the same profile route. Independent waits let one
@@ -1617,7 +1628,7 @@ impl ChallengeRequest {
             ReadWaitReason::RateLimited => "Lichess is limiting challenge details.",
             ReadWaitReason::Unavailable => "Lichess challenge details are temporarily unavailable.",
         };
-        self.failed_reply(format!("{cause} Try again in {seconds}s."), None, Some(retry_after_ms), None)
+        self.failed_reply(format!("{cause} Try again in {seconds}s."), None, Some(retry_after_ms), reason.explicit_rate_limit())
     }
 
     fn failed_reply(
@@ -1917,6 +1928,7 @@ pub struct LichessBackend {
 impl LichessBackend {
     pub fn new(token_path: PathBuf) -> Self {
         let settings_path = token_path.with_file_name("settings.json");
+        let home_games_cooldown = HeaderRetryCooldown::default();
         Self {
             qr_sign_in_available: true,
             sign_in_connectivity: None,
@@ -1934,7 +1946,7 @@ impl LichessBackend {
             account_chat_presets: HashMap::new(),
             account_stream: None,
             account_stream_cooldowns: Arc::default(),
-            board_read_cooldowns: BoardReadCooldowns::default(),
+            board_read_cooldowns: BoardReadCooldowns { playing: home_games_cooldown.clone(), ..Default::default() },
             game_memory: GameMemories::default(),
             pending_challenge_action: None,
             challenge_action_cooldown: HeaderRetryCooldown::default(),
@@ -1942,7 +1954,7 @@ impl LichessBackend {
             challenge_list_cooldown: HeaderRetryCooldown::default(),
             home_games: None,
             home_ratings: None,
-            home_games_cooldown: HeaderRetryCooldown::default(),
+            home_games_cooldown,
             account_profile: Arc::new(AccountProfile::default()),
             history_load: None,
             history_retry_after: Arc::new(Mutex::new(None)),
@@ -5071,6 +5083,10 @@ impl ReadWaitReason {
         matches!(self, Self::Unavailable).then_some(self)
     }
 
+    fn explicit_rate_limit(self) -> Option<Self> {
+        matches!(self, Self::RateLimited).then_some(self)
+    }
+
     fn export_message(self) -> &'static str {
         match self {
             Self::RateLimited => GAME_EXPORT_RATE_LIMIT_MESSAGE,
@@ -6477,6 +6493,54 @@ async fn refresh_player_statuses(
     send_locked(&replier, &write_lock, &BackendMessage::PlayerStatuses { game_id, players });
 }
 
+/// Reads the playing list while the open board's clock may be running with no
+/// frame to say so (GameSession::needs_clock_start_probe), and starts the
+/// board's clock once the account's `secondsLeft` shows it running.
+async fn probe_silent_clock_start(
+    client: LichessClient,
+    game_id: String,
+    replier: BackendReplier<LichessBackend>,
+    session_handle: Arc<Mutex<Option<GameSession>>>,
+    write_lock: Arc<std::sync::Mutex<()>>,
+    cooldown: HeaderRetryCooldown,
+    credential_rejected: Arc<AtomicBool>,
+) {
+    tokio::time::sleep(SILENT_CLOCK_FIRST_PROBE).await;
+    loop {
+        let due = session_handle.lock().await.as_ref()
+            .is_some_and(|session| session.game_id == game_id && session.needs_clock_start_probe());
+        if due && cooldown.remaining().is_none() {
+            // The reading is at most as old as the request: the earlier time
+            // never shows more time than Lichess has left.
+            let requested_at = crate::boot_clock::now();
+            match client.get_playing().await {
+                Ok(games) => {
+                    let seconds_left = games.iter().find(|game| game.game_id == game_id)
+                        .and_then(|game| game.seconds_left)
+                        .and_then(|seconds| u64::try_from(seconds).ok());
+                    let mut guard = session_handle.lock().await;
+                    if let (Some(seconds_left), Some(session)) =
+                        (seconds_left, guard.as_mut().filter(|session| session.game_id == game_id))
+                    {
+                        if session.observe_running_clock(seconds_left, requested_at) {
+                            send_board_update_locked(&replier, &write_lock, session.board_update());
+                        }
+                    }
+                }
+                Err(error) if is_unauthorized(&error) => {
+                    report_account_rejection(&replier, &credential_rejected);
+                    return;
+                }
+                Err(error) => {
+                    cooldown.start_wait(&error);
+                    log::info!("couldn't check game {game_id}'s clock: {error}");
+                }
+            }
+        }
+        tokio::time::sleep(SILENT_CLOCK_PROBE_INTERVAL).await;
+    }
+}
+
 fn spawn_game_stream(
     client: LichessClient,
     game_id: String,
@@ -6498,6 +6562,12 @@ fn spawn_game_stream(
         let finish = |rated, aborted| report_game_finish(&replier, &write_lock, &account.home_games.list, &game_id, Some(rated), aborted, None);
         // Waiting inline stalls moves. A detached lookup can retry after the Board closes.
         let mut player_status_requests = tokio::task::JoinSet::new();
+        // Ends with this task, as the set aborts what it holds when dropped.
+        let mut clock_probe = tokio::task::JoinSet::new();
+        clock_probe.spawn(probe_silent_clock_start(
+            client.clone(), game_id.clone(), replier.clone(), session_handle.clone(), write_lock.clone(),
+            cooldowns.playing.clone(), account.credential_rejected.clone(),
+        ));
         while !stream_finished {
             if let Some(wait) = cooldowns.stream.remaining_with_reason() {
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id,
@@ -7031,8 +7101,10 @@ impl AppLoadBackend for LichessBackend {
                     retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
                 });
             }
-            if let Some(remaining) = self.challenge_details_cooldown.remaining() {
-                self.send(replier, &BackendMessage::ChallengeDetailsCooldown { retry_after_ms: retry_wait_ms(remaining) });
+            if let Some((remaining, reason)) = self.challenge_details_cooldown.remaining_with_reason() {
+                self.send(replier, &BackendMessage::ChallengeDetailsCooldown {
+                    retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_rate_limit(),
+                });
             }
             if let Some((remaining, reason)) = self.challenge_list_cooldown.remaining_with_reason() {
                 self.send(replier, &challenge_list_wait(remaining, reason));
