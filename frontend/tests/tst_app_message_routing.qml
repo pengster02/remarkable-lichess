@@ -11936,7 +11936,7 @@ TestCase {
         app.reviewFens = [startFen]
 
         endpoint.reply({type: "AuthenticationRequired"})
-        endpoint.reply({type: "BoardState", game_id: "private-game", fen: startFen})
+        endpoint.reply(boardState("private-game"))
         replyWithMoves(abandoned, "e4")
         verify(String(screen.source).endsWith("LoginScreen.qml"))
         compare(app.username, "")
@@ -12114,7 +12114,7 @@ TestCase {
                 "You lost · Checkmate · \u22125 rating")
         endpoint.reply({type: "RatingDiff", game_id: "g1", rating_diff: -5})
         compare(screen.item.statusText, "You lost · Checkmate · \u22125 rating")
-        endpoint.reply({type: "BoardState", game_id: "g1", fen: startFen})
+        endpoint.reply(boardState("g1"))
         endpoint.reply({type: "MoveRejected", game_id: "g1", reason: "late HTTP reply"})
         verify(screen.item.gameOver)
         compare(screen.item.fen, finalFen)
