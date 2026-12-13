@@ -439,7 +439,11 @@ Minimum emulator smoke test:
   picker replaces the queued premove as it opens (chessground sets a premove
   before lila's picker shows), so Cancel leaves none queued; the picker stays
   open through the opponent's move, and the piece then chosen plays the
-  premove if it is still legal.
+  premove if it is still legal. One opened on your move's preview records it
+  (`previewFen`, `previewRequestId`) and goes as a queued premove does: it
+  closes when the preview is rolled back (a rejected or unlanded move, in
+  `rollbackMovePreview`) and stays through the preview and reply landing in
+  one snapshot (`confirmsPreviewAndReply`).
 - Abort, draw offer, resignation, and Berserk use `ConfirmAction`; keep their
   confirmation and cancel behavior shared instead of duplicating armed-state
   button pairs.
@@ -510,8 +514,11 @@ Minimum emulator smoke test:
   tablet has them. Dark mode, the live clock and the resign guard keep their
   defaults. The seed is written with `storage::create` (a hard link, so a file
   saved meanwhile is never replaced) under the backend lock, then sent as an
-  untagged `SettingsState`. The saved sign-in at start-up never seeds, and a
-  failed read leaves the defaults.
+  untagged `SettingsState` with `from_lichess: true`. `main.qml` applies that
+  only while no save is pending (the save replaces it on disk and its own
+  reply stands) and never counts it as an older backend's ordered reply. The
+  saved sign-in at start-up never seeds, and a failed read leaves the
+  defaults.
 - A move parked for Confirm is shown played. `BoardScreen.requestMove` sends
   the stateless `MakeAnalysisMove` from the live FEN, and its `AnalysisMove`
   reply (`fen`, `in_check`) becomes `confirmationPreview`: the board shows

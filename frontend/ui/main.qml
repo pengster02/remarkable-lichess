@@ -1464,6 +1464,12 @@ Rectangle {
                     if (signInCooldown.extend(msg.retry_after_ms)) signInCooldown.message = msg.message || ""
                     screenLoader.item.handleMessage(msg)
                 }
+            } else if (msg.type === "SettingsState" && msg.from_lichess === true) {
+                // Settings a first sign-in started from the account's Lichess
+                // preferences answer no request: a save on its way replaces
+                // them on disk and its own reply stands, so they apply only
+                // without one, and count as no older backend's reply.
+                if (root.pendingSettingsSaveId === 0) root.applySettings(msg)
             } else if (msg.type === "SettingsState" || msg.type === "SettingsSaveFailed") {
                 var saving = root.pendingSettingsSaveId !== 0
                 if (!root.acceptSettingsReply(msg)) return

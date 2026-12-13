@@ -10662,6 +10662,39 @@ TestCase {
         verify(!screen.item.showCoordinates)
     }
 
+    // Settings a first sign-in starts from the account's Lichess preferences
+    // answer no request: they show when nothing is being saved, and a save on
+    // its way, which replaces them on disk, keeps its own reply.
+    function test_settingsFromLichessYieldToASaveOnItsWay_data() {
+        return [{tag: "request IDs", scoped: true}, {tag: "legacy ordered replies", scoped: false}]
+    }
+
+    function test_settingsFromLichessYieldToASaveOnItsWay(data) {
+        endpoint.reply({type: "SettingsState", board_theme: "brown", piece_set: "cburnett"})
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "SettingsState", from_lichess: true, board_theme: "blue", piece_set: "merida",
+                        show_coordinates: false})
+        compare(screen.item.pieceSet, "merida")
+        verify(!screen.item.showCoordinates)
+
+        app.setBoardTheme("green")
+        var save = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        endpoint.reply({type: "SettingsState", from_lichess: true, board_theme: "mono", piece_set: "chessnut",
+                        show_coordinates: true})
+        compare(screen.item.boardTheme, "green")
+        compare(screen.item.pieceSet, "merida")
+        verify(!screen.item.showCoordinates)
+        var reply = Object.assign({}, save, {type: "SettingsState"})
+        if (!data.scoped) delete reply.request_id
+        endpoint.reply(reply)
+        compare(screen.item.boardTheme, "green")
+        compare(screen.item.pieceSet, "merida")
+        // The save's reply was taken as its own: a later read applies.
+        endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "chessnut"})
+        compare(screen.item.pieceSet, "chessnut")
+    }
+
     function test_legacySettingsReadbackYieldsToANewerEdit() {
         endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "cburnett"})
         app.navigateTo("SettingsScreen.qml")
