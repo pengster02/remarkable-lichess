@@ -6533,8 +6533,8 @@ async fn read_game_rules(
         #[serde(default)]
         rules: Vec<String>,
     }
-    /// Releases the claim unless the rules were read: a failure, or a board
-    /// closed mid-read (which drops this task), is tried again later.
+    /// Releases the claim unless the rules were read: a failure, or a read
+    /// cut off (the runtime ending), is tried again later.
     struct Unread(Option<(Arc<AccountGames>, String)>);
     impl Drop for Unread {
         fn drop(&mut self) {
@@ -6836,7 +6836,7 @@ fn spawn_game_stream(
                                                 session.game_id == s.game_id
                                             }) {
                                                 s.player_statuses = previous.player_statuses.take();
-                                                s.takeback_declines = previous.takeback_declines;
+                                                s.carry_takeback_declines(previous.takeback_declines, previous.ply_count());
                                                 s.from_seek |= previous.from_seek;
                                                 awaiting_final_position |= previous.awaiting_final_position();
                                                 if previous.berserked {
