@@ -321,8 +321,8 @@ Rectangle {
     // takeback for it.
     property bool takebackWatchResumed: false
     // The opponent's takeback offer an accept or a decline went to, by the
-    // live position's ply then, until a board shows it gone: no offer, or
-    // fewer plies (an offer there is a new one). Once answered that offer is
+    // live position's ply then, until a board shows it gone: no offer, fewer
+    // plies or a reconnect's snapshot (an offer there is a new one). Once answered that offer is
     // gone at Lichess, so its Accept and Decline wait for that board (or a
     // game change), however long it takes: a second accept would propose a
     // takeback of your own (lila takebackYes with none standing).
@@ -401,10 +401,16 @@ Rectangle {
         boardScreen.executePendingPremove()
     }
 
-    // Called with each board of this game, before it is applied.
+    // Called with each board of this game, before it is applied (and before
+    // streamReconnecting follows it).
     function noteTakebackLanding(msg) {
         var offer = boardScreen.answeredOfferWatch
-        if (offer !== null && (msg.takeback_offered_by_opponent !== true || boardScreen.fenPly(msg.fen) < offer.ply))
+        // A reconnect's snapshot may skip the board that dropped an offer
+        // answered before it, so an offer it shows is a new one (lila lets the
+        // opponent offer again after a decline).
+        var reconnected = boardScreen.streamReconnecting && msg.game_stream_connected === true
+        if (offer !== null && (msg.takeback_offered_by_opponent !== true || boardScreen.fenPly(msg.fen) < offer.ply ||
+                (reconnected && offer.answered === true)))
             boardScreen.answeredOfferWatch = null
         if (boardScreen.takebackWatchPly < 0) return
         if (msg.takeback_offered_by_you !== true && boardScreen.fenPly(msg.fen) >= boardScreen.takebackWatchPly) return

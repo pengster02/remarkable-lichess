@@ -701,7 +701,9 @@ Minimum emulator smoke test:
   decline answered while the board still shows the opponent's offer holds
   that offer's Accept and Decline past the hold (`answeredOfferWatch`, with
   the ply it was answered at), until a board without it, a board with fewer
-  plies (an offer there is a new one), or a game change: the offer is gone
+  plies or a reconnect's snapshot (an offer there is a new one: the board
+  that dropped it may be lost in the reconnect, and lila lets the opponent
+  offer again after a decline), or a game change: the offer is gone
   at Lichess, and a second accept would propose a takeback of your own (lila
   `takebackYes` with none standing). A resumed request over the opponent's
   offer is held the same way, as it can only answer it. A refused answer
@@ -710,7 +712,10 @@ Minimum emulator smoke test:
   names a wait leaves a notice raised meanwhile (a premove canceled as it
   came due).
   A resumed request names no intent and is watched as an offer would be; its
-  line reads "Waiting for Lichess…", as it may be a decline or a cancel.
+  line reads "Waiting for Lichess…", as it may be a decline or a cancel. So a
+  resumed decline or cancel answered as the stream drops holds moves until
+  the reconnect's snapshot, though the backend would take them (it holds
+  only after an offer or accept).
   While your move is sent
   (`moveSending`), Offer takeback and Accept takeback are off, in Game actions
   and on the status line; Decline, Cancel and a draw's answer are not held.
