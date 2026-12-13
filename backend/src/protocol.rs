@@ -1082,6 +1082,10 @@ pub enum BackendMessage {
         // A separate notice can miss a deadline update. Error text is display copy.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // Lichess no longer has the invitation, so no later read brings it
+        // back. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gone: bool,
     },
     ChallengeActionCooldown {
         retry_after_ms: u64,
@@ -1110,6 +1114,10 @@ pub enum BackendMessage {
         retry_after_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // Set when only challenges to a player wait: Lichess limits those per
+        // user, and seeks, computer games and open challenges per address.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        challenges_only: bool,
     },
     // Keep compatibility separate from origin. Filtering events would drop Home
     // refreshes, and reusing the lobby flag would hide why a link cannot open.
@@ -2606,10 +2614,16 @@ mod tests {
             "type": "MatchCreationFailed", "request_id": 9, "message": "Try again shortly", "retry_after_ms": 60000,
         }));
         let maintenance = BackendMessage::MatchCreationCooldown {
-            retry_after_ms: 4000, wait_reason: Some(ReadWaitReason::Unavailable),
+            retry_after_ms: 4000, wait_reason: Some(ReadWaitReason::Unavailable), challenges_only: false,
         };
         assert_eq!(serde_json::to_value(maintenance).unwrap(), serde_json::json!({
             "type": "MatchCreationCooldown", "retry_after_ms": 4000, "wait_reason": "unavailable",
+        }));
+        let challenges = BackendMessage::MatchCreationCooldown {
+            retry_after_ms: 60000, wait_reason: None, challenges_only: true,
+        };
+        assert_eq!(serde_json::to_value(challenges).unwrap(), serde_json::json!({
+            "type": "MatchCreationCooldown", "retry_after_ms": 60000, "challenges_only": true,
         }));
     }
 
@@ -2617,24 +2631,29 @@ mod tests {
     fn invitation_cooldown_does_not_change_ordinary_failure_payload() {
         let ordinary = BackendMessage::ChallengeActionFailed {
             challenge_id: "invite01".into(), request_id: 42, message: "Expired".into(), retry_after_ms: None,
-            details_retry_after_ms: None, wait_reason: None,
+            details_retry_after_ms: None, wait_reason: None, gone: false,
         };
         assert_eq!(serde_json::to_value(ordinary).unwrap(), serde_json::json!({
             "type": "ChallengeActionFailed", "challenge_id": "invite01", "request_id": 42, "message": "Expired",
         }));
         let limited = BackendMessage::ChallengeActionFailed {
             challenge_id: "invite01".into(), request_id: 43, message: "Wait".into(), retry_after_ms: Some(60000),
-            details_retry_after_ms: None, wait_reason: None,
+            details_retry_after_ms: None, wait_reason: None, gone: false,
         };
         assert_eq!(serde_json::to_value(limited).unwrap()["retry_after_ms"], 60000);
         let details_wait = BackendMessage::ChallengeActionFailed {
             challenge_id: "invite01".into(), request_id: 44, message: "Unavailable".into(), retry_after_ms: None,
-            details_retry_after_ms: Some(4000), wait_reason: None,
+            details_retry_after_ms: Some(4000), wait_reason: None, gone: false,
         };
         assert_eq!(serde_json::to_value(details_wait).unwrap(), serde_json::json!({
             "type": "ChallengeActionFailed", "challenge_id": "invite01", "request_id": 44,
             "message": "Unavailable", "details_retry_after_ms": 4000,
         }));
+        let gone = BackendMessage::ChallengeActionFailed {
+            challenge_id: "invite01".into(), request_id: 45, message: "Gone".into(), retry_after_ms: None,
+            details_retry_after_ms: None, wait_reason: None, gone: true,
+        };
+        assert_eq!(serde_json::to_value(gone).unwrap()["gone"], true);
         let maintenance = BackendMessage::ChallengeActionCooldown {
             retry_after_ms: 4000, wait_reason: Some(ReadWaitReason::Unavailable),
         };

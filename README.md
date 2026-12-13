@@ -436,9 +436,9 @@ lichess.org and its opening explorer:
   yet, a QR token revoked when it goes unused, settings kept across a
   restart, a first sign-in starting from the account's Lichess preferences,
   an outage at start-up, a reload during the sign-in check, a revoked token,
-  a rate-limited sign-in or token check, storage that cannot be read or
-  written (at sign-out too), the emulator's token-only sign-in while Lichess
-  is unreachable.
+  a rate-limited sign-in or token check (another account still signs in),
+  storage that cannot be read or written (at sign-out too), the emulator's
+  token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the
   opponent's day, a game against Stockfish, draw offers,
@@ -468,7 +468,7 @@ lichess.org and its opening explorer:
   gone, unreadable or too vague included), declines that say why in both
   directions, a token without challenge permission, real-time and
   correspondence seeks, and game creation that waits out maintenance and rate
-  limits, even across a reload.
+  limits, even across a reload (a challenge's limit is its account's own).
 - History and review: history paging and filters, a game Lichess no longer
   has, a page or a game too large to send, PGN export, failed and rate-limited
   loads, cancelled loads, review with Lichess's suggested lines and both

@@ -770,6 +770,9 @@ pub struct HistoryGame {
     // Correspondence terms. Unlimited games carry neither field.
     #[serde(default, rename = "daysPerTurn", deserialize_with = "deserialize_archive_days_per_turn")]
     pub days_per_turn: Option<u32>,
+    // The final position (GameApiV2's lastFen flag): History asks for no moves.
+    #[serde(default, rename = "lastFen", deserialize_with = "deserialize_optional_metadata")]
+    pub last_fen: Option<String>,
 }
 
 // Export clocks are whole seconds, unlike the Board stream's milliseconds
@@ -812,6 +815,17 @@ where
 impl HistoryGame {
     pub(crate) fn history_outcome(&self, player_color: Option<Color>) -> (String, String) {
         let (result, termination) = self.archive_outcome(player_color);
+        // What only the final position tells, as on the live board: who flagged
+        // or left in a drawn ending, and a draw's insufficient material or
+        // fifty moves (lila GameUi.gameEndStatus). Repetition needs the moves.
+        if let (ArchiveStatus::Name(status), Some(fen), false) = (&self.status, &self.last_fen, termination.is_empty()) {
+            let chess_rules = matches!(self.variant.as_deref(), None | Some("standard" | "fromPosition" | "chess960"));
+            if let Some(reason) = crate::game::rules::starting_position(fen).ok().filter(|_| chess_rules)
+                .and_then(|position| crate::game::outcome::final_position_reason(status, self.winner, &position, &[], false))
+            {
+                return (result, reason);
+            }
+        }
         // A variant's own ending is named after it, as lila's GameUi.gameEndStatus does.
         let ended_by_variant = matches!(&self.status, ArchiveStatus::Name(status) if status == "variantEnd");
         match self.variant.as_deref().filter(|_| ended_by_variant && !termination.is_empty()) {
@@ -2247,6 +2261,40 @@ mod tests {
         assert_eq!(game.id.as_deref(), Some("abcd1234"));
         assert_eq!(game.status, ArchiveStatus::Invalid);
         assert_eq!(game.history_outcome(Some(Color::White)), ("unknown".into(), String::new()));
+    }
+
+    // The final position names who flagged or left in a drawn ending, as the
+    // live board does (lila GameUi.gameEndStatus), and a draw's material.
+    #[test]
+    fn history_names_drawn_endings_from_the_final_position() {
+        let row = |status: &str, winner: Option<&str>, fen: Option<&str>, variant: &str| {
+            let mut row = serde_json::json!({
+                "id": "abcd1234", "status": status, "variant": variant,
+                "players": {"white": {"user": {"id": "player"}}, "black": {}},
+            });
+            if let Some(winner) = winner {
+                row["winner"] = winner.into();
+            }
+            if let Some(fen) = fen {
+                row["lastFen"] = fen.into();
+            }
+            serde_json::from_value::<HistoryGame>(row).unwrap().history_outcome(Some(Color::White))
+        };
+        // Black flags against a lone king: a draw, Black to move.
+        let lone = "8/8/8/4k3/8/8/2q5/K7 b - - 10 60";
+        assert_eq!(row("outoftime", None, Some(lone), "standard"), ("draw".into(), "Black ran out of time".into()));
+        assert_eq!(row("timeout", None, Some(lone), "standard"), ("draw".into(), "Black left the game".into()));
+        assert_eq!(row("outoftime", None, None, "standard"), ("draw".into(), "Time expired".into()));
+        // A decided flag keeps its winner's wording.
+        assert_eq!(row("outoftime", Some("black"), Some(lone), "standard"), ("loss".into(), "White ran out of time".into()));
+        assert_eq!(row("draw", None, Some("8/8/8/4k3/8/8/8/K7 w - - 0 70"), "standard"),
+            ("draw".into(), "Insufficient material".into()));
+        assert_eq!(row("draw", None, Some("8/8/8/4k3/8/8/3r4/K7 w - - 100 90"), "fromPosition"),
+            ("draw".into(), "Fifty moves without progress".into()));
+        // Repetition and agreement need the moves; other rules are not read as chess.
+        assert_eq!(row("draw", None, Some("r3k3/8/8/8/8/8/8/R3K3 w - - 4 30"), "standard"), ("draw".into(), "Draw".into()));
+        assert_eq!(row("outoftime", None, Some(lone), "atomic"), ("draw".into(), "Time expired".into()));
+        assert_eq!(row("outoftime", None, Some("not a fen"), "standard"), ("draw".into(), "Time expired".into()));
     }
 
     #[test]
