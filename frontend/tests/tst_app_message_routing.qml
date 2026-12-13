@@ -6976,6 +6976,45 @@ TestCase {
         }
     }
 
+    // The opponent's hour runs while the tablet sleeps, which Qt's timers do
+    // not count: the first look after waking finds it over by the clock and
+    // brings the gift back, and a look before the hour waits on.
+    function test_theGiftWaitCountsTheTabletsSleep_data() {
+        return [{tag: "slept past the hour", sleptMs: 3000001, shown: true},
+                {tag: "slept part of it", sleptMs: 1200000, shown: false}]
+    }
+
+    function test_theGiftWaitCountsTheTabletsSleep(data) {
+        var wall = 1800000000000
+        SteadyClock.reset(function() { return wall })
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: false,
+                                                     give_time_resets_days: 3, give_time_available_in_ms: 3000000}))
+        var board = screen.item
+        board.showGameActions = true
+        var gift = findChild(board, "giveTimeAction")
+        var giftWait = findChild(board, "giveTimeWait")
+        verify(giftWait.running && !gift.visible)
+        compare(giftWait.interval, 60000)
+        // Asleep: the wall clock moves on, and the minute's count runs out
+        // only after waking.
+        wall += data.sleptMs
+        giftWait.triggered()
+        compare(gift.visible, data.shown)
+        compare(giftWait.running, !data.shown)
+        if (!data.shown) {
+            compare(giftWait.interval, 60000)
+            wall += 3000000 - data.sleptMs - 30000
+            giftWait.triggered()
+            verify(!gift.visible)
+            compare(giftWait.interval, 30000)
+            wall += 30000
+            giftWait.triggered()
+            verify(gift.visible && !giftWait.running)
+        }
+        compare(gift.actionText, "Reset opponent's clock to 3 days")
+    }
+
     function test_pendingBoardActionSurvivesReopenAndRejectsOldReplies() {
         app.openGame("active")
         var snapshot = boardState("active")
@@ -9081,6 +9120,29 @@ TestCase {
             endpoint.reply({type: "TokenVerified", username: "third"})
             verify(!challengeWait.running)
         }
+    }
+
+    // The backend keeps a challenge's limit with the account that met it and
+    // sends it again right after that account's next sign-in: the wait that
+    // follows a TokenVerified is the account it named, so A, then B, then A
+    // again holds A's challenges and never B's.
+    function test_aReturningAccountGetsItsChallengeWaitBack() {
+        var challengeWait = findChild(app, "challengeCreationCooldown")
+        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 60000, challenges_only: true})
+        verify(challengeWait.running)
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(!challengeWait.running)
+        app.navigateTo("SeekScreen.qml")
+        verify(!screen.item.challengeCreationCoolingDown)
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 45000, challenges_only: true})
+        verify(challengeWait.running)
+        compare(challengeWait.account, "player")
+        app.navigateTo("SeekScreen.qml")
+        verify(screen.item.challengeCreationCoolingDown)
+        verify(!screen.item.matchCreationCoolingDown)
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(!challengeWait.running)
     }
 
     function test_setupErrorKeepsRetryVisible_data() {
@@ -13452,6 +13514,67 @@ TestCase {
     // backend drops it at AppLoad's size limit). Coming from another game's
     // board, nothing of that game's opponent stays: not its title, mark or
     // status, nor its id, which would open a chat for this game.
+    // The app opens another game on a new board, but a board handed another
+    // game anyway opens it as that new board would: Game actions and Moves
+    // close, as a Resign armed there was the old game's; drawing stops, as
+    // the first taps are meant as moves; and your side is at the bottom. In
+    // the same game, a flip stays.
+    function test_aGameThatReplacesAnotherOpensAsNew_data() {
+        return [
+            {tag: "game actions open", state: "actions"},
+            {tag: "moves open", state: "moves"},
+            {tag: "drawing", state: "drawing"},
+            {tag: "flipped", state: "flip"},
+            {tag: "flipped, then an unavailable final position", state: "flip", unavailable: true},
+            {tag: "drawing, then an unavailable final position", state: "drawing", unavailable: true},
+            {tag: "flipped, same game", state: "flip", sameGame: true}
+        ]
+    }
+
+    function test_aGameThatReplacesAnotherOpensAsNew(data) {
+        app.openGame("first001")
+        var first = boardState("first001")
+        first.legal_moves = [{from: "e2", to: "e4", uci: "e2e4", san: "e4"}]
+        endpoint.reply(first)
+        var board = screen.item
+        if (data.state === "actions") {
+            findChild(board, "boardGameActionsButton").clicked()
+            verify(findChild(board, "gameActionsLoader").active)
+        } else if (data.state === "moves") {
+            findChild(board, "boardMovesButton").clicked()
+            verify(findChild(board, "moveHistoryLoader").active)
+        } else if (data.state === "drawing") {
+            board.setAnnotationMode(true)
+            board.toggleAnnotation("e2", "e4")
+            compare(board.boardAnnotations.length, 1)
+        } else {
+            board.manualFlip = true
+            compare(board.bottomColor, "black")
+        }
+        var next = data.sameGame ? "first001" : "second01"
+        if (!data.sameGame) app.openGame(next)
+        if (data.unavailable) {
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: next, review_supported: true,
+                            your_color: "white", opponent: {name: "Owl", rating: 1750},
+                            outcome: {result: "white", reason: "Resignation"}})
+        } else {
+            var later = boardState(next)
+            later.position_id = 2
+            later.legal_moves = [{from: "d2", to: "d4", uci: "d2d4", san: "d4"}]
+            endpoint.reply(later)
+        }
+        compare(screen.item, board)
+        compare(board.gameId, next)
+        verify(!findChild(board, "gameActionsLoader").active)
+        verify(!findChild(board, "moveHistoryLoader").active)
+        verify(!board.annotationMode)
+        compare(board.boardAnnotations.length, 0)
+        compare(board.manualFlip, data.sameGame === true)
+        compare(board.bottomColor, data.sameGame ? "black" : "white")
+        if (data.state === "drawing" && !data.unavailable)
+            compare(findChild(findChild(board, "topPlayerBar"), "playerStatusText").text, "Your move")
+    }
+
     function test_anUnavailableFinalPositionCarriesTheOpponentsIdentity_data() {
         return [
             {tag: "provisional and titled", before: false, provisional: true, title: "FM", text: "(1750?)"},

@@ -241,10 +241,32 @@ Rectangle {
     // hour of their turn (lila Moretimer), and no board marks that hour: the
     // backend says when in give_time_available_in_ms, with the days the gift
     // will restore, and the action comes back here. Each newer board stops
-    // the wait and speaks for itself, as with the takeback wait.
+    // the wait and speaks for itself, as with the takeback wait. The hour
+    // runs on the wall clock, through the tablet's sleep, which Qt's count of
+    // time awake leaves out: the wait keeps its deadline on the clocks' time
+    // and looks at it at least once a minute awake.
     Timer {
         id: giveTimeWait
-        onTriggered: if (boardScreen.gameplayAvailable && boardScreen.giveTimeResetsDays > 0)
+        objectName: "giveTimeWait"
+        property double deadline: 0
+        repeat: true
+        onTriggered: boardScreen.checkGiveTimeWait()
+    }
+
+    function startGiveTimeWait(waitMs) {
+        giveTimeWait.deadline = SteadyClock.now() + waitMs
+        giveTimeWait.interval = Math.max(1, Math.min(waitMs, 60000))
+        giveTimeWait.restart()
+    }
+
+    function checkGiveTimeWait() {
+        var left = giveTimeWait.deadline - SteadyClock.now()
+        if (left > 0) {
+            giveTimeWait.interval = Math.max(1, Math.min(left, 60000))
+            return
+        }
+        giveTimeWait.stop()
+        if (boardScreen.gameplayAvailable && boardScreen.giveTimeResetsDays > 0)
             boardScreen.canGiveTime = true
     }
     // In correspondence, Give time restarts the opponent's turn with the
@@ -3254,6 +3276,20 @@ Rectangle {
         darkMode: boardScreen.darkMode
     }
 
+    // How you were looking at the game you leave. The app opens another game
+    // on a new board (openGame(id, true)); a board handed another game anyway
+    // opens it as that new board would: Game actions and Moves were the old
+    // game's, and a Resign armed there must not resign the new one; drawing
+    // would take the first taps meant as moves; and your side is at the
+    // bottom.
+    function leaveGameView() {
+        boardScreen.showGameActions = false
+        boardScreen.showMoves = false
+        boardScreen.annotationMode = false
+        boardScreen.clearAnnotations()
+        boardScreen.manualFlip = false
+    }
+
     function resetPlayerStatuses() {
         boardScreen.yourStatusTitle = ""
         boardScreen.yourStatusKnown = false
@@ -3446,6 +3482,7 @@ Rectangle {
             // Another game's opponent: its statuses are not this one's, and
             // its id would open a chat this message cannot vouch for (it
             // names no event, whose chat the players do not have).
+            boardScreen.leaveGameView()
             boardScreen.resetPlayerStatuses()
             boardScreen.opponentId = ""
             boardScreen.rematchTerms = null
@@ -3668,6 +3705,7 @@ Rectangle {
                                          boardScreen.positionHistory.slice(0, viewedPly + 1))))
             if (gameChanged) {
                 boardScreen.stopExploring(true)
+                boardScreen.leaveGameView()
                 boardScreen.resetPlayerStatuses()
                 if (boardScreen.gameRatingChange !== null &&
                         boardScreen.gameRatingChange.gameId !== nextGameId) {
@@ -3846,8 +3884,7 @@ Rectangle {
                 msg.give_time_resets_days > 0 ? Math.floor(msg.give_time_resets_days) : 0
             if (!boardScreen.canGiveTime && boardScreen.giveTimeResetsDays > 0 &&
                     typeof msg.give_time_available_in_ms === "number" && msg.give_time_available_in_ms > 0) {
-                giveTimeWait.interval = Math.min(msg.give_time_available_in_ms, 2147483647)
-                giveTimeWait.start()
+                boardScreen.startGiveTimeWait(msg.give_time_available_in_ms)
             }
             var yourPlayer = msg.your_player || {}
             var opponentPlayer = msg.opponent_player || {}

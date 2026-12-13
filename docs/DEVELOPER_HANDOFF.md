@@ -268,6 +268,21 @@ The expected values are stored in the file, so running it needs no
 python-chess. If it is ever regenerated, take the values from python-chess,
 never from the app's own output.
 
+Random play, outside the suite (slow, and seeded rather than fixed):
+
+```bash
+STEPS=3000 ./scripts/monkey.sh 1 2 3 4
+```
+
+`frontend/stress/tst_monkey.qml` taps visible controls, answers the app's
+requests with replies harvested from the QML suite's own backend messages,
+injects messages, navigates, and lets time pass (timers fire, the wall clock
+moves on or back). The script harvests once into its scratch directory
+(`FRESH=1` again after protocol changes), runs the seeds in parallel, and
+fails on any exception or warning other than the app's log of an injected
+backend error. A failing seed replays exactly with the same seed, `STEPS`
+and harvest; turn what it finds into a test in `frontend/tests`.
+
 Always also run:
 
 ```bash
@@ -376,6 +391,10 @@ Minimum emulator smoke test:
   opponent's offer, or a past position shown. It opens through
   `openGame(gameId, true)`, which leaves this game and starts a new board, as
   Back to Home and Resume would, instead of switching the board in place.
+  Rematches and event pairings open a new board the same way. A board handed
+  another game in place anyway opens it as a new board would: its game-change
+  path closes Game actions and Moves, stops drawing and drops a flip
+  (`leaveGameView`), besides the game's own state.
 - Turn, submission, check, premove, and connection status share one compact
   Fast-refresh line in the top player bar. A real-time game cannot navigate
   Home while playable; GameOver reveals the top bar's Back and the result
@@ -521,9 +540,11 @@ Minimum emulator smoke test:
   a player holds only that action, as Lichess limits those per account and
   seeks, computer games and open challenges per address
   (`challengeCreationCooldown`, from a rate-limited `ChallengeCreateFailed`
-  or a replayed `MatchCreationCooldown` with `challenges_only`). Like the
-  backend's, that wait is kept through a sign-out and dropped when another
-  account signs in.
+  or a replayed `MatchCreationCooldown` with `challenges_only`). The tablet
+  keeps that wait through a sign-out and drops it when another account signs
+  in. The backend keeps it with the account that met it, and sends it again
+  right after that account's next `TokenVerified`, so a wait that follows a
+  sign-in is the account that sign-in named.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after
