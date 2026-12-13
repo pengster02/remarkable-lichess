@@ -2838,17 +2838,23 @@ mod tests {
                 full.variant.key = "fromPosition".into();
                 full.initial_fen = fen.into();
             }
-            full.tournament_id = arena.then(|| "arena-id".into());
+            if arena {
+                full.tournament_id = Some("arena-id".into());
+            }
             actions(&GameSession::from_game_full(&full, "my-id").unwrap().0).1
         };
         assert!(!draw(None, "e2e4", false));
         assert!(draw(None, "e2e4 e7e5", false));
-        assert!(!draw(None, "e2e4", true), "a standard start counts from ply 0");
+        // An arena game is never abortable (lila nonMandatory), so a later
+        // position allows a draw from its first move.
         let later = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
         assert!(draw(Some(later), "", true));
         assert!(draw(Some(later), "f1c4", true));
-        assert!(!draw(Some(later), "", false), "a friend game is still abortable");
-        assert!(!draw(Some(later), "f1c4", false), "a friend game is still abortable");
+        assert!(!draw(None, "e2e4", true));
+        // Elsewhere the first two plies leave the game abortable, which lila's
+        // Board API takes no draw offer in (Game.drawable needs !abortable).
+        assert!(!draw(Some(later), "", false));
+        assert!(!draw(Some(later), "f1c4", false));
         assert!(draw(Some(later), "f1c4 g8f6", false));
     }
 
