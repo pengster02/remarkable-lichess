@@ -185,15 +185,29 @@ Rectangle {
             if (extend(reply.retry_after_ms)) message = reply.message || ""
         }
     }
+    // An outage holds every game-creation route, as does a wait whose
+    // route is not known.
     RequestCooldown {
         id: matchCreationCooldown
         property bool unavailable: false
     }
-    // Lichess limits challenges to a player per account, and seeks, computer
-    // games and open challenges per address: a rate-limited challenge holds
-    // only challenges, for the account that met it ("" until a sign-in names
-    // it), kept through a sign-out as the backend keeps it. An outage holds
-    // every route, in matchCreationCooldown.
+    // Lichess rate-limits the routes per address in two groups: seeks and
+    // computer games share setupPost, challenges and open links
+    // challenge.create.ip. A limit holds only its group, as the backend does.
+    RequestCooldown {
+        id: seeksAndComputerCooldown
+        objectName: "seeksAndComputerCooldown"
+    }
+    RequestCooldown {
+        id: challengesAndLinksCooldown
+        objectName: "challengesAndLinksCooldown"
+    }
+    // The group of each open-link and computer-game request in flight: their
+    // failures are both MatchCreationFailed.
+    property var creationRoutesByRequest: ({})
+    // Lichess also limits challenges to a player per account: a rate-limited
+    // challenge holds only challenges, for the account that met it ("" until
+    // a sign-in names it), kept through a sign-out as the backend keeps it.
     RequestCooldown {
         id: challengeCreationCooldown
         objectName: "challengeCreationCooldown"
@@ -1685,9 +1699,7 @@ Rectangle {
             } else if (msg.type === "MatchCreationCooldown" && msg.challenges_only === true) {
                 challengeCreationCooldown.record(msg.retry_after_ms)
             } else if (msg.type === "MatchCreationCooldown") {
-                if (matchCreationCooldown.extend(msg.retry_after_ms)) {
-                    matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
-                }
+                root.recordCreationWait(msg, msg.held_routes)
             } else if (msg.type === "MoveSubmissionCooldown") {
                 moveSubmissionCooldown.record(msg)
             } else if (msg.type === "GameActionCooldown") {
@@ -1733,12 +1745,21 @@ Rectangle {
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""
                 }
-                // Only challenges to a player answer with ChallengeCreateFailed.
+                // Only challenges to a player answer with ChallengeCreateFailed,
+                // only seeks with SeekFailed; open links and computer games
+                // share MatchCreationFailed, told apart by their requests.
                 if (msg.type === "ChallengeCreateFailed" && msg.wait_reason !== "unavailable") {
                     challengeCreationCooldown.record(msg.retry_after_ms)
-                } else if ((msg.type === "SeekFailed" || msg.type === "ChallengeCreateFailed" ||
-                        msg.type === "MatchCreationFailed") && matchCreationCooldown.extend(msg.retry_after_ms)) {
-                    matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
+                } else if (msg.type === "ChallengeCreateFailed") {
+                    root.recordCreationWait(msg, "")
+                } else if (msg.type === "SeekFailed") {
+                    root.recordCreationWait(msg, "seeks_and_computer")
+                } else if (msg.type === "MatchCreationFailed") {
+                    root.recordCreationWait(msg, root.creationRoutesByRequest[msg.request_id] || "")
+                }
+                if (msg.type === "MatchCreationFailed" || msg.type === "OpenChallengeCreated" ||
+                        msg.type === "ComputerGameCreated") {
+                    delete root.creationRoutesByRequest[msg.request_id]
                 }
                 if (root.hasToken && msg.type === "PendingChallenges" && root.resolvedChallengeIds.length > 0) {
                     var pending = msg.challenges || []
@@ -2001,9 +2022,26 @@ Rectangle {
         }
     }
 
+    // A wait for one group of creation routes, or for every route: an outage
+    // holds them all, and so does a wait whose group is not known.
+    function recordCreationWait(msg, routes) {
+        var unavailable = msg.wait_reason === "unavailable"
+        if (!unavailable && routes === "seeks_and_computer") {
+            seeksAndComputerCooldown.extend(msg.retry_after_ms)
+        } else if (!unavailable && routes === "challenges_and_links") {
+            challengesAndLinksCooldown.extend(msg.retry_after_ms)
+        } else if (matchCreationCooldown.extend(msg.retry_after_ms)) {
+            matchCreationCooldown.unavailable = unavailable
+        }
+    }
+
     function sendToBackend(obj) {
         root.trackSpeedRatingsRequest(obj)
         root.trackAccountGamesRequest(obj)
+        if (obj.type === "CreateOpenChallenge" || obj.type === "ChallengeAi") {
+            root.creationRoutesByRequest[obj.request_id] =
+                obj.type === "ChallengeAi" ? "seeks_and_computer" : "challenges_and_links"
+        }
         endpoint.sendMessage(1, JSON.stringify(obj))
     }
 
@@ -2299,6 +2337,8 @@ Rectangle {
                 item.matchCreationCoolingDown = Qt.binding(function() { return matchCreationCooldown.running })
                 item.matchCreationUnavailable = Qt.binding(function() { return matchCreationCooldown.unavailable })
                 item.challengeCreationCoolingDown = Qt.binding(function() { return challengeCreationCooldown.running })
+                item.seeksAndComputerCoolingDown = Qt.binding(function() { return seeksAndComputerCooldown.running })
+                item.challengesAndLinksCoolingDown = Qt.binding(function() { return challengesAndLinksCooldown.running })
             }
             if (item.hasOwnProperty("speedRatings")) {
                 item.speedRatings = Qt.binding(function() { return root.speedRatings })

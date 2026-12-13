@@ -9244,12 +9244,12 @@ TestCase {
             {tag: "computer", button: "computerGameButton", request: "ChallengeAi", failure: "MatchCreationFailed"},
             {tag: "link", button: "openChallengeButton", request: "CreateOpenChallenge", failure: "MatchCreationFailed"}
         ]
-        // Lichess's rate limit on challenges to a player is the account's
-        // own and holds only those (test_aChallengeRateLimitHoldsOnlyChallenges);
-        // an outage holds every route.
-        return actions.filter(function(action) { return action.tag !== "direct" }).concat(actions.map(function(action) {
+        // An outage holds every route. A rate limit holds only its group
+        // (test_aRateLimitHoldsOnlyItsGroupOfRoutes), and a challenge's is
+        // the account's own (test_aChallengeRateLimitHoldsOnlyChallenges).
+        return actions.map(function(action) {
             return Object.assign({}, action, {tag: action.tag + "-maintenance", wait_reason: "unavailable"})
-        }))
+        })
     }
 
     function test_gameCreationCooldownBlocksAllActionsUntilExpiry(data) {
@@ -9319,6 +9319,101 @@ TestCase {
         verify(!findChild(screen.item, "computerGameButton").enabled)
         verify(findChild(screen.item, "seekErrorText").visible)
         compare(findChild(screen.item, "seekErrorText").text, data.notice)
+    }
+
+    // Lichess rate-limits game creation per address in two groups, seeks
+    // with computer games (setupPost) and challenges with open links
+    // (challenge.create.ip): a limit holds only its group, told by a
+    // failure or replayed with the group it holds. A replayed wait that
+    // names no group holds every route.
+    function test_aRateLimitHoldsOnlyItsGroupOfRoutes_data() {
+        var seeks = {held: ["seek", "computer"], free: ["challenge", "open"], cooldown: "seeksAndComputerCooldown",
+                     notice: "Lichess is limiting seeks and computer games. Try again shortly."}
+        var links = {held: ["challenge", "open"], free: ["seek", "computer"], cooldown: "challengesAndLinksCooldown",
+                     notice: "Lichess is limiting challenges and open links. Try again shortly."}
+        return [
+            Object.assign({tag: "a seek's failure", mode: "seek", failure: "SeekFailed"}, seeks),
+            Object.assign({tag: "a computer game's failure", mode: "computer", failure: "MatchCreationFailed"}, seeks),
+            Object.assign({tag: "an open link's failure", mode: "open", failure: "MatchCreationFailed"}, links),
+            Object.assign({tag: "replayed for seeks and computer games", held_routes: "seeks_and_computer"}, seeks),
+            Object.assign({tag: "replayed for challenges and links", held_routes: "challenges_and_links"}, links),
+            {tag: "replayed for no named group", held_routes: null, held: ["seek", "computer", "challenge", "open"],
+             free: [], notice: "Lichess is limiting game creation. Try again shortly."}
+        ]
+    }
+
+    function test_aRateLimitHoldsOnlyItsGroupOfRoutes(data) {
+        var buttons = {seek: "findOpponentButton", computer: "computerGameButton",
+                       challenge: "challengePlayerButton", open: "openChallengeButton"}
+        var requests = {seek: "CreateSeek", computer: "ChallengeAi", challenge: "CreateChallenge",
+                        open: "CreateOpenChallenge"}
+        function sent(mode) {
+            return Array.prototype.filter.call(endpoint.sentMessages, function(msg) {
+                return msg.type === requests[mode]
+            })
+        }
+        if (data.held_routes !== undefined) {
+            var replay = {type: "MatchCreationCooldown", retry_after_ms: 60000}
+            if (data.held_routes) replay.held_routes = data.held_routes
+            endpoint.reply(replay)
+        }
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        var error = findChild(seek, "seekErrorText")
+        findChild(seek, "usernameField").text = "opponent"
+        if (data.failure) {
+            seek.selectMode(data.mode)
+            findChild(seek, buttons[data.mode]).clicked()
+            var request = sent(data.mode)[0]
+            verify(request)
+            endpoint.reply({type: data.failure, request_id: request.request_id,
+                            message: "Lichess is limiting game creation. Try again in 60s.", retry_after_ms: 60000})
+        }
+        verify(seek.showingSetup)
+        compare(app.matchCreationRetryAt > 0, data.free.length === 0)
+        function verifyHeld() {
+            data.held.forEach(function(mode) {
+                seek.selectMode(mode)
+                var button = findChild(seek, buttons[mode])
+                verify(!button.enabled, mode)
+                compare(error.text, data.notice, mode)
+                var before = sent(mode).length
+                button.clicked()
+                compare(sent(mode).length, before, mode)
+            })
+        }
+        verifyHeld()
+
+        // The other group starts meanwhile, without the notice; its own
+        // refusal is its own.
+        data.free.forEach(function(mode) {
+            seek.selectMode(mode)
+            verify(findChild(seek, buttons[mode]).enabled, mode)
+            verify(!error.visible, mode)
+        })
+        if (data.free.length > 0) {
+            var other = data.free[1]
+            seek.selectMode(other)
+            findChild(seek, buttons[other]).clicked()
+            var otherRequest = sent(other)
+            compare(otherRequest.length, 1)
+            endpoint.reply({type: "MatchCreationFailed", request_id: otherRequest[0].request_id, message: "Not now"})
+            verify(seek.showingSetup)
+            compare(error.text, "Not now")
+            verify(findChild(seek, buttons[other]).enabled)
+            verifyHeld()
+        }
+
+        // The wait's end lets the group go.
+        if (data.cooldown) findChild(app, data.cooldown).retryAt = Date.now() + 50
+        else app.matchCreationRetryAt = Date.now() + 50
+        var first = data.held[0]
+        seek.selectMode(first)
+        tryCompare(findChild(seek, buttons[first]), "enabled", true)
+        verify(!error.visible)
+        var sentBefore = sent(first).length
+        findChild(seek, buttons[first]).clicked()
+        compare(sent(first).length, sentBefore + 1)
     }
 
     // Lichess limits challenges to a player per account, and seeks, computer

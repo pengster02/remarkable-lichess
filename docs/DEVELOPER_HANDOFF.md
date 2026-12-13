@@ -640,11 +640,21 @@ Minimum emulator smoke test:
   backend refuses with what remains: the sign-in screen shows that refusal
   and stays open to another account.
 - New game holds its actions for Lichess's game-creation waits. An outage
-  holds every route (`matchCreationCooldown`); a rate limit on a challenge to
-  a player holds only that action, as Lichess limits those per account and
-  seeks, computer games and open challenges per address
-  (`challengeCreationCooldown`, from a rate-limited `ChallengeCreateFailed`
-  or a replayed `MatchCreationCooldown` with `challenges_only`). The tablet
+  holds every route (`matchCreationCooldown`), as does a wait whose route is
+  not known. Lichess rate-limits the rest per address in two groups, and a
+  limit holds only its group: seeks and computer games share setupPost
+  (`seeksAndComputerCooldown`), challenges and open links
+  challenge.create.ip (`challengesAndLinksCooldown`). A `SeekFailed` is a
+  seek's; open links and computer games both answer with
+  `MatchCreationFailed`, so main.qml notes each request's group as it is
+  sent (`creationRoutesByRequest`); a replayed `MatchCreationCooldown`
+  names its group in `held_routes`, or holds every route without it. Each
+  button and its notice go by its own group (`canSubmitSeek`,
+  `canSubmitOpen`, `canSubmitChallenge`), and a queued game by its kind.
+  A rate limit on a challenge to a player holds only that action, as
+  Lichess limits those per account (`challengeCreationCooldown`, from a
+  rate-limited `ChallengeCreateFailed` or a replayed
+  `MatchCreationCooldown` with `challenges_only`). The tablet
   keeps that wait through a sign-out and drops it when another account signs
   in. The backend keeps it with the account that met it, and sends it again
   right after that account's next `TokenVerified`, so a wait that follows a

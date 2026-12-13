@@ -61,13 +61,20 @@ Rectangle {
     readonly property bool canCancelMatch: matchRequestId > 0 && (connectingMatch || waiting)
     readonly property bool showingSetup: !waiting && !connectingMatch && !seekEnded
     readonly property bool showingShare: mode === "open" && openChallengeUrls !== null
+    // A wait on every game-creation route (an outage, or a route not known).
     property bool matchCreationCoolingDown: false
     property bool matchCreationUnavailable: false
+    // Lichess rate-limits seeks with computer games, and challenges with
+    // open links: a limit on one group leaves the other free.
+    property bool seeksAndComputerCoolingDown: false
+    property bool challengesAndLinksCoolingDown: false
     // Lichess limits challenges to a player per account: seeks, open
     // challenges and computer games can still start meanwhile.
     property bool challengeCreationCoolingDown: false
     readonly property bool canSubmit: !waiting && pendingAction.length === 0 && !matchCreationCoolingDown
-    readonly property bool canSubmitChallenge: canSubmit && !challengeCreationCoolingDown
+    readonly property bool canSubmitSeek: canSubmit && !seeksAndComputerCoolingDown
+    readonly property bool canSubmitOpen: canSubmit && !challengesAndLinksCoolingDown
+    readonly property bool canSubmitChallenge: canSubmitOpen && !challengeCreationCoolingDown
     // The game-starting action on screen, or "" while a status or a link
     // replaces the setup. It names the docked button that shows.
     readonly property string primaryAction: showingSetup ? (showingShare ? "" : mode)
@@ -83,6 +90,10 @@ Rectangle {
         ? (matchCreationUnavailable
             ? "Lichess game creation is temporarily unavailable. Try again shortly."
             : "Lichess is limiting game creation. Try again shortly.")
+        : (mode === "seek" || mode === "computer") && seeksAndComputerCoolingDown
+        ? "Lichess is limiting seeks and computer games. Try again shortly."
+        : (mode === "challenge" || mode === "open") && challengesAndLinksCoolingDown
+        ? "Lichess is limiting challenges and open links. Try again shortly."
         : mode === "challenge" && challengeCreationCoolingDown
         ? "Lichess is limiting challenges from this account. Try again shortly."
         : formError
@@ -426,8 +437,17 @@ Rectangle {
         correspondence = true
     }
 
+    // Whether a game of this kind can be sent now: each waits only for the
+    // limits on its own route.
+    function canSubmitKind(kind) {
+        return kind === "seek" || kind === "computer" ? canSubmitSeek
+            : kind === "open" ? canSubmitOpen
+            : kind === "challenge" ? canSubmitChallenge
+            : canSubmit
+    }
+
     function submitSeek() {
-        if (!canSubmit) return
+        if (!canSubmitSeek) return
         // A submitted action shows its own form, so a rejection lands next to its retry.
         mode = "seek"
         if (!validateTimeControl(seekClockLimits)) return
@@ -619,7 +639,7 @@ Rectangle {
     function revealSetupRetry() {
         var retry = setupRetryItem
         setupRetryItem = null
-        if (!retry || !seekScreen.showingSetup || !seekScreen.canSubmit || !seekScreen.formError ||
+        if (!retry || !seekScreen.showingSetup || !seekScreen.canSubmitKind(seekScreen.mode) || !seekScreen.formError ||
                 !retry.visible) return
         settleLayout(retry)
         if (setupRetryInView(retry)) return
@@ -708,7 +728,7 @@ Rectangle {
         selectedColor = kind !== "seek" && (request.color === "white" || request.color === "black")
             ? request.color : "random"
         startFen = kind !== "seek" && typeof request.fen === "string" ? request.fen : ""
-        if (!backendSender || !nextRequestId || !canSubmit) return
+        if (!backendSender || !nextRequestId || !canSubmitKind(kind)) return
         // New opponent keeps the remembered Opponents range, as Lichess
         // mobile re-seeks with the stored setup; the summary names it.
         if (kind === "seek") submitSeek()
@@ -728,7 +748,7 @@ Rectangle {
     }
 
     function submitOpenChallenge() {
-        if (!showingSetup || !canSubmit || openChallengeUrls !== null) return
+        if (!showingSetup || !canSubmitOpen || openChallengeUrls !== null) return
         mode = "open"
         if (!validateTimeControl(challengeClockLimits)) return
         if (postStillSending(openChallengeButton)) return
@@ -746,7 +766,7 @@ Rectangle {
     }
 
     function submitComputerGame() {
-        if (!showingSetup || !canSubmit) return
+        if (!showingSetup || !canSubmitSeek) return
         mode = "computer"
         if (!validateTimeControl(challengeClockLimits)) return
         var level = computerLevel
@@ -841,7 +861,7 @@ Rectangle {
                 : seekScreen.seekEnded ? "Search again" : "Find an opponent"
             highlighted: true
             visible: seekScreen.primaryAction === "seek"
-            enabled: seekScreen.canSubmit
+            enabled: seekScreen.canSubmitSeek
             onClicked: seekScreen.submitSeek()
         }
 
@@ -867,7 +887,7 @@ Rectangle {
                 : "Create link and QR code"
             highlighted: true
             visible: seekScreen.primaryAction === "open"
-            enabled: seekScreen.canSubmit
+            enabled: seekScreen.canSubmitOpen
             onClicked: seekScreen.submitOpenChallenge()
         }
 
@@ -880,7 +900,7 @@ Rectangle {
                 : "Start casual computer game"
             highlighted: true
             visible: seekScreen.primaryAction === "computer"
-            enabled: seekScreen.canSubmit
+            enabled: seekScreen.canSubmitSeek
             onClicked: seekScreen.submitComputerGame()
         }
     }
