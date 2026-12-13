@@ -100,8 +100,10 @@ pub struct GameSession {
     // before declining and never streams the decline, so the flag would otherwise
     // outlive the offer until the next move.
     lapsed_draw_offer: Option<(String, Color)>,
-    // Lichess ignores a new offer until 20 plies after your last one.
-    own_draw_offer_ply: Option<usize>,
+    // The plies of your accepted offers, oldest first (lila GameDrawOffers):
+    // Lichess ignores a new offer until 20 plies after your last one, and a
+    // takeback forgets only the offers it removes.
+    own_draw_offer_plies: Vec<usize>,
     // Kept across a rebuilt session, as Lichess keeps it for the game.
     pub takeback_declines: TakebackDeclines,
     // The account's own takeback preference (lila Pref.Takeback): 1 never,
@@ -637,7 +639,7 @@ impl GameSession {
             king_takes_rook_echo: full.variant.key != "standard",
             clock_started,
             lapsed_draw_offer: None,
-            own_draw_offer_ply: None,
+            own_draw_offer_plies: Vec::new(),
             takeback_declines: TakebackDeclines::default(),
             takeback_preference: None,
             rules: ChallengeRules::default(),
@@ -789,8 +791,8 @@ impl GameSession {
     /// Records an offer at the current ply, as Lichess's draw offer history does.
     pub fn mark_draw_offered(&mut self) {
         let ply = self.move_history.len();
-        if self.own_draw_offer_ply.is_none_or(|offered| offered + 20 < ply) {
-            self.own_draw_offer_ply = Some(ply);
+        if self.own_draw_offer_plies.last().is_none_or(|offered| offered + 20 < ply) {
+            self.own_draw_offer_plies.push(ply);
         }
     }
 
@@ -894,7 +896,7 @@ impl GameSession {
         let takeback_wait = self.takeback_declines.wait(now)
             .filter(|_| takeback_eligible && !takeback_yours && !takeback_theirs);
         // Lichess drops a repeated offer silently (Game.playerHasOfferedDrawRecently).
-        let draw_rested = self.own_draw_offer_ply.is_none_or(|ply| ply + 20 < plies);
+        let draw_rested = self.own_draw_offer_plies.last().is_none_or(|ply| ply + 20 < plies);
         GameOffers {
             draw: OfferState::new(draw_yours, draw_theirs, eligible && draw_rested),
             takeback: OfferState::new(takeback_yours, takeback_theirs, takeback_eligible && takeback_wait.is_none()),
@@ -1045,7 +1047,8 @@ impl GameSession {
             let declined = to_move.fold_wb(previous.wdraw && state.wdraw, previous.bdraw && state.bdraw);
             self.lapsed_draw_offer = (extends && declined).then(|| (moves.clone(), to_move));
             // A takeback forgets offers from the plies it removes (lila Rewind).
-            self.own_draw_offer_ply = self.own_draw_offer_ply.filter(|&ply| ply < self.move_history.len());
+            let plies = self.move_history.len();
+            self.own_draw_offer_plies.retain(|&ply| ply < plies);
             self.clock_started |= self.move_history.len() >= 2;
             self.position_id = next_position_id();
             self.legal = legal_moves(&self.position);
@@ -1123,10 +1126,12 @@ impl GameSession {
             // A snapshot cannot show that the clock kept running after a takeback
             // into the opening, nor when this player last offered a draw.
             let clock_started = self.clock_started || previous.clock_started;
-            let offered = self.own_draw_offer_ply.max(
-                previous.own_draw_offer_ply.filter(|&ply| ply <= self.move_history.len()));
-            if (clock_started, offered) != (self.clock_started, self.own_draw_offer_ply) {
-                (self.clock_started, self.own_draw_offer_ply) = (clock_started, offered);
+            let mut offered = self.own_draw_offer_plies.clone();
+            offered.extend(previous.own_draw_offer_plies.iter().copied().filter(|&ply| ply <= self.move_history.len()));
+            offered.sort_unstable();
+            offered.dedup();
+            if (clock_started, &offered) != (self.clock_started, &self.own_draw_offer_plies) {
+                (self.clock_started, self.own_draw_offer_plies) = (clock_started, offered);
                 if let BackendMessage::BoardState { .. } = board {
                     *board = self.board_state();
                 }
@@ -3289,6 +3294,33 @@ mod lichess_round_tests {
         assert!(matches!(resumed, BackendMessage::BoardState { can_offer_draw: true, .. }));
         reconnected.inherit_pending_requests(&mut session, &mut resumed);
         assert!(matches!(resumed, BackendMessage::BoardState { can_offer_draw: false, .. }));
+    }
+
+    // GameDrawOffers keeps every offer and Rewind drops only the later ones, so
+    // an older offer still counts once a takeback removes the newer one.
+    #[test]
+    fn a_takeback_over_the_latest_draw_offer_brings_back_the_one_before() {
+        let line: Vec<&str> = "e2e4 e7e5".split(' ')
+            .chain(std::iter::repeat_n(SHUFFLE.split(' '), 3).flatten()).collect();
+        let can_offer = |message: BackendMessage| match message {
+            BackendMessage::BoardState { can_offer_draw, .. } => can_offer_draw,
+            _ => panic!("expected BoardState"),
+        };
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        session.mark_draw_offered();
+        session.apply_stream_update(state(&line[..23].join(" "))).unwrap();
+        session.mark_draw_offered();
+        assert!(!can_offer(session.board_update()), "just offered at ply 23");
+        // Back to ply 22: the ply-23 offer is gone, the ply-2 one is 20 plies back.
+        assert!(!can_offer(session.apply_stream_update(state(&line[..22].join(" "))).unwrap().unwrap()));
+        assert!(can_offer(session.apply_stream_update(state(&line[..23].join(" "))).unwrap().unwrap()));
+        // A reconnect keeps both.
+        session.mark_draw_offered();
+        let (mut reconnected, mut resumed) = GameSession::from_game_full(&standard(&line[..23].join(" ")), "my-id").unwrap();
+        reconnected.inherit_pending_requests(&mut session, &mut resumed);
+        assert!(!can_offer(resumed), "the reconnect keeps the ply-23 offer");
+        assert!(!can_offer(reconnected.apply_stream_update(state(&line[..22].join(" "))).unwrap().unwrap()),
+            "and the ply-2 one under it");
     }
 
     // Drawer.yes ends a threefold position at once, for a player BotPlayer

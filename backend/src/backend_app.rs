@@ -7,7 +7,7 @@ use crate::game::replay::{
 use crate::game::session::{ChallengeRules, GameSession};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
 use crate::lichess::client::{
-    board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_give_time_denial, lichess_not_found,
+    board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_give_time_denial, lichess_not_found,
     is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
     seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
 };
@@ -3220,6 +3220,19 @@ impl LichessBackend {
                     home_games.give_time_denied.store(true, Ordering::Relaxed);
                     game.give_time_refused = true;
                     let failure = GameActionFailure::Rejected(anyhow::anyhow!(GIVE_TIME_NEEDS_SCOPE));
+                    (failure.reply(scoped.then_some(game_id.as_str()), request), Some(game.board_update()))
+                }
+                // A Board API opponent who comes back streams no "gone: false"
+                // (RoundAsyncActor.setBotConnected), so the claims would stay up
+                // until the notice lapses. A notice re-sent while they are still
+                // away brings them back.
+                Err(GameActionFailure::Rejected(error)) if matches!(request.action, GameAction::ClaimVictory | GameAction::ClaimDraw)
+                    && is_departure_claim_refusal(&error) && game.opponent_departure.is_some() => {
+                    game.opponent_departure = None;
+                    send_locked(&replier, &write_lock, &BackendMessage::OpponentGone {
+                        game_id: game_id.clone(), gone: false, claim_win_in_seconds: None,
+                    });
+                    let failure = GameActionFailure::Rejected(error);
                     (failure.reply(scoped.then_some(game_id.as_str()), request), Some(game.board_update()))
                 }
                 Err(error) => (error.reply(scoped.then_some(game_id.as_str()), request), None),
