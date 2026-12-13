@@ -9569,9 +9569,10 @@ TestCase {
     // Heard before sign-in, which clears what New game remembers, the post
     // is recorded once signed in; a sign-out before it forgets it.
     function test_aSeekPostingHeardBeforeSignInIsKeptForIt() {
+        var testCase = this
         var fresh = function() {
             SeekMemory.reset()
-            app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+            app = createTemporaryObject(Qt.createComponent("../ui/main.qml"), testCase)
             endpoint = findChild(app, "testAppLoadEndpoint")
             screen = findChild(app, "screenLoader")
         }
