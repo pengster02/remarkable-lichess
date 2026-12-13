@@ -9550,6 +9550,28 @@ TestCase {
                               home_game: {game_id: gameId, opponent_name: "Rival", is_my_turn: true}}, extra || {})
     }
 
+    // A seek still waiting when another account signs in belongs to the old
+    // account: closing New game as it goes must not leave a closed seek that
+    // opens the new account's matching lobby game from Home.
+    function test_anotherAccountInheritsNoClosedSeek_data() {
+        return [{tag: "directly", signOut: false}, {tag: "after a sign-out", signOut: true}]
+    }
+
+    function test_anotherAccountInheritsNoClosedSeek(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.submitSeek()
+        endpoint.reply({type: "SeekCreated", request_id: seek.matchRequestId})
+        verify(seek.waiting)
+        if (data.signOut) endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        endpoint.reply(realtimeStart("other001"))
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "ResumeGame" }).length, 0)
+    }
+
     function test_aMatchJustAfterTheSeekClosedOpensItsGame_data() {
         return [
             {tag: "cancelled on New game", close: "cancel", opens: true},

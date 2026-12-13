@@ -1448,6 +1448,12 @@ Rectangle {
                         (!login || !login.acceptsCommittedSignIn || !login.acceptsCommittedSignIn(msg))) return
                 var otherAccount = root.username !== (msg.username || "")
                 if (otherAccount) {
+                    // Another account's Home starts afresh: the open screen goes
+                    // first, as its teardown can still record the old account's
+                    // state (New game's closed seek), which the resets below
+                    // then clear. Setting the same source would keep an open
+                    // Home, with the old account's invitations and listed ids.
+                    screenLoader.source = ""
                     if (root.hasToken) {
                         homeReadState.reset()
                         root.challengeRetryPending = false
@@ -1490,10 +1496,6 @@ Rectangle {
                 if (homeReadState.gamesWait) root.accountOngoingGames = root.accountGameRows(homeReadState.gamesWait.games)
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
-                // Another account's Home starts afresh. Setting the same source
-                // keeps an open Home, with the old account's invitations and
-                // what its reads last listed.
-                if (otherAccount) screenLoader.source = ""
                 screenLoader.source = "HomeScreen.qml"
             } else if (msg.type === "AuthenticationRequired") {
                 root.requireAuthentication()

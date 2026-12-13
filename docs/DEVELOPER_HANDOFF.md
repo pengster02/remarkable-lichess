@@ -697,7 +697,9 @@ Minimum emulator smoke test:
   holding too, as its age is unknown, and an expired one never holds again. A sign-in as another account, with or without a sign-out, clears
   `SeekMemory` and the sent-preset log, and rebuilds an open Home, so the
   old account's invitations are neither shown nor counted as having left a
-  read. Link or QR code mode stays real-time.
+  read. The open screen is closed before those resets, so New game's
+  teardown cannot leave the old account's closed seek to open a game for
+  the new one. Link or QR code mode stays real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch
