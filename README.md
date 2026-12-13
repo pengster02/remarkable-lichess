@@ -451,10 +451,11 @@ lichess.org and its opening explorer:
   takebacks that follow the account's preference, abort, time gifts (one
   refused for want of the token's challenge:write scope) and a second action
   while one posts, resigning, an arena berserk and an arena without one, a
-  Swiss game's mandatory rules, a challenge's own rules, a refused draw claim,
-  chat and a claimed win (and a claim refused once the opponent is back),
-  leaving a board, switching between two games, the Chess960 refusal and a
-  starting position the board cannot replay.
+  Swiss game's mandatory rules and the clock Lichess starts at its missed
+  first-move deadline, a challenge's own rules, a refused draw claim, chat and
+  a claimed win (and a claim refused once the opponent is back), leaving a
+  board, switching between two games, the Chess960 refusal and a starting
+  position the board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move,
   replies that overtake a slow move or resignation, garbled stream lines, an

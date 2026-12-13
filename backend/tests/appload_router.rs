@@ -3278,6 +3278,8 @@ fn a_swiss_game_keeps_lichess_mandatory_rules() {
     let mut full = game_full(&[], human());
     full["id"] = json!("sw000001");
     full["rated"] = json!(true);
+    // 1.5 s left to make the first move.
+    full["state"]["expiration"] = json!({"idleMillis": 13_500, "millisToMove": 15_000});
     lichess.push(SWISS, full);
     let board = |frontend: &mut Frontend, what: &str, plies: usize| {
         let at = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "sw000001" &&
@@ -3288,6 +3290,18 @@ fn a_swiss_game_keeps_lichess_mandatory_rules() {
     let opened = board(&mut frontend, "the Swiss board", 0);
     assert_eq!((&opened["can_abort"], &opened["can_give_time"]), (&json!(false), &json!(false)), "{opened}");
     assert_eq!(opened["paired_event"], "swiss", "{opened}");
+    assert_eq!(opened["main_clock_paused"], true, "{opened}");
+    assert!(opened["first_move_time_ms"].as_u64().is_some_and(|left| left <= 1_500), "{opened}");
+    // At the deadline Lichess starts a Swiss game's clock rather than abort
+    // it, and streams nothing: a board asked for then shows it running.
+    std::thread::sleep(Duration::from_millis(1_800));
+    frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "sw000001"}));
+    let running = board(&mut frontend, "the board after the deadline", 0);
+    assert_eq!(running["main_clock_paused"], false, "{running}");
+    assert!(running.get("first_move_time_ms").is_none_or(Value::is_null), "{running}");
+    let charged = opened["white_time_ms"].as_u64().unwrap() - running["white_time_ms"].as_u64().unwrap();
+    assert!((1..=1_000).contains(&charged), "the mover pays from the deadline: {running}");
+    assert_eq!(running["black_time_ms"], opened["black_time_ms"], "{running}");
     // The Swiss has its own chat (RoundGame.hasChat): a preset is not posted.
     frontend.send(json!({"type": "SendChat", "game_id": "sw000001", "text": "Good luck"}));
     let replies = frontend.read_until("the refused preset", |replies| has_type(replies, "ChatFailed"));
