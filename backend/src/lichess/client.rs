@@ -420,7 +420,19 @@ fn http_error_reason(body: &[u8], truncated: bool) -> Option<String> {
             return None;
         }
         let json: serde_json::Value = serde_json::from_str(text).ok()?;
-        return short_error_reason(json.get("error")?.as_str()?, false);
+        return match json.get("error")? {
+            serde_json::Value::String(reason) => short_error_reason(reason, false),
+            // A refused form (lila CtrlErrors.jsonFormError): translated
+            // messages by field, the whole form's under "global".
+            serde_json::Value::Object(fields) => {
+                let message = |messages: &serde_json::Value| messages.as_array()?.first()?.as_str().map(str::to_owned);
+                let reason = fields.get("global").and_then(message).or_else(|| {
+                    fields.iter().find_map(|(field, messages)| Some(format!("{field}: {}", message(messages)?)))
+                })?;
+                short_error_reason(&reason, false)
+            }
+            _ => None,
+        };
     }
     if ["<!doctype", "<html"].iter().any(|prefix| {
         text.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
@@ -1455,11 +1467,20 @@ mod tests {
                    Some("Service unavailable"));
         assert_eq!(http_error_reason(br#"{"error":"Try\nagain\u0000later\u2028please"}"#, false).as_deref(),
                    Some("Try\u{fffd}again\u{fffd}later\u{fffd}please"));
+        // A refused form names its reason by field (lila CtrlErrors).
+        assert_eq!(http_error_reason(br#"{"error":{"global":["Invalid clock"]},"global":["Invalid clock"]}"#, false).as_deref(),
+                   Some("Invalid clock"));
+        assert_eq!(http_error_reason(br#"{"error":{"fen":["Invalid FEN"],"global":["Can't be rated"]}}"#, false).as_deref(),
+                   Some("Can't be rated"));
+        assert_eq!(http_error_reason(br#"{"error":{"clock.limit":["Must be at most 10800"]}}"#, false).as_deref(),
+                   Some("clock.limit: Must be at most 10800"));
         for body in [
             &b"<!doctype HTML>Gateway error"[..],
             &b"<HtMl>Gateway error"[..],
             &b""[..],
             &br#"{"error":{}}"#[..],
+            &br#"{"error":{"global":[]}}"#[..],
+            &br#"{"error":7}"#[..],
             &br#"{"error":"truncated"#[..],
         ] {
             assert_eq!(http_error_reason(body, false), None);
