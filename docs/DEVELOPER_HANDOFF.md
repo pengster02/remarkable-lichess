@@ -256,6 +256,8 @@ docker exec remarkable-lichess-local sh -lc \
 `tst_real_game_replay.qml` replays seven real Lichess games from
 `frontend/tests/RealGames.js` through the live board, its history view and
 Review, and compares each position's marks with python-chess's reading of it.
+Four games Lichess analysed check that Review counts each player's
+inaccuracies, mistakes and blunders as Lichess did, and jumps to each one.
 The expected values are stored in the file, so running it needs no
 python-chess. If it is ever regenerated, take the values from python-chess,
 never from the app's own output.

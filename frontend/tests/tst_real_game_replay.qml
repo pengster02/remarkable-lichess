@@ -9,6 +9,8 @@ import "RealGames.js" as RealGames
 // marks are compared with python-chess's reading of the same position
 // (RealGames.js): the last move's squares, the checked king, the material
 // balance and trays, the side to move, the move label and the score sheet.
+// Games Lichess analysed check Review's judgment counts and jumps against
+// the counts Lichess gave each player.
 TestCase {
     name: "RealGameReplay"
     when: windowShown
@@ -137,6 +139,47 @@ TestCase {
                 expect(game, ply, "Review move label", review.positionLabel(),
                        ply === 0 ? "Starting position" : moveLabelFor(game, ply))
             }
+        }
+        verifyNoProblems()
+    }
+
+    // Lichess counts each player's judged moves itself; Review must reach the
+    // same counts from the per-move analysis, and its "Next" jumps must visit
+    // each judged move of that side and kind once before wrapping round.
+    function test_reviewCountsEachSidesJudgmentsAsLichessDid() {
+        var games = RealGames.analysedGames
+        var kinds = ["Inaccuracy", "Mistake", "Blunder"]
+        verify(games.length >= 4)
+        for (var g = 0; g < games.length; g++) {
+            var game = games[g]
+            app.navigateTo("GameHistoryScreen.qml")
+            screen.item.selectGameForReview({game_id: game.id, opponent_name: "opponent", your_color: "black"})
+            var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+            endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: game.id,
+                            moves: game.sans, fens: game.fens, initial_in_check: false,
+                            line_hash: "line-" + game.id, clock_ms: [], analysis: game.analysis})
+            var review = screen.item
+            compare(review.pgnGameId, game.id)
+            var sides = ["white", "black"]
+            for (var s = 0; s < sides.length; s++) {
+                for (var k = 0; k < kinds.length; k++) {
+                    var side = sides[s], kind = kinds[k]
+                    expect(game, -1, side + " " + kind + " count", review.judgmentCount(kind, side), game.counts[side][k])
+                    // Starting mid-game, the jumps must wrap round past the end.
+                    var visited = []
+                    var index = review.nextJudgedIndex(kind, side, Math.floor(game.fens.length / 2))
+                    while (index > 0 && visited.indexOf(index) === -1) {
+                        visited.push(index)
+                        var played = game.fens[index - 1].split(" ")[1] === "w" ? "white" : "black"
+                        expect(game, index, side + " " + kind + " jump",
+                               [game.analysis[index - 1].judgment, played], [kind, side])
+                        index = review.nextJudgedIndex(kind, side, index)
+                    }
+                    expect(game, -1, side + " " + kind + " jumps", visited.length, game.counts[side][k])
+                }
+            }
+            expect(game, -1, "your judgment rows", review.yourJudgmentRows.map(function(row) { return row.count }),
+                   game.counts.black)
         }
         verifyNoProblems()
     }
