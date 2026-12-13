@@ -1780,6 +1780,105 @@ TestCase {
         compare(sentMoves().length, 1)
     }
 
+    // A move whose answer was lost (outcome_unknown) may have been played:
+    // it is rolled back, and your moves wait until a board shows whether it
+    // was, or the connected stream stays silent past moveOutcomeWait. A
+    // move not played is told then; one played is not.
+    function test_aMoveWhoseAnswerWasLostHoldsTheNextUntilABoardShows_data() {
+        return [
+            {tag: "a board shows it played", board: "played"},
+            {tag: "a board shows it not played", board: "same", told: true},
+            {tag: "the stream stays silent", told: true},
+            {tag: "through a reconnect, its snapshot shows it played", reconnect: true, board: "played"},
+            {tag: "through a reconnect, its snapshot shows it not played", reconnect: true, board: "same", told: true},
+            {tag: "the stream fails", fails: true},
+            {tag: "a board showed it played before its answer was lost", shownFirst: true},
+            {tag: "a plain refusal holds nothing", plain: true}
+        ]
+    }
+
+    function test_aMoveWhoseAnswerWasLostHoldsTheNextUntilABoardShows(row) {
+        var lostText = "Lichess didn't answer in time. Try again."
+        var before = state([start], [], "white")
+        before.position_id = 1
+        before.game_stream_connected = true
+        before.legal_moves = [{from: "e2", to: "e4", promotion: null, san: "e4"},
+                              {from: "g1", to: "f3", promotion: null, san: "Nf3"}]
+        endpoint.reply(before)
+        board.onBoardGesture("e2", "e4")
+        compare(sentMoves().length, 1)
+        endpoint.reply({type: "MovePreview", game_id: "selected", request_id: sentMoves()[0].request_id,
+                        fen: afterE4, turn: "black", last_move: ["e2", "e4"],
+                        white_time_ms: 300000, black_time_ms: 300000})
+        var failure = {type: "MoveRejected", game_id: "selected", request_id: sentMoves()[0].request_id,
+                       reason: lostText}
+        if (!row.plain) failure.outcome_unknown = true
+        var played = state([start, afterE4], ["e4"], "black")
+        played.position_id = 2
+        played.game_stream_connected = true
+        if (row.shownFirst) {
+            endpoint.reply(played)
+            endpoint.reply(failure)
+            compare(board.fen, afterE4)
+            verify(board.boardNotice === null, "it was played")
+            verify(!findChild(board, "moveOutcomeWait").running)
+            verify(board.topStatusText().indexOf("Checking") < 0, board.topStatusText())
+            return
+        }
+        endpoint.reply(failure)
+        compare(board.fen, start, "rolled back, as the backend rolls it back")
+        if (row.plain) {
+            compare(board.boardNotice.text, "Move rejected: " + lostText)
+            board.onBoardGesture("g1", "f3")
+            compare(sentMoves().length, 2)
+            return
+        }
+        verify(board.boardNotice === null, "not refused: it may have been played")
+        compare(board.topStatusText(), "Checking whether e4 was played…")
+        board.onBoardGesture("g1", "f3")
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        compare(sentMoves().length, 1, "the next move waits")
+        var wait = findChild(board, "moveOutcomeWait")
+        if (row.reconnect) {
+            endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
+            compare(board.topStatusText(), "Reconnecting · Checking whether e4 was played…")
+            wait.triggered()
+            verify(wait.running, "a stream down waits for its snapshot")
+            board.onBoardGesture("g1", "f3")
+            compare(sentMoves().length, 1)
+        }
+        if (row.fails) {
+            endpoint.reply({type: "GameStreamFailed", game_id: "selected", message: "Could not load this game."})
+            verify(!wait.running)
+            verify(board.topStatusText().indexOf("Checking") < 0, board.topStatusText())
+            return
+        }
+        if (row.board === "played") {
+            endpoint.reply(played)
+            compare(board.fen, afterE4)
+        } else if (row.board === "same") {
+            var same = state([start], [], "white")
+            same.position_id = 1
+            same.game_stream_connected = true
+            same.white_time_ms = 290000
+            same.legal_moves = before.legal_moves
+            endpoint.reply(same)
+        } else {
+            wait.triggered()
+        }
+        verify(!wait.running)
+        verify(board.topStatusText().indexOf("Checking") < 0, board.topStatusText())
+        if (row.told) {
+            compare(board.boardNotice.text, "e4 wasn't played. " + lostText)
+            board.onBoardGesture("g1", "f3")
+            compare(sentMoves().length, 2, "a move goes once the board shows")
+        } else {
+            verify(board.boardNotice === null || board.boardNotice.text.indexOf("wasn't played") < 0,
+                   "it was played")
+        }
+    }
+
     // A resumed takeback says whether it asks (`accept`): an offer or accept
     // is watched and named; a decline or a cancel holds nothing past its
     // answer.

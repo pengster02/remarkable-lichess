@@ -193,8 +193,11 @@ QtObject {
     // result) may use before it grows upward over the board on short screens.
     readonly property int liveDockedPromptMinHeight: 440
     // Narrowest panel beside a landscape board (cards, buttons, docked
-    // prompts): a card's name and clock, and three toolbar buttons, fit.
-    readonly property int liveSidePanelMinWidth: 640
+    // prompts): a titled name with its rating and clock, the result's chat
+    // presets and its buttons fit uncut. The Move's landscape view leaves a
+    // 796 px panel beside its full-height board, so this keeps that board;
+    // larger surfaces give the board the rest.
+    readonly property int liveSidePanelMinWidth: 784
 
     // --- review ---
     // Lichess's annotation hues (inaccuracy blue, mistake amber, blunder red),
