@@ -203,7 +203,9 @@ resign/abort guard. Two settings are choices, as on Lichess:
   Moves against the computer, and premoves, are sent at once, as on Lichess.
 
 A settings file from before a choice keeps its old switch: on becomes Always,
-off becomes Never.
+off becomes Never. A choice saved in a form this version cannot read (a hand
+edit, or a later version's file) takes its default alone; the other choices
+are kept.
 
 The first sign-in on a tablet where nothing has been chosen yet starts from
 your Lichess preferences (the `preference:read` scope): auto-queen, premoves,
@@ -545,6 +547,17 @@ session, History or Review (`MANGLE_GAMES` caps the games, 300 by default):
 
 ```bash
 REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games_survive -- --ignored
+```
+
+Saved PGN exports check against real ones as well. POST the same ids to
+`https://lichess.org/api/games/export/_ids?clocks=true&evals=true&opening=true&literate=true`
+with `Accept: application/x-chess-pgn` (an arena's games come the same way,
+variants included, from its `/api/tournament/{id}/games`), and point
+`REAL_PGNS` at the folder of `.pgn` files: every game must keep, byte for
+byte:
+
+```bash
+REAL_PGNS=/path/to/pgns cargo test --release --lib real_lichess_exports -- --ignored
 ```
 
 Check the lockfile against the RustSec advisory database before a release
