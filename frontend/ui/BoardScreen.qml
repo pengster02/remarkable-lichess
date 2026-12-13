@@ -320,6 +320,12 @@ Rectangle {
     // cancel is watched as an ask would be, so the status line names no
     // takeback for it.
     property bool takebackWatchResumed: false
+    // An accept answered while the board still shows the opponent's offer:
+    // that offer is gone at Lichess, so its answers wait for a board without
+    // it (or a game change), however long it takes. A second accept would
+    // propose a takeback of your own (lila takebackYes with none standing).
+    property bool takebackAcceptAnswered: false
+    readonly property bool takebackAnswersHeld: boardScreen.takebackAwaitingBoard || boardScreen.takebackAcceptAnswered
     Timer {
         id: takebackLandingWait
         objectName: "takebackLandingWait"
@@ -348,6 +354,13 @@ Rectangle {
         takebackLandingWait.stop()
     }
 
+    // A game change, a finished game or a failed stream ends every takeback
+    // wait.
+    function forgetTakebackRequest() {
+        boardScreen.stopTakebackWatch()
+        boardScreen.takebackAcceptAnswered = false
+    }
+
     function stopTakebackWatch() {
         boardScreen.takebackWatchPly = -1
         boardScreen.takebackLanded = false
@@ -361,6 +374,8 @@ Rectangle {
     // until a board shows it.
     function settleTakebackRequest(msg, pending) {
         var asks = pending.intent === undefined || boardScreen.asksTakeback("Takeback", pending.intent)
+        if (msg.type === "GameActionCompleted" && pending.intent === "accept" && boardScreen.takebackOfferedByOpponent)
+            boardScreen.takebackAcceptAnswered = true
         if (msg.type === "GameActionCompleted" && asks && !boardScreen.takebackLanded) {
             boardScreen.takebackAwaitingBoard = true
             takebackLandingWait.restart()
@@ -372,6 +387,7 @@ Rectangle {
 
     // Called with each board of this game, before it is applied.
     function noteTakebackLanding(msg) {
+        if (msg.takeback_offered_by_opponent !== true) boardScreen.takebackAcceptAnswered = false
         if (boardScreen.takebackWatchPly < 0) return
         if (msg.takeback_offered_by_you !== true && boardScreen.fenPly(msg.fen) >= boardScreen.takebackWatchPly) return
         if (boardScreen.takebackAwaitingBoard) boardScreen.stopTakebackWatch()
@@ -1302,7 +1318,7 @@ Rectangle {
 
     function requestOfferAction(action, intent) {
         if (!boardScreen.offerActionsAvailable) return
-        if (action === "Takeback" && boardScreen.takebackAwaitingBoard) return
+        if (action === "Takeback" && boardScreen.takebackAnswersHeld) return
         var asks = boardScreen.asksTakeback(action, intent)
         if (asks && boardScreen.moveSending) return
         var sent = boardScreen.requestGameAction({
@@ -1989,7 +2005,7 @@ Rectangle {
                         highlighted: true
                         enabled: boardScreen.offerResponseEnabled &&
                             !(boardScreen.incomingOffer === "takeback" &&
-                                (boardScreen.moveSending || boardScreen.takebackAwaitingBoard))
+                                (boardScreen.moveSending || boardScreen.takebackAnswersHeld))
                         onClicked: boardScreen.respondToOffer("accept")
                     }
                     BoardToolButton {
@@ -1997,7 +2013,7 @@ Rectangle {
                         width: theme.liveOfferButtonWidth
                         text: "Decline"
                         enabled: boardScreen.offerResponseEnabled &&
-                            !(boardScreen.incomingOffer === "takeback" && boardScreen.takebackAwaitingBoard)
+                            !(boardScreen.incomingOffer === "takeback" && boardScreen.takebackAnswersHeld)
                         onClicked: boardScreen.respondToOffer("decline")
                     }
                 }
@@ -2744,7 +2760,7 @@ Rectangle {
             text: "Accept takeback"
             highlighted: true
             enabled: !boardScreen.gameActionCoolingDown && !boardScreen.moveSending &&
-                !boardScreen.takebackAwaitingBoard
+                !boardScreen.takebackAnswersHeld
             visible: boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByOpponent
             onClicked: boardScreen.requestOfferAction("Takeback", "accept")
         }
@@ -2752,7 +2768,7 @@ Rectangle {
             objectName: "declineTakebackButton"
             width: parent.width
             text: "Decline takeback"
-            enabled: !boardScreen.gameActionCoolingDown && !boardScreen.takebackAwaitingBoard
+            enabled: !boardScreen.gameActionCoolingDown && !boardScreen.takebackAnswersHeld
             visible: boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByOpponent &&
                 !boardScreen.takebackOfferedByYou
             onClicked: boardScreen.requestOfferAction("Takeback", "decline")
@@ -3517,7 +3533,7 @@ Rectangle {
         boardScreen.pendingPremove = null
         boardScreen.resetGameActionControls()
         boardScreen.pendingActionRequest = null
-        boardScreen.stopTakebackWatch()
+        boardScreen.forgetTakebackRequest()
         boardScreen.boardNotice = null
     }
 
@@ -3924,7 +3940,7 @@ Rectangle {
                 }
                 if (boardScreen.abortedGameId !== nextGameId) boardScreen.abortedGameId = ""
                 boardScreen.pendingActionRequest = null
-                boardScreen.stopTakebackWatch()
+                boardScreen.forgetTakebackRequest()
                 boardScreen.captureHistory = null
             }
             boardScreen.gameId = nextGameId
@@ -4266,7 +4282,7 @@ Rectangle {
             boardScreen.cancelPremove()
             boardScreen.clearMovePrompts()
             boardScreen.pendingActionRequest = null
-            boardScreen.stopTakebackWatch()
+            boardScreen.forgetTakebackRequest()
             boardScreen.boardNotice = null
             boardScreen.showGameActions = false
             boardScreen.streamReconnecting = false

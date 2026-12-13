@@ -1455,6 +1455,72 @@ TestCase {
         compare(board.topStatusText(), "Your move")
     }
 
+    // An accept answered while the board still shows the opponent's offer:
+    // that offer is gone at Lichess, so Accept and Decline wait for a board
+    // without it, past the landing wait's end. A board that drops it first
+    // leaves nothing held, and a new offer can be answered.
+    function test_anAnsweredAcceptHoldsItsAnswersUntilTheOfferGoes_data() {
+        return [{tag: "until a board drops the offer"}, {tag: "until the game changes", change: true},
+                {tag: "not when the board dropped it first", early: true}]
+    }
+
+    function test_anAnsweredAcceptHoldsItsAnswersUntilTheOfferGoes(row) {
+        var before = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        before.position_id = 95
+        before.takeback_offered_by_opponent = true
+        before.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(before)
+        var accept = findChild(board, "offerAcceptButton")
+        var decline = findChild(board, "offerDeclineButton")
+        board.respondToOffer("accept")
+        compare(sentTakebacks().length, 1)
+        var rewound = state([start, afterE4], ["e4"], "black")
+        rewound.position_id = 96
+        if (row.early) endpoint.reply(rewound)
+        answerTakeback(false)
+        if (row.early) {
+            verify(!board.takebackAcceptAnswered && !board.takebackAwaitingBoard)
+            return
+        }
+        findChild(board, "takebackLandingWait").triggered()
+        verify(!board.takebackAwaitingBoard)
+        verify(board.takebackAcceptAnswered)
+        verify(accept.visible && !accept.enabled && !decline.enabled)
+        board.showGameActions = true
+        var listed = findChild(board, "acceptTakebackButton")
+        tryVerify(function() { return listed !== null && listed.visible })
+        verify(!listed.enabled && !findChild(board, "declineTakebackButton").enabled)
+        board.showGameActions = false
+        board.respondToOffer("accept")
+        board.respondToOffer("decline")
+        compare(sentTakebacks().length, 1, "the stale offer is not answered again")
+
+        var ticking = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        ticking.position_id = 95
+        ticking.takeback_offered_by_opponent = true
+        ticking.white_time_ms = 290000
+        ticking.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(ticking)
+        verify(board.takebackAcceptAnswered, "a board still showing it holds on")
+        if (row.change) {
+            appRoot.openGame("other")
+            var other = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+            other.game_id = "other"
+            other.position_id = 1
+            endpoint.reply(other)
+            verify(!board.takebackAcceptAnswered)
+            return
+        }
+        endpoint.reply(rewound)
+        verify(!board.takebackAcceptAnswered)
+        var again = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        again.position_id = 97
+        again.takeback_offered_by_opponent = true
+        again.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(again)
+        verify(accept.enabled && decline.enabled, "a new offer can be answered")
+    }
+
     // A resumed request names no intent: a cancel is watched as an offer would
     // be, its controls wait with it, and the status line names no takeback.
     function test_aResumedCancelWaitsWithoutNamingATakeback() {
