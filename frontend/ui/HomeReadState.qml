@@ -16,6 +16,10 @@ QtObject {
     // clears them along with its own waits.
     property RequestCooldown gamesHold: RequestCooldown { objectName: "savedGamesWait" }
     property RequestCooldown ratingsHold: RequestCooldown { objectName: "savedRatingsWait" }
+    // How long Home keeps reading challenges after a real-time invitation
+    // left its list without an answer from here: its challenger can come
+    // back to it. Kept here so a Home opened again goes on with it.
+    property RequestCooldown challengeSweepLinger: RequestCooldown { objectName: "challengeSweepLinger" }
     // A board's reread of the account games, due since the account stream
     // reconnected until a games read answers: made whenever a board shows
     // and no saved games wait runs.
@@ -30,6 +34,7 @@ QtObject {
         ratingsSeenGameIds = []
         gamesHold.retryAt = 0
         ratingsHold.retryAt = 0
+        challengeSweepLinger.retryAt = 0
         boardRereadDue = false
         ratingsReadDue = false
     }
@@ -174,13 +179,14 @@ QtObject {
     }
 
     // A listed row after a turn seen since its read: the side to move, and
-    // the position when known. The saved time left, and whether you had
-    // moved, describe a turn before, so they go with it.
+    // the position when known for a row that draws one (a row without
+    // knows no side to turn it to). The saved time left, and whether you
+    // had moved, describe a turn before, so they go with it.
     function rowAfterTurn(row, myTurn, thumbnail) {
         var next = Object.assign({}, row, {is_my_turn: myTurn})
         ;["correspondence_seconds_left", "correspondence_age_ms", "clock_seconds_left", "clock_running",
           "unstarted_seconds_left", "unmoved"].forEach(function(field) { delete next[field] })
-        if (thumbnail) {
+        if (thumbnail && typeof next.fen === "string" && next.fen) {
             next.fen = thumbnail.fen
             if (thumbnail.last_move) next.last_move = thumbnail.last_move
             else delete next.last_move
@@ -188,11 +194,16 @@ QtObject {
         return next
     }
 
+    // A board's turn, or a newer position at the same turn (moves made
+    // elsewhere), moves the row on.
     function applyBoardTurn(gameId, myTurn, thumbnail) {
         var wait = gamesWait
         if (!wait) return
         var index = wait.games.findIndex(function(game) { return game.game_id === gameId })
-        if (index === -1 || (wait.games[index].is_my_turn === true) === myTurn) return
+        if (index === -1) return
+        var listed = wait.games[index]
+        if ((listed.is_my_turn === true) === myTurn &&
+                !(thumbnail && typeof listed.fen === "string" && listed.fen && thumbnail.fen !== listed.fen)) return
         var games = wait.games.slice()
         games[index] = rowAfterTurn(games[index], myTurn, thumbnail)
         var clocks = Object.assign({}, wait.clocks)

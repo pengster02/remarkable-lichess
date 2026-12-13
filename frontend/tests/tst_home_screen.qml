@@ -50,7 +50,7 @@ TestCase {
         home.ongoingGames = []
         home.ratings = []
         home.ratingsLoadPending = false
-        findChild(home, "challengeSweepLinger").stop()
+        home.readState.challengeSweepLinger.retryAt = 0
     }
 
     function test_homeFailureStopsLoadingAndOffersRetry() {
@@ -138,7 +138,8 @@ TestCase {
         state.gamesWait = {message: "", finished: [], games: [
             {game_id: "turned01", is_my_turn: true, speed: "blitz", unstarted_seconds_left: 180, unmoved: true},
             {game_id: "running1", is_my_turn: true, speed: "rapid", clock_seconds_left: 300, clock_running: true},
-            {game_id: "deadline", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 3600},
+            {game_id: "deadline", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 3600,
+             fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "black"},
             {game_id: "theirs01", is_my_turn: false, speed: "blitz"}
         ], clocks: {running1: {remainingMs: 300000, receivedAtMs: 0, running: true, realtime: true},
                     deadline: {remainingMs: 3600000, receivedAtMs: 0}}}
@@ -164,6 +165,19 @@ TestCase {
         compare(row("deadline").last_move, undefined)
         compare(state.boardThumbnail({fen: "startpos"}), null)
         compare(state.boardThumbnail({}), null)
+        // A row drawn without a board does not gain one: it knows no side.
+        state.applyBoardTurn("running1", true, state.boardThumbnail({fen: afterE4, last_move: ["e2", "e4"]}))
+        compare(row("running1").fen, undefined)
+        compare(row("running1").is_my_turn, true)
+        // The same turn at a newer position moves a drawn row on too.
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        state.gamesWait = Object.assign({}, state.gamesWait, {games: state.gamesWait.games.map(function(game) {
+            return game.game_id === "deadline" ? Object.assign({}, game, {correspondence_seconds_left: 7200}) : game
+        })})
+        state.applyBoardTurn("deadline", false, state.boardThumbnail({fen: afterE5, last_move: ["e7", "e5"]}))
+        compare(row("deadline").correspondence_seconds_left, undefined)
+        compare(row("deadline").fen, "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR")
+        compare(row("deadline").color, "black")
         // A turn that stands keeps its row as it was.
         var before = row("theirs01")
         state.applyBoardTurn("theirs01", false)
@@ -178,7 +192,7 @@ TestCase {
         var sweep = findChild(home, "challengeSweepTimer")
         verify(sweep.interval <= 30000)
         verify(sweep.repeat)
-        var linger = findChild(home, "challengeSweepLinger")
+        var linger = home.readState.challengeSweepLinger
         // A rematch offer is never in Lichess's list, so a read cannot drop it.
         home.handleMessage({type: "PendingChallenges", challenges: [
             {id: "corr0001", challenger: "Slow Owl", time_control: "correspondence", days_per_turn: 3},
@@ -238,9 +252,30 @@ TestCase {
         home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
         verify(sweep.running)
         home.handleMessage({type: "PendingChallenges", challenges: []})
+        verify(linger.running)
         linger.triggered()
-        linger.stop()
+        verify(!linger.running)
         verify(!sweep.running)
+
+        // One answered here does not come back, so its going starts no reads.
+        home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
+        home.pendingInvitation = {challengeId: "blitz001", action: "decline"}
+        home.handleMessage({type: "ChallengeDeclined", challenge_id: "blitz001"})
+        home.pendingInvitation = null
+        verify(!linger.running)
+        verify(!sweep.running)
+        var rapid = Object.assign({}, blitz, {id: "rapid001", limit_seconds: 600})
+        home.handleMessage({type: "PendingChallenges", challenges: [rapid]})
+        home.handleMessage({type: "ChallengeAccepted", game_id: "rapid001"})
+        verify(!linger.running)
+        verify(!sweep.running)
+        // One of two going unanswered starts it, though the other still runs the reads.
+        var bullet = Object.assign({}, blitz, {id: "bullet01", limit_seconds: 60})
+        var third = Object.assign({}, blitz, {id: "blitz003"})
+        home.handleMessage({type: "PendingChallenges", challenges: [bullet, third]})
+        home.handleMessage({type: "PendingChallenges", challenges: [third]})
+        verify(linger.running)
+        verify(sweep.running)
     }
 
     // A retry with nothing cached keeps the failure's card through its read,

@@ -10301,10 +10301,14 @@ TestCase {
     // A cached row's time left belongs to the turn it was read on. A board
     // that only shows that turn again keeps it; a move and the reply, back
     // to the same side, take it and bring the newest position.
-    function test_aTurnThatComesBackDropsTheCachedTimeLeft() {
+    function test_aTurnThatComesBackDropsTheCachedTimeLeft_data() {
+        return [{tag: "a row with a thumbnail", thumbnail: true}, {tag: "a row without one", thumbnail: false}]
+    }
+
+    function test_aTurnThatComesBackDropsTheCachedTimeLeft(data) {
         app.navigateTo("HomeScreen.qml")
-        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 176400,
-                     fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 176400}
+        if (data.thumbnail) Object.assign(listA, {fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"})
         endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
         app.openGame("corrA")
         endpoint.reply(correspondenceState("corrA"))
@@ -10331,18 +10335,20 @@ TestCase {
         compare(homeRowSummaries(screen.item)[0], "corrA: Your move")
         var row = screen.item.ongoingGames[0]
         compare(row.correspondence_seconds_left, undefined)
-        compare(row.fen, "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR")
-        compare(row.last_move, "e7e5")
-        compare(row.color, "white")
+        compare(row.fen, data.thumbnail ? "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR" : undefined)
+        compare(row.last_move, data.thumbnail ? "e7e5" : undefined)
+        compare(row.color, data.thumbnail ? "white" : undefined)
         // A read that answers puts the time back.
         endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
         compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 2d 1h left")
     }
 
-    // A turn that went over to the opponent takes the cached time too.
+    // A turn that went over to the opponent brings the board's position to
+    // the cached row.
     function test_aTurnTheOpponentNowHasDropsTheCachedTimeLeft() {
         app.navigateTo("HomeScreen.qml")
-        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800}
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800,
+                     fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
         endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
         app.openGame("corrA")
         var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
@@ -10353,9 +10359,125 @@ TestCase {
                         cached_games: {games: [listA], age_ms: 1000}})
         var row = screen.item.ongoingGames[0]
         compare(row.is_my_turn, false)
-        compare(row.correspondence_seconds_left, undefined)
+        compare(homeRowSummaries(screen.item)[0], "corrA: Their move")
         compare(row.fen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")
         compare(row.last_move, "e2e4")
+    }
+
+    // A correspondence board after 1.e4 (Black to move) and after 1...e5.
+    function afterE4State() {
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        return correspondenceState("corrA", {fen: afterE4, turn: "black", legal_moves: [],
+            last_move: ["e2", "e4"], position_history: [startFen, afterE4], move_history: ["e4"]})
+    }
+    function afterE5State() {
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        return correspondenceState("corrA", {fen: afterE5, last_move: ["e7", "e5"],
+            position_history: [startFen, afterE4, afterE5], move_history: ["e4", "e5"]})
+    }
+
+    // A read sent after the turn moved on has it, so its cache keeps its
+    // time left, through the board's reread on a reconnect, a snapshot the
+    // game stream sends again, or an account event while Home reads.
+    function test_aReadAfterTheTurnMovedOnKeepsItsTimeLeft_data() {
+        return [{tag: "a reconnect on the board", board: true}, {tag: "an event while Home reads", board: false}]
+    }
+
+    function test_aReadAfterTheTurnMovedOnKeepsItsTimeLeft(data) {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800,
+                     fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA"))
+        endpoint.reply(afterE4State())
+        endpoint.reply(afterE5State())
+        var fresh = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 262800,
+                     fen: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR", color: "white", last_move: "e7e5"}
+        if (data.board) {
+            var before = latestHomeRequest()
+            endpoint.reply({type: "AccountEventsResumed"})
+            verify(latestHomeRequest() > before, "the board reads the list again")
+            endpoint.reply(afterE5State())
+            endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [fresh]})
+            app.navigateTo("HomeScreen.qml")
+        } else {
+            app.navigateTo("HomeScreen.qml")
+            endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                            cached_games: {games: [listA], age_ms: 1000}})
+            endpoint.reply({type: "HomeGameUpdated", game: fresh})
+            endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [fresh]})
+            compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 3d 1h left")
+            app.navigateTo("SettingsScreen.qml")
+            app.navigateTo("HomeScreen.qml")
+        }
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is down",
+                        cached_games: {games: [fresh], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 3d 0h left")
+    }
+
+    // An account event's row joins the backend's cached list with its own
+    // age, newer than any turn seen on the board before it.
+    function test_aCachedRowFromAnAccountEventKeepsItsTimeLeft() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800,
+                     fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA"))
+        endpoint.reply(afterE4State())
+        endpoint.reply(afterE5State())
+        app.navigateTo("SettingsScreen.qml")
+        var fresh = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 262800,
+                     fen: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR", color: "white", last_move: "e7e5"}
+        endpoint.reply({type: "HomeGameUpdated", game: fresh})
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [Object.assign({}, fresh, {correspondence_age_ms: 1000})], age_ms: 60000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 3d 0h left")
+    }
+
+    // Moves made elsewhere can bring the turn back before the board shows
+    // any: its newer position moves the cached row on all the same.
+    function test_aNewerPositionAtTheSameTurnDropsTheCachedTimeLeft() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800,
+                     fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        endpoint.reply(afterE5State())
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is limiting requests.",
+                        retry_after_ms: 60000, cached_games: {games: [listA], age_ms: 1000}})
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move")
+        compare(screen.item.ongoingGames[0].fen, "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR")
+        // The list saved for that wait takes a board's newer position too.
+        var readState = screen.item.readState
+        readState.gamesWait = Object.assign({}, readState.gamesWait, {games: [listA]})
+        app.openGame("corrA")
+        endpoint.reply(afterE5State())
+        compare(readState.gamesWait.games[0].correspondence_seconds_left, undefined)
+        compare(readState.gamesWait.games[0].fen, "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR")
+    }
+
+    // The few minutes of challenge reads after a real-time invitation leaves
+    // go on in a Home opened again.
+    function test_challengeReadsAfterAnInvitationLeftOutliveHome() {
+        app.navigateTo("HomeScreen.qml")
+        var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(findChild(screen.item, "challengeSweepTimer").running)
+        var readState = screen.item.readState
+        verify(readState.challengeSweepLinger.running)
+        // Signing out ends it with the account's other saved state.
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(!readState.challengeSweepLinger.running)
     }
 
     // A board's turn reaches the list saved for a wait while Home is closed.
