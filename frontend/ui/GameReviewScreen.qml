@@ -1179,7 +1179,12 @@ Rectangle {
     readonly property real sideBoardRoom: Math.min(gameReviewScreen.height - 2 * theme.spacingXs,
         gameReviewScreen.width - 3 * theme.pageSideMargin - theme.reviewSidePanelMinWidth)
     readonly property bool sideLayout: sideBoardRoom > stackedBoardRoom
-    readonly property real panelX: sideLayout ? 2 * theme.pageSideMargin + grid.width : theme.pageSideMargin
+    // Whole-pixel squares beside the panel (grid.width in sideLayout).
+    readonly property int sideBoardSize: Math.floor(Math.max(0, sideBoardRoom) / 8) * 8
+    // From the rooms, not grid.width: the stacked grid follows boardArea,
+    // which this places, so reading it re-enters this binding while the
+    // layout turns and leaves the panel over the board.
+    readonly property real panelX: sideLayout ? 2 * theme.pageSideMargin + sideBoardSize : theme.pageSideMargin
 
     Column {
         id: boardArea
@@ -1757,10 +1762,10 @@ Rectangle {
             // A multiple of eight puts every square on whole pixels.
             // Same rule as the live board: content width or the room left,
             // so a finished game opens its review at the size it was played.
-            width: Math.max(0, Math.floor((gameReviewScreen.sideLayout ? gameReviewScreen.sideBoardRoom : Math.min(
+            width: gameReviewScreen.sideLayout ? gameReviewScreen.sideBoardSize : Math.max(0, Math.floor(Math.min(
                 boardArea.width,
                 boardSection.availableHeight
-            )) / 8) * 8)
+            ) / 8) * 8)
             height: width
 
             Repeater {
@@ -1782,7 +1787,9 @@ Rectangle {
                     inkColor: boardStyle.ink
                     rankLabel: gameReviewScreen.showCoordinates && fileIdx === 0 ? gameReviewScreen.fr.ranks[rankIdx] : ""
                     fileLabel: gameReviewScreen.showCoordinates && rankIdx === 7 ? gameReviewScreen.fr.files[fileIdx] : ""
-                    coordinateMinimumSize: theme.fontSmall
+                    // Beside the panel, as on the live board, labels keep
+                    // the small-text floor on the smaller squares.
+                    coordinateMinimumSize: gameReviewScreen.sideLayout ? theme.fontSmall : 22
                     pieceSet: gameReviewScreen.pieceSet
                     pieceCode: gameReviewScreen.pieceCodeFor(gameReviewScreen.currentPieceMap[squareName] || "")
                     isHighlighted: isSelected || isLegalDestination

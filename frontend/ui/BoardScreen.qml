@@ -102,7 +102,7 @@ Rectangle {
     readonly property string loadedStreamNotice: !boardScreen.awaitingBoard && boardScreen.streamError.length > 0
         ? boardScreen.topStatusText() : ""
     // Beside the board the notice takes the panel's room under the buttons;
-    // the board keeps its size either way.
+    // the board keeps its size either way (sideLayout never reads it).
     readonly property bool streamFailureNeedsDetails: loadedStreamNotice.length > 0 &&
         (boardScreen.sideLayout
             ? streamFailureNotice.implicitHeight > boardScreen.panelRoomBelowToolbar
@@ -358,10 +358,13 @@ Rectangle {
     // timed out, or lost its connection once sent) may have been played. It
     // is rolled back, as the backend rolls it back, but the next move names
     // no ply and could land after a reply not yet shown, so your moves wait
-    // until a board of this game comes (a stream frame, or a reconnect's
-    // snapshot) or, the stream up, moveOutcomeWait passes with none: Lichess
-    // streams a move it played at once. The backend refuses a move meanwhile
-    // too. {label, ply, reason} while waiting, else null.
+    // until Lichess shows the game (a board from a stream frame, or a
+    // reconnect's snapshot: from_game_stream) or, the stream up,
+    // moveOutcomeWait passes with none: Lichess streams a move it played at
+    // once. The backend refuses a move meanwhile too, and the boards it
+    // sends for other reasons (a game action's result, a resume) end its
+    // wait no more than this one. {label, ply, reason} while waiting, else
+    // null.
     property var lostMoveWatch: null
     // What your own moves wait on: a takeback request or a lost move's answer.
     readonly property bool ownMovesHeld: boardScreen.takebackPosting || boardScreen.lostMoveWatch !== null
@@ -401,10 +404,11 @@ Rectangle {
         }
     }
 
-    // Called with each board of this game, before it is applied. It is your
-    // turn on the board the move was rolled back to, so a later ply is it.
+    // Called with each board of this game, before it is applied; one from
+    // Lichess's game stream settles the wait. It is your turn on the board
+    // the move was rolled back to, so a later ply is the move.
     function noteLostMoveBoard(msg) {
-        if (boardScreen.lostMoveWatch !== null)
+        if (boardScreen.lostMoveWatch !== null && msg.from_game_stream === true)
             boardScreen.settleLostMove(boardScreen.fenPly(msg.fen) > boardScreen.lostMoveWatch.ply)
     }
 
@@ -2052,24 +2056,35 @@ Rectangle {
     // buttons and the docked prompts stack in a panel beside it, the way
     // Lichess lays out a wide screen. Whichever arrangement gives the larger
     // board wins, so a short portrait screen keeps the stack. Neither room
-    // reads the waiting Review or a notice, whose sizes follow the panel.
+    // reads the waiting Review or a notice, whose sizes follow the panel: the
+    // stacked room counts the opponent's card with its full status band,
+    // which a stopped-updates notice narrows, so a notice never turns the
+    // layout.
     readonly property real stackedBoardRoom: Math.min(boardScreen.width - 2 * theme.pageSideMargin,
         boardScreen.height - theme.pageTopMargin - theme.pageBottomMargin -
-        topPlayerBar.height - boardColumn.spacing - bottomPlayerBar.height -
+        (topPlayerBar.height - topPlayerBar.statusLineHeight + theme.liveStatusBandHeight) -
+        boardColumn.spacing - bottomPlayerBar.height -
         theme.spacingXs - theme.touchTarget - theme.spacingXs)
     readonly property real sideBoardRoom: Math.min(
         boardScreen.height - theme.pageTopMargin - theme.pageBottomMargin,
         boardScreen.width - 2 * theme.pageSideMargin - theme.pageSideMargin - theme.liveSidePanelMinWidth)
     readonly property bool sideLayout: boardScreen.sideBoardRoom > boardScreen.stackedBoardRoom
+    // Whole-pixel squares beside the panel (grid.width in sideLayout).
+    readonly property int sideBoardSize: Math.floor(Math.max(0, boardScreen.sideBoardRoom) / 8) * 8
     // The column the cards' controls take: under the board, or beside it with
     // a page margin between them so a docked prompt's backdrop starts at the
-    // board's edge.
+    // board's edge. From the rooms, not grid.width: the stacked grid sits
+    // under the panel's controls, so reading it re-enters this binding while
+    // the layout turns.
     readonly property real panelX: boardScreen.sideLayout
-        ? 2 * theme.pageSideMargin + grid.width : theme.pageSideMargin
+        ? 2 * theme.pageSideMargin + boardScreen.sideBoardSize : theme.pageSideMargin
     readonly property real panelWidth: boardScreen.width - boardScreen.panelX - theme.pageSideMargin
+    // Under the panel's toolbar, from anchor margins and heights rather than
+    // its y, which follows the stacked board while the layout turns.
     readonly property real panelRoomBelowToolbar: boardScreen.height - theme.pageBottomMargin -
         (waitingReviewAction.visible ? waitingReviewAction.height + theme.spacingXs : 0) -
-        (boardToolbar.y + boardToolbar.height + streamFailureNotice.anchors.topMargin)
+        (boardColumn.anchors.topMargin + topPlayerBar.height + boardColumn.spacing + bottomPlayerBar.height +
+         boardToolbar.anchors.topMargin + boardToolbar.height + streamFailureNotice.anchors.topMargin)
 
     Item {
         // Fixed (non-scrolling) chess frame: opponent card with the game status
@@ -2247,7 +2262,7 @@ Rectangle {
                         streamFailureNotice.implicitHeight - streamFailureNotice.anchors.topMargin
                     // Whole-pixel squares: fractional ones blur piece edges and
                     // mark strokes on e-ink.
-                    width: Math.floor(Math.max(0, boardScreen.sideLayout ? boardScreen.sideBoardRoom : Math.min(
+                    width: boardScreen.sideLayout ? boardScreen.sideBoardSize : Math.floor(Math.max(0, Math.min(
                         widthWithoutNotice,
                         boardScreen.awaitingFinalPosition ? heightAboveBack :
                         !boardScreen.loadedStreamNotice ? Infinity :
@@ -2281,7 +2296,9 @@ Rectangle {
                             // free the gutter, so the board takes the full width.
                             rankLabel: boardScreen.showCoordinates && fileIdx === 0 ? boardScreen.fr.ranks[rankIdx] : ""
                             fileLabel: boardScreen.showCoordinates && rankIdx === 7 ? boardScreen.fr.files[fileIdx] : ""
-                            coordinateMinimumSize: theme.fontSmall
+                            // Beside the panel the squares are smaller than
+                            // in portrait; labels keep the small-text floor.
+                            coordinateMinimumSize: boardScreen.sideLayout ? theme.fontSmall : 22
                             property bool isDestination:
                                 boardScreen.selectedDestinationLookup[squareName] === true
                             // While a move prompt is open, only its target keeps a
@@ -2596,15 +2613,17 @@ Rectangle {
     }
     // Beside the board a docked prompt takes the panel under the cards, or
     // your card's place as well when it needs more room (as promotion and the
-    // result always do under the board), but never part of a card.
+    // result always do under the board), or both cards' on a short surface,
+    // but never part of a card.
     function sideDockTop(minHeight, loader) {
         var item = loader.item
         var needed = Math.max(minHeight, item && item.fitHeight !== undefined ? item.fitHeight : 0)
         var underCards = boardColumn.y + boardColumn.height + boardColumn.spacing
         var yourCard = boardColumn.y + bottomPlayerBar.y
+        var topCard = boardColumn.y + topPlayerBar.y
         if (boardScreen.height - underCards >= needed) return underCards
         if (boardScreen.height - yourCard >= needed) return yourCard
-        return Math.max(0, boardScreen.height - needed)
+        return topCard
     }
     readonly property real promotionTop: boardScreen.sideLayout
         ? sideDockTop(theme.liveDockedPromptMinHeight, promotionLoader)
@@ -3565,7 +3584,10 @@ Rectangle {
     // the end, and the status band under the opponent's card is blank while
     // the result card shows, so they take that band: the card keeps its
     // layout and the final position stays uncovered. Above the result dock's
-    // tap catcher, opaque, and armed like the card's buttons.
+    // tap catcher, opaque, and armed like the card's buttons. A surface too
+    // short for the card below the band (the dock over both cards beside the
+    // board, or up over the board under it) has none: they would cover the
+    // card, and Actions still has them.
     Item {
         id: resultChat
         objectName: "resultChatPresets"
@@ -3575,7 +3597,7 @@ Rectangle {
         height: topPlayerBar.statusLineHeight
         z: 300
         visible: gameOverLoader.active && boardScreen.chatPresetGroup === "end" && boardColumn.visible &&
-            height >= theme.touchTarget
+            height >= theme.touchTarget && boardScreen.resultDockTop >= y + height - 0.5
         // The board's buttons are 96 px tall, like the offer's Accept/Decline.
         readonly property bool denseActions: true
 

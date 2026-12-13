@@ -470,7 +470,9 @@ Minimum emulator smoke test:
   plies have been played since the game's start, lila's `steps.length < 6`
   (the strip slot holds the recent moves); end presets take the blank status
   band beside the result card, above the result dock and behind the same
-  `TapGuard`, so the card is not changed.
+  `TapGuard`, so the card is not changed. A surface too short for the card
+  below that band (beside the board, a dock over both cards) shows none
+  there, as they would cover the card; Actions still has them.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -556,15 +558,23 @@ Minimum emulator smoke test:
     Review;
   - Review: the header, navigation, position panel and score sheet.
   Docked prompts take the panel under the cards (`dockX`, `dockWidth`), or
-  your card's place as well when they need more room, never part of a card
-  (`sideDockTop`). Beside the board the stopped-updates notice goes to a
+  your card's place as well when they need more room, or both cards' on a
+  short surface, never part of a card (`sideDockTop`). Beside the board the stopped-updates notice goes to a
   dialog only when it overflows the panel (`panelRoomBelowToolbar`), and
   the board keeps its size. In Review the board is a sibling of the panel
-  column, with `boardSlot` holding its place in the portrait stack. Both
-  boards set `BoardSquare.coordinateMinimumSize` to Theme.fontSmall, so
-  their labels stay at 30 px on the side layout's smaller squares. Portrait
-  layouts are unchanged: the portrait audit's captures are pixel-identical
-  before and after.
+  column, with `boardSlot` holding its place in the portrait stack. Beside
+  the panel both boards set `BoardSquare.coordinateMinimumSize` to
+  Theme.fontSmall, so their labels stay at 30 px on the smaller squares; the
+  stack keeps 22 px. Portrait layouts are unchanged: the portrait audit's
+  captures are pixel-identical before and after.
+  `panelX` comes from the rooms (`sideBoardSize`), never from `grid.width`:
+  the stacked grid follows the column the panel places (Review's
+  `boardArea`, the live toolbar), so reading it left the panel over the board
+  after a portrait-to-landscape turn (a dropped binding-loop update). For
+  the same reason `panelRoomBelowToolbar` adds up margins and heights
+  instead of reading `boardToolbar.y`. The stacked room counts the
+  opponent's card with its full status band, so a stopped-updates notice,
+  which narrows that band, never turns the layout.
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`
@@ -634,11 +644,25 @@ Minimum emulator smoke test:
   backend refuses with what remains: the sign-in screen shows that refusal
   and stays open to another account.
 - New game holds its actions for Lichess's game-creation waits. An outage
-  holds every route (`matchCreationCooldown`); a rate limit on a challenge to
-  a player holds only that action, as Lichess limits those per account and
-  seeks, computer games and open challenges per address
-  (`challengeCreationCooldown`, from a rate-limited `ChallengeCreateFailed`
-  or a replayed `MatchCreationCooldown` with `challenges_only`). The tablet
+  holds every route (`matchCreationCooldown`), as does a wait whose route is
+  not known. Lichess rate-limits the rest per address in two groups, and a
+  limit holds only its group: seeks and computer games share setupPost
+  (`seeksAndComputerCooldown`), challenges and open links
+  challenge.create.ip (`challengesAndLinksCooldown`). A `SeekFailed` is a
+  seek's; open links and computer games both answer with
+  `MatchCreationFailed`, so main.qml notes each request's group as it is
+  sent (`creationRoutesByRequest`); a replayed `MatchCreationCooldown`
+  names its group in `held_routes`, or holds every route without it. A
+  failure refused for a group's wait may name it the same way, which a
+  `ChallengeCreateFailed` needs: without it a challenge's rate limit is the
+  account's own (asked of the backend; until it is sent, a challenge
+  refused for the challenges-and-links wait is filed as the account's). Each
+  button and its notice go by its own group (`canSubmitSeek`,
+  `canSubmitOpen`, `canSubmitChallenge`), and a queued game by its kind.
+  A rate limit on a challenge to a player holds only that action, as
+  Lichess limits those per account (`challengeCreationCooldown`, from a
+  rate-limited `ChallengeCreateFailed` or a replayed
+  `MatchCreationCooldown` with `challenges_only`). The tablet
   keeps that wait through a sign-out and drops it when another account signs
   in. The backend keeps it with the account that met it, and sends it again
   right after that account's next `TokenVerified`, so a wait that follows a
@@ -760,9 +784,12 @@ Minimum emulator smoke test:
   A move whose answer was lost (`MoveRejected.outcome_unknown`) may have
   been played: it is rolled back, as the backend rolls it back, and your
   moves wait (`lostMoveWatch`, part of `ownMovesHeld` with the takeback
-  hold) until a board of this game comes, or the connected stream stays
-  silent for `moveOutcomeWait` (5 s, restarted while it reconnects), as the
-  backend waits before it takes a move again. The status line reads
+  hold) until a board of this game from Lichess's game stream comes
+  (`from_game_stream`: a frame, or a reconnect's snapshot), or the connected
+  stream stays silent for `moveOutcomeWait` (5 s, restarted while it
+  reconnects), as the backend waits before it takes a move again. The
+  boards the backend sends for other reasons (a game action's result, a
+  resume, a pairing update) end neither wait. The status line reads
   "Checking whether e4 was played…" (after "Reconnecting ·" through a
   reconnect); a board with a later ply showed the move, and one without it,
   or the silent wait's end, tells "e4 wasn't played." with the reason. A

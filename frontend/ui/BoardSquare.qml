@@ -97,8 +97,9 @@ Rectangle {
         Math.max(1, Math.round(unit * 0.02))
     // 30 px (Theme.fontSmall) on a ~107 px live square; never below
     // `coordinateMinimumSize`. The live and Review boards set that to
-    // Theme.fontSmall, so a smaller square (a landscape side layout) keeps
-    // readable coordinates; other boards keep 22 px.
+    // Theme.fontSmall beside a landscape panel, so the smaller squares there
+    // keep readable coordinates; elsewhere it stays 22 px, which a short
+    // portrait window's small squares can still hold.
     property int coordinateMinimumSize: 22
     readonly property int coordinateFontSize: Math.max(coordinateMinimumSize, Math.round(unit * 0.28))
     // The source art already carries ~8% transparent padding.
