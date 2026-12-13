@@ -1670,9 +1670,8 @@ Rectangle {
                 Text {
                     objectName: "reviewMoveJudgment"
                     visible: text.length > 0
-                    text: gameReviewScreen.displayedArchiveAnalysis
-                        ? chessDisplay.judgmentComment(gameReviewScreen.displayedArchiveAnalysis.judgment_comment) ||
-                          gameReviewScreen.displayedArchiveAnalysis.judgment || "" : ""
+                    text: chessDisplay.judgmentText(gameReviewScreen.displayedArchiveAnalysis,
+                                                    gameReviewScreen.currentIndex, gameReviewScreen.fens[0])
                     textFormat: Text.PlainText
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall
@@ -1915,6 +1914,19 @@ Rectangle {
                         enabled: modelData.count > 0
                         onClicked: gameReviewScreen.jumpToJudgment(modelData.judgment, gameReviewScreen.yourSide)
                     }
+                }
+                // Lichess's summary lists both players; the opponent's stays a caption.
+                Text {
+                    objectName: "reviewOpponentAnalysis"
+                    width: parent.width
+                    visible: text.length > 0
+                    text: chessDisplay.playerAnalysisLabel(gameReviewScreen.game && gameReviewScreen.game.opponent_analysis,
+                                                           true, false, "Opponent's")
+                    textFormat: Text.PlainText
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    wrapMode: Text.WordWrap
+                    color: theme.textMuted
                 }
                 SettingsToggle {
                     objectName: "reviewShowArrowsToggle"

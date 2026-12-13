@@ -245,8 +245,9 @@ Settings already saved on the tablet are never replaced.
 - Filterable game history (rated/casual, speed, color played) with older games
   loaded on demand
 - Replay with tappable notation, first/previous/next/last, board flip
-- Judgment badges, best-move arrows, and jumps to your next inaccuracy,
-  mistake or blunder
+- Judgment badges, best-move arrows, Lichess's suggested line for each
+  judged move, and jumps to your next inaccuracy, mistake or blunder
+- Accuracy and mistake counts for you and your opponent
 - On-demand cached Lichess cloud evaluation with a SAN best line
 - On-demand master and rated-game opening statistics with playable moves
 - Local PGN export with the original Lichess tags, clocks, and annotations

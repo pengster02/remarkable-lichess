@@ -64,23 +64,39 @@ QtObject {
         return (realtime ? 0 : 2) + (game.is_my_turn === true ? 0 : 1)
     }
 
-    // lila's Pov.priority between a started game and a listed one, given
-    // each one's time left on your turn (null where Home has none, which
-    // means not moved yet): whether the started game goes first. On the
-    // opponent's turn the freshest leads; on yours, under 30 seconds before
-    // over, then an unmoved game, then less time. UltraBullet starts under
-    // 30 seconds, anything else over; two unmoved games keep the new one first.
-    function goesBefore(game, leftMs, row, rowLeftMs) {
+    // The account's time on its turn now, and whether it has moved
+    // (home_turn_time): a moved game's clock from Home's clocks, aged to
+    // now whether or not they show it ticking; before the first move the
+    // time the clock starts from (unstarted_seconds_left), never shown and
+    // standing still. null for a game with no clock.
+    function turnTime(row, clocks, receivedAt) {
+        var clock = clocks[row.game_id]
+        if (clock) {
+            var aged = clock.running !== false ? Math.max(0, receivedAt - clock.receivedAtMs) : 0
+            return {leftMs: clock.remainingMs - aged, moved: true}
+        }
+        var start = row.unstarted_seconds_left
+        return {leftMs: typeof start === "number" ? start * 1000 : null, moved: false}
+    }
+
+    // lila's Pov.priority between a started game and a listed one
+    // (home_goes_before): whether the started game goes first. On the
+    // opponent's turn the freshest leads, which a game that has just started
+    // is. On yours, a game under 30 seconds comes before one over, then one
+    // you have not moved in, then the one with less time, where no clock
+    // counts as endless time. Two games with no time keep the new one first.
+    function goesBefore(game, time, row, rowTime) {
         var rank = homeRank(game)
         var rowRank = homeRank(row)
         if (rank !== rowRank) return rank < rowRank
         if (game.is_my_turn !== true) return true
-        function under(item, left) { return left === null ? item.speed === "ultraBullet" : left < 30000 }
-        function over(item, left) { return left === null ? item.speed !== "ultraBullet" : left > 30000 }
-        if (under(game, leftMs) && over(row, rowLeftMs)) return true
-        if (under(row, rowLeftMs) && over(game, leftMs)) return false
-        if (leftMs === null) return true
-        return rowLeftMs !== null && leftMs < rowLeftMs
+        function under(t) { return t.leftMs !== null && t.leftMs < 30000 }
+        function over(t) { return t.leftMs === null || t.leftMs > 30000 }
+        if (under(time) && over(rowTime)) return true
+        if (under(rowTime) && over(time)) return false
+        if (time.moved !== rowTime.moved) return !time.moved
+        if (time.leftMs !== null && rowTime.leftMs !== null) return time.leftMs < rowTime.leftMs
+        return rowTime.leftMs === null
     }
 
     function mergePreview(games, clocks, game, receivedAt) {
@@ -90,14 +106,10 @@ QtObject {
         recordGameClock(nextClocks, game, 0, receivedAt)
         var index = next.findIndex(function(row) { return row.game_id === game.game_id })
         if (index === -1) {
-            // Time left now, whether or not Home's clocks show it ticking.
-            var timeLeft = function(row) {
-                var clock = nextClocks[row.game_id]
-                if (!clock) return null
-                return clock.remainingMs - (clock.running !== false ? Math.max(0, receivedAt - clock.receivedAtMs) : 0)
-            }
-            var left = timeLeft(game)
-            var at = next.findIndex(function(row) { return goesBefore(game, left, row, timeLeft(row)) })
+            var time = turnTime(game, nextClocks, receivedAt)
+            var at = next.findIndex(function(row) {
+                return goesBefore(game, time, row, turnTime(row, nextClocks, receivedAt))
+            })
             next.splice(at === -1 ? next.length : at, 0, game)
         } else {
             next[index] = game

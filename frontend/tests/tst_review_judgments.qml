@@ -335,6 +335,37 @@ TestCase {
         verify(!next.visible)
     }
 
+    // Lichess's suggested line shows on the judged move's own row, which
+    // stays one line; the opponent's summary sits under yours in the menu.
+    function test_aJudgedMoveShowsLichessSuggestedLine() {
+        var analysis = sampleAnalysis()
+        analysis[2].best_line = ["Nc3", "Nf6", "Bc4", "Bc5", "d3", "d6", "Nf3", "O-O", "O-O", "Bg4", "h3", "Bh5"]
+        analysis[17].best_line = ["Bb7", "d4"]
+        var game = {game_id: "judged", opponent_name: "Owl", result: "win", your_color: "white",
+                    your_analysis: {accuracy: 88, inaccuracies: 2, mistakes: 0, blunders: 0, acpl: 25}}
+        var review = openReview(game, {game_id: "judged", moves: sans, fens: fens, analysis: analysis, your_color: "white",
+                                       opponent_analysis: {accuracy: 71, inaccuracies: 1, mistakes: 1, blunders: 0, acpl: 48}})
+        var judgment = findChild(review, "reviewMoveJudgment")
+        var pager = findChild(review, "reviewMoveList")
+        review.currentIndex = 1
+        var sheetTop = pager.mapToItem(review, 0, 0).y
+        review.currentIndex = 3
+        compare(judgment.text, "Inaccuracy. Best: 2. Nc3 Nf6 3. Bc4 Bc5 4. d3 d6 5. Nf3 O-O 6. O-O Bg4 7. h3 Bh5")
+        verify(judgment.truncated, "a long line elides")
+        compare(judgment.lineCount, 1)
+        compare(pager.mapToItem(review, 0, 0).y, sheetTop)
+        review.currentIndex = 18
+        compare(judgment.text, "Mistake. Best: 9\u2026 Bb7 10. d4")
+        review.currentIndex = 17
+        compare(judgment.text, "Inaccuracy. d4 was best.")
+        openMenu(review)
+        var opponent = findChild(review, "reviewOpponentAnalysis")
+        verify(opponent.visible)
+        compare(opponent.text, "Opponent's accuracy: 71% \u00b7 1 inaccuracy, 1 mistake, 0 blunders \u00b7 Average centipawn loss 48")
+        var yours = findChild(review, "reviewPlayerAnalysis")
+        verify(opponent.mapToItem(review, 0, 0).y > yours.mapToItem(review, 0, 0).y)
+    }
+
     // The judgment keeps its single line beside "Next ›", so the score sheet
     // stays put while stepping on and off judged moves.
     function test_nextKeepsTheJudgmentOnOneLine() {

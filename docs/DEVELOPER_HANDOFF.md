@@ -415,8 +415,10 @@ Minimum emulator smoke test:
   then it leads the games you have not moved in, then moved ones by time
   left; on the opponent's turn it is the freshest and leads
   (`home_goes_before` in `backend_app.rs`, `HomeReadState.goesBefore` in
-  QML). A summary has no clock before your first move, so an unmoved
-  UltraBullet game counts as under 30 seconds and any other as over.
+  QML). Before your first move a summary carries the time its clock starts
+  from (`unstarted_seconds_left`, which Lichess sends as `secondsLeft`) for
+  this order only: it is never shown and does not age. A game with no clock
+  counts as endless time.
   A real-time row shows your clock only on your turn after your first move,
   as lila's lobby does; before it, "Your turn". An invitation from someone
   not signed in is from "Anonymous", and a list row that does not parse is
@@ -649,7 +651,8 @@ Minimum emulator smoke test:
   next pairing is lost if not moved in time (`Game.timeForFirstMove`). An
   arena or Swiss pairing that arrives before the board shows its game over
   (`heldEventPairing`) is followed once it does, unless the board moved to
-  another game or screen first; a simul host's other boards are not held.
+  another game or screen first, or the paired game finished first (aborted
+  for no first move, say); a simul host's other boards are not held.
 - A challenge's rules reach the board from the backend: `can_abort` is false
   under noAbort, and `resign_unavailable` hides Resign too until both
   players have moved (Lichess refuses both then); the actions card says why.
@@ -705,6 +708,13 @@ Minimum emulator smoke test:
   on the colour panel. Only a board step pulses the overlay squares; a cloud
   reply or the Show arrows toggle redraws without one. Judged-move jumps count
   only the mover's own moves, read from each position's side to move.
+- A judged move's row gives Lichess's comment with its closing "Nxg6 was
+  best." replaced by Lichess's suggested line from that move (`best_line`,
+  at most 20 plies replayed legal by `review_best_line`), numbered as the
+  score sheet numbers it (`ChessDisplay.judgmentText`); the row stays one
+  line and elides the tail. Review options lists the opponent's accuracy
+  and counts under your own (`opponent_analysis`, a caption), as Lichess's
+  summary lists both players; a seat correction drops it with yours.
 
 ## Build and deploy to a tablet
 
