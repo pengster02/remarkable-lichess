@@ -1763,10 +1763,10 @@ pub struct LichessBackend {
     // Lichess limits challenges to a player per user (Limiters.challengeUser)
     // and seeks, computer games and open challenges per address (setupPost,
     // challenge.create.ip), so a rate-limited challenge holds only challenges,
-    // and only for the account that met it.
-    challenge_creation_cooldown: HeaderRetryCooldown,
-    // The last account signed in, kept through a sign-out: per-account state
-    // (the challenge wait, sent chat presets) is dropped for another account.
+    // and only for the account that met it, through a switch to another.
+    challenge_creation_cooldown: AccountWait,
+    // The last account signed in, kept through a sign-out: its sent chat
+    // presets are dropped for another account.
     last_account_id: Option<String>,
     account_stream: Option<AccountStream>,
     // A task-local deadline is lost on replacement. A shared limit across stream
@@ -1855,7 +1855,7 @@ impl LichessBackend {
             pending_match_posts_seek: false,
             correspondence_post: Arc::new(std::sync::Mutex::new(None)),
             match_creation_cooldown: HeaderRetryCooldown::default(),
-            challenge_creation_cooldown: HeaderRetryCooldown::default(),
+            challenge_creation_cooldown: AccountWait::default(),
             last_account_id: None,
             account_stream: None,
             account_stream_cooldown: HeaderRetryCooldown::default(),
@@ -1973,7 +1973,6 @@ impl LichessBackend {
         }
         self.stop_account_activity().await;
         if self.last_account_id.as_deref() != Some(my_id.as_str()) {
-            self.challenge_creation_cooldown.clear();
             // A fresh log: a reply still on its way for the old account
             // settles that account's log, not this one.
             self.chat_presets = SentPresets::default();
@@ -1985,6 +1984,8 @@ impl LichessBackend {
         self.send(replier, &BackendMessage::TokenVerified {
             username, request_id: request.request_id,
         });
+        // An account signing back in finds its own challenge wait again.
+        self.send_challenge_wait(replier);
         // A new sign-in on a tablet with nothing chosen yet starts from the
         // account's Lichess preferences rather than the tablet's defaults.
         let seed = (request.method != SignInMethod::Saved && !self.settings_path.exists())
@@ -2918,7 +2919,7 @@ impl LichessBackend {
         }
         stop_game_request(&mut self.pending_match).await;
         let challenge_wait = matches!(request.kind, MatchKind::Direct { .. })
-            .then(|| self.challenge_creation_cooldown.remaining_with_reason()).flatten();
+            .then(|| self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref())).flatten();
         let wait = self.match_creation_cooldown.remaining_with_reason().into_iter().chain(challenge_wait)
             .max_by_key(|(remaining, _)| *remaining);
         if let Some((remaining, reason)) = wait {
@@ -2946,10 +2947,24 @@ impl LichessBackend {
                 creation_done, correspondence_post: self.correspondence_post.clone(),
                 challenge_declines: self.account_stream.as_ref().map(|account| account.challenge_declines.clone()),
             },
-            MatchCooldowns { all: self.match_creation_cooldown.clone(), challenges: self.challenge_creation_cooldown.clone() },
+            MatchCooldowns {
+                all: self.match_creation_cooldown.clone(),
+                challenges: self.challenge_creation_cooldown.clone(),
+                account_id: self.my_id.clone(),
+            },
             credential_rejected,
         ));
         self.pending_match = Some(GameRequest { request_id, task, completion });
+    }
+
+    // The signed-in account's own challenge wait, if one is pending.
+    fn send_challenge_wait(&self, replier: &BackendReplier<Self>) {
+        if let Some((remaining, reason)) = self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref()) {
+            self.send(replier, &BackendMessage::MatchCreationCooldown {
+                retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
+                challenges_only: true,
+            });
+        }
     }
 
     fn handle_request_settings(&self, replier: &BackendReplier<Self>) {
@@ -5023,10 +5038,6 @@ impl HeaderRetryCooldown {
         *self.0.lock().expect("retry wait lock poisoned") = Some(wait);
     }
 
-    fn clear(&self) {
-        *self.0.lock().expect("retry wait lock poisoned") = None;
-    }
-
     fn remaining(&self) -> Option<Duration> {
         self.remaining_with_reason().map(|(delay, _)| delay)
     }
@@ -6112,7 +6123,9 @@ async fn next_stream_line(
 
 struct MatchCooldowns {
     all: HeaderRetryCooldown,
-    challenges: HeaderRetryCooldown,
+    challenges: AccountWait,
+    // The account the request is made for.
+    account_id: Option<String>,
 }
 
 impl MatchCooldowns {
@@ -6120,9 +6133,30 @@ impl MatchCooldowns {
     // challenger's own.
     fn start_wait(&self, kind: &MatchKind, error: &anyhow::Error) -> Option<(Duration, ReadWaitReason)> {
         let wait = RetryWait::after_error(error)?;
-        let per_account = matches!(kind, MatchKind::Direct { .. }) && wait.reason == ReadWaitReason::RateLimited;
-        if per_account { &self.challenges } else { &self.all }.set(wait);
+        match self.account_id.clone().filter(|_| {
+            matches!(kind, MatchKind::Direct { .. }) && wait.reason == ReadWaitReason::RateLimited
+        }) {
+            Some(account_id) => self.challenges.set(wait, account_id),
+            None => self.all.set(wait),
+        }
         Some((wait.duration, wait.reason))
+    }
+}
+
+// A wait that holds one account, for Lichess's per-user limits. One slot:
+// another account's wait replaces it.
+#[derive(Clone, Default)]
+struct AccountWait(Arc<std::sync::Mutex<Option<(RetryWait, String)>>>);
+
+impl AccountWait {
+    fn set(&self, wait: RetryWait, account_id: String) {
+        *self.0.lock().expect("account wait lock poisoned") = Some((wait, account_id));
+    }
+
+    fn remaining_for(&self, account_id: Option<&str>) -> Option<(Duration, ReadWaitReason)> {
+        self.0.lock().expect("account wait lock poisoned").as_ref()
+            .filter(|(_, holder)| Some(holder.as_str()) == account_id)
+            .and_then(|(wait, _)| wait.remaining())
     }
 }
 
@@ -6818,14 +6852,7 @@ impl AppLoadBackend for LichessBackend {
                     challenges_only: false,
                 });
             }
-            // The challenge wait is the signed-in account's own.
-            let challenge_wait = self.challenge_creation_cooldown.remaining_with_reason().filter(|_| self.my_id.is_some());
-            if let Some((remaining, reason)) = challenge_wait {
-                self.send(replier, &BackendMessage::MatchCreationCooldown {
-                    retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
-                    challenges_only: true,
-                });
-            }
+            self.send_challenge_wait(replier);
             if let Some((remaining, reason)) = self.challenge_action_cooldown.remaining_with_reason() {
                 self.send(replier, &BackendMessage::ChallengeActionCooldown {
                     retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
