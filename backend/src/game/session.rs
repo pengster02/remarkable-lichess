@@ -443,20 +443,25 @@ fn to_board_state(
     let awaiting_final_position = session.awaiting_final_position && !state.is_terminal();
     let active = state.status == "started" && !awaiting_final_position;
     let awaiting_start = state.awaiting_start() && !awaiting_final_position;
+    // A Swiss game's clock starts when its first-move deadline passes, and
+    // Lichess sends no frame for it (see swiss_clock_started_at_deadline).
+    let exact_elapsed_ms = session.exact_elapsed_ms(now);
+    let swiss_clock_ms = session.swiss_clock_started_at_deadline(exact_elapsed_ms).filter(|_| active);
     let main_clock_paused = awaiting_final_position || awaiting_start ||
-        (active && (state.expiration.is_some() || session.clock_waits_for_first_moves()));
+        (active && swiss_clock_ms.is_none() && (state.expiration.is_some() || session.clock_waits_for_first_moves()));
     let mut white_time_ms = state.wtime;
     let mut black_time_ms = state.btime;
     if active && session.initial_clock_ms.is_some() && !main_clock_paused {
+        let used_ms = swiss_clock_ms.unwrap_or(elapsed_ms);
         match session.position.turn() {
-            shakmaty::Color::White => white_time_ms = white_time_ms.saturating_sub(elapsed_ms),
-            shakmaty::Color::Black => black_time_ms = black_time_ms.saturating_sub(elapsed_ms),
+            shakmaty::Color::White => white_time_ms = white_time_ms.saturating_sub(used_ms),
+            shakmaty::Color::Black => black_time_ms = black_time_ms.saturating_sub(used_ms),
         }
     }
     // A predicted move preserves the confirmed pause. Reusing its deadline
     // assigns it to the next turn, while clearing the pause starts time early.
     let first_move_time_ms = state.expiration.as_ref()
-        .filter(|_| active && session.prior_moves_before_prediction.is_none())
+        .filter(|_| active && swiss_clock_ms.is_none() && session.prior_moves_before_prediction.is_none())
         .map(|expiration| expiration.millis_to_move
             .saturating_sub(expiration.idle_millis)
             .saturating_sub(elapsed_ms));
@@ -469,8 +474,6 @@ fn to_board_state(
     let gift_allowed = active && !session.is_mandatory() && session.opponent_is_human && !session.give_time_refused;
     // The wait counts exact milliseconds: the whole seconds the clocks show
     // would hold the gift up to a second past the wait the board named.
-    let exact_elapsed_ms = u64::try_from(now.saturating_duration_since(session.state_received_at).as_millis())
-        .unwrap_or(u64::MAX);
     let correspondence_gift = session.correspondence_gift(exact_elapsed_ms).filter(|_| gift_allowed);
     let can_give_time = gift_allowed
         && (session.initial_clock_ms.is_some() && session.opponent_clock_ms() < MORETIME_LIMIT_MS
@@ -825,7 +828,29 @@ impl GameSession {
     }
 
     fn clock_waits_for_first_moves(&self) -> bool {
-        self.initial_clock_ms.is_some() && !self.clock_started
+        // A Swiss game still waiting always names its deadline (Game.expirable),
+        // so one without it has had its clock started at the deadline.
+        let swiss_started = self.paired_event == Some(PairedEvent::Swiss) && self.state.expiration.is_none();
+        self.initial_clock_ms.is_some() && !self.clock_started && !swiss_started
+    }
+
+    fn exact_elapsed_ms(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.state_received_at).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// How long a Swiss game's clock has run since its first-move deadline
+    /// passed, `exact_elapsed_ms` after this state arrived. At the deadline
+    /// lila starts a Swiss game's clock instead of aborting it (RoundAsyncActor
+    /// NoStart: `game.startClock`), and pushes nothing to the Board API stream:
+    /// a game whose clock runs is no longer expirable, so no frame names it.
+    /// A move predicted before the deadline keeps its pause until the stream
+    /// answers, as any opening prediction does.
+    fn swiss_clock_started_at_deadline(&self, exact_elapsed_ms: u64) -> Option<u64> {
+        let expiration = self.state.expiration.as_ref()
+            .filter(|_| self.paired_event == Some(PairedEvent::Swiss) && self.initial_clock_ms.is_some())
+            .filter(|_| self.prior_moves_before_prediction.is_none())?;
+        let deadline_ms = expiration.millis_to_move.saturating_sub(expiration.idle_millis);
+        exact_elapsed_ms.checked_sub(deadline_ms)
     }
 
     pub fn mark_stream_disconnected(&mut self) {
@@ -1129,6 +1154,10 @@ impl GameSession {
         let echoed = if self.king_takes_rook_echo { UciMove::from_chess960(chess_move) } else { session_uci(chess_move) };
         let mut state = self.state.clone();
         (state.wtime, state.btime) = self.predicted_move_clocks();
+        // The clock already runs (lila sends no deadline for a running clock).
+        if self.swiss_clock_started_at_deadline(self.exact_elapsed_ms(boot_clock::now())).is_some() {
+            state.expiration = None;
+        }
         (state.wdraw, state.bdraw) = self.draw_flags();
         state.moves = appended(&self.wire_moves, &echoed.to_string());
         let (mut board, _) = self.update_state(
@@ -1214,11 +1243,16 @@ impl GameSession {
 
     fn predicted_move_clocks(&self) -> (u64, u64) {
         let (white, black) = (self.state.wtime, self.state.btime);
+        let now = boot_clock::now();
+        // A running clock charges the move and adds the increment at any ply
+        // (scalachess Clock.step), so a Swiss game whose deadline started it
+        // pays for the time since then.
+        let swiss_clock_ms = self.swiss_clock_started_at_deadline(self.exact_elapsed_ms(now));
         // Before the second ply Lichess neither charges time nor adds increment.
-        if self.state.expiration.is_some() || self.clock_waits_for_first_moves() {
+        if swiss_clock_ms.is_none() && (self.state.expiration.is_some() || self.clock_waits_for_first_moves()) {
             return (white, black);
         }
-        let elapsed_ms = elapsed_whole_millis(self.state_received_at, boot_clock::now());
+        let elapsed_ms = swiss_clock_ms.unwrap_or_else(|| elapsed_whole_millis(self.state_received_at, now));
         let mover = self.position.turn();
         // A berserked player forfeits the increment the stream still lists.
         let increment = if self.berserked && mover.fold_wb("white", "black") == self.your_color {
@@ -2500,6 +2534,101 @@ mod tests {
                 assert!(main_clock_paused);
             }
         }
+    }
+
+    fn swiss_opening(moves: &str, event: Option<PairedEvent>, expiration: bool) -> GameSession {
+        let mut full = sample_full(moves);
+        full.state.winc = 1_000;
+        full.state.binc = 1_000;
+        full.state.expiration = expiration.then_some(crate::lichess::models::GameExpiration {
+            idle_millis: 4_000,
+            millis_to_move: 15_000,
+        });
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.paired_event = event;
+        session
+    }
+
+    fn clocks(board: BackendMessage) -> (u64, u64, Option<u64>, bool) {
+        let BackendMessage::BoardState {
+            white_time_ms, black_time_ms, first_move_time_ms, main_clock_paused, ..
+        } = board else {
+            panic!("expected BoardState");
+        };
+        (white_time_ms, black_time_ms, first_move_time_ms.as_deref().copied(), main_clock_paused)
+    }
+
+    #[test]
+    fn a_swiss_first_move_deadline_starts_the_movers_clock() {
+        use std::time::Duration;
+
+        // lila starts a Swiss game's clock at the deadline (RoundAsyncActor
+        // NoStart) and aborts any other game; neither sends a frame.
+        for moves in ["", "e2e4"] {
+            let swiss = swiss_opening(moves, Some(PairedEvent::Swiss), true);
+            let at = |ms| swiss.state_received_at + Duration::from_millis(ms);
+            assert_eq!(clocks(swiss.board_state_at(at(10_000))), (600_000, 600_000, Some(1_000), true));
+            let running = if moves.is_empty() { (597_500, 600_000) } else { (600_000, 597_500) };
+            assert_eq!(clocks(swiss.board_state_at(at(13_500))), (running.0, running.1, None, false), "{moves:?}");
+
+            for event in [None, Some(PairedEvent::Arena)] {
+                let other = swiss_opening(moves, event, true);
+                let late = other.state_received_at + Duration::from_millis(13_500);
+                assert_eq!(clocks(other.board_state_at(late)), (600_000, 600_000, Some(0), true), "{event:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_swiss_opening_without_a_deadline_has_a_running_clock() {
+        use std::time::Duration;
+
+        // A reconnect after the deadline: the clock runs, so no expiration.
+        for moves in ["", "e2e4"] {
+            let swiss = swiss_opening(moves, Some(PairedEvent::Swiss), false);
+            let later = swiss.state_received_at + Duration::from_millis(3_400);
+            let running = if moves.is_empty() { (597_000, 600_000) } else { (600_000, 597_000) };
+            assert_eq!(clocks(swiss.board_state_at(later)), (running.0, running.1, None, false), "{moves:?}");
+
+            let casual = swiss_opening(moves, None, false);
+            let later = casual.state_received_at + Duration::from_millis(3_400);
+            assert_eq!(clocks(casual.board_state_at(later)), (600_000, 600_000, None, true), "{moves:?}");
+        }
+    }
+
+    #[test]
+    fn a_move_after_a_swiss_deadline_pays_for_the_time_since_it() {
+        use std::time::Duration;
+
+        // A running clock charges the move and adds the increment at any ply.
+        let mut session = swiss_opening("", Some(PairedEvent::Swiss), true);
+        session.state_received_at -= Duration::from_millis(13_000);
+        let (preview, _canceled) = session.begin_move("e2e4", Some(8)).unwrap();
+        let BackendMessage::MovePreview { white_time_ms, black_time_ms, .. } = preview else {
+            panic!("expected MovePreview");
+        };
+        assert!((598_900..=599_000).contains(&white_time_ms), "{white_time_ms}");
+        assert_eq!(black_time_ms, 600_000);
+
+        let (white, black, deadline, paused) = clocks(session.apply_accepted_move("", "e2e4").unwrap().unwrap());
+        assert!((598_900..=599_000).contains(&white), "{white}");
+        assert_eq!((black, deadline, paused), (600_000, None, false));
+        let later = session.state_received_at + Duration::from_millis(3_000);
+        let (white_later, black, _, paused) = clocks(session.board_state_at(later));
+        assert_eq!((white_later, black, paused), (white, 597_000, false));
+    }
+
+    #[test]
+    fn a_swiss_move_sent_before_the_deadline_keeps_its_pause() {
+        use std::time::Duration;
+
+        let mut session = swiss_opening("", Some(PairedEvent::Swiss), true);
+        session.state_received_at -= Duration::from_millis(5_000);
+        let _ = session.begin_move("e2e4", Some(8)).unwrap();
+        let accepted = clocks(session.apply_accepted_move("", "e2e4").unwrap().unwrap());
+        assert_eq!(accepted, (600_000, 600_000, None, true));
+        let past_deadline = session.state_received_at + Duration::from_millis(20_000);
+        assert_eq!(clocks(session.board_state_at(past_deadline)), (600_000, 600_000, None, true));
     }
 
     #[test]

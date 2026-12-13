@@ -722,7 +722,13 @@ Minimum emulator smoke test:
   An unmade first move aborts the game, except in a Swiss: there Lichess
   starts the mover's clock at the deadline (lila `RoundAsyncActor` NoStart)
   and the Board API stream says nothing, so `swissFirstMoveLapsed` asks the
-  backend for a board once, and its answer carries the running clock.
+  backend for a board once, and its answer carries the running clock: the
+  backend (`swiss_clock_started_at_deadline` in `game/session.rs`) charges the
+  mover from the deadline, and a move then pays for that time and gets its
+  increment, as scalachess `Clock.step` does on a running clock. A Swiss
+  frame without `expiration` before the second ply, such as a reconnect after
+  the deadline, also has a running clock: Lichess names the deadline only
+  while the clock waits (`Game.expirable`).
 - Use tap and drag. `Theme.boardDragThreshold` prevents pen jitter from becoming
   an accidental drag.
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer
