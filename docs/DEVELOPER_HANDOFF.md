@@ -802,7 +802,8 @@ Minimum emulator smoke test:
   level, with the same clock or days, mode and From Position `fen`, colors
   swapped. New opponent is a `CreateSeek` with the same clock and mode, only for
   `lobby`/`pool` games at Rapid or slower; `gameFull` has no `source`, so
-  `HomeGameList` records it from the playing list and `gameStart`. No terms are
+  `HomeGameList` records it from the playing list and `gameStart`, and a board
+  opened before either takes it from that `gameStart`. No terms are
   sent for arena, Swiss or simul games (`paired_event`), unlimited or
   part-minute clocks, or an unverified side.
 - `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`

@@ -4051,15 +4051,19 @@ async fn read_account_events(
                                 .map(Box::new)
                         };
                         // A game's own stream names an arena (tournamentId) but
-                        // never a Swiss, so a board opened before this
-                        // announcement (from Home's cache, just after start-up)
-                        // takes its event now: its rules and first-move clock.
-                        if let Some(event) = paired_event {
-                            if let Some(session) = board_session.lock().await.as_mut()
-                                .filter(|session| session.game_id == game.id && session.paired_event.is_none())
-                            {
-                                session.paired_event = Some(event);
-                                send_board_update_locked(replier, write_lock, session.board_update());
+                        // never a Swiss, nor a seek, so a board opened before
+                        // this announcement (from Home's cache, just after
+                        // start-up) takes them now: an event's rules and
+                        // first-move clock, and a seek's New opponent at the end.
+                        let from_seek = matches!(game.source.as_deref(), Some("lobby" | "pool")) &&
+                            matches!(game.speed.as_deref(), Some("rapid" | "classical" | "correspondence"));
+                        if paired_event.is_some() || from_seek {
+                            if let Some(session) = board_session.lock().await.as_mut().filter(|session| session.game_id == game.id) {
+                                session.from_seek |= from_seek;
+                                if let Some(event) = paired_event.filter(|_| session.paired_event.is_none()) {
+                                    session.paired_event = Some(event);
+                                    send_board_update_locked(replier, write_lock, session.board_update());
+                                }
                             }
                         }
                         if !first_announcement {

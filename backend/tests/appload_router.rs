@@ -52,6 +52,7 @@ fn main() {
             a_computer_game_takes_back_but_offers_no_draw,
             an_incoming_challenge_is_accepted_and_starts_a_game,
             a_late_swiss_announcement_reaches_the_open_board,
+            a_late_seek_announcement_offers_a_new_opponent,
             a_rate_limited_move_says_to_wait_and_is_not_retried,
             a_seek_is_matched_and_a_cancelled_seek_is_withdrawn,
             history_pages_without_repeats_and_exports_pgn_unchanged,
@@ -915,6 +916,27 @@ fn a_late_swiss_announcement_reaches_the_open_board() {
     });
     let next = replies.iter().rfind(|reply| reply["type"] == "BoardState").unwrap();
     assert_eq!(next["paired_event"], "swiss", "the session keeps it: {next}");
+}
+
+/// Nor does a game's own stream name a seek (gameFull has no source): a board
+/// opened before the account stream announces a lobby game still offers a
+/// new opponent when it ends.
+#[cfg(feature = "test-endpoint")]
+fn a_late_seek_announcement_offers_a_new_opponent() {
+    let moves = ["e2e4", "e7e5"];
+    let (lichess, mut frontend, _board) = signed_in_board("late-seek", &moves, human());
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        "hasMoved": true, "isMyTurn": true, "lastMove": "e7e5", "source": "lobby", "speed": "rapid", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 590,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    frontend.read_until("the announced game", |replies| has_type(replies, "HomeGameUpdated") || has_type(replies, "GameStarted"));
+    lichess.push(GAME, game_state(&moves, "resign", Some("black")));
+    let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
+    let replies = frontend.read_until("the resigned game", |replies| replies.iter().any(finished));
+    let resigned = replies.into_iter().rfind(finished).unwrap();
+    assert_eq!(resigned["rematch"]["new_opponent"], true, "{resigned}");
 }
 
 /// Lichess rate-limits a move. The player is told to wait, for at least the
