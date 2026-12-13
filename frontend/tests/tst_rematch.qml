@@ -811,7 +811,15 @@ TestCase {
                 {tag: "a details wait in the status line", menu: true,
                  shown: "Lichess challenge details are temporarily unavailable. Try again shortly.",
                  failure: {message: "Lichess challenge details are temporarily unavailable. Try again in 1s.",
-                           details_retry_after_ms: 700}}]
+                           details_retry_after_ms: 700}},
+                {tag: "a limit on details", menu: false,
+                 shown: "Lichess is limiting challenge details. Try again shortly.",
+                 failure: {message: "Lichess is limiting challenge details. Try again in 1s.",
+                           details_retry_after_ms: 700, wait_reason: "rate_limited"}},
+                {tag: "a limit on details in the status line", menu: true,
+                 shown: "Lichess is limiting challenge details. Try again shortly.",
+                 failure: {message: "Lichess is limiting challenge details. Try again in 1s.",
+                           details_retry_after_ms: 700, wait_reason: "rate_limited"}}]
     }
 
     function test_aWaitGoesWhenItEnds(data) {

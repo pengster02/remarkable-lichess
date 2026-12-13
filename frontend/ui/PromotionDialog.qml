@@ -8,6 +8,9 @@ AppDialog {
     property string pieceSet: "cburnett"
     // The move being completed, without its piece ("a8", "bxa8", "a7–a8").
     property string moveLabel: ""
+    // Off while the choice cannot be played yet: the pieces keep a light
+    // outline, as a disabled button does, and take no tap.
+    property bool choicesEnabled: true
     signal chosen(string piece)
 
     // Verb first, naming the move: "Promote bxa8". The piece is the choice.
@@ -33,7 +36,7 @@ AppDialog {
                 height: Math.max(theme.touchTarget, Math.min(width, theme.livePromotionTileMax))
                 color: promotionMouseArea.pressed ? theme.text : theme.cardBackground
                 border.width: 1
-                border.color: theme.text
+                border.color: promotionDialog.choicesEnabled ? theme.text : theme.disabledBorder
                 radius: theme.cardRadius
 
                 Image {
@@ -57,7 +60,9 @@ AppDialog {
 
                 MouseArea {
                     id: promotionMouseArea
+                    objectName: "promotionOptionTap"
                     anchors.fill: parent
+                    enabled: promotionDialog.choicesEnabled
                     onClicked: promotionDialog.chosen(modelData)
                 }
             }

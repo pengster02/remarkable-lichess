@@ -211,7 +211,17 @@ Rectangle {
             if (extend(msg.retry_after_ms)) unavailable = msg.wait_reason === "unavailable"
         }
     }
-    RequestCooldown { id: challengeDetailsCooldown; objectName: "challengeDetailsCooldown" }
+    RequestCooldown {
+        id: challengeDetailsCooldown
+        objectName: "challengeDetailsCooldown"
+        // Unlike a response wait, a details wait is Lichess's unavailability
+        // unless it says it is limiting the reads.
+        property bool limited: false
+
+        function record(delay, reason) {
+            if (extend(delay)) limited = reason === "rate_limited"
+        }
+    }
     RequestCooldown {
         id: challengeListCooldown
         // Home can be rebuilt during a wait. Screen state loses the reason, and
@@ -1159,7 +1169,11 @@ Rectangle {
                 ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
                 : "Lichess is limiting challenge responses. Try again shortly."
         }
-        if (challengeDetailsCooldown.running) return "Lichess challenge details are temporarily unavailable. Try again shortly."
+        if (challengeDetailsCooldown.running) {
+            return challengeDetailsCooldown.limited
+                ? "Lichess is limiting challenge details. Try again shortly."
+                : "Lichess challenge details are temporarily unavailable. Try again shortly."
+        }
         if (root.pendingInvitation) return "Lichess is still answering another invitation. Try again shortly."
         return ""
     }
@@ -1606,12 +1620,12 @@ Rectangle {
             } else if (msg.type === "ChallengeActionCooldown") {
                 challengeActionCooldown.record(msg)
             } else if (msg.type === "ChallengeDetailsCooldown") {
-                challengeDetailsCooldown.extend(msg.retry_after_ms)
+                challengeDetailsCooldown.record(msg.retry_after_ms, msg.wait_reason)
             } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined" ||
                        msg.type === "ChallengeActionFailed") {
                 if (msg.type === "ChallengeActionFailed") {
                     challengeActionCooldown.record(msg)
-                    challengeDetailsCooldown.extend(msg.details_retry_after_ms)
+                    challengeDetailsCooldown.record(msg.details_retry_after_ms, msg.wait_reason)
                 }
                 root.handleChallengeResponse(msg)
             } else if (msg.type === "GameFinished" || msg.type === "AccountEventsResumed" ||
@@ -2322,6 +2336,7 @@ Rectangle {
                 item.challengeActionCoolingDown = Qt.binding(function() { return challengeActionCooldown.running })
                 item.challengeActionUnavailable = Qt.binding(function() { return challengeActionCooldown.unavailable })
                 item.challengeDetailsCoolingDown = Qt.binding(function() { return challengeDetailsCooldown.running })
+                item.challengeDetailsLimited = Qt.binding(function() { return challengeDetailsCooldown.limited })
                 item.challengeListCoolingDown = Qt.binding(function() { return challengeListCooldown.running })
                 item.challengeRetryPending = Qt.binding(function() { return root.challengeRetryPending })
                 item.challengesLoading = Qt.binding(function() { return root.challengesLoading })

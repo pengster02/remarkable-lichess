@@ -565,6 +565,16 @@ Minimum emulator smoke test:
   invitation (or rematch offer) is no longer Lichess's, so it leaves Home's
   list and the board's card at once, joins `resolvedChallengeIds` so that a
   read already on its way cannot bring it back, and starts no linger.
+- Accepting an invitation whose board support is unknown first reads its
+  details (`/api/challenge/{id}/show`). While that read waits
+  (`challengeDetailsCooldown`, from `details_retry_after_ms` or a replayed
+  `ChallengeDetailsCooldown`), only those accepts are held. Declines and
+  accepts of invitations already known still go. The wait names its cause
+  without a countdown, which would stand still: "Lichess is limiting
+  challenge details" when it carries `wait_reason: "rate_limited"` (a 429),
+  otherwise "Lichess challenge details are temporarily unavailable". This is
+  the reverse of a response wait, whose default is the rate limit. When waits
+  overlap, the one that ends last gives the cause.
 - A sign-in wait (`signInCooldown`, from a waiting `LoginFailed` for the
   current try, a replayed `SignInCooldown` or a waiting
   `AuthenticationCheckFailed`) holds the code request and token entry for
@@ -650,14 +660,23 @@ Minimum emulator smoke test:
   other is being sent ("Wait for the takeback to be sent.", "Wait for your move
   to be sent."), so the board never asks. While a takeback offer, accept,
   decline or cancel is on its way (`takebackPosting`), taps and drags on your
-  turn do nothing, as while your own move is sent; a parked move's Confirm and
-  a move's piece picker wait; and a premove that comes due waits for the
-  answer, then plays if it is still legal. While your move is sent
+  turn do nothing, as while your own move is sent. A parked move's Confirm and
+  a move's piece picker wait, and the picker's pieces show it with a light
+  outline. A premove that comes due waits too. A refusal, decline or cancel
+  moves nothing, so the premove plays at the answer if it is still legal, and
+  a refusal's notice stays. An offer or accept goes on holding after its
+  answer, because Lichess answers once its round is told, not once the game
+  has gone back (`BotPlayer.setTakeback` returns at once, unlike a move). The
+  hold lasts until a board shows the takeback: fewer plies than when it was
+  sent (`takebackWatchPly`, from the FEN: a computer's takeback, an accept) or
+  the offer standing. An offer Lichess drops shows nothing, so
+  `takebackLandingWait` ends the hold after 2.5 s. A resumed request names no
+  intent and is watched as an offer would be. While your move is sent
   (`moveSending`), Offer takeback and Accept takeback are off, in Game actions
   and on the status line; Decline, Cancel and a draw's answer are not held.
-  Offering or accepting a takeback drops a queued premove and a premove's piece
+  Offering or accepting a takeback drops a queued premove and the game's piece
   picker, as lila's `takebackYes` (which does both) cancels the premove and
-  the promotion choice.
+  the promotion choice. Explore's own picker stays.
 - Confirm moves is a choice persisted as `confirm_moves` (`never`,
   `correspondence`, `correspondence_unlimited`, `always`; lichess mobile's
   choices for lila's `submitMove`) and validated in `settings.rs`. It reads

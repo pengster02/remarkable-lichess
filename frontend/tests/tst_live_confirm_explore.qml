@@ -637,4 +637,24 @@ TestCase {
         verify(!board.exploring)
         compare(board.topStatusText(), "Your move")
     }
+
+    // Answering the game's takeback offer from Explore keeps Explore's own
+    // piece choice: only the game's picker goes, as lila's takebackYes's.
+    function test_answeringATakebackKeepsExploresPicker() {
+        var promotion = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
+        open(correspondence({fen: promotion, position_history: [promotion], move_history: [], last_move: null,
+                             legal_moves: [], takeback_offered_by_opponent: true}))
+        startExploring([{from: "a7", to: "a8", promotion: "q", san: "a8=Q+"},
+                        {from: "a7", to: "a8", promotion: "n", san: "a8=N"}])
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        verify(board.pendingPromotion && board.pendingPromotion.explore)
+        board.respondToOffer("accept")
+        compare(sent("TakebackAction").length, 1)
+        verify(board.pendingPromotion && board.pendingPromotion.explore)
+        var picker = findChild(board, "promotionLoader").item
+        verify(picker.choicesEnabled)
+        picker.chosen("n")
+        compare([last("MakeAnalysisMove").from, last("MakeAnalysisMove").promotion], ["a7", "n"])
+    }
 }

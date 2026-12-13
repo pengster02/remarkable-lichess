@@ -127,6 +127,7 @@ Rectangle {
     property bool challengeActionCoolingDown: false
     property bool challengeActionUnavailable: false
     property bool challengeDetailsCoolingDown: false
+    property bool challengeDetailsLimited: false
     readonly property bool canRespondToChallenge: !pendingInvitation && !challengeActionCoolingDown
     readonly property string pendingChallengeId: pendingInvitation ? pendingInvitation.challengeId : ""
     readonly property string pendingChallengeAction: pendingInvitation ? pendingInvitation.action : ""
@@ -700,7 +701,9 @@ Rectangle {
                         homeScreen.pendingChallenges.some(function(challenge) {
                             return challenge.board_supported !== true && challenge.board_supported !== false
                         })
-                    text: "Lichess challenge details are temporarily unavailable. Try again shortly."
+                    text: homeScreen.challengeDetailsLimited
+                        ? "Lichess is limiting challenge details. Try again shortly."
+                        : "Lichess challenge details are temporarily unavailable. Try again shortly."
                     wrapMode: Text.WordWrap
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontLabel
