@@ -1775,6 +1775,29 @@ mod tests {
         assert_eq!(account.username, "testuser");
     }
 
+    // lila Pref.Takeback: 1 never, 2 casual games only, 3 always. The
+    // backend uses only those; an unusable value is None.
+    #[tokio::test]
+    async fn the_takeback_preference_is_read_from_the_account_preferences() {
+        for (body, expected) in [
+            (serde_json::json!({"prefs": {"takeback": 3, "moretime": 2}, "language": "en-GB"}), Some(3)),
+            (serde_json::json!({"prefs": {"takeback": 1}}), Some(1)),
+            (serde_json::json!({"prefs": {"takeback": 7}}), Some(7)),
+            (serde_json::json!({"prefs": {"takeback": "always"}}), None),
+            (serde_json::json!({"prefs": {}}), None),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/account/preferences"))
+                .and(header("Authorization", "Bearer test-token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body.clone()))
+                .mount(&server)
+                .await;
+            let client = LichessClient::with_base_url("test-token".into(), server.uri());
+            assert_eq!(client.get_account_preferences().await.unwrap().unwrap().takeback, expected, "{body}");
+        }
+    }
+
     #[tokio::test]
     async fn account_preferences_read_each_value_on_its_own() {
         let server = MockServer::start().await;
@@ -1797,6 +1820,7 @@ mod tests {
         assert_eq!(prefs, AccountPreferences {
             theme: Some("blue".into()), piece_set: Some("merida".into()), auto_queen: Some(3), premove: Some(false),
             captured: Some(false), highlight: Some(true), destination: Some(false), coords: Some(0), submit_move: Some(18),
+            takeback: None,
         });
 
         server.reset().await;

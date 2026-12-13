@@ -84,6 +84,7 @@ fn main() {
             an_invitation_lichess_no_longer_has_leaves_the_list,
             an_opponents_rematch_offer_is_listed_and_accepted,
             a_swiss_game_keeps_lichess_mandatory_rules,
+            rated_takebacks_follow_the_account_preference,
             action_waits_reach_a_reloaded_screen,
             a_tablet_that_cannot_save_says_so,
             account_events_withdraw_invitations_finish_casually_and_wait_out_outages,
@@ -521,6 +522,8 @@ fn signed_in(name: &str) -> (mock_lichess::MockLichess, Frontend) {
     }]}));
     lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
     lichess.route("GET /api/users/status", 200, json!([]));
+    // Lichess's default takeback preference: always (Pref.Takeback.ALWAYS).
+    lichess.route("GET /api/account/preferences", 200, json!({"prefs": {"takeback": 3, "moretime": 2}, "language": "en-GB"}));
     lichess.stream("/api/stream/event");
     lichess.stream(GAME);
 
@@ -1292,16 +1295,33 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     assert_eq!(lines[0]["username"], "Opp");
     assert_eq!(lines[0]["text"], "you too! gg wp", "control and direction marks are gone");
 
+    // A Board-API opponent who leaves and comes back gets no "back" event
+    // (RoundAsyncActor.setOnline serves web players only); their move ends
+    // the departure, so our next turn offers no stale claim.
+    let is_gone = |reply: &Value| reply["type"] == "OpponentGone" && reply["gone"] == true;
+    lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
+    frontend.read_until("the first departure", |replies| replies.iter().any(is_gone));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5"], "started", None));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "started", None));
+    let after = |reply: &Value| reply["type"] == "BoardState" && reply["last_move"] == json!(["g1", "f3"]);
+    let replies = frontend.read_until("our move after their return", |replies| replies.iter().any(after));
+    let board_after = replies.iter().rfind(|reply| after(reply)).unwrap();
+    assert!(board_after.get("opponent_departure").is_none_or(Value::is_null), "{board_after}");
+    // A departure Lichess stops refreshing (every 5 s while away) has ended.
+    lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 20}));
+    frontend.read_until("a countdown", |replies| replies.iter().any(is_gone));
+    let back = |reply: &Value| reply["type"] == "OpponentGone" && reply["gone"] == false;
+    frontend.read_until("the lapsed departure", |replies| replies.iter().any(back));
+
     // The opponent leaves on their move; Lichess opens the claim at once.
     lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
-    let is_gone = |reply: &Value| reply["type"] == "OpponentGone" && reply["gone"] == true;
     let replies = frontend.read_until("the opponent gone", |replies| replies.iter().any(is_gone));
     let gone = replies.iter().find(|reply| is_gone(reply)).unwrap();
     assert_eq!(gone["claim_win_in_seconds"], 0, "{gone}");
     lichess.route("POST /api/board/game/g1/claim-victory", 200, json!({"ok": true}));
     frontend.send(json!({"type": "ClaimVictory", "request_id": 140, "expected_game_id": "g1"}));
     lichess.wait_for_request("POST /api/board/game/g1/claim-victory");
-    lichess.push(GAME, game_state(&["e2e4"], "timeout", Some("white")));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "timeout", Some("white")));
     let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
     let replies = frontend.read_until("the claimed win", |replies| replies.iter().any(finished));
     let last = replies.iter().find(|reply| finished(reply)).unwrap();
@@ -2912,6 +2932,27 @@ fn a_swiss_game_keeps_lichess_mandatory_rules() {
     drop((frontend, lichess));
 }
 
+/// Rated takebacks follow the account's own takeback preference, read once
+/// per sign-in: Lichess allows one when both players' preferences say
+/// always (Takebacker.isAllowedByPrefs), its default.
+#[cfg(feature = "test-endpoint")]
+fn rated_takebacks_follow_the_account_preference() {
+    const RATED: &str = "/api/board/game/stream/rt000001";
+    let (lichess, mut frontend) = signed_in("rated-takeback");
+    lichess.wait_for_request("GET /api/account/preferences");
+    lichess.stream(RATED);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "rt000001"}));
+    let mut full = game_full(&["e2e4", "e7e5"], human());
+    full["id"] = json!("rt000001");
+    full["rated"] = json!(true);
+    lichess.push(RATED, full);
+    let at = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "rt000001";
+    let replies = frontend.read_until("the rated board", |replies| replies.iter().any(at));
+    let board = replies.iter().rfind(|reply| at(reply)).unwrap();
+    assert_eq!((&board["rated"], &board["can_offer_takeback"]), (&json!(true), &json!(true)), "{board}");
+    drop((frontend, lichess));
+}
+
 /// An opponent's Rematch reaches the tablet only as an account-stream
 /// challenge event (Lichess never lists it). The offer is listed, stays
 /// through list reads, leaves when withdrawn (or when a newer offer for the
@@ -3996,7 +4037,8 @@ fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
     let settle = Instant::now() + Duration::from_millis(1500);
     let later = restarted.read_until("the backend to settle", |_| Instant::now() >= settle);
     assert!(!unprompted_settings(&later), "{later:#?}");
-    assert_eq!(preference_reads(), 1, "{:#?}", lichess.requests());
+    // Each sign-in reads the preferences once, for the takeback rule.
+    assert_eq!(preference_reads(), 2, "{:#?}", lichess.requests());
     assert!(!restarted.config_dir().join("settings.json").exists());
     drop(restarted);
 
@@ -4011,7 +4053,7 @@ fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
     let later = chosen_tablet.read_until("the backend to settle", |_| Instant::now() >= settle);
     assert!(!unprompted_settings(&replies) && !unprompted_settings(&later), "{replies:#?} {later:#?}");
     assert_eq!(std::fs::read_to_string(chosen_tablet.config_dir().join("settings.json")).unwrap(), chosen);
-    assert_eq!(preference_reads(), 1, "{:#?}", lichess.requests());
+    assert_eq!(preference_reads(), 3, "{:#?}", lichess.requests());
 }
 
 /// Challenges made from the tablet: one to a friend is declined, with the

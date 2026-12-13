@@ -73,6 +73,9 @@ pub struct AccountPreferences {
     /// classical 4, rapid 8, blitz 16.
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     pub submit_move: Option<u32>,
+    /// lila `Pref.Takeback`: 1 never, 2 casual games only, 3 always.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub takeback: Option<u8>,
 }
 
 // Keep the upstream row separate so only a position-checked move reaches the UI.

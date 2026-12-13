@@ -54,6 +54,14 @@ const ACCEPTED_GAME_CREATION_WINDOW: Duration = Duration::from_secs(3);
 const ACCEPTED_GAME_RETRY_DELAY: Duration = Duration::from_millis(250);
 const MOVE_RECONCILIATION_TIMEOUT: Duration = Duration::from_secs(2);
 const FINAL_POSITION_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+// Lichess re-sends opponentGone every round tick (RoundSocket tickSeconds = 5)
+// while the opponent is away, and sends no "back" for a Board or bot player
+// who returns. A departure not refreshed within two ticks has ended. The
+// router tests (test-endpoint builds only) wait out a shorter window.
+#[cfg(not(feature = "test-endpoint"))]
+const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(12);
+#[cfg(feature = "test-endpoint")]
+const DEPARTURE_REFRESH_WINDOW: Duration = Duration::from_secs(4);
 const START_SNAPSHOT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const CLOUD_QUEUE_CAPACITY: usize = 4;
@@ -287,9 +295,16 @@ struct AccountGames {
     finish_observed: Notify,
     // Challenges this sign-in accepted, by game id, when Lichess said so.
     accepted_at: std::sync::Mutex<HashMap<String, Instant>>,
+    // The account's takeback preference (lila Pref.Takeback 1-3), 0 until
+    // read; read once per sign-in, as boards open after it.
+    takeback_preference: std::sync::atomic::AtomicU8,
 }
 
 impl AccountGames {
+    fn takeback_preference(&self) -> Option<u8> {
+        Some(self.takeback_preference.load(Ordering::Relaxed)).filter(|value| *value != 0)
+    }
+
     fn has_finished(&self, id: &str) -> bool {
         self.list.lock().expect("home game list lock poisoned").has_finished(id)
     }
@@ -1788,30 +1803,9 @@ impl LichessBackend {
         });
         // A new sign-in on a tablet with nothing chosen yet starts from the
         // account's Lichess preferences rather than the tablet's defaults.
-        if request.method != SignInMethod::Saved && !self.settings_path.exists() {
-            if let (Some(client), Some(account_id)) = (self.client.clone(), self.my_id.clone()) {
-                self.spawn_settings_seed(replier, client, account_id);
-            }
-        }
-        self.spawn_account_stream(replier.clone(), ratings);
-    }
-
-    fn spawn_settings_seed(&self, replier: &BackendReplier<Self>, client: LichessClient, account_id: String) {
-        let replier = replier.clone();
-        tokio::spawn(async move {
-            let prefs = match client.get_account_preferences().await {
-                Ok(Some(prefs)) => prefs,
-                Ok(None) => return,
-                Err(error) => {
-                    log::info!("starting from the tablet's settings: {error}");
-                    return;
-                }
-            };
-            // Under the backend lock, so no settings save or sign-out is
-            // handled between the check and the reply.
-            let backend = replier.backend.lock().await;
-            backend.seed_settings(&replier, &account_id, &prefs);
-        });
+        let seed = (request.method != SignInMethod::Saved && !self.settings_path.exists())
+            .then(|| self.my_id.clone()).flatten();
+        self.spawn_account_stream(replier.clone(), ratings, seed);
     }
 
     fn seed_settings(&self, replier: &BackendReplier<Self>, account_id: &str, prefs: &AccountPreferences) {
@@ -3147,7 +3141,9 @@ impl LichessBackend {
         )));
     }
 
-    fn spawn_account_stream(&mut self, replier: BackendReplier<Self>, ratings: Vec<RatingSummary>) {
+    /// `seed` names the account whose Lichess preferences become the
+    /// tablet's settings, read with the sign-in's one preferences read.
+    fn spawn_account_stream(&mut self, replier: BackendReplier<Self>, ratings: Vec<RatingSummary>, seed: Option<String>) {
         let Some(client) = self.client.clone() else { return };
         let write_lock = self.write_lock.clone();
         // Keep one refresh queued behind the active fetch. Awaiting it inside the
@@ -3228,6 +3224,36 @@ impl LichessBackend {
                     if stop { break; }
                 }
             };
+            // One preferences read per sign-in. Rated takebacks follow the
+            // account's takeback preference; a failed read (a token without
+            // preference:read) keeps casual games only, and the tablet's
+            // own settings.
+            let preferences = async {
+                let prefs = match client.get_account_preferences().await {
+                    Ok(Some(prefs)) => prefs,
+                    Ok(None) => return,
+                    Err(error) => {
+                        log::info!("Lichess preferences unavailable: {error}");
+                        return;
+                    }
+                };
+                if let Some(value) = prefs.takeback.filter(|value| (1..=3).contains(value)) {
+                    games.takeback_preference.store(value, Ordering::Relaxed);
+                    // A board opened before the reply takes it now.
+                    if let Some(session) = board_session.lock().await.as_mut() {
+                        if session.takeback_preference != Some(value) {
+                            session.takeback_preference = Some(value);
+                            send_board_update_locked(&replier, &write_lock, session.board_update());
+                        }
+                    }
+                }
+                if let Some(account_id) = &seed {
+                    // Under the backend lock, so no settings save or sign-out
+                    // is handled between the check and the reply.
+                    let backend = replier.backend.lock().await;
+                    backend.seed_settings(&replier, account_id, &prefs);
+                }
+            };
             tokio::join!(
                 read_account_events(&client, &replier, &write_lock, &event_refresh, AccountEventScope {
                     games: &games, challenges: &list, board_session: &board_session,
@@ -3235,6 +3261,7 @@ impl LichessBackend {
                     player_id: &player_id,
                 }),
                 refresh,
+                preferences,
             );
         });
         self.account_stream = Some(AccountStream {
@@ -4092,6 +4119,7 @@ mod challenge_list_tests {
         let prefs = AccountPreferences {
             theme: Some("green".into()), piece_set: Some("chessnut".into()), auto_queen: Some(1), premove: Some(false),
             captured: Some(false), highlight: Some(false), destination: Some(false), coords: Some(0), submit_move: Some(3),
+            takeback: None,
         };
         assert_eq!(settings_from_account_preferences(&prefs), AppSettings {
             board_theme: "green".into(), piece_set: "chessnut".into(), auto_queen: AutoQueen::Never,
@@ -4104,6 +4132,7 @@ mod challenge_list_tests {
         let lichess_defaults = AccountPreferences {
             theme: Some("wood".into()), piece_set: Some("alpha".into()), auto_queen: Some(2), premove: Some(true),
             captured: Some(true), highlight: Some(true), destination: Some(true), coords: Some(2), submit_move: Some(2),
+            takeback: None,
         };
         assert_eq!(settings_from_account_preferences(&lichess_defaults), AppSettings::default());
         assert_eq!(settings_from_account_preferences(&AccountPreferences::default()), AppSettings::default());
@@ -5719,6 +5748,7 @@ fn spawn_game_stream(
                 let connected_at = Instant::now();
                 let mut readiness = GameStreamReadiness::AwaitingSnapshot(connected_at + STREAM_IDLE_TIMEOUT);
                 let mut opponent_departure = None;
+                let mut departure_expiry: Option<Instant> = None;
                 awaiting_final_position |= account.home_games.has_finished(&game_id);
                 let mut final_deadline = awaiting_final_position.then_some(connected_at + FINAL_POSITION_REFRESH_INTERVAL);
                 loop {
@@ -5740,6 +5770,19 @@ fn spawn_game_stream(
                             {
                                 awaiting_final_position = true;
                                 final_deadline = Some(Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
+                            }
+                            continue;
+                        }
+                        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(departure_expiry.unwrap_or(now))),
+                            if departure_expiry.is_some() => {
+                            departure_expiry = None;
+                            opponent_departure = None;
+                            let mut guard = session_handle.lock().await;
+                            if let Some(s) = guard.as_mut().filter(|s| s.game_id == game_id && s.opponent_departure.is_some()) {
+                                s.opponent_departure = None;
+                                send_locked(&replier, &write_lock, &BackendMessage::OpponentGone {
+                                    game_id: game_id.clone(), gone: false, claim_win_in_seconds: None,
+                                });
                             }
                             continue;
                         }
@@ -5784,15 +5827,17 @@ fn spawn_game_stream(
                                     let paired_event = account.home_games.list.lock()
                                         .expect("home game list lock poisoned").paired_event(&game_id);
                                     match GameSession::from_game_full(&full, &account.player_id) {
-                                        Ok((mut s, mut board_msg)) => {
+                                        Ok((mut s, _)) => {
                                             readiness.accept_state(full.state.awaiting_start(), Instant::now());
                                             s.from_seek = from_seek;
                                             s.paired_event = paired_event;
+                                            s.takeback_preference = account.home_games.takeback_preference();
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
                                             }) {
                                                 s.player_statuses = previous.player_statuses.take();
+                                                s.takeback_declines = previous.takeback_declines;
                                                 s.from_seek |= previous.from_seek;
                                                 awaiting_final_position |= previous.awaiting_final_position();
                                                 if previous.berserked {
@@ -5804,11 +5849,10 @@ fn spawn_game_stream(
                                                 final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
                                                 s.wait_for_final_position();
                                             }
-                                            // A finished snapshot's terms name the seek it came from.
-                                            if s.berserked || s.paired_event.is_some() || opponent_departure.is_some() || s.awaiting_final_position() ||
-                                                    (is_over && s.from_seek) {
-                                                board_msg = s.board_state();
-                                            }
+                                            // The snapshot's own board predates what the stream
+                                            // and account know: the source, event, preference,
+                                            // a departure, earlier declines or a berserk.
+                                            let mut board_msg = s.board_state();
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
                                             }) {
@@ -5857,6 +5901,10 @@ fn spawn_game_stream(
                                         let result = match s.apply_stream_update(state) {
                                             Ok(Some(msg)) => {
                                                 readiness.accept_state(awaiting_start, Instant::now());
+                                                // An opponent's move ends their departure.
+                                                if s.opponent_departure.is_none() {
+                                                    (opponent_departure, departure_expiry) = (None, None);
+                                                }
                                                 Some(msg)
                                             }
                                             Ok(None) => None,
@@ -5884,6 +5932,7 @@ fn spawn_game_stream(
                                     opponent_departure = gone.gone.then_some(OpponentDeparture {
                                         claim_win_in_seconds: gone.claim_win_in_seconds,
                                     });
+                                    departure_expiry = gone.gone.then(|| Instant::now() + DEPARTURE_REFRESH_WINDOW);
                                     guard.as_mut()
                                         .filter(|s| s.game_id == game_id && s.is_stream_connected() && !s.awaiting_final_position())
                                         .map(|s| {

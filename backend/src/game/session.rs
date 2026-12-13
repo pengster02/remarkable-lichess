@@ -13,7 +13,7 @@ use crate::protocol::{
 };
 use shakmaty::{uci::UciMove, Chess, Color, Move, Position, Square};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 struct PendingMove {
@@ -102,6 +102,14 @@ pub struct GameSession {
     lapsed_draw_offer: Option<(String, Color)>,
     // Lichess ignores a new offer until 20 plies after your last one.
     own_draw_offer_ply: Option<usize>,
+    // Kept across a rebuilt session, as Lichess keeps it for the game.
+    pub takeback_declines: TakebackDeclines,
+    // The account's own takeback preference (lila Pref.Takeback): 1 never,
+    // 2 casual games only, 3 always; None until read, or if unreadable.
+    pub takeback_preference: Option<u8>,
+    // The start position's ply (lila Game.ply counts from the FEN's move
+    // number), for rules that count plies that way.
+    start_ply: usize,
     // The result card's terms, fixed from gameFull like opponent_player; the
     // mode and seek origin are filled in when the outcome is sent.
     rematch: Option<RematchTerms>,
@@ -191,6 +199,15 @@ fn you<'a>(full: &'a GameFull, your_color: &str) -> &'a crate::lichess::models::
 // the app creates no such game either. The opponent is left out where the
 // challenge specs refuse the increment (above 60 s), which a lobby seek allows
 // up to 180 s.
+// lila's absolute ply of a start position: (fullmove - 1) × 2, plus one
+// with Black to move. The standard start is ply 0.
+fn start_ply(initial_fen: &str) -> usize {
+    let mut fields = initial_fen.split_whitespace().skip(1);
+    let black = fields.next() == Some("b");
+    let fullmove = fields.nth(3).and_then(|field| field.parse::<usize>().ok()).unwrap_or(1).max(1);
+    (fullmove - 1) * 2 + usize::from(black)
+}
+
 fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<RematchTerms> {
     let your_color = known_color?;
     if full.tournament_id.is_some() {
@@ -240,6 +257,30 @@ impl OfferState {
 struct GameOffers {
     draw: OfferState,
     takeback: OfferState,
+    // Takebacks the account could propose but for a recent decline.
+    takeback_wait: Option<Duration>,
+}
+
+/// The account's declined takebacks (lila TakebackState): after one, the
+/// proposer waits min(n, 10)² × 10 s, and an accepted takeback starts both
+/// sides afresh. Lichess counts a proposal cancelled, or moved over by the
+/// opponent, as declined too, and answers 200 to a proposal it drops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TakebackDeclines {
+    count: u32,
+    last: Option<Instant>,
+}
+
+impl TakebackDeclines {
+    fn decline(&mut self, at: Instant) {
+        self.count += 1;
+        self.last = Some(at);
+    }
+
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        let delay = Duration::from_secs(u64::from(self.count.min(10)).pow(2) * 10);
+        self.last.map(|last| (last + delay).saturating_duration_since(now)).filter(|left| !left.is_zero())
+    }
 }
 
 fn player_identity(player: &crate::lichess::models::Player) -> PlayerIdentity {
@@ -350,7 +391,7 @@ fn to_board_state(
         HistoryDelivery::Unchanged => (None, None, None, None, None),
     };
     let move_count = state.moves.split_whitespace().count();
-    let offers = session.game_offers();
+    let offers = session.game_offers(now);
     let elapsed_ms = elapsed_whole_millis(session.state_received_at, now);
     let awaiting_final_position = session.awaiting_final_position && !state.is_terminal();
     let active = state.status == "started" && !awaiting_final_position;
@@ -418,6 +459,7 @@ fn to_board_state(
         draw_claim: (offers.draw.can_offer && is_threefold(&session.position, &session.position_history))
             .then_some("threefold"),
         can_offer_takeback: offers.takeback.can_offer,
+        takeback_available_in_ms: offers.takeback_wait.map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
         // Lichess's add-time endpoint forces past the opponent's preference
         // (Round.apiAddTime), so rated games allow it too. It answers 200 but
         // gives nothing once the opponent has 2 hours (Clock.moretimeable).
@@ -542,6 +584,9 @@ impl GameSession {
             clock_started,
             lapsed_draw_offer: None,
             own_draw_offer_ply: None,
+            takeback_declines: TakebackDeclines::default(),
+            takeback_preference: None,
+            start_ply: start_ply(&full.initial_fen),
             rematch: rematch_terms(full, known_color),
             from_seek: false,
             paired_event: None,
@@ -737,7 +782,7 @@ impl GameSession {
         self.event().is_some()
     }
 
-    fn game_offers(&self) -> GameOffers {
+    fn game_offers(&self, now: Instant) -> GameOffers {
         let state = &self.state;
         let (wdraw, bdraw) = self.draw_flags();
         let (draw_yours, draw_theirs, takeback_yours, takeback_theirs) =
@@ -746,22 +791,38 @@ impl GameSession {
             } else {
                 (wdraw, bdraw, state.wtakeback, state.btakeback)
             };
-        let playable = state.status == "started" && !self.awaiting_final_position
-            && self.move_history.len() >= 2;
+        let plies = self.move_history.len();
+        let started = state.status == "started" && !self.awaiting_final_position;
         // Lichess ignores draw offers to Stockfish, and in a Swiss before ply
-        // 60 (playerCanOfferDraw).
-        let swiss_prevents_draw = self.paired_event == Some(PairedEvent::Swiss) &&
-            self.move_history.len() < SWISS_DRAW_MIN_PLIES;
-        let eligible = playable && self.opponent_is_human && !swiss_prevents_draw;
-        // A human opponent's preference can refuse a rated takeback, and the
-        // Board API would drop that offer silently, so rated games stay out.
-        let takeback_eligible = playable && !self.is_mandatory() &&
-            (self.opponent_is_ai || (self.opponent_is_human && !self.rated));
+        // 60 (playerCanOfferDraw). Its ply count starts from the position's
+        // move number, so a custom start allows one from the first move.
+        let swiss_prevents_draw = self.paired_event == Some(PairedEvent::Swiss) && plies < SWISS_DRAW_MIN_PLIES;
+        let eligible = started && self.start_ply + plies >= 2 && self.opponent_is_human && !swiss_prevents_draw;
+        // Against Stockfish a takeback needs only your own move: one ply on
+        // its turn, two on yours (Takebacker playableByAi, opponent.isAi). A
+        // human opponent must have moved too (bothPlayersHaveMoved), and both
+        // players' preferences must allow it (isAllowedByPrefs): always, or
+        // casual games only. Lichess's default is always, but the opponent's
+        // is unseen; the account's own decides, and unread it allows casual
+        // games only, as the Board API drops a refused proposal silently.
+        let ai_to_move = self.position.turn().fold_wb("white", "black") != self.your_color;
+        let takeback_eligible = started && !self.is_mandatory() && if self.opponent_is_ai {
+            plies >= if ai_to_move { 1 } else { 2 }
+        } else {
+            plies >= 2 && self.opponent_is_human && match self.takeback_preference {
+                Some(1) => false,
+                Some(3) => true,
+                _ => !self.rated,
+            }
+        };
+        let takeback_wait = self.takeback_declines.wait(now)
+            .filter(|_| takeback_eligible && !takeback_yours && !takeback_theirs);
         // Lichess drops a repeated offer silently (Game.playerHasOfferedDrawRecently).
-        let draw_rested = self.own_draw_offer_ply.is_none_or(|ply| ply + 20 < self.move_history.len());
+        let draw_rested = self.own_draw_offer_ply.is_none_or(|ply| ply + 20 < plies);
         GameOffers {
             draw: OfferState::new(draw_yours, draw_theirs, eligible && draw_rested),
-            takeback: OfferState::new(takeback_yours, takeback_theirs, takeback_eligible),
+            takeback: OfferState::new(takeback_yours, takeback_theirs, takeback_eligible && takeback_wait.is_none()),
+            takeback_wait,
         }
     }
 
@@ -776,7 +837,7 @@ impl GameSession {
         if request.accept != matches!(intent, OfferIntent::Offer | OfferIntent::Accept) {
             return Err("Invalid offer action.");
         }
-        let offers = self.game_offers();
+        let offers = self.game_offers(boot_clock::now());
         let current = match action {
             GameAction::Draw => offers.draw,
             GameAction::Takeback => offers.takeback,
@@ -830,6 +891,7 @@ impl GameSession {
         prior_moves_before_prediction: Option<String>,
     ) -> anyhow::Result<(BackendMessage, bool)> {
         let previous_position_id = self.position_id;
+        let previous_plies = self.move_history.len();
         enum Change {
             Appended(String),
             Rebuilt(String, Chess),
@@ -898,6 +960,12 @@ impl GameSession {
                 moves.strip_prefix(previous.moves.as_str()).is_some_and(|rest| rest.starts_with(' '));
             // The side to move just had its standing offer declined by that move.
             let to_move = self.position.turn();
+            // Lichess sends no "back" for a Board or bot opponent, only for a
+            // web player's socket (RoundAsyncActor.setOnline). Their move is
+            // the sign; one still away is re-sent within a tick.
+            if extends && to_move.fold_wb("white", "black") == self.your_color {
+                self.opponent_departure = None;
+            }
             let declined = to_move.fold_wb(previous.wdraw && state.wdraw, previous.bdraw && state.bdraw);
             self.lapsed_draw_offer = (extends && declined).then(|| (moves.clone(), to_move));
             // A takeback forgets offers from the plies it removes (lila Rewind).
@@ -906,6 +974,14 @@ impl GameSession {
             self.position_id = next_position_id();
             self.legal = legal_moves(&self.position);
             self.last_move = last_move_from_uci_list(moves);
+        }
+        // A takeback that removes plies was accepted, which resets Lichess's
+        // count; a proposal of ours that goes without one was declined.
+        let proposing = |state: &GameState| if self.your_color == "black" { state.btakeback } else { state.wtakeback };
+        if self.move_history.len() < previous_plies && !self.opponent_is_ai {
+            self.takeback_declines = TakebackDeclines::default();
+        } else if proposing(&self.state) && !proposing(&state) {
+            self.takeback_declines.decline(boot_clock::now());
         }
         state.moves = moves.unwrap_or_else(|| std::mem::take(&mut self.state.moves));
         self.wire_moves = wire_moves;
@@ -1172,7 +1248,9 @@ mod tests {
 
     #[test]
     fn a_computer_game_can_take_back_but_not_offer_a_draw() {
-        for (moves, expected) in [("e2e4", false), ("e2e4 e7e5", true), ("e2e4 e7e5 g1f3", true)] {
+        // Lichess takes back your own move at once against Stockfish
+        // (Takebacker playableByAi): one ply on its turn, two on yours.
+        for (moves, expected) in [("", false), ("e2e4", true), ("e2e4 e7e5", true), ("e2e4 e7e5 g1f3", true)] {
             let mut full = sample_full(moves);
             full.black.id = None;
             full.black.ai_level = Some(3);
@@ -2575,6 +2653,95 @@ mod tests {
         assert_eq!(actions(&session), (false, true, false, true));
     }
 
+    // Takebacker.isAllowedByPrefs: both players' preferences must allow it,
+    // always or in casual games only. Only the account's own is known.
+    #[test]
+    fn takebacks_follow_the_accounts_own_preference() {
+        let takeback = |rated: bool, preference: Option<u8>| {
+            let mut full = sample_full("e2e4 e7e5");
+            full.rated = rated;
+            let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+            session.takeback_preference = preference;
+            actions(&session).2
+        };
+        for (preference, rated, casual) in [
+            (None, false, true), (Some(1), false, false), (Some(2), false, true), (Some(3), true, true),
+        ] {
+            assert_eq!((takeback(true, preference), takeback(false, preference)), (rated, casual), "{preference:?}");
+        }
+    }
+
+    // lila TakebackState: a declined proposal makes the proposer wait
+    // min(n, 10)² × 10 s; an accepted takeback starts afresh.
+    #[test]
+    fn a_declined_takeback_waits_as_lichess_does() {
+        let mut full = sample_full("e2e4 e7e5 g1f3 b8c6");
+        full.rated = false;
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let frame = |moves: &str, wtakeback: bool| serde_json::from_value::<GameState>(serde_json::json!({
+            "moves": moves, "wtime": 590000, "btime": 590000, "winc": 0, "binc": 0, "status": "started",
+            "wtakeback": wtakeback,
+        })).unwrap();
+        let takeback = |board: BackendMessage| match board {
+            BackendMessage::BoardState { can_offer_takeback, takeback_available_in_ms, .. } =>
+                (can_offer_takeback, takeback_available_in_ms.map(|ms| ms.div_ceil(1000))),
+            _ => panic!("expected BoardState"),
+        };
+        let offer = OfferRequest {
+            request_id: Some(1), accept: true, offer_intent: Some(OfferIntent::Offer), expected_position_id: None,
+        };
+        assert_eq!(takeback(session.board_state()), (true, None));
+        // Our proposal, then the opponent's decline: 10 s for the first.
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", true)).unwrap();
+        assert_eq!(takeback(session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", false)).unwrap()), (false, Some(10)));
+        assert!(session.validate_offer(GameAction::Takeback, offer).is_err());
+        // Once the wait is over the button is back; a second decline waits 40 s.
+        let aged = |session: &mut GameSession, seconds: u64| {
+            session.takeback_declines.last = session.takeback_declines.last.map(|last| last - Duration::from_secs(seconds));
+        };
+        aged(&mut session, 10);
+        assert_eq!(takeback(session.board_state()), (true, None));
+        assert!(session.validate_offer(GameAction::Takeback, offer).is_ok());
+        // The opponent moving over our proposal declines it too (MovePlayer).
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6 f1c4", true)).unwrap();
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6 f1c4 g8f6", false)).unwrap();
+        assert_eq!(takeback(session.board_state()), (false, Some(40)));
+        aged(&mut session, 40);
+        assert_eq!(takeback(session.board_state()), (true, None));
+        // An accepted takeback (plies removed) resets the count to 10 s next time.
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6 f1c4 g8f6", true)).unwrap();
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", false)).unwrap();
+        assert_eq!(takeback(session.board_state()), (true, None));
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", true)).unwrap();
+        assert_eq!(takeback(session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", false)).unwrap()), (false, Some(10)));
+        // The wait caps at the tenth decline: 1000 s.
+        session.takeback_declines.count = 14;
+        assert_eq!(takeback(session.board_state()).1, Some(1000));
+    }
+
+    // lila Game.playerCanOfferDraw counts g.ply from the start position's
+    // move number, so a custom start (a thematic arena) allows one at once.
+    #[test]
+    fn a_draw_can_be_offered_from_the_first_move_of_a_later_position() {
+        assert_eq!(start_ply("startpos"), 0);
+        assert_eq!(start_ply("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"), 1);
+        assert_eq!(start_ply("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"), 4);
+        assert_eq!(start_ply("8/8/8/8/8/8/8/K1k5 w - - 0 0"), 0);
+        let draw = |fen: Option<&str>, moves: &str| {
+            let mut full = sample_full(moves);
+            if let Some(fen) = fen {
+                full.variant.key = "fromPosition".into();
+                full.initial_fen = fen.into();
+            }
+            actions(&GameSession::from_game_full(&full, "my-id").unwrap().0).1
+        };
+        assert!(!draw(None, "e2e4"));
+        assert!(draw(None, "e2e4 e7e5"));
+        let later = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3";
+        assert!(draw(Some(later), ""));
+        assert!(draw(Some(later), "f1c4"));
+    }
+
     // Clock.moretimeable: Lichess answers 200 but gives nothing to a player
     // with 2 hours left, as in a 180-minute game.
     #[test]
@@ -3042,6 +3209,19 @@ mod lichess_round_tests {
         session.opponent_departure = Some(gone);
         let moved = session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
         assert!(matches!(moved, BackendMessage::BoardState { opponent_departure: Some(_), .. }));
+        // The opponent's own move shows they are back (Lichess sends no
+        // "back" for a Board or bot player), so the claim goes with it.
+        let state = |moves: &str| serde_json::from_value::<GameState>(serde_json::json!({
+            "moves": moves, "wtime": 590000, "btime": 590000, "winc": 0, "binc": 0, "status": "started",
+        })).unwrap();
+        session.apply_state_update(state("e2e4 e7e5 g1f3 b8c6")).unwrap();
+        assert_eq!(session.opponent_departure, None);
+        // Our own move keeps a standing departure, and a takeback does too.
+        session.opponent_departure = Some(gone);
+        session.apply_state_update(state("e2e4 e7e5 g1f3 b8c6 f1c4")).unwrap();
+        assert_eq!(session.claimable_departure(), Some(gone));
+        session.apply_state_update(state("e2e4 e7e5 g1f3")).unwrap();
+        assert_eq!(session.opponent_departure, Some(gone));
     }
 
     #[test]
