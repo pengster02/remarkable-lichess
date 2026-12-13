@@ -1575,6 +1575,7 @@ TestCase {
         ticking.position_id = 95
         ticking.takeback_offered_by_opponent = true
         ticking.white_time_ms = 290000
+        ticking.game_stream_connected = true
         ticking.legal_moves = [{from: "g1", to: "f3", promotion: null}]
         endpoint.reply(ticking)
         verify(board.takebackOfferStale, "a board still showing it holds on")
@@ -1597,6 +1598,68 @@ TestCase {
         again.legal_moves = [{from: "g1", to: "f3", promotion: null}]
         endpoint.reply(again)
         verify(accept.enabled && decline.enabled, "a new offer can be answered")
+    }
+
+    // A reconnect's snapshot may skip the board that dropped an answered
+    // offer, so an offer it shows is a new one to answer, whatever its ply. An
+    // answer completed after the snapshot still holds the offer it shows.
+    function test_aReconnectSnapshotsOfferIsANewOne_data() {
+        return [
+            {tag: "a decline, re-offered at its ply", decline: true},
+            {tag: "a decline on their turn, re-offered after their move", decline: true, theirTurn: true},
+            {tag: "an accept, re-offered after another move at its ply", replay: true},
+            {tag: "an accept on their turn, re-offered after their move", theirTurn: true},
+            {tag: "an accept answered after the snapshot", late: true}
+        ]
+    }
+
+    function test_aReconnectSnapshotsOfferIsANewOne(row) {
+        var afterD5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2"
+        var before = row.theirTurn ? state([start, afterE4], ["e4"], "black")
+                                   : state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        before.position_id = 95
+        before.takeback_offered_by_opponent = true
+        before.legal_moves = row.theirTurn ? [] : [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(before)
+        var accept = findChild(board, "offerAcceptButton")
+        var decline = findChild(board, "offerDeclineButton")
+        board.requestOfferAction("Takeback", row.decline ? "decline" : "accept")
+        compare(sentTakebacks().length, 1)
+        if (!row.late) answerTakeback(false)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "selected", retry_after_ms: 30000,
+                        wait_reason: "unavailable"})
+        if (!row.late) {
+            // The backend's own board while the stream is down is no snapshot.
+            before.game_stream_connected = false
+            before.white_time_ms = 295000
+            endpoint.reply(before)
+            verify(board.takebackOfferStale, "held until the snapshot")
+        }
+        var snapshot = row.replay ? state([start, afterE4, afterD5], ["e4", "d5"], "white")
+                                  : state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.position_id = row.replay ? 98 : (row.theirTurn ? 97 : 95)
+        snapshot.takeback_offered_by_opponent = true
+        snapshot.game_stream_connected = true
+        snapshot.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(snapshot)
+        verify(!board.streamReconnecting)
+        if (row.late) answerTakeback(false)
+        findChild(board, "takebackLandingWait").triggered()
+        verify(!board.takebackAwaitingBoard)
+        compare(board.incomingOffer, "takeback")
+        snapshot.white_time_ms = 280000
+        delete snapshot.game_stream_connected
+        endpoint.reply(snapshot)
+        var count = sentTakebacks().length
+        if (row.late) {
+            verify(board.takebackOfferStale, "the offer the snapshot showed was answered")
+            verify(!accept.enabled && !decline.enabled)
+            return
+        }
+        verify(!board.takebackOfferStale)
+        verify(accept.enabled && decline.enabled, "the new offer can be answered")
+        board.respondToOffer("decline")
+        compare(sentTakebacks().length, count + 1)
     }
 
     // A resumed request names no intent: a cancel is watched as an offer would
