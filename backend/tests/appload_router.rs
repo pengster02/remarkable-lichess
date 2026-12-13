@@ -4506,6 +4506,7 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     let failed = reply_to(&mut frontend, "SeekFailed", 120);
     assert_eq!(failed["message"], "Lichess game creation is temporarily unavailable. Try again in 30s.", "{failed}");
     assert_eq!(failed["wait_reason"], "unavailable", "{failed}");
+    assert!(failed.get("held_routes").is_none(), "an outage holds every route: {failed}");
     assert!((25_000..=30_000).contains(&failed["retry_after_ms"].as_u64().unwrap()), "{failed}");
 
     frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 121}));
@@ -4531,6 +4532,7 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     let limited = reply_to(&mut frontend, "ChallengeCreateFailed", 122);
     assert_eq!(limited["message"], "Lichess is limiting game creation. Try again in 60s.", "{limited}");
     assert!(limited["wait_reason"].is_null(), "a rate limit is not an outage: {limited}");
+    assert!(limited.get("held_routes").is_none(), "the account's own limit: {limited}");
     assert!((55_000..=60_000).contains(&limited["retry_after_ms"].as_u64().unwrap()), "{limited}");
 
     lichess.route(AI, 201, json!({"id": "g2", "variant": {"key": "standard"}}));
@@ -4636,9 +4638,11 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 135}));
     let limited = reply_to(&mut frontend, "SeekFailed", 135);
     assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{limited}");
+    assert_eq!(limited["held_routes"], "seeks_and_computer", "{limited}");
     frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 136}));
     let waiting = reply_to(&mut frontend, "MatchCreationFailed", 136);
     assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
+    assert_eq!(waiting["held_routes"], "seeks_and_computer", "{waiting}");
     assert_eq!(posted(&lichess, AI), 0, "a computer game shares the seek's limit: {:#?}", lichess.requests());
     lichess.route(OPEN, 200, json!({
         "id": "open1", "url": "https://lichess.org/open1", "status": "created",
@@ -4652,8 +4656,10 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     frontend.send(json!({"type": "CreateOpenChallenge", "minutes": 5, "increment": 3, "rated": false, "request_id": 138}));
     let limited = reply_to(&mut frontend, "MatchCreationFailed", 138);
     assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{limited}");
+    assert_eq!(limited["held_routes"], "challenges_and_links", "{limited}");
     let waiting = challenge(&mut frontend, 139);
     assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
+    assert_eq!(waiting["held_routes"], "challenges_and_links", "not the account's own limit: {waiting}");
     assert_eq!(posted(&lichess, FRIEND), 0, "a challenge shares the link's limit: {:#?}", lichess.requests());
     assert_eq!(reloaded_waits(&mut frontend), ["challenges_and_links", "seeks_and_computer"]);
 }

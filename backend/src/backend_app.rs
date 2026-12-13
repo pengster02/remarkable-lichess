@@ -1165,29 +1165,32 @@ impl MatchRequest {
     }
 
     fn failure(&self, message: String) -> BackendMessage {
-        self.failed_reply(message, None, None)
+        self.failed_reply(message, None, None, None)
     }
 
-    fn cooling_down(&self, remaining: Duration, reason: ReadWaitReason) -> BackendMessage {
+    fn cooling_down(
+        &self, remaining: Duration, reason: ReadWaitReason, held_routes: Option<CreationRoutes>,
+    ) -> BackendMessage {
         let retry_after_ms = retry_wait_ms(remaining);
         self.failed_reply(
             game_creation_wait_message(reason, Some(retry_after_ms)), Some(retry_after_ms),
-            reason.explicit_unavailability(),
+            reason.explicit_unavailability(), held_routes,
         )
     }
 
     fn failed_reply(
         &self, message: String, retry_after_ms: Option<u64>, wait_reason: Option<ReadWaitReason>,
+        held_routes: Option<CreationRoutes>,
     ) -> BackendMessage {
         match (self.request_id, &self.kind) {
             (Some(request_id), MatchKind::Seek { .. }) => {
-                BackendMessage::SeekFailed { request_id, message, retry_after_ms, wait_reason }
+                BackendMessage::SeekFailed { request_id, message, retry_after_ms, wait_reason, held_routes }
             }
             (Some(request_id), MatchKind::Direct { .. }) => {
-                BackendMessage::ChallengeCreateFailed { request_id, message, retry_after_ms, wait_reason }
+                BackendMessage::ChallengeCreateFailed { request_id, message, retry_after_ms, wait_reason, held_routes }
             }
             (Some(request_id), _) => {
-                BackendMessage::MatchCreationFailed { request_id, message, retry_after_ms, wait_reason }
+                BackendMessage::MatchCreationFailed { request_id, message, retry_after_ms, wait_reason, held_routes }
             }
             (None, _) => BackendMessage::ErrorMsg { message },
         }
@@ -1608,11 +1611,12 @@ fn game_creation_wait_message(reason: ReadWaitReason, left_ms: Option<u64>) -> S
 /// (`explicit_unavailability`), so a timed refusal without one is a rate limit.
 fn aged_outcome(outcome: &BackendMessage, elapsed: Duration) -> BackendMessage {
     let mut outcome = outcome.clone();
-    if let BackendMessage::SeekFailed { retry_after_ms, wait_reason, message, .. } = &mut outcome {
+    if let BackendMessage::SeekFailed { retry_after_ms, wait_reason, message, held_routes, .. } = &mut outcome {
         if let Some(wait) = *retry_after_ms {
             let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
             *retry_after_ms = Some(wait.saturating_sub(elapsed_ms)).filter(|&left| left > 0);
             *message = game_creation_wait_message(wait_reason.unwrap_or(ReadWaitReason::RateLimited), *retry_after_ms);
+            *held_routes = held_routes.filter(|_| retry_after_ms.is_some());
         }
     }
     outcome
@@ -3112,11 +3116,12 @@ impl LichessBackend {
         }
         stop_game_request(&mut self.pending_match).await;
         let challenge_wait = matches!(request.kind, MatchKind::Direct { .. })
-            .then(|| self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref())).flatten();
+            .then(|| self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref())).flatten()
+            .map(|(remaining, reason)| (remaining, reason, None));
         let wait = self.match_creation_waits.remaining_for(&request.kind).into_iter().chain(challenge_wait)
-            .max_by_key(|(remaining, _)| *remaining);
-        if let Some((remaining, reason)) = wait {
-            self.send(replier, &request.cooling_down(remaining, reason));
+            .max_by_key(|(remaining, ..)| *remaining);
+        if let Some((remaining, reason, held_routes)) = wait {
+            self.send(replier, &request.cooling_down(remaining, reason, held_routes));
             return;
         }
         let request_id = request.request_id;
@@ -6425,16 +6430,26 @@ struct MatchWaits {
 }
 
 impl MatchWaits {
-    fn route(&self, kind: &MatchKind) -> &HeaderRetryCooldown {
+    fn routes_of(kind: &MatchKind) -> CreationRoutes {
         match kind {
-            MatchKind::Seek { .. } | MatchKind::Computer { .. } => &self.setups,
-            MatchKind::Direct { .. } | MatchKind::Open { .. } => &self.links,
+            MatchKind::Seek { .. } | MatchKind::Computer { .. } => CreationRoutes::SeeksAndComputer,
+            MatchKind::Direct { .. } | MatchKind::Open { .. } => CreationRoutes::ChallengesAndLinks,
         }
     }
 
-    fn remaining_for(&self, kind: &MatchKind) -> Option<(Duration, ReadWaitReason)> {
-        [&self.all, self.route(kind)].into_iter().filter_map(HeaderRetryCooldown::remaining_with_reason)
-            .max_by_key(|(remaining, _)| *remaining)
+    fn route(&self, kind: &MatchKind) -> &HeaderRetryCooldown {
+        match Self::routes_of(kind) {
+            CreationRoutes::SeeksAndComputer => &self.setups,
+            CreationRoutes::ChallengesAndLinks => &self.links,
+        }
+    }
+
+    // The longest wait that holds this kind, with the routes it holds when it
+    // is a group's rather than an outage's.
+    fn remaining_for(&self, kind: &MatchKind) -> Option<(Duration, ReadWaitReason, Option<CreationRoutes>)> {
+        [(&self.all, None), (self.route(kind), Some(Self::routes_of(kind)))].into_iter()
+            .filter_map(|(wait, routes)| wait.remaining_with_reason().map(|(remaining, reason)| (remaining, reason, routes)))
+            .max_by_key(|(remaining, ..)| *remaining)
     }
 
     // Each wait with the routes it holds, None for all of them.
@@ -6457,14 +6472,25 @@ struct MatchCooldowns {
 
 impl MatchCooldowns {
     // A challenge's rate limit is the challenger's own.
-    fn start_wait(&self, kind: &MatchKind, error: &anyhow::Error) -> Option<(Duration, ReadWaitReason)> {
+    fn start_wait(
+        &self, kind: &MatchKind, error: &anyhow::Error,
+    ) -> Option<(Duration, ReadWaitReason, Option<CreationRoutes>)> {
         let wait = RetryWait::after_error(error)?;
-        match (wait.reason, kind, self.account_id.clone()) {
-            (ReadWaitReason::Unavailable, ..) => self.waits.all.set(wait),
-            (ReadWaitReason::RateLimited, MatchKind::Direct { .. }, Some(account_id)) => self.challenges.set(wait, account_id),
-            (ReadWaitReason::RateLimited, ..) => self.waits.route(kind).set(wait),
-        }
-        Some((wait.duration, wait.reason))
+        let held_routes = match (wait.reason, kind, self.account_id.clone()) {
+            (ReadWaitReason::Unavailable, ..) => {
+                self.waits.all.set(wait);
+                None
+            }
+            (ReadWaitReason::RateLimited, MatchKind::Direct { .. }, Some(account_id)) => {
+                self.challenges.set(wait, account_id);
+                None
+            }
+            (ReadWaitReason::RateLimited, ..) => {
+                self.waits.route(kind).set(wait);
+                Some(MatchWaits::routes_of(kind))
+            }
+        };
+        Some((wait.duration, wait.reason, held_routes))
     }
 }
 
@@ -6578,7 +6604,7 @@ async fn run_match_request(
             return;
         }
         Err((error, wait)) => match wait {
-            Some((remaining, reason)) => request.cooling_down(remaining, reason),
+            Some((remaining, reason, held_routes)) => request.cooling_down(remaining, reason, held_routes),
             None => request.failure(user_facing_reason(&error)),
         },
     };
@@ -8881,24 +8907,27 @@ mod correspondence_post_replay_tests {
             kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
             minutes: 0, increment: 0, days: Some(5), request_id: Some(104),
         };
-        let refused = |message: &str, retry_after_ms, wait_reason| BackendMessage::SeekFailed {
-            request_id: 104, message: message.into(), retry_after_ms, wait_reason,
+        let refused = |message: &str, retry_after_ms, wait_reason, held_routes| BackendMessage::SeekFailed {
+            request_id: 104, message: message.into(), retry_after_ms, wait_reason, held_routes,
         };
-        let limited = seek.cooling_down(Duration::from_secs(60), ReadWaitReason::RateLimited);
-        assert_eq!(limited, refused("Lichess is limiting game creation. Try again in 60s.", Some(60_000), None));
+        let setups = Some(CreationRoutes::SeeksAndComputer);
+        let limited = seek.cooling_down(Duration::from_secs(60), ReadWaitReason::RateLimited, setups);
+        assert_eq!(limited, refused("Lichess is limiting game creation. Try again in 60s.", Some(60_000), None, setups));
         let aged = |outcome: &BackendMessage, elapsed| aged_outcome(outcome, Duration::from_millis(elapsed));
-        assert_eq!(aged(&limited, 20_500), refused("Lichess is limiting game creation. Try again in 40s.", Some(39_500), None));
+        assert_eq!(aged(&limited, 20_500),
+            refused("Lichess is limiting game creation. Try again in 40s.", Some(39_500), None, setups));
         for elapsed in [60_000, 90_000] {
-            assert_eq!(aged(&limited, elapsed), refused("Lichess was limiting game creation.", None, None),
+            assert_eq!(aged(&limited, elapsed), refused("Lichess was limiting game creation.", None, None, None),
                 "a wait that has run out is dropped, and the message no longer counts down");
         }
-        let unavailable = seek.cooling_down(Duration::from_secs(30), ReadWaitReason::Unavailable);
+        let unavailable = seek.cooling_down(Duration::from_secs(30), ReadWaitReason::Unavailable, None);
         let reason = Some(ReadWaitReason::Unavailable);
         assert_eq!(aged(&unavailable, 10_000),
-            refused("Lichess game creation is temporarily unavailable. Try again in 20s.", Some(20_000), reason));
-        assert_eq!(aged(&unavailable, 30_000), refused("Lichess game creation was temporarily unavailable.", None, reason));
+            refused("Lichess game creation is temporarily unavailable. Try again in 20s.", Some(20_000), reason, None));
+        assert_eq!(aged(&unavailable, 30_000),
+            refused("Lichess game creation was temporarily unavailable.", None, reason, None));
         // A refusal with no wait, and a posted seek, are repeated as they were.
-        let plain = refused("Lichess refused this seek.", None, None);
+        let plain = refused("Lichess refused this seek.", None, None, None);
         assert_eq!(aged(&plain, 5_000), plain);
         assert_eq!(aged_outcome(&posted(), Duration::from_secs(5)), posted());
 

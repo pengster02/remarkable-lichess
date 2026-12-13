@@ -1049,6 +1049,9 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // Set when an address-wide wait for a group of routes refused it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_routes: Option<CreationRoutes>,
     },
     SeekEnded {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1079,6 +1082,8 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_routes: Option<CreationRoutes>,
     },
     ChallengeResolved {
         game_id: String,
@@ -1151,6 +1156,8 @@ pub enum BackendMessage {
         // Parsing display text couples Setup to copy. A separate notice could miss a deadline update.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held_routes: Option<CreationRoutes>,
     },
     MatchCreationCooldown {
         retry_after_ms: u64,
@@ -2666,16 +2673,18 @@ mod tests {
     #[test]
     fn game_creation_cooldown_preserves_ordinary_failure_messages() {
         let reply = BackendMessage::SeekFailed {
-            request_id: 9, message: "Denied".into(), retry_after_ms: None, wait_reason: None,
+            request_id: 9, message: "Denied".into(), retry_after_ms: None, wait_reason: None, held_routes: None,
         };
         assert_eq!(serde_json::to_value(reply).unwrap(), serde_json::json!({
             "type": "SeekFailed", "request_id": 9, "message": "Denied",
         }));
         let reply = BackendMessage::MatchCreationFailed {
             request_id: 9, message: "Try again shortly".into(), retry_after_ms: Some(60000), wait_reason: None,
+            held_routes: Some(CreationRoutes::ChallengesAndLinks),
         };
         assert_eq!(serde_json::to_value(reply).unwrap(), serde_json::json!({
             "type": "MatchCreationFailed", "request_id": 9, "message": "Try again shortly", "retry_after_ms": 60000,
+            "held_routes": "challenges_and_links",
         }));
         let maintenance = BackendMessage::MatchCreationCooldown {
             retry_after_ms: 4000, wait_reason: Some(ReadWaitReason::Unavailable), challenges_only: false,
