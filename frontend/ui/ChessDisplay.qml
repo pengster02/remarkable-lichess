@@ -203,8 +203,9 @@ QtObject {
         if (status === "outoftime") return "Time forfeit"
         if (status === "cheat") return "Cheat detected"
         if (status === "noStart") return "First move deadline missed"
-        if (status === "unknownFinish") return "Unknown finish"
-        if (status === "insufficientMaterialClaim") return "Insufficient material"
+        // As lila's gameEndStatus words them, and the backend's labels.
+        if (status === "unknownFinish") return "Finished"
+        if (status === "insufficientMaterialClaim") return "Draw claimed: insufficient material"
         if (status === "variantEnd") return "Variant ending"
         return humanizeIdentifier(status)
     }
