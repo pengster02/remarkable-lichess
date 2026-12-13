@@ -644,6 +644,19 @@ Minimum emulator smoke test:
   Confirm, as lila's `sendMove` skips confirmation for premoves.
   A premove can be queued once the preview of your own move shows; a rejected
   move cancels it.
+- A move and a takeback request are never sent together. Lichess's move and
+  takeback endpoints name no ply, and the backend refuses either one while the
+  other is being sent ("Wait for the takeback to be sent.", "Wait for your move
+  to be sent."), so the board never asks. While a takeback offer, accept,
+  decline or cancel is on its way (`takebackPosting`), taps and drags on your
+  turn do nothing, as while your own move is sent; a parked move's Confirm and
+  a move's piece picker wait; and a premove that comes due waits for the
+  answer, then plays if it is still legal. While your move is sent
+  (`moveSending`), Offer takeback and Accept takeback are off, in Game actions
+  and on the status line; Decline, Cancel and a draw's answer are not held.
+  Offering or accepting a takeback drops a queued premove and a premove's piece
+  picker, as lila's `takebackYes` (which does both) cancels the premove and
+  the promotion choice.
 - Confirm moves is a choice persisted as `confirm_moves` (`never`,
   `correspondence`, `correspondence_unlimited`, `always`; lichess mobile's
   choices for lila's `submitMove`) and validated in `settings.rs`. It reads
