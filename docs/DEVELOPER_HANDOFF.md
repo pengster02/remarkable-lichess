@@ -420,15 +420,16 @@ Minimum emulator smoke test:
   games never arrive. The status line's right slot shows it, plain and elided
   at 30 px in its own UI refresh area, until your next move lands; the
   final-position notice outranks it. `SendChat` accepts only lila's presets
-  (`START_PRESETS`, `END_PRESETS`) and keeps a sent log for the 32 games used
-  most recently, outside the game stream, so neither a reloaded frontend nor a
-  return from another game (each visit is a new board) can send one twice;
-  main.qml's `chatMemory` shows those presets sent on the new board. Start
-  presets sit in Actions while fewer than five plies have been played since
-  the game's start, lila's `steps.length < 6` (the strip slot holds the
-  recent moves); end presets take the blank status band beside the result
-  card, above the result dock and behind the same `TapGuard`, so the card is
-  not changed.
+  (`START_PRESETS`, `END_PRESETS`) and keeps a sent log, for each account,
+  of the 32 games used most recently, outside the game stream, so neither a
+  reloaded frontend, a return from another game (each visit is a new board)
+  nor a return to the account can send one twice; main.qml's `chatMemory`,
+  also kept per account through sign-outs and switches, shows those presets
+  sent on the new board. Start presets sit in Actions while fewer than five
+  plies have been played since the game's start, lila's `steps.length < 6`
+  (the strip slot holds the recent moves); end presets take the blank status
+  band beside the result card, above the result dock and behind the same
+  `TapGuard`, so the card is not changed.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -777,12 +778,13 @@ Minimum emulator smoke test:
   (the POST times out after 20 s) stops holding New game back but is kept
   (up to `SeekMemory.postingLimit`) to record a late answer, since the age
   is wall-clock time; one dated after now (the clock went back) stops
-  holding too, as its age is unknown, and an expired one never holds again. A sign-in as another account, with or without a sign-out, clears
-  `SeekMemory` and the sent-preset log, and rebuilds an open Home, so the
-  old account's invitations are neither shown nor counted as having left a
-  read. The open screen is closed before those resets, so New game's
-  teardown cannot leave the old account's closed seek to open a game for
-  the new one. Link or QR code mode stays real-time.
+  holding too, as its age is unknown, and an expired one never holds again. A
+  sign-in as another account, with or without a sign-out, clears `SeekMemory`
+  (sent presets are kept per account) and rebuilds an open Home, so the old
+  account's invitations are neither shown nor counted as having left a read.
+  The open screen is closed before those resets, so New game's teardown cannot
+  leave the old account's closed seek to open a game for the new one. Link or
+  QR code mode stays real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch

@@ -39,25 +39,30 @@ Rectangle {
     // every ongoing game's start when it reconnects; only a start not seen
     // before can be the join of a seek posted since.
     property var accountStartsSeen: []
-    // Chat presets Lichess took, per game, for this app session. Every visit
-    // to a game is a new board (Next game, Back then Resume), and each preset
-    // goes once per game: a revisited board shows it sent, not ready again.
-    // The message router records every ChatSent here; the backend refuses a
-    // second post either way (backend/src/chat.rs).
+    // Chat presets Lichess took, per account and game, for this app session.
+    // Every visit to a game is a new board (Next game, Back then Resume), and
+    // each preset goes once per game: a revisited board shows it sent, not
+    // ready again. The message router records every ChatSent here; the
+    // backend refuses a second post either way and keeps each account's log
+    // through sign-outs and switches (backend/src/chat.rs), so this keeps
+    // each account's too: back on an account, its presets still show sent.
     readonly property QtObject chatMemory: QtObject {
+        // Lichess user ID (the lower-cased username) -> game ID -> presets.
         property var sent: ({})
+        readonly property string account: root.username.toLowerCase()
         function sentIn(gameId) {
-            return (sent[gameId] || []).slice()
+            var games = sent[account] || {}
+            return (games[gameId] || []).slice()
         }
         function remember(gameId, preset) {
-            var known = sent[gameId] || []
+            var games = sent[account] || {}
+            var known = games[gameId] || []
             if (known.indexOf(preset) !== -1) return
+            var nextGames = Object.assign({}, games)
+            nextGames[gameId] = known.concat([preset])
             var next = Object.assign({}, sent)
-            next[gameId] = known.concat([preset])
+            next[account] = nextGames
             sent = next
-        }
-        function reset() {
-            sent = ({})
         }
     }
     property int accountGamesRequestId: 0
@@ -1178,7 +1183,6 @@ Rectangle {
         // the next account to sign in starts from the defaults.
         SeekMemory.reset()
         root.stagedSeekPosting = null
-        root.chatMemory.reset()
         root.forgetSpeedRatings()
         root.forgetAccountGames()
         root.hasToken = false
@@ -1496,10 +1500,9 @@ Rectangle {
                     pgnExport.reset()
                     root.forgetSpeedRatings()
                     root.forgetAccountGames()
-                    // The old account's posts, failures and sent presets are not
-                    // the new one's, even when no sign-out came between them.
+                    // The old account's posts and failures are not the new
+                    // one's, even when no sign-out came between them.
                     SeekMemory.reset()
-                    root.chatMemory.reset()
                 }
                 if (!root.hasToken) {
                     // A replayed sign-in does not check the network. Keeping the
