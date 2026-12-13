@@ -4351,6 +4351,8 @@ fn a_revoked_token_signs_out_from_any_request() {
 /// waits out the minute on the tablet, a reloaded screen is told only
 /// challenges wait, another account is not held and the account finds its
 /// wait again on signing back in, and another account's challenge is posted.
+/// A rate-limited seek holds computer games but not links, and a rate-limited
+/// link holds challenges; a reloaded screen is told which routes each holds.
 #[cfg(feature = "test-endpoint")]
 fn game_creation_waits_out_maintenance_and_rate_limits() {
     const SEEK: &str = "POST /api/board/seek";
@@ -4479,6 +4481,48 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     let waiting = reply_to(&mut frontend, "MatchCreationFailed", 134);
     assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
     assert_eq!(posted(&lichess, AI), 1, "the wait is kept: {:#?}", lichess.requests());
+    drop(frontend);
+
+    // A seek's rate limit is setupPost's, which computer games share and
+    // links do not; a link's is the address's challenge limit, which
+    // challenges to a player share. A reloaded screen is told which wait
+    // holds which routes.
+    const OPEN: &str = "POST /api/challenge/open";
+    let (lichess, mut frontend) = signed_in("creation-routes");
+    let reloaded_waits = |frontend: &mut Frontend| {
+        frontend.send_raw(NEW_COORDINATOR, "");
+        let mut replies = frontend.read_until("the sign-in again", |replies| has_type(replies, "TokenVerified"));
+        frontend.send(json!({"type": "RequestSettings"}));
+        replies.extend(frontend.read_until("the settings after the reload", |replies| has_type(replies, "SettingsState")));
+        let mut routes = replies.iter().filter(|reply| reply["type"] == "MatchCreationCooldown")
+            .map(|reply| reply["held_routes"].as_str().unwrap_or("every route").to_owned()).collect::<Vec<_>>();
+        routes.sort();
+        routes
+    };
+    lichess.route(SEEK, 429, json!({"error": "Too many requests"}));
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 135}));
+    let limited = reply_to(&mut frontend, "SeekFailed", 135);
+    assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{limited}");
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 136}));
+    let waiting = reply_to(&mut frontend, "MatchCreationFailed", 136);
+    assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
+    assert_eq!(posted(&lichess, AI), 0, "a computer game shares the seek's limit: {:#?}", lichess.requests());
+    lichess.route(OPEN, 200, json!({
+        "id": "open1", "url": "https://lichess.org/open1", "status": "created",
+        "urlWhite": "https://lichess.org/open1?color=white", "urlBlack": "https://lichess.org/open1?color=black",
+    }));
+    frontend.send(json!({"type": "CreateOpenChallenge", "minutes": 5, "increment": 3, "rated": false, "request_id": 137}));
+    reply_to(&mut frontend, "OpenChallengeCreated", 137);
+    assert_eq!(reloaded_waits(&mut frontend), ["seeks_and_computer"]);
+
+    lichess.route(OPEN, 429, json!({"error": "Too many requests"}));
+    frontend.send(json!({"type": "CreateOpenChallenge", "minutes": 5, "increment": 3, "rated": false, "request_id": 138}));
+    let limited = reply_to(&mut frontend, "MatchCreationFailed", 138);
+    assert!(limited["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{limited}");
+    let waiting = challenge(&mut frontend, 139);
+    assert!(waiting["message"].as_str().unwrap().starts_with("Lichess is limiting game creation."), "{waiting}");
+    assert_eq!(posted(&lichess, FRIEND), 0, "a challenge shares the link's limit: {:#?}", lichess.requests());
+    assert_eq!(reloaded_waits(&mut frontend), ["challenges_and_links", "seeks_and_computer"]);
 }
 
 /// AppLoad reopens the app while a game is on: the backend keeps the sign-in

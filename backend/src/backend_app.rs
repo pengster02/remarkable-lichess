@@ -20,7 +20,7 @@ use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{AccountPreferences, GameHistoryFilters, HistoryGame, Perfs};
 use crate::pgn_export::PgnGameId;
 use crate::protocol::{
-    BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
+    BackendMessage, CachedHomeGames, ChallengeInfo, CreationRoutes, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
     MoveAnalysis, OngoingGameSummary,
     OpeningExplorerRequest, RatingRange, RatingSummary, ReadWaitReason, ReviewGameDetails,
@@ -1868,11 +1868,10 @@ pub struct LichessBackend {
     // deadline would also block requests needed for games already in progress.
     // Per-method waits let a different creation route submit early. A global
     // gate would also pause live play and invitation responses.
-    match_creation_cooldown: HeaderRetryCooldown,
-    // Lichess limits challenges to a player per user (Limiters.challengeUser)
-    // and seeks, computer games and open challenges per address (setupPost,
-    // challenge.create.ip), so a rate-limited challenge holds only challenges,
-    // and only for the account that met it, through a switch to another.
+    match_creation_waits: MatchWaits,
+    // Lichess limits challenges to a player per user (Limiters.challengeUser),
+    // so a rate-limited challenge holds only challenges, and only for the
+    // account that met it, through a switch to another.
     challenge_creation_cooldown: AccountWait,
     // Each account's sent chat presets, kept through sign-outs and switches:
     // `chat_presets` is the signed-in account's.
@@ -1970,7 +1969,7 @@ impl LichessBackend {
             pending_match: None,
             pending_match_posts_seek: false,
             correspondence_post: Arc::new(std::sync::Mutex::new(None)),
-            match_creation_cooldown: HeaderRetryCooldown::default(),
+            match_creation_waits: MatchWaits::default(),
             challenge_creation_cooldown: AccountWait::default(),
             account_chat_presets: HashMap::new(),
             account_stream: None,
@@ -3069,7 +3068,7 @@ impl LichessBackend {
         stop_game_request(&mut self.pending_match).await;
         let challenge_wait = matches!(request.kind, MatchKind::Direct { .. })
             .then(|| self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref())).flatten();
-        let wait = self.match_creation_cooldown.remaining_with_reason().into_iter().chain(challenge_wait)
+        let wait = self.match_creation_waits.remaining_for(&request.kind).into_iter().chain(challenge_wait)
             .max_by_key(|(remaining, _)| *remaining);
         if let Some((remaining, reason)) = wait {
             self.send(replier, &request.cooling_down(remaining, reason));
@@ -3097,7 +3096,7 @@ impl LichessBackend {
                 challenge_declines: self.account_stream.as_ref().map(|account| account.challenge_declines.clone()),
             },
             MatchCooldowns {
-                all: self.match_creation_cooldown.clone(),
+                waits: self.match_creation_waits.clone(),
                 challenges: self.challenge_creation_cooldown.clone(),
                 account_id: self.my_id.clone(),
             },
@@ -3111,7 +3110,7 @@ impl LichessBackend {
         if let Some((remaining, reason)) = self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref()) {
             self.send(replier, &BackendMessage::MatchCreationCooldown {
                 retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
-                challenges_only: true,
+                challenges_only: true, held_routes: None,
             });
         }
     }
@@ -6354,24 +6353,55 @@ async fn next_stream_line(
     tokio::time::timeout(idle_timeout, lines.next()).await
 }
 
+// The address-wide creation waits. An outage holds every route; a rate
+// limit holds the routes Lichess counts together: seeks and computer games
+// share setupPost, challenges and open links challenge.create.ip.
+#[derive(Clone, Default)]
+struct MatchWaits {
+    all: HeaderRetryCooldown,
+    setups: HeaderRetryCooldown,
+    links: HeaderRetryCooldown,
+}
+
+impl MatchWaits {
+    fn route(&self, kind: &MatchKind) -> &HeaderRetryCooldown {
+        match kind {
+            MatchKind::Seek { .. } | MatchKind::Computer { .. } => &self.setups,
+            MatchKind::Direct { .. } | MatchKind::Open { .. } => &self.links,
+        }
+    }
+
+    fn remaining_for(&self, kind: &MatchKind) -> Option<(Duration, ReadWaitReason)> {
+        [&self.all, self.route(kind)].into_iter().filter_map(HeaderRetryCooldown::remaining_with_reason)
+            .max_by_key(|(remaining, _)| *remaining)
+    }
+
+    // Each wait with the routes it holds, None for all of them.
+    fn held(&self) -> [(&HeaderRetryCooldown, Option<CreationRoutes>); 3] {
+        [
+            (&self.all, None),
+            (&self.setups, Some(CreationRoutes::SeeksAndComputer)),
+            (&self.links, Some(CreationRoutes::ChallengesAndLinks)),
+        ]
+    }
+}
+
 #[derive(Clone)]
 struct MatchCooldowns {
-    all: HeaderRetryCooldown,
+    waits: MatchWaits,
     challenges: AccountWait,
     // The account the request is made for.
     account_id: Option<String>,
 }
 
 impl MatchCooldowns {
-    // An outage holds every creation route; a challenge's rate limit is the
-    // challenger's own.
+    // A challenge's rate limit is the challenger's own.
     fn start_wait(&self, kind: &MatchKind, error: &anyhow::Error) -> Option<(Duration, ReadWaitReason)> {
         let wait = RetryWait::after_error(error)?;
-        match self.account_id.clone().filter(|_| {
-            matches!(kind, MatchKind::Direct { .. }) && wait.reason == ReadWaitReason::RateLimited
-        }) {
-            Some(account_id) => self.challenges.set(wait, account_id),
-            None => self.all.set(wait),
+        match (wait.reason, kind, self.account_id.clone()) {
+            (ReadWaitReason::Unavailable, ..) => self.waits.all.set(wait),
+            (ReadWaitReason::RateLimited, MatchKind::Direct { .. }, Some(account_id)) => self.challenges.set(wait, account_id),
+            (ReadWaitReason::RateLimited, ..) => self.waits.route(kind).set(wait),
         }
         Some((wait.duration, wait.reason))
     }
@@ -7236,11 +7266,13 @@ impl AppLoadBackend for LichessBackend {
                 }
             }
             self.handle_request_settings(replier);
-            if let Some((remaining, reason)) = self.match_creation_cooldown.remaining_with_reason() {
-                self.send(replier, &BackendMessage::MatchCreationCooldown {
-                    retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
-                    challenges_only: false,
-                });
+            for (wait, held_routes) in self.match_creation_waits.held() {
+                if let Some((remaining, reason)) = wait.remaining_with_reason() {
+                    self.send(replier, &BackendMessage::MatchCreationCooldown {
+                        retry_after_ms: retry_wait_ms(remaining), wait_reason: reason.explicit_unavailability(),
+                        challenges_only: false, held_routes,
+                    });
+                }
             }
             self.send_challenge_wait(replier);
             if let Some((remaining, reason)) = self.challenge_action_cooldown.remaining_with_reason() {
