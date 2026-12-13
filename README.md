@@ -525,6 +525,15 @@ and every best move and suggested line survives the legality checks:
 REAL_GAMES=/path/to/games.ndjson cargo test --release --features transport --lib real_analysed -- --ignored
 ```
 
+The same exports check robustness too: every field of a game, of its
+`gameFull` and of a mid-game `gameState` is replaced in turn by a value of
+another shape or out of range, and nothing that still parses may panic the
+session, History or Review (`MANGLE_GAMES` caps the games, 300 by default):
+
+```bash
+REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games_survive -- --ignored
+```
+
 Check the lockfile against the RustSec advisory database before a release
 (install the tool once with `cargo install cargo-audit --locked`):
 
