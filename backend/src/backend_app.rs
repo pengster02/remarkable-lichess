@@ -17,7 +17,7 @@ use crate::lichess::models::{
     Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
-use crate::lichess::models::{GameHistoryFilters, HistoryGame, Perfs};
+use crate::lichess::models::{AccountPreferences, GameHistoryFilters, HistoryGame, Perfs};
 use crate::pgn_export::PgnGameId;
 use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CloudEvaluationLine, FrontendMessage, FrontendRequest,
@@ -1801,7 +1801,23 @@ impl LichessBackend {
         self.send(replier, &BackendMessage::TokenVerified {
             username, request_id: request.request_id,
         });
-        self.spawn_account_stream(replier.clone(), ratings);
+        // A new sign-in on a tablet with nothing chosen yet starts from the
+        // account's Lichess preferences rather than the tablet's defaults.
+        let seed = (request.method != SignInMethod::Saved && !self.settings_path.exists())
+            .then(|| self.my_id.clone()).flatten();
+        self.spawn_account_stream(replier.clone(), ratings, seed);
+    }
+
+    fn seed_settings(&self, replier: &BackendReplier<Self>, account_id: &str, prefs: &AccountPreferences) {
+        if self.my_id.as_deref() != Some(account_id) {
+            return;
+        }
+        let settings = settings_from_account_preferences(prefs);
+        match crate::settings::seed(&self.settings_path, &settings) {
+            Ok(true) => self.send(replier, &BackendMessage::SettingsState { request_id: None, settings }),
+            Ok(false) => {}
+            Err(error) => log::warn!("could not save the account's Lichess preferences: {error}"),
+        }
     }
 
     fn is_current_sign_in(&self, request: SignInRequest) -> bool {
@@ -3125,7 +3141,9 @@ impl LichessBackend {
         )));
     }
 
-    fn spawn_account_stream(&mut self, replier: BackendReplier<Self>, ratings: Vec<RatingSummary>) {
+    /// `seed` names the account whose Lichess preferences become the
+    /// tablet's settings, read with the sign-in's one preferences read.
+    fn spawn_account_stream(&mut self, replier: BackendReplier<Self>, ratings: Vec<RatingSummary>, seed: Option<String>) {
         let Some(client) = self.client.clone() else { return };
         let write_lock = self.write_lock.clone();
         // Keep one refresh queued behind the active fetch. Awaiting it inside the
@@ -3206,22 +3224,34 @@ impl LichessBackend {
                     if stop { break; }
                 }
             };
-            // Rated takebacks follow the account's preference. A failed read
-            // (a token without preference:read) keeps casual games only.
-            let preference = async {
-                match client.get_takeback_preference().await {
-                    Ok(Some(value)) => {
-                        games.takeback_preference.store(value, Ordering::Relaxed);
-                        // A board opened before the reply takes it now.
-                        if let Some(session) = board_session.lock().await.as_mut() {
-                            if session.takeback_preference != Some(value) {
-                                session.takeback_preference = Some(value);
-                                send_board_update_locked(&replier, &write_lock, session.board_update());
-                            }
+            // One preferences read per sign-in. Rated takebacks follow the
+            // account's takeback preference; a failed read (a token without
+            // preference:read) keeps casual games only, and the tablet's
+            // own settings.
+            let preferences = async {
+                let prefs = match client.get_account_preferences().await {
+                    Ok(Some(prefs)) => prefs,
+                    Ok(None) => return,
+                    Err(error) => {
+                        log::info!("Lichess preferences unavailable: {error}");
+                        return;
+                    }
+                };
+                if let Some(value) = prefs.takeback.filter(|value| (1..=3).contains(value)) {
+                    games.takeback_preference.store(value, Ordering::Relaxed);
+                    // A board opened before the reply takes it now.
+                    if let Some(session) = board_session.lock().await.as_mut() {
+                        if session.takeback_preference != Some(value) {
+                            session.takeback_preference = Some(value);
+                            send_board_update_locked(&replier, &write_lock, session.board_update());
                         }
                     }
-                    Ok(None) => {}
-                    Err(error) => log::info!("takeback preference unavailable: {error}"),
+                }
+                if let Some(account_id) = &seed {
+                    // Under the backend lock, so no settings save or sign-out
+                    // is handled between the check and the reply.
+                    let backend = replier.backend.lock().await;
+                    backend.seed_settings(&replier, account_id, &prefs);
                 }
             };
             tokio::join!(
@@ -3231,7 +3261,7 @@ impl LichessBackend {
                     player_id: &player_id,
                 }),
                 refresh,
-                preference,
+                preferences,
             );
         });
         self.account_stream = Some(AccountStream {
@@ -3465,6 +3495,46 @@ mod challenge_board_support_tests {
             assert_eq!(actual, expected, "{terms}");
         }
     }
+}
+
+/// The tablet settings an account's Lichess preferences make: the defaults,
+/// with each preference the tablet has a setting for and a value it knows.
+/// Dark mode stays as it is: it inverts an e-ink screen, which a site theme
+/// says nothing about. So do the live clock and the extra resign guard, which
+/// Lichess has no preference for.
+fn settings_from_account_preferences(prefs: &AccountPreferences) -> crate::settings::AppSettings {
+    use crate::settings::{AutoQueen, ConfirmMoves};
+    let mut settings = crate::settings::AppSettings::default();
+    if let Some(choice) = prefs.auto_queen.and_then(AutoQueen::from_lichess) {
+        settings.auto_queen = choice;
+    }
+    if let Some(bits) = prefs.submit_move {
+        settings.confirm_moves = ConfirmMoves::from_lichess(bits);
+    }
+    if let Some(premove) = prefs.premove {
+        settings.premoves_enabled = premove;
+    }
+    // lila Pref.Coords: 0 none, 1 inside, 2 outside; the tablet draws them inside.
+    if let Some(coords) = prefs.coords {
+        settings.show_coordinates = coords != 0;
+    }
+    if let Some(highlight) = prefs.highlight {
+        settings.highlight_last_move = highlight;
+    }
+    if let Some(captured) = prefs.captured {
+        settings.show_captured_pieces = captured;
+    }
+    if let Some(destination) = prefs.destination {
+        settings.minimal_highlights = !destination;
+    }
+    // A theme or piece set the tablet lacks keeps its default.
+    if let Some(theme) = &prefs.theme {
+        settings.board_theme = theme.clone();
+    }
+    if let Some(piece_set) = &prefs.piece_set {
+        settings.piece_set = piece_set.clone();
+    }
+    settings.normalized()
 }
 
 async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<VerifiedSignIn, SignInError> {
@@ -3886,10 +3956,25 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
         .and_then(|days| u32::try_from(days).ok())
         .filter(|days| *days > 0);
     let variant = c.terms.variant.map(|variant| variant.key);
+    let your_color = challenge_your_color(c.color.as_deref(), c.final_color.as_deref(), variant.as_deref());
+    let rules = CHALLENGE_RULES.iter()
+        .filter(|rule| c.rules.as_ref().is_some_and(|rules| rules.iter().any(|set| set == *rule)))
+        .map(|rule| (*rule).to_owned())
+        .collect();
+    let challenger = c.challenger;
     let info = ChallengeInfo {
         id: c.id,
         // As Lichess's challenge menu names a challenger who is not signed in.
-        challenger: c.challenger.map(|user| user.name).unwrap_or_else(|| "Anonymous".to_owned()),
+        challenger: challenger.as_ref().map(|user| user.name.clone()).unwrap_or_else(|| "Anonymous".to_owned()),
+        challenger_title: challenger.as_ref().and_then(|user| user.title.as_deref())
+            .map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned),
+        challenger_rating: challenger.as_ref().and_then(|user| user.rating).filter(|rating| *rating > 0),
+        challenger_provisional: challenger.as_ref().and_then(|user| user.provisional).unwrap_or(false),
+        your_color,
+        rules,
+        initial_placement: c.initial_fen.as_deref()
+            .filter(|_| variant.as_deref() == Some("fromPosition"))
+            .and_then(thumbnail_placement),
         limit_seconds: clock.limit,
         increment_seconds: clock.increment,
         time_control,
@@ -3901,6 +3986,22 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
         rematch_of: c.rematch_of.filter(|game_id| !game_id.trim().is_empty()),
     };
     (info, decision)
+}
+
+// lila's GameRule values, in its order.
+const CHALLENGE_RULES: [&str; 5] = ["noAbort", "noRematch", "noGiveTime", "noClaimWin", "noEarlyDraw"];
+
+// The side accepting gives the account, as lila's challenge view works it
+// out: a random choice stays random (the draw is redone when the game is
+// made) except from a position, where the side is already fixed; otherwise
+// the account plays the other side to the challenger's.
+fn challenge_your_color(color: Option<&str>, final_color: Option<&str>, variant: Option<&str>) -> Option<String> {
+    let challenger_side = match color {
+        Some("random") if variant != Some("fromPosition") => return Some("random".to_owned()),
+        Some("random" | "white" | "black") | None => final_color.filter(|side| matches!(*side, "white" | "black")),
+        Some(_) => None,
+    }?;
+    Some(if challenger_side == "white" { "black" } else { "white" }.to_owned())
 }
 
 fn challenge_list_reply(
@@ -4005,6 +4106,97 @@ mod challenge_list_tests {
             "id": "named001", "challenger": {"id": "owl", "name": "Owl"},
         })).unwrap());
         assert_eq!(named.challenger, "Owl");
+        assert_eq!((named.challenger_title, named.challenger_rating, named.challenger_provisional), (None, None, false));
+        assert_eq!((named.your_color, named.rules), (None, Vec::<String>::new()));
+    }
+
+    // A first sign-in starts from the account's own Lichess choices; what the
+    // tablet has no setting or value for keeps the tablet's default.
+    #[test]
+    fn account_preferences_become_the_first_settings() {
+        use super::{settings_from_account_preferences, AccountPreferences};
+        use crate::settings::{AppSettings, AutoQueen, ConfirmMoves};
+        let prefs = AccountPreferences {
+            theme: Some("green".into()), piece_set: Some("chessnut".into()), auto_queen: Some(1), premove: Some(false),
+            captured: Some(false), highlight: Some(false), destination: Some(false), coords: Some(0), submit_move: Some(3),
+            takeback: None,
+        };
+        assert_eq!(settings_from_account_preferences(&prefs), AppSettings {
+            board_theme: "green".into(), piece_set: "chessnut".into(), auto_queen: AutoQueen::Never,
+            premoves_enabled: false, show_captured_pieces: false, highlight_last_move: false,
+            minimal_highlights: true, show_coordinates: false, confirm_moves: ConfirmMoves::CorrespondenceUnlimited,
+            ..AppSettings::default()
+        });
+        // Lichess's own defaults are the tablet's, outside coordinates show,
+        // and a theme the tablet lacks keeps its default.
+        let lichess_defaults = AccountPreferences {
+            theme: Some("wood".into()), piece_set: Some("alpha".into()), auto_queen: Some(2), premove: Some(true),
+            captured: Some(true), highlight: Some(true), destination: Some(true), coords: Some(2), submit_move: Some(2),
+            takeback: None,
+        };
+        assert_eq!(settings_from_account_preferences(&lichess_defaults), AppSettings::default());
+        assert_eq!(settings_from_account_preferences(&AccountPreferences::default()), AppSettings::default());
+        let odd = AccountPreferences { auto_queen: Some(9), submit_move: Some(16), ..AccountPreferences::default() };
+        assert_eq!(settings_from_account_preferences(&odd), AppSettings {
+            confirm_moves: ConfirmMoves::Always, ..AppSettings::default()
+        });
+    }
+
+    // What Lichess shows of an invitation: the challenger's title and rating
+    // with its provisional mark, the side accepting gives you, and the rules.
+    #[test]
+    fn an_invitation_names_its_challenger_side_and_rules_as_lichess_does() {
+        let info = |extra: serde_json::Value| {
+            let mut row = serde_json::json!({
+                "id": "invite01", "rated": true, "speed": "blitz",
+                "variant": {"key": "standard", "name": "Standard"},
+                "timeControl": {"type": "clock", "limit": 300, "increment": 3},
+                "challenger": {"id": "owl", "name": "Owl", "title": "IM", "rating": 1500, "provisional": true},
+            });
+            row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            challenge_info(serde_json::from_value(row).unwrap()).0
+        };
+        let invitation = info(serde_json::json!({"rules": ["noEarlyDraw", "future", "noAbort"],
+                                                 "initialFen": "8/8/8/8/8/8/8/K6k w - - 0 1"}));
+        assert_eq!(invitation.initial_placement, None, "a standard game's position is not drawn");
+        let position = info(serde_json::json!({"variant": {"key": "fromPosition", "name": "From Position"},
+                                               "initialFen": "4k3/8/8/8/8/8/8/4K2R w K - 0 1"}));
+        assert_eq!(position.initial_placement.as_deref(), Some("4k3/8/8/8/8/8/8/4K2R"));
+        let unreadable = info(serde_json::json!({"variant": {"key": "fromPosition", "name": "From Position"},
+                                                 "initialFen": "not a position"}));
+        assert_eq!(unreadable.initial_placement, None);
+        assert_eq!(invitation.challenger_title.as_deref(), Some("IM"));
+        assert_eq!((invitation.challenger_rating, invitation.challenger_provisional), (Some(1500), true));
+        assert_eq!(invitation.rules, ["noAbort", "noEarlyDraw"], "lila's order; unknown rules dropped");
+        let json = serde_json::to_value(&invitation).unwrap();
+        assert_eq!((&json["challenger_title"], &json["challenger_rating"], &json["challenger_provisional"]),
+                   (&serde_json::json!("IM"), &serde_json::json!(1500), &serde_json::json!(true)));
+        // An unusable rating or title drops only itself.
+        let odd = info(serde_json::json!({
+            "challenger": {"id": "owl", "name": "Owl", "title": " ", "rating": "high", "provisional": 1},
+        }));
+        assert_eq!((odd.challenger.as_str(), odd.challenger_title.as_deref(), odd.challenger_rating, odd.challenger_provisional),
+                   ("Owl", None, None, false));
+        assert!(serde_json::to_value(&odd).unwrap().get("challenger_provisional").is_none());
+
+        // lila's view: you play the other side to the challenger's final one;
+        // a random choice stays random except from a position.
+        for (color, final_color, variant, expected) in [
+            (Some("white"), Some("white"), "standard", Some("black")),
+            (Some("black"), Some("black"), "standard", Some("white")),
+            (Some("random"), Some("black"), "standard", Some("random")),
+            (Some("random"), Some("black"), "fromPosition", Some("white")),
+            (Some("random"), Some("white"), "fromPosition", Some("black")),
+            (None, Some("white"), "standard", Some("black")),
+            (Some("white"), None, "standard", None),
+            (Some("purple"), Some("white"), "standard", None),
+            (Some("white"), Some("purple"), "standard", None),
+        ] {
+            let mut extra = serde_json::json!({"variant": {"key": variant, "name": variant}});
+            if let Some(color) = color { extra["color"] = serde_json::json!(color); }
+            if let Some(final_color) = final_color { extra["finalColor"] = serde_json::json!(final_color); }
+            assert_eq!(info(extra).your_color.as_deref(), expected, "{color:?} {final_color:?} {variant}");
+        }
     }
 
     #[test]

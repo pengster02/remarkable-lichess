@@ -60,7 +60,8 @@ saved sign-in or choose a different account.
 ### Home and starting a game
 
 Your ratings and ongoing games on one screen, each game with a small board of
-the current position, whose move it is, and the time left. New games can be an auto-paired
+the current position, whose move it is, and the time left (Lichess lists up to
+50 games, its most urgent first; a full list counts as "50+"). New games can be an auto-paired
 open seek, a direct challenge by username, a shareable open challenge link, or
 a game against Stockfish levels 1–8. Choose **Days** for a correspondence
 game (1–14 days per move) as a seek, a challenge or against Stockfish; a
@@ -203,6 +204,13 @@ resign/abort guard. Two settings are choices, as on Lichess:
 A settings file from before a choice keeps its old switch: on becomes Always,
 off becomes Never.
 
+The first sign-in on a tablet where nothing has been chosen yet starts from
+your Lichess preferences (the `preference:read` scope): auto-queen, premoves,
+move confirmation, coordinates, last-move highlighting, captured pieces, legal
+destinations, and the board palette and piece set when the tablet has them.
+Dark mode, the live clock and the resign guard keep the tablet's defaults.
+Settings already saved on the tablet are never replaced.
+
 ---
 
 ## Features
@@ -210,6 +218,8 @@ off becomes Never.
 **Play**
 - Rated and casual games over the Lichess Board API
 - Open seeks with auto-pairing, direct challenges, open challenge links
+- Incoming challenges on Home with the challenger's title and rating, the
+  side you would play, the terms and any rules, as Lichess shows them
 - Opponent rating range (±200 or ±400 of your rating) for open seeks
 - Correspondence games (days per move): create, resume, leave between moves,
   and go to the next game awaiting your move
@@ -417,7 +427,8 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 lichess.org and its opening explorer:
 
 - Signing in: a QR sign-in from the phone, a pasted token and tokens Lichess
-  refuses or grants to another account, settings kept across a restart, an
+  refuses or grants to another account, settings kept across a restart, a
+  first sign-in starting from the account's Lichess preferences, an
   outage at start-up, a reload during the sign-in check, a revoked token, a
   rate-limited sign-in or token check, storage that cannot be read or written
   (at sign-out too), the emulator's token-only sign-in while Lichess is

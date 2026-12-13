@@ -37,17 +37,43 @@ pub struct Account {
     pub perfs: Option<Perfs>,
 }
 
-/// GET /api/account/preferences (scope preference:read): only the takeback
-/// preference is read, as lila Pref.Takeback's 1 (never), 2 (casual games
-/// only) or 3 (always).
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-pub struct AccountPreferences {
+/// `GET /api/account/preferences`: the account's site preferences under
+/// "prefs" (lila `controllers.Pref.apiGet`).
+#[derive(Debug, Deserialize)]
+pub struct AccountPreferencesReply {
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
-    pub prefs: Option<TakebackPreferenceField>,
+    pub prefs: Option<AccountPreferences>,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-pub struct TakebackPreferenceField {
+/// The preferences the tablet has settings for (lila `pref.JsonView`). Each
+/// is read on its own: a missing or unexpected value is None, and leaves the
+/// tablet's own default in place.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountPreferences {
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub theme: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub piece_set: Option<String>,
+    /// lila `Pref.AutoQueen`: 1 never, 2 when premoving, 3 always.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub auto_queen: Option<u8>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub premove: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub captured: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub highlight: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub destination: Option<bool>,
+    /// lila `Pref.Coords`: 0 none, 1 inside the board, 2 outside it.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub coords: Option<u8>,
+    /// lila `Pref.SubmitMove` bits: unlimited 1, correspondence 2,
+    /// classical 4, rapid 8, blitz 16.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub submit_move: Option<u32>,
+    /// lila `Pref.Takeback`: 1 never, 2 casual games only, 3 always.
     #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     pub takeback: Option<u8>,
 }
@@ -374,10 +400,19 @@ pub struct GameFinishInfo {
 }
 
 // Confirmed against lichess-org/api's ChallengeJson.yaml / ChallengeUser.yaml.
+// The rating, its provisional mark and the title are what Lichess shows
+// beside a challenger's name (lila challenge JsonView); an unusable value
+// drops only itself.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ChallengeUser {
     pub id: String,
     pub name: String,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub rating: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub provisional: Option<bool>,
 }
 
 // Keep the tag and optional details separate. A strict tagged enum would reject
@@ -419,6 +454,19 @@ pub struct IncomingChallenge {
     pub rematch_of: Option<String>,
     #[serde(default, rename = "destUser", deserialize_with = "deserialize_optional_metadata")]
     pub dest_user: Option<ChallengeUser>,
+    // The challenger's choice ("white", "black", "random") and the side the
+    // draw gave the challenger; the account plays the other (lila
+    // ChallengeJoiner).
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub color: Option<String>,
+    #[serde(default, rename = "finalColor", deserialize_with = "deserialize_optional_metadata")]
+    pub final_color: Option<String>,
+    // lila GameRule keys the challenger set (noAbort, noEarlyDraw, ...).
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub rules: Option<Vec<String>>,
+    // The starting position of a From Position challenge.
+    #[serde(default, rename = "initialFen", deserialize_with = "deserialize_optional_metadata")]
+    pub initial_fen: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

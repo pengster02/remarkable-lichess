@@ -403,7 +403,8 @@ Minimum emulator smoke test:
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
-- Home lists games in Lichess's order (`/api/account/playing`). A game a
+- Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
+  most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`
   would put it: real-time before correspondence, your turn first, leading its
   group (`home_rank` in `backend_app.rs`, `HomeReadState.homeRank` in QML).
@@ -411,6 +412,16 @@ Minimum emulator smoke test:
   as lila's lobby does; before it, "Your turn". An invitation from someone
   not signed in is from "Anonymous", and a list row that does not parse is
   skipped rather than losing the list.
+- An invitation row shows what Lichess's challenge menu does: the
+  challenger's title and rating ("FM EndgameStudy 2214", "?" when
+  provisional), then the side accepting gives you, the terms and any rules
+  the challenger set ("You play Black · 3 days per move · Rated · Standard ·
+  No abort"). The side follows lila's `ui/challenge` view: the opposite of
+  `finalColor`, or "Random side" when the challenger chose random, except
+  from a position, where the side is already fixed (`challenge_your_color`
+  in `backend_app.rs`). A From Position invitation also draws its start
+  (`initial_placement`) beside the text, turned to that side, as lila's
+  challenge menu does.
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after
@@ -490,6 +501,17 @@ Minimum emulator smoke test:
   `always` or `never` and is dropped on the next save. Premoves are on by
   default, as lila's `premove` preference is. Settings shows both choices as a
   `ListRow` that opens a chooser (`SettingsScreen`'s `ChoiceDialog`).
+- A QR or pasted-token sign-in with no `settings.json` yet reads
+  `GET /api/account/preferences` and seeds the settings from it
+  (`settings_from_account_preferences` in `backend_app.rs`): `autoQueen` 1/2/3,
+  `premove`, `submitMove` bits read as lila's `SubmitMove.lichobile.serverToApp`
+  (`ConfirmMoves::from_lichess`), `coords` (0 hides), `highlight`, `captured`,
+  `destination` (off sets minimal highlights), and `theme`/`pieceSet` when the
+  tablet has them. Dark mode, the live clock and the resign guard keep their
+  defaults. The seed is written with `storage::create` (a hard link, so a file
+  saved meanwhile is never replaced) under the backend lock, then sent as an
+  untagged `SettingsState`. The saved sign-in at start-up never seeds, and a
+  failed read leaves the defaults.
 - A move parked for Confirm is shown played. `BoardScreen.requestMove` sends
   the stateless `MakeAnalysisMove` from the live FEN, and its `AnalysisMove`
   reply (`fen`, `in_check`) becomes `confirmationPreview`: the board shows

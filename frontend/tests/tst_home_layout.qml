@@ -71,6 +71,27 @@ TestCase {
         })
     }
 
+    // Lichess lists at most 50 ongoing games, so a full list may not be all.
+    function test_aFullGameListCountsAsFiftyPlus() {
+        function games(count) {
+            var list = []
+            for (var i = 0; i < count; ++i) list.push({game_id: "g" + i, opponent: "P" + i, is_my_turn: false, color: "white"})
+            return list
+        }
+        var section = findChild(home, "homeGamesSection")
+        loadGames(games(1))
+        compare(findChild(section, "homeSectionCount").text, "1")
+        loadGames(games(49))
+        compare(findChild(section, "homeSectionCount").text, "49")
+        loadGames(games(50))
+        compare(findChild(section, "homeSectionCount").text, "50+")
+        // A started game Lichess has not listed yet joins a full list.
+        loadGames(games(51))
+        compare(findChild(section, "homeSectionCount").text, "50+")
+        loadGames([])
+        verify(!findChild(section, "homeSectionCount").visible)
+    }
+
     function test_primaryActionLeadsTheHeaderRow() {
         var header = findChild(home, "homeHeader")
         var newGame = findChild(home, "homeNewGame")
@@ -424,6 +445,106 @@ TestCase {
         compare(home.pendingChallengeId, "c1")
         compare(accept.text, "Accepting…")
         verify(!accept.enabled && !decline.enabled)
+    }
+
+    // An invitation reads as Lichess shows one: "IM Owl 1500?", then the
+    // side accepting gives you, the terms and any rules. A long name elides
+    // and the rating keeps its place.
+    function test_anInvitationNamesItsChallengerSideAndRules() {
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "c1", challenger: "Owl", challenger_title: "IM", challenger_rating: 1500,
+             challenger_provisional: true, your_color: "black", rules: ["noAbort", "noEarlyDraw", "future"],
+             time_control: "clock", limit_seconds: 300, increment_seconds: 3, variant: "standard", rated: true,
+             board_supported: true},
+            {id: "c2", challenger: "AnExtraordinarilyLongUsername30", challenger_title: "WGM",
+             challenger_rating: 2412, your_color: "random", time_control: "unlimited", rated: false,
+             board_supported: true}
+        ]})
+        verify(waitForRendering(home))
+        var declines = []
+        var collect = function(item) {
+            for (var i = 0; i < item.children.length; ++i) {
+                if (item.children[i].objectName === "homeDeclineChallenge") declines.push(item.children[i])
+                collect(item.children[i])
+            }
+        }
+        collect(home)
+        compare(declines.length, 2)
+        var rowOf = function(id) {
+            for (var i = 0; i < declines.length; ++i)
+                if (declines[i].parent.parent.cardId === id) return declines[i].parent.parent
+            return null
+        }
+        var first = rowOf("c1")
+        var name = findChild(first, "homeChallengeName")
+        var rating = findChild(first, "homeChallengeRating")
+        compare(name.text, "IM Owl")
+        compare(rating.text, "1500?")
+        verify(!name.truncated)
+        fuzzyCompare(topOf(rating) + rating.baselineOffset, topOf(name) + name.baselineOffset, 0.5)
+        verify(rating.mapToItem(home, 0, 0).x >= name.mapToItem(home, name.width, 0).x)
+        compare(findChild(first, "homeChallengeDetails").text,
+                "You play Black · 5+3 · Rated · Standard · No abort · No early draw")
+
+        var second = rowOf("c2")
+        name = findChild(second, "homeChallengeName")
+        rating = findChild(second, "homeChallengeRating")
+        compare(rating.text, "2412")
+        verify(rating.visible)
+        var rowRight = second.mapToItem(home, second.width, 0).x
+        verify(rating.mapToItem(home, rating.width, 0).x <= rowRight)
+        compare(findChild(second, "homeChallengeDetails").text, "Random side · Untimed · Casual")
+        // Without a rating, the name has the line.
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "c3", challenger: "Visitor", your_color: "white", time_control: "unlimited", board_supported: true}
+        ]})
+        verify(waitForRendering(home))
+        var row = findChild(home, "homeDeclineChallenge").parent.parent
+        verify(!findChild(row, "homeChallengeRating").visible)
+        compare(findChild(row, "homeChallengeName").text, "Visitor")
+        compare(findChild(row, "homeChallengeDetails").text, "You play White · Untimed")
+    }
+
+    // A From Position invitation shows its start, turned to the side you
+    // would play, beside the text; the actions span the row under both.
+    function test_aFromPositionInvitationShowsItsStart() {
+        failOnWarning(/Binding loop/)
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "pos1", challenger: "Composer", your_color: "black", variant: "fromPosition",
+             initial_placement: "4k3/8/8/8/8/8/8/4K2R", time_control: "correspondence", days_per_turn: 2,
+             rated: false, board_supported: true}
+        ]})
+        verify(waitForRendering(home))
+        var row = findChild(home, "homeDeclineChallenge").parent.parent
+        var board = findChild(row, "homeChallengeBoard")
+        verify(board.visible)
+        compare(board.orientation, "black")
+        var name = findChild(row, "homeChallengeName")
+        verify(name.mapToItem(row, 0, 0).x >= board.mapToItem(row, board.width, 0).x)
+        var accept = findChild(row, "homeAcceptChallenge")
+        var decline = findChild(row, "homeDeclineChallenge")
+        verify(topOf(accept) >= bottomOf(board))
+        verify(accept.mapToItem(row, 0, 0).x <= board.mapToItem(row, 0, 0).x + 0.5)
+        verify(bottomOf(decline) <= bottomOf(row))
+        verify(accept.height >= theme.touchTarget)
+        // A random side shows White at the bottom; no position, no board.
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "pos2", challenger: "Composer", your_color: "random", variant: "fromPosition",
+             initial_placement: "4k3/8/8/8/8/8/8/4K2R", time_control: "unlimited", board_supported: true},
+            {id: "plain", challenger: "Visitor", time_control: "unlimited", board_supported: true}
+        ]})
+        verify(waitForRendering(home))
+        var boards = []
+        var collect = function(item) {
+            for (var i = 0; i < item.children.length; ++i) {
+                if (item.children[i].objectName === "homeChallengeBoard") boards.push(item.children[i])
+                collect(item.children[i])
+            }
+        }
+        collect(home)
+        var shown = boards.filter(function(item) { return item.visible })
+        compare(shown.length, 1)
+        compare(shown[0].orientation, "white")
     }
 
     // A reason long enough to wrap used to sit in an anchor chain that the
