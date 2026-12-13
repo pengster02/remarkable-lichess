@@ -192,6 +192,9 @@ QtObject {
     // Smallest region a docked board prompt (move confirmation, promotion,
     // result) may use before it grows upward over the board on short screens.
     readonly property int liveDockedPromptMinHeight: 440
+    // Narrowest panel beside a landscape board (cards, buttons, docked
+    // prompts): a card's name and clock, and three toolbar buttons, fit.
+    readonly property int liveSidePanelMinWidth: 640
 
     // --- review ---
     // Lichess's annotation hues (inaccuracy blue, mistake amber, blunder red),
@@ -332,6 +335,9 @@ QtObject {
     // larger board the disc is this share of a square.
     readonly property int reviewBadgeMinSize: 52
     readonly property real reviewBadgeSquareShare: 0.46
+    // Narrowest panel beside a landscape Review board: two 4.5-target move
+    // pairs to a score-sheet line, and every navigation slot a touch target.
+    readonly property int reviewSidePanelMinWidth: touchTarget * 9
     // How far the disc's centre sits inside the square's top-right corner,
     // as a share of the disc: the rest overhangs the neighbours, so the
     // piece under it keeps most of its outline (chessground centres it on

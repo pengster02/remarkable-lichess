@@ -426,7 +426,13 @@ Minimum emulator smoke test:
   final content. A page never starts in the spacing above a block, and in the
   default mode a card taller than a page breaks between its own rows (also for
   `rowPageStops(items, true)`, which `pageByRow` dialogs use). Review can
-  still reveal a particular row between starts.
+  still reveal a particular row between starts. `showPageContaining()` keeps
+  its row (`pageTarget`) until the reader turns a page or something else
+  moves the view, and a page plan that changes meanwhile turns to the page
+  that now holds it. A dialog's plan changes as it opens (its page bar takes
+  room after the first layout), and Moves used to stay at a page start of the
+  first plan: between pages, with the shown move cut by the bottom edge and
+  the rows before it skipped (landscape, and portrait screens near 1100 px).
 - Live play keeps a fixed two-control strip below the board: Actions and Moves.
   Draw/takeback offers and disconnect claims change and highlight the Actions
   label. A correspondence or untimed game adds a third equal slot, Next game
@@ -531,6 +537,31 @@ Minimum emulator smoke test:
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
+- Landscape. AppLoad binds the app to xochitl's view size, and that view
+  turns landscape with a Type Folio attached (see the platform notes). The
+  stacked board would be a strip there (34 px squares on the Move's
+  1696×954, 15 px in Review), so the live board and Review switch to a side
+  layout, `sideLayout`, whenever it gives the larger board
+  (`sideBoardRoom > stackedBoardRoom`; a short portrait screen keeps the
+  stack). The board takes the full height at the left, as far as the panel's
+  minimum width allows (`theme.liveSidePanelMinWidth`, and
+  `theme.reviewSidePanelMinWidth`, which keeps two move pairs to a
+  score-sheet line and every navigation slot a touch target). The panel
+  beside it holds what stacks under the board in portrait:
+  - live: the opponent's card with its status band, your card, the toolbar,
+    the stopped-updates notice, the recent-moves strip and the waiting
+    Review;
+  - Review: the header, navigation, position panel and score sheet.
+  Docked prompts take the panel under the cards (`dockX`, `dockWidth`), or
+  your card's place as well when they need more room, never part of a card
+  (`sideDockTop`). Beside the board the stopped-updates notice goes to a
+  dialog only when it overflows the panel (`panelRoomBelowToolbar`), and
+  the board keeps its size. In Review the board is a sibling of the panel
+  column, with `boardSlot` holding its place in the portrait stack. Both
+  boards set `BoardSquare.coordinateMinimumSize` to Theme.fontSmall, so
+  their labels stay at 30 px on the side layout's smaller squares. Portrait
+  layouts are unchanged: the portrait audit's captures are pixel-identical
+  before and after.
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`
@@ -1032,7 +1063,9 @@ the pass on the tablet below.
 ## Highest-value remaining work
 
 A final real-device pass for ghosting, latency, physical touch size, and
-Paper Pro Move orientation.
+Paper Pro Move orientation: check that the app opens portrait on the Move
+and, with a keyboard folio on a Paper Pro, that the landscape side layout
+fills the surface xochitl hands AppLoad.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.

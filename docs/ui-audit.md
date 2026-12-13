@@ -309,6 +309,23 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   file labels reach the 30 px floor like the live board's; the capture waits
   for the result card's one-second `TapGuard` to lift before checking its
   buttons.
+- **Landscape canvas** (1696×954, for xochitl turned by a Type Folio; set
+  `width`, `height`, `canvasW` and `canvasH` in a scratch copy of
+  `tst_audit.qml`).
+  - Before the side layout:
+    - the live board had 34 px squares and Review 15 px;
+    - Review reported 12 text collisions, 9 contrast findings and 16 clipped
+      texts;
+    - Moves opened between pages, cutting the shown move and skipping two
+      rows.
+  - Now:
+    - the live board has 99 px squares and Review 90 px;
+    - every screen reports 0 findings. Startup, Sign-in, Home, New game,
+      History and Settings already did.
+    - Both boards' rank and file labels keep the 30 px floor on the smaller
+      squares. `BoardSquare.coordinateMinimumSize` is Theme.fontSmall there;
+      before, the labels shrank to 25–28 px.
+  - The portrait run's captures are pixel-identical before and after.
 
 ## 3. Screen-by-screen critique
 

@@ -95,8 +95,12 @@ Rectangle {
     // outline never runs through a label.
     readonly property int coordinatePadding: (isLastMove ? lastMoveBand : haloWidth) +
         Math.max(1, Math.round(unit * 0.02))
-    // 30 px (Theme.fontSmall) on a ~107 px live square; never below 22 px.
-    readonly property int coordinateFontSize: Math.max(22, Math.round(unit * 0.28))
+    // 30 px (Theme.fontSmall) on a ~107 px live square; never below
+    // `coordinateMinimumSize`. The live and Review boards set that to
+    // Theme.fontSmall, so a smaller square (a landscape side layout) keeps
+    // readable coordinates; other boards keep 22 px.
+    property int coordinateMinimumSize: 22
+    readonly property int coordinateFontSize: Math.max(coordinateMinimumSize, Math.round(unit * 0.28))
     // The source art already carries ~8% transparent padding.
     readonly property int pieceSize: Math.max(1, Math.round(unit * 0.9))
 

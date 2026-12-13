@@ -39,6 +39,43 @@ extension files' listed supported-OS-versions immediately before any real device
 
 Sources: [rm-appload GitHub](https://github.com/asivery/rm-appload), [Xovi — reMarkable Guide](https://remarkable.guide/guide/software/xovi.html), [remagic](https://github.com/maximerivest/remagic), [xovi-tripletap](https://github.com/rmitchellscott/xovi-tripletap), [About reMarkable Paper Pro Move](https://support.remarkable.com/s/article/About-reMarkable-Paper-Pro-Move), [xovi-qmd-extensions](https://github.com/rmitchellscott/xovi-qmd-extensions).
 
+## 1a. Orientation: the app gets xochitl's view, portrait or landscape
+
+AppLoad never rotates an app. It binds the app window to the size of
+xochitl's own view (`win.globalWidth`/`globalHeight` bound to
+`_appLoadView.width`/`height` in `rm-appload` `resources/qml/appload.qml`,
+checked at commit 123c29e). It also works out the device aspect ratio the same
+way in either orientation (`width < height ? width / height : height / width`).
+So an app is portrait while xochitl is portrait and landscape while xochitl is
+landscape, and it is resized, not rotated, when xochitl turns.
+
+When xochitl turns:
+
+- **Type Folio attached:** reviews of the folio report that the tablet turns to
+  landscape once the keyboard clicks in and back to portrait when it is folded
+  away.
+- **Paper Pro Move:** Epaperia's review says it has no accelerometer, so
+  turning the device changes nothing and landscape is a setting you choose
+  ("Set as landscape"). A second-hand summary of a video review says the
+  orientation follows the device. reMarkable's support pages describe the
+  setting for reading, writing and sketching.
+
+No source settles whether the Move turns by itself, or whether the setting also
+turns the library, where AppLoad apps live. Check on a device.
+
+A layout should therefore work at both 954×1696 and 1696×954 on the Move, and
+at both orientations of the other canvases. This app switches its two board
+screens to a side layout, with the board at full height beside a panel,
+whenever that gives the larger board (`docs/DEVELOPER_HANDOFF.md`,
+"Landscape"). To run the UI audit on a landscape canvas, change `width`,
+`height`, `canvasW` and `canvasH` in a scratch copy of
+`frontend/screenshots/tst_audit.qml`.
+
+Sources: [rm-appload](https://github.com/asivery/rm-appload) (`resources/qml/appload.qml`),
+[Engadget, Type Folio hands-on](https://www.engadget.com/remarkable-2-type-folio-keyboard-hands-on-130057978.html),
+[Epaperia, Paper Pro Move review](https://www.epaperia.org/News/604.html),
+[reMarkable, Navigating on your reMarkable](https://support.remarkable.com/articles/Knowledge/Navigating-on-your-reMarkable).
+
 ## 2. E-ink refresh / performance
 
 The app now uses AppLoad's refresh mechanism through a local adapter. Keep the

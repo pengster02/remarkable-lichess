@@ -405,6 +405,21 @@ TestCase {
         verify(mark("rankLabel").font.pixelSize >= 30)
     }
 
+    // A board can raise the floor: the live and Review boards keep
+    // Theme.fontSmall on the smaller squares of a landscape side layout.
+    function test_aBoardCanRaiseTheCoordinateFloor() {
+        square.width = 90
+        square.height = 90
+        square.rankLabel = "1"
+        compare(mark("rankLabel").font.pixelSize, 25)
+        square.coordinateMinimumSize = 30
+        compare(mark("rankLabel").font.pixelSize, 30)
+        square.width = 120
+        square.height = 120
+        compare(mark("rankLabel").font.pixelSize, 34)
+        square.coordinateMinimumSize = 22
+    }
+
     function test_coordinateColorContrastsWithEveryShade() {
         square.rankLabel = "4"
         forEachPaletteAndShade(function(label) {

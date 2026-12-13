@@ -101,8 +101,12 @@ Rectangle {
         ? boardScreen.streamFailure.message : ""
     readonly property string loadedStreamNotice: !boardScreen.awaitingBoard && boardScreen.streamError.length > 0
         ? boardScreen.topStatusText() : ""
+    // Beside the board the notice takes the panel's room under the buttons;
+    // the board keeps its size either way.
     readonly property bool streamFailureNeedsDetails: loadedStreamNotice.length > 0 &&
-        grid.heightWithNotice < Math.min(grid.widthWithoutNotice, grid.heightAboveBack, theme.touchTarget * 2)
+        (boardScreen.sideLayout
+            ? streamFailureNotice.implicitHeight > boardScreen.panelRoomBelowToolbar
+            : grid.heightWithNotice < Math.min(grid.widthWithoutNotice, grid.heightAboveBack, theme.touchTarget * 2))
     property bool showStreamFailureDetails: false
     onLoadedStreamNoticeChanged: showStreamFailureDetails = false
     onStreamFailureNeedsDetailsChanged: if (!streamFailureNeedsDetails) showStreamFailureDetails = false
@@ -1978,11 +1982,38 @@ Rectangle {
         color: theme.text
     }
 
+    // A landscape surface leaves the stacked board a strip: AppLoad sizes the
+    // app to xochitl's view, which turns landscape with a Type Folio attached.
+    // The board then takes the full height at the left, and the cards, the
+    // buttons and the docked prompts stack in a panel beside it, the way
+    // Lichess lays out a wide screen. Whichever arrangement gives the larger
+    // board wins, so a short portrait screen keeps the stack. Neither room
+    // reads the waiting Review or a notice, whose sizes follow the panel.
+    readonly property real stackedBoardRoom: Math.min(boardScreen.width - 2 * theme.pageSideMargin,
+        boardScreen.height - theme.pageTopMargin - theme.pageBottomMargin -
+        topPlayerBar.height - boardColumn.spacing - bottomPlayerBar.height -
+        theme.spacingXs - theme.touchTarget - theme.spacingXs)
+    readonly property real sideBoardRoom: Math.min(
+        boardScreen.height - theme.pageTopMargin - theme.pageBottomMargin,
+        boardScreen.width - 2 * theme.pageSideMargin - theme.pageSideMargin - theme.liveSidePanelMinWidth)
+    readonly property bool sideLayout: boardScreen.sideBoardRoom > boardScreen.stackedBoardRoom
+    // The column the cards' controls take: under the board, or beside it with
+    // a page margin between them so a docked prompt's backdrop starts at the
+    // board's edge.
+    readonly property real panelX: boardScreen.sideLayout
+        ? 2 * theme.pageSideMargin + grid.width : theme.pageSideMargin
+    readonly property real panelWidth: boardScreen.width - boardScreen.panelX - theme.pageSideMargin
+    readonly property real panelRoomBelowToolbar: boardScreen.height - theme.pageBottomMargin -
+        (waitingReviewAction.visible ? waitingReviewAction.height + theme.spacingXs : 0) -
+        (boardToolbar.y + boardToolbar.height + streamFailureNotice.anchors.topMargin)
+
     Item {
         // Fixed (non-scrolling) chess frame: opponent card with the game status
         // strip, board, your card -- the standard sides arrangement every
         // reference client uses. The board takes the whole exit-safe width;
         // BoardSquare draws coordinates inside the edge squares, not a gutter.
+        // Beside the board (sideLayout) the two cards stack in the panel and
+        // the column is as tall as they are; the board hangs below that.
         id: boardColumn
         objectName: "boardColumn"
         anchors.top: parent.top
@@ -1997,7 +2028,8 @@ Rectangle {
         PlayerBar {
             id: topPlayerBar
             objectName: "topPlayerBar"
-            width: parent.width
+            x: boardScreen.panelX - boardColumn.x
+            width: boardScreen.sideLayout ? boardScreen.panelWidth : parent.width
             darkMode: boardScreen.darkMode
             playerName: boardScreen.nameFor(boardScreen.topColor)
             playerTitle: boardScreen.titleFor(boardScreen.topColor)
@@ -2120,8 +2152,8 @@ Rectangle {
         Item {
             id: boardFrame
             objectName: "boardFrame"
-            y: topPlayerBar.height
-            width: parent.width
+            y: boardScreen.sideLayout ? 0 : topPlayerBar.height
+            width: boardScreen.sideLayout ? grid.width : parent.width
             height: grid.height
 
             Item {
@@ -2151,7 +2183,7 @@ Rectangle {
                         streamFailureNotice.implicitHeight - streamFailureNotice.anchors.topMargin
                     // Whole-pixel squares: fractional ones blur piece edges and
                     // mark strokes on e-ink.
-                    width: Math.floor(Math.max(0, Math.min(
+                    width: Math.floor(Math.max(0, boardScreen.sideLayout ? boardScreen.sideBoardRoom : Math.min(
                         widthWithoutNotice,
                         boardScreen.awaitingFinalPosition ? heightAboveBack :
                         !boardScreen.loadedStreamNotice ? Infinity :
@@ -2185,6 +2217,7 @@ Rectangle {
                             // free the gutter, so the board takes the full width.
                             rankLabel: boardScreen.showCoordinates && fileIdx === 0 ? boardScreen.fr.ranks[rankIdx] : ""
                             fileLabel: boardScreen.showCoordinates && rankIdx === 7 ? boardScreen.fr.files[fileIdx] : ""
+                            coordinateMinimumSize: theme.fontSmall
                             property bool isDestination:
                                 boardScreen.selectedDestinationLookup[squareName] === true
                             // While a move prompt is open, only its target keeps a
@@ -2254,8 +2287,10 @@ Rectangle {
         PlayerBar {
             id: bottomPlayerBar
             objectName: "bottomPlayerBar"
-            y: boardFrame.y + boardFrame.height + boardColumn.spacing
-            width: parent.width
+            x: topPlayerBar.x
+            y: boardScreen.sideLayout ? topPlayerBar.height + boardColumn.spacing
+                : boardFrame.y + boardFrame.height + boardColumn.spacing
+            width: topPlayerBar.width
             darkMode: boardScreen.darkMode
             playerName: boardScreen.nameFor(boardScreen.bottomColor)
             playerTitle: boardScreen.titleFor(boardScreen.bottomColor)
@@ -2285,6 +2320,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: theme.pageSideMargin
+        anchors.leftMargin: boardScreen.panelX
         anchors.rightMargin: theme.pageSideMargin
         anchors.topMargin: theme.spacingXs
         spacing: theme.spacingXs
@@ -2494,9 +2530,33 @@ Rectangle {
         var needed = item && item.fitHeight !== undefined ? item.fitHeight : 0
         return Math.max(0, Math.min(top, boardScreen.height - needed))
     }
-    readonly property real promotionTop: dockTopFitting(promptDockTop, promotionLoader)
-    readonly property real confirmationTop: dockTopFitting(confirmDockTop, moveConfirmationLoader)
-    readonly property real resultDockTop: dockTopFitting(promptDockTop, gameOverLoader)
+    // Beside the board a docked prompt takes the panel under the cards, or
+    // your card's place as well when it needs more room (as promotion and the
+    // result always do under the board), but never part of a card.
+    function sideDockTop(minHeight, loader) {
+        var item = loader.item
+        var needed = Math.max(minHeight, item && item.fitHeight !== undefined ? item.fitHeight : 0)
+        var underCards = boardColumn.y + boardColumn.height + boardColumn.spacing
+        var yourCard = boardColumn.y + bottomPlayerBar.y
+        if (boardScreen.height - underCards >= needed) return underCards
+        if (boardScreen.height - yourCard >= needed) return yourCard
+        return Math.max(0, boardScreen.height - needed)
+    }
+    readonly property real promotionTop: boardScreen.sideLayout
+        ? sideDockTop(theme.liveDockedPromptMinHeight, promotionLoader)
+        : dockTopFitting(promptDockTop, promotionLoader)
+    readonly property real confirmationTop: boardScreen.sideLayout
+        ? sideDockTop(theme.liveDockedPromptMinHeight * 2 / 3, moveConfirmationLoader)
+        : dockTopFitting(confirmDockTop, moveConfirmationLoader)
+    readonly property real resultDockTop: boardScreen.sideLayout
+        ? sideDockTop(theme.liveDockedPromptMinHeight, gameOverLoader)
+        : dockTopFitting(promptDockTop, gameOverLoader)
+
+    // The docks span the panel and its margins, so a docked card lines up
+    // with the cards above it: the whole width under the board, the panel's
+    // column beside it.
+    readonly property real dockX: boardScreen.panelX - theme.pageSideMargin
+    readonly property real dockWidth: boardScreen.panelWidth + 2 * theme.pageSideMargin
 
     // A docked prompt's AppDialog paints the dock with its page backdrop;
     // the rest of the screen stays visible but inert, as with a full dialog.
@@ -3185,8 +3245,8 @@ Rectangle {
         reviewButtonName: "reviewWaitingGameButton"
         exportButtonName: "exportWaitingGameButton"
         reviewText: "Review game"
-        width: Math.min(parent.width - 2 * theme.pageSideMargin, theme.textFieldWidthWide)
-        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(boardScreen.panelWidth, theme.textFieldWidthWide)
+        x: boardScreen.panelX + (boardScreen.panelWidth - width) / 2
         anchors.bottom: parent.bottom
         anchors.bottomMargin: theme.pageBottomMargin
     }
@@ -3208,8 +3268,9 @@ Rectangle {
     Loader {
         id: promotionLoader
         objectName: "promotionLoader"
+        x: boardScreen.dockX
         y: boardScreen.promotionTop
-        width: parent.width
+        width: boardScreen.dockWidth
         height: parent.height - y
         z: 100
         active: boardScreen.pendingPromotion !== null
@@ -3255,8 +3316,9 @@ Rectangle {
     Loader {
         id: moveConfirmationLoader
         objectName: "moveConfirmationLoader"
+        x: boardScreen.dockX
         y: boardScreen.confirmationTop
-        width: parent.width
+        width: boardScreen.dockWidth
         height: parent.height - y
         z: 100
         active: boardScreen.pendingMoveConfirmation !== null
@@ -3299,8 +3361,9 @@ Rectangle {
     Loader {
         id: gameOverLoader
         objectName: "gameOverLoader"
+        x: boardScreen.dockX
         y: boardScreen.resultDockTop
-        width: parent.width
+        width: boardScreen.dockWidth
         height: parent.height - y
         active: boardScreen.gameOver && boardScreen.showGameOverDialog
         onActiveChanged: if (!active && boardScreen.openingReview) boardScreen.cancelGameReview()
@@ -3425,8 +3488,9 @@ Rectangle {
     TapGuard {
         id: resultTapGuard
         objectName: "resultTapGuard"
+        x: boardScreen.dockX
         y: boardScreen.resultDockTop
-        width: parent.width
+        width: boardScreen.dockWidth
         height: parent.height - y
         z: 301
         armKey: gameOverLoader.active ? "result" : ""
@@ -3441,9 +3505,9 @@ Rectangle {
     Item {
         id: resultChat
         objectName: "resultChatPresets"
-        x: boardColumn.x
+        x: boardColumn.x + topPlayerBar.x
         y: boardColumn.y + topPlayerBar.y + topPlayerBar.cardHeight
-        width: boardColumn.width
+        width: topPlayerBar.width
         height: topPlayerBar.statusLineHeight
         z: 300
         visible: gameOverLoader.active && boardScreen.chatPresetGroup === "end" && boardColumn.visible &&

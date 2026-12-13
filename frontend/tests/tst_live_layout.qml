@@ -1339,4 +1339,171 @@ TestCase {
         verify(strip.visible)
         compare(rectIn(strip, board), stripRect)
     }
+
+    // A landscape surface (the reMarkable UI turns with a Type Folio; AppLoad
+    // sizes the app to it) puts the board at the left, full height, and the
+    // cards and buttons in a panel beside it.
+    function test_aLandscapeSurfacePutsTheBoardBesideTheCards_data() {
+        return [
+            {tag: "Paper Pro Move", width: 1696, height: 954},
+            {tag: "Paper Pro", width: 2160, height: 1620},
+            {tag: "reMarkable 2", width: 1872, height: 1404}
+        ]
+    }
+
+    function test_aLandscapeSurfacePutsTheBoardBesideTheCards(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        open()
+        verify(board.sideLayout)
+        var a8 = rectIn(findChild(board, "boardSquare-a8"), board)
+        var h1 = rectIn(findChild(board, "boardSquare-h1"), board)
+        var boardRight = h1.x + h1.w
+        compare(a8.w, Math.floor(a8.w))
+        fuzzyCompare(a8.x, theme.pageSideMargin, 0.5)
+        fuzzyCompare(a8.y, theme.pageTopMargin, 0.5)
+        verify(h1.y + h1.h <= board.height - theme.pageBottomMargin + 0.5)
+        verify(a8.w * 8 > board.stackedBoardRoom)
+        // Coordinates stay at the small-text floor on the smaller squares.
+        verify(findChild(board, "boardSquare-a8").coordinateFontSize >= theme.fontSmall)
+
+        var top = rectIn(findChild(board, "topPlayerBar"), board)
+        var bottom = rectIn(findChild(board, "bottomPlayerBar"), board)
+        fuzzyCompare(top.x, boardRight + theme.pageSideMargin, 0.5)
+        fuzzyCompare(top.x + top.w, board.width - theme.pageSideMargin, 0.5)
+        verify(top.w >= theme.liveSidePanelMinWidth - 0.5)
+        // The full height, or as much as the panel's minimum leaves, less
+        // under a square-pixel per side.
+        verify(board.height - theme.pageTopMargin - theme.pageBottomMargin - a8.w * 8 < 8 ||
+               top.w - theme.liveSidePanelMinWidth < 8)
+        fuzzyCompare(top.y, theme.pageTopMargin, 0.5)
+        compare(bottom.x, top.x)
+        compare(bottom.w, top.w)
+        fuzzyCompare(bottom.y, top.y + top.h + theme.spacingXs, 0.5)
+
+        var toolbar = rectIn(findChild(board, "boardToolbar"), board)
+        compare(toolbar.x, top.x)
+        compare(toolbar.w, top.w)
+        verify(toolbar.y >= bottom.y + bottom.h)
+        var moves = findChild(board, "boardMovesButton")
+        var movesRect = rectIn(moves, board)
+        verify(moves.visible && movesRect.x >= top.x - 0.5 && movesRect.x + movesRect.w <= top.x + top.w + 0.5)
+        verify(movesRect.y + movesRect.h <= board.height)
+        var strip = findChild(board, "recentMovesStrip")
+        verify(strip.visible)
+        compare(rectIn(strip, board).x, top.x)
+
+        // A square still takes the tap under the pen.
+        var g1 = findChild(board, "boardSquare-g1")
+        var f3 = findChild(board, "boardSquare-f3")
+        mouseClick(g1, g1.width / 2, g1.height / 2)
+        compare(board.selectedSquare, "g1")
+        verify(f3.isLegalDestination)
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // Whichever arrangement gives the larger board wins, so a short or
+    // square-ish portrait screen keeps the stack.
+    function test_theStackStaysWhereItGivesTheLargerBoard_data() {
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1696},
+            {tag: "short screen", width: 954, height: 900},
+            {tag: "square", width: 1200, height: 1200}
+        ]
+    }
+
+    function test_theStackStaysWhereItGivesTheLargerBoard(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        open()
+        verify(!board.sideLayout)
+        var top = rectIn(findChild(board, "topPlayerBar"), board)
+        var a8 = rectIn(findChild(board, "boardSquare-a8"), board)
+        fuzzyCompare(top.x, theme.pageSideMargin, 0.5)
+        fuzzyCompare(a8.y, top.y + top.h, 0.5)
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // Beside the board a docked prompt takes the panel under the cards, with
+    // its card in the cards' column; one that needs more room takes your
+    // card's place as well, never part of a card. The board stays in view.
+    function test_landscapeDocksTakeThePanelBesideTheBoard() {
+        testCase.width = 1696
+        testCase.height = 954
+        app.setConfirmMoves("always")
+        var promotion = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        var legal = [{from: "e1", to: "e2", promotion: null}]
+        for (var piece of ["q", "r", "b", "n"])
+            legal.push({from: "a7", to: "a8", promotion: piece, san: "a8=" + piece.toUpperCase()})
+        open({fen: promotion, position_history: [promotion], move_history: [], last_move: null,
+              legal_moves: legal})
+        verify(board.sideLayout)
+        var h1 = rectIn(findChild(board, "boardSquare-h1"), board)
+        var boardRight = h1.x + h1.w
+        var top = rectIn(findChild(board, "topPlayerBar"), board)
+        var bottom = rectIn(findChild(board, "bottomPlayerBar"), board)
+        function verifyDocked(loader, mayTakeYourCard) {
+            verify(loader.item !== null && waitForRendering(loader.item))
+            verify(loader.x >= boardRight - 0.5)
+            fuzzyCompare(loader.x + loader.width, board.width, 0.5)
+            verify(loader.y + loader.height <= board.height + 0.5)
+            var underCards = loader.y >= bottom.y + bottom.h - 0.5
+            var onYourCard = Math.abs(loader.y - bottom.y) < 0.5
+            verify(underCards || (mayTakeYourCard && onYourCard))
+            var card = rectIn(findChild(loader.item, "dialogPanel"), board)
+            fuzzyCompare(card.x, top.x, 0.5)
+            fuzzyCompare(card.w, top.w, 0.5)
+            verify(card.y >= loader.y - 0.5)
+            compare(findChild(loader.item, "dialogPager").pageCount, 1)
+        }
+
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e2")
+        var confirmation = findChild(board, "moveConfirmationLoader")
+        // Your clock stays in view above the confirmation.
+        verifyDocked(confirmation, false)
+        board.cancelPendingMove()
+
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        var picker = findChild(board, "promotionLoader")
+        verifyDocked(picker, true)
+        verify(findChild(board, "boardSquare-a8").isLegalDestination)
+        picker.item.dismissed()
+
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        var result = findChild(board, "gameOverLoader")
+        verifyDocked(result, true)
+        var guard = findChild(board, "resultTapGuard")
+        compare(guard.x, result.x)
+        compare(guard.width, result.width)
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // Beside the board the stopped-updates notice takes the panel's room
+    // under the buttons and the board keeps its size.
+    function test_landscapeStreamNoticeTakesThePanel() {
+        testCase.width = 1696
+        testCase.height = 954
+        open({game_stream_connected: true})
+        var a8 = findChild(board, "boardSquare-a8")
+        var squareSize = a8.width
+        endpoint.reply({type: "GameStreamFailed", game_id: "layout",
+                        message: "Updates stopped. Return to Home and reopen this game."})
+        var notice = findChild(board, "boardStreamFailureNotice")
+        verify(notice.visible && waitForRendering(notice))
+        verify(!board.streamFailureNeedsDetails)
+        var toolbar = rectIn(findChild(board, "boardToolbar"), board)
+        var noticeRect = rectIn(notice, board)
+        compare(noticeRect.x, toolbar.x)
+        compare(noticeRect.w, toolbar.w)
+        verify(noticeRect.y >= toolbar.y + toolbar.h)
+        verify(noticeRect.y + notice.implicitHeight <= board.height)
+        compare(a8.width, squareSize)
+        testCase.width = 954
+        testCase.height = 1696
+    }
 }

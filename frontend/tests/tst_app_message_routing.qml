@@ -415,6 +415,62 @@ TestCase {
         tryVerify(function() { return findChild(review, "candidateMoveRow") === null })
     }
 
+    // Moves turns to the page holding the move on the board. Its page plan
+    // changes as the dialog opens (the page bar takes its room), and the
+    // view used to stay at a page start of the first plan: between pages,
+    // with the move cut by the bottom edge and the rows before it skipped.
+    function test_movesOpensOnThePageHoldingTheShownMove_data() {
+        return [
+            {tag: "Paper Pro Move landscape", width: 1696, height: 954, plies: 28},
+            {tag: "Paper Pro Move landscape, odd plies", width: 1696, height: 954, plies: 31},
+            {tag: "short portrait", width: 954, height: 1100, plies: 40},
+            {tag: "Paper Pro Move", width: 954, height: 1696, plies: 28}
+        ]
+    }
+
+    function test_movesOpensOnThePageHoldingTheShownMove(data) {
+        width = data.width
+        height = data.height
+        app.openGame("live-score-sheet")
+        var snapshot = boardState("live-score-sheet")
+        var boards = [
+            "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - ",
+            "rnbqkb1r/pppppppp/5n2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - ",
+            "rnbqkb1r/pppppppp/5n2/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - ",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - "
+        ]
+        var notation = ["Nf3", "Nf6", "Ng1", "Ng8"]
+        for (var ply = 1; ply <= data.plies; ply++) {
+            snapshot.move_history.push(notation[(ply - 1) % 4])
+            snapshot.position_history.push(boards[(ply - 1) % 4] + ply + " " + (1 + Math.floor(ply / 2)))
+        }
+        snapshot.fen = snapshot.position_history[data.plies]
+        endpoint.reply(snapshot)
+        var board = screen.item
+        verify(waitForRendering(board))
+        var open = findChild(board, "boardMovesButton")
+        mouseClick(open, open.width / 2, open.height / 2)
+        var dialog = findChild(board, "moveHistoryLoader").item
+        var pager = findChild(dialog, "dialogPager")
+        tryVerify(function() { return pager.pageCount > 1 })
+        var rows = []
+        function collectRows(item) {
+            if (item.objectName === "liveMoveRow") rows.push(item)
+            for (var i = 0; i < item.children.length; i++) collectRows(item.children[i])
+        }
+        collectRows(pager)
+        compare(rows.length, Math.ceil(data.plies / 2))
+        var current = rows[rows.length - 1]
+        verify(findChild(current, data.plies % 2 === 0 ? "blackMoveCell" : "whiteMoveCell").isCurrent)
+        tryVerify(function() {
+            var y = current.mapToItem(pager, 0, 0).y
+            return y >= -0.5 && y + current.height <= pager.visiblePageHeight + 0.5
+        }, 1000, "the shown move is cut by the page edge")
+        verify(pager.effectivePageStops.indexOf(pager.contentY) >= 0,
+               "contentY " + pager.contentY + " is not a page start of " + JSON.stringify(pager.effectivePageStops))
+        compare(pager.currentPage, pager.pageCount)
+    }
+
     function test_liveMovesPagesWholeRowsWithActionsAlwaysAvailable_data() {
         return [
             {tag: "Paper Pro Move", width: 954, height: 1696},
