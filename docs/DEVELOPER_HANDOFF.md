@@ -535,6 +535,13 @@ Minimum emulator smoke test:
   invitation (or rematch offer) is no longer Lichess's, so it leaves Home's
   list and the board's card at once, joins `resolvedChallengeIds` so that a
   read already on its way cannot bring it back, and starts no linger.
+- A sign-in wait (`signInCooldown`, from a waiting `LoginFailed` for the
+  current try, a replayed `SignInCooldown` or a waiting
+  `AuthenticationCheckFailed`) holds the code request and token entry for
+  every account, through a change of sign-in method, and says why. One that
+  carries `account_only` holds only the account that met it, which the
+  backend refuses with what remains: the sign-in screen shows that refusal
+  and stays open to another account.
 - New game holds its actions for Lichess's game-creation waits. An outage
   holds every route (`matchCreationCooldown`); a rate limit on a challenge to
   a player holds only that action, as Lichess limits those per account and
