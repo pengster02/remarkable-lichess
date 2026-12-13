@@ -316,16 +316,20 @@ Rectangle {
     property int takebackWatchPly: -1
     property bool takebackLanded: false
     property bool takebackAwaitingBoard: false
-    // A request resumed from the backend names no intent: a decline or a
-    // cancel is watched as an ask would be, so the status line names no
-    // takeback for it.
+    // A request resumed from a backend that names no intent (no `accept`):
+    // a decline or a cancel is watched as an ask would be, so the status line
+    // names no takeback for it.
     property bool takebackWatchResumed: false
+    // A lost answer's message (outcome_unknown), shown only if the wait ends
+    // with no board showing the takeback: until then it may have landed.
+    property string takebackLostMessage: ""
     // The opponent's takeback offer an accept or a decline went to, by the
     // live position's ply then, until a board shows it gone: no offer, fewer
-    // plies or a reconnect's snapshot (an offer there is a new one). Once answered that offer is
-    // gone at Lichess, so its Accept and Decline wait for that board (or a
-    // game change), however long it takes: a second accept would propose a
-    // takeback of your own (lila takebackYes with none standing).
+    // plies or a reconnect's snapshot (an offer there is a new one). Once
+    // answered that offer is gone at Lichess, so its Accept and Decline wait
+    // for that board (or a game change), however long it takes: a second
+    // accept would propose a takeback of your own (lila takebackYes with none
+    // standing).
     property var answeredOfferWatch: null
     readonly property bool takebackOfferStale: boardScreen.answeredOfferWatch !== null &&
         boardScreen.answeredOfferWatch.answered === true
@@ -339,7 +343,9 @@ Rectangle {
                 restart()
                 return
             }
+            var lost = boardScreen.takebackLostMessage
             boardScreen.stopTakebackWatch()
+            if (lost.length > 0) boardScreen.boardNotice = {text: lost, positionBound: true}
             boardScreen.executePendingPremove()
         }
     }
@@ -377,6 +383,7 @@ Rectangle {
     }
 
     function stopTakebackWatch() {
+        boardScreen.takebackLostMessage = ""
         boardScreen.takebackWatchPly = -1
         boardScreen.takebackLanded = false
         boardScreen.takebackAwaitingBoard = false
@@ -385,20 +392,29 @@ Rectangle {
 
     // A takeback request answered. A refusal, a decline or a cancel moves
     // nothing, so a premove that came due meanwhile goes now; an answered
-    // offer or accept (or one resumed, whose intent is unknown) holds moves
-    // until a board shows it.
+    // offer or accept (or one resumed with no intent told) holds moves until
+    // a board shows it, and so does one whose answer was lost
+    // (outcome_unknown: it may have reached Lichess). An offer its answer
+    // was lost to may still stand, so its answers are not held past that.
+    // Returns whether a lost answer's message is taken care of here: told
+    // when the wait ends with nothing shown, never once the takeback showed.
     function settleTakebackRequest(msg, pending) {
-        var asks = pending.intent === undefined || boardScreen.asksTakeback("Takeback", pending.intent)
+        var asks = pending.intent !== undefined ? boardScreen.asksTakeback("Takeback", pending.intent)
+                                                : pending.accept !== false
+        var completed = msg.type === "GameActionCompleted"
         var offer = boardScreen.answeredOfferWatch
         if (offer !== null)
-            boardScreen.answeredOfferWatch = msg.type === "GameActionCompleted" ? {ply: offer.ply, answered: true} : null
-        if (msg.type === "GameActionCompleted" && asks && !boardScreen.takebackLanded) {
+            boardScreen.answeredOfferWatch = completed ? {ply: offer.ply, answered: true} : null
+        var lost = !completed && msg.outcome_unknown === true && asks
+        if ((completed || lost) && !boardScreen.takebackLanded && asks) {
             boardScreen.takebackAwaitingBoard = true
             takebackLandingWait.restart()
-            return
+            if (lost) boardScreen.takebackLostMessage = msg.message || ""
+            return lost
         }
         boardScreen.stopTakebackWatch()
         boardScreen.executePendingPremove()
+        return lost
     }
 
     // Called with each board of this game, before it is applied (and before
@@ -4186,9 +4202,15 @@ Rectangle {
                         boardScreen.giveTimeResetsDays > 0
                     ? Object.assign({}, msg.pending_game_action, {resetsDays: boardScreen.giveTimeResetsDays})
                     : msg.pending_game_action
-                // Its intent is not told, so it is watched as an offer would be.
+                // An offer or accept is watched for its board, as is one whose
+                // intent is not told (no `accept`).
                 if (msg.pending_game_action.action === "Takeback") {
-                    boardScreen.watchTakeback(msg.fen, true)
+                    if (msg.pending_game_action.accept !== false) {
+                        boardScreen.watchTakeback(msg.fen, msg.pending_game_action.accept !== true)
+                        // This board is past noteTakebackLanding: an offer of
+                        // ours it shows is already the one to wait for.
+                        if (msg.takeback_offered_by_you === true) boardScreen.takebackLanded = true
+                    }
                     // Over the opponent's offer, it can only be an answer to it.
                     if (msg.takeback_offered_by_opponent === true) boardScreen.watchAnsweredOffer(msg.fen)
                 }
@@ -4238,11 +4260,13 @@ Rectangle {
                     boardScreen.gameOver || pendingAction === null ||
                     msg.request_id !== pendingAction.request_id || msg.action !== pendingAction.action) return
             boardScreen.pendingActionRequest = null
-            if (msg.action === "Takeback") boardScreen.settleTakebackRequest(msg, pendingAction)
+            var toldLater = msg.action === "Takeback" && boardScreen.settleTakebackRequest(msg, pendingAction)
             if (msg.type === "GameActionFailed") {
                 // A wait says why where it is shown; a notice set since the
-                // request went (a premove canceled as it came due) stays.
-                if (!(msg.retry_after_ms > 0)) boardScreen.boardNotice = {text: msg.message, positionBound: true}
+                // request went (a premove canceled as it came due) stays. A
+                // lost takeback answer is told when its wait ends, if at all.
+                if (!(msg.retry_after_ms > 0) && !toldLater)
+                    boardScreen.boardNotice = {text: msg.message, positionBound: true}
             } else if (msg.action === "Berserk") {
                 boardScreen.canBerserk = false
                 boardScreen.boardNotice = {text: "Berserk activated", positionBound: true, confirmation: true}
