@@ -467,7 +467,11 @@ fn to_board_state(
     // No frame marks the hour passing (keep-alives are not boards), so a
     // correspondence gift that is only waiting for it says how long.
     let gift_allowed = active && !session.is_mandatory() && session.opponent_is_human && !session.give_time_refused;
-    let correspondence_gift = session.correspondence_gift(elapsed_ms).filter(|_| gift_allowed);
+    // The wait counts exact milliseconds: the whole seconds the clocks show
+    // would hold the gift up to a second past the wait the board named.
+    let exact_elapsed_ms = u64::try_from(now.saturating_duration_since(session.state_received_at).as_millis())
+        .unwrap_or(u64::MAX);
+    let correspondence_gift = session.correspondence_gift(exact_elapsed_ms).filter(|_| gift_allowed);
     let can_give_time = gift_allowed
         && (session.initial_clock_ms.is_some() && session.opponent_clock_ms() < MORETIME_LIMIT_MS
             || correspondence_gift.is_some_and(|(_, wait_ms)| wait_ms == 0));

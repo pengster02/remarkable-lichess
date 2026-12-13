@@ -138,13 +138,14 @@ lichess.org and its opening explorer:
   yet, a QR token revoked when it goes unused, settings kept across a
   restart, a first sign-in starting from the account's Lichess preferences,
   an outage at start-up, a reload during the sign-in check, a revoked token,
-  a rate-limited sign-in or token check (another account still signs in),
-  storage that cannot be read or written (at sign-out too), the emulator's
-  token-only sign-in while Lichess is unreachable.
+  a rate-limited sign-in or token check (another account still signs in,
+  and a wait that holds one account says so), storage that cannot be read or
+  written (at sign-out too), the emulator's token-only sign-in while Lichess
+  is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
-  castling, a correspondence promotion and a gift that restarts the
-  opponent's day (and says when the next one is offered), a game against
-  Stockfish, draw offers,
+  castling, a correspondence promotion and a gift that restarts the opponent's
+  day (the board says how long until it is offered, and a board asked for once
+  that wait passes offers it), a game against Stockfish, draw offers,
   takebacks that follow the account's preference, abort, time gifts (one
   refused for want of the token's challenge:write scope) and a second action
   while one posts, resigning, an arena berserk and an arena without one, a

@@ -1409,9 +1409,13 @@ impl From<anyhow::Error> for SignInError {
     }
 }
 
+// A sign-in wait that holds only the account that met it: the screen stays
+// open for another, so this reason is all the player is told.
+const ACCOUNT_SIGN_IN_WAIT: &str = "Lichess is limiting requests for this account. Try again in a minute or sign in with another account.";
+
 impl SignInRequest {
     fn cooling_down(self, remaining: Duration, wait_reason: ReadWaitReason, account_only: bool) -> BackendMessage {
-        let message = wait_reason.sign_in_message();
+        let message = if account_only { ACCOUNT_SIGN_IN_WAIT } else { wait_reason.sign_in_message() };
         let retry_after_ms = Some(retry_wait_ms(remaining));
         if self.method == SignInMethod::Saved {
             return BackendMessage::AuthenticationCheckFailed { message: message.into(), retry_after_ms };
@@ -4976,6 +4980,7 @@ impl ReadWaitReason {
         }
     }
 
+    // ACCOUNT_SIGN_IN_WAIT names a wait that holds only one account.
     fn sign_in_message(self) -> &'static str {
         match self {
             Self::RateLimited => "Lichess limited sign-in requests.",
@@ -6908,7 +6913,8 @@ impl AppLoadBackend for LichessBackend {
             if self.client.is_none() {
                 if let Some((remaining, reason, account_only)) = self.sign_in_wait(SignInWaitFor::Screen) {
                     self.send(replier, &BackendMessage::SignInCooldown {
-                        retry_after_ms: retry_wait_ms(remaining), message: reason.sign_in_message().into(), account_only,
+                        retry_after_ms: retry_wait_ms(remaining), account_only,
+                        message: if account_only { ACCOUNT_SIGN_IN_WAIT } else { reason.sign_in_message() }.into(),
                     });
                 }
             }
