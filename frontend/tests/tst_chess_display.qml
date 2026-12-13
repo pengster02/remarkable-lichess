@@ -55,6 +55,26 @@ TestCase {
         compare(display.judgmentText(null, 17, start), "")
     }
 
+    // A line too wide for its row loses whole moves from its tail, marked,
+    // rather than eliding through a move.
+    function test_aLongSuggestedLineDropsWholeMovesToFit() {
+        var start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        var blunder = {judgment: "Blunder", judgment_comment: "Blunder. Nxg6 was best.", best_line: ["Nxg6", "hxg6", "Qf3", "Kg7"]}
+        function within(limit) { return function(candidate) { return candidate.length <= limit } }
+        var full = "Blunder. Best: 18. Nxg6 hxg6 19. Qf3 Kg7"
+        compare(display.judgmentText(blunder, 35, start, within(full.length)), full)
+        compare(display.judgmentText(blunder, 35, start, within(full.length - 1)), "Blunder. Best: 18. Nxg6 hxg6 19. Qf3 …")
+        compare(display.judgmentText(blunder, 35, start, within(34)), "Blunder. Best: 18. Nxg6 hxg6 …")
+        // The first move stays, even when nothing fits; the row's own elide
+        // is left to cut it.
+        compare(display.judgmentText(blunder, 35, start, within(0)), "Blunder. Best: 18. Nxg6 …")
+        // A one-move line has no tail to drop.
+        var single = {judgment: "Mistake", best_line: ["d4"]}
+        compare(display.judgmentText(single, 17, start, within(0)), "Mistake. Best: 9. d4")
+        // Without a measure, the whole line, as before.
+        compare(display.judgmentText(blunder, 35, start), full)
+    }
+
     function test_theOpponentsSummaryNamesItsOwner() {
         var summary = {accuracy: 72, inaccuracies: 1, mistakes: 0, blunders: 2, acpl: 63}
         compare(display.playerAnalysisLabel(summary, true, false, "Opponent's"),

@@ -111,7 +111,10 @@ pub struct GameSession {
     // challenge the account was sent.
     pub rules: ChallengeRules,
     // An arena created without berserk (lila Tournament.noBerserk), once its
-    // tournament is read; the Board API then ignores a berserk silently.
+    // tournament is read. Lichess's Board API would still take a berserk
+    // there (BotPlayer.berserk and TournamentApi.berserk check only the
+    // clock), but its site offers none (tour.berserkable), so neither does
+    // the tablet.
     pub berserk_refused: bool,
     // The start position's ply (lila Game.ply counts from the FEN's move
     // number), for rules that count plies that way.

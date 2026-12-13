@@ -494,6 +494,11 @@ pub struct OngoingGameSummary {
     // Lichess's order (Pov.priority) would, never for a label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unstarted_seconds_left: Option<u32>,
+    // Your turn before your first move, clock or none (an unlimited game
+    // has neither time): Lichess lists such a game ahead of those you have
+    // moved in (Pov.priority). For ordering only, like the time above.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unmoved: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1709,6 +1714,7 @@ mod tests {
             board_supported: None, board_unavailable_reason: None, fen: None, color: None,
             last_move: None, speed: None, clock_seconds_left: None, clock_running: false,
             unstarted_seconds_left: None,
+            unmoved: false,
         };
         // An older-style row serializes exactly as before.
         assert_eq!(serde_json::to_value(&game).unwrap(), serde_json::json!({

@@ -13,6 +13,8 @@ Rectangle {
     color: theme.background
     Theme { id: theme; darkMode: gameReviewScreen.darkMode }
     ChessDisplay { id: chessDisplay }
+    // Measures the judged-move row, set as that row is.
+    FontMetrics { id: judgmentMetrics; font.family: theme.fontFamily; font.pixelSize: theme.fontSmall }
     property var backendSender
     property var returnToGameHistory
     property var openPgnExport
@@ -1665,13 +1667,18 @@ Rectangle {
 
                 // One line, so stepping onto a judged move never moves the
                 // score sheet. Lichess's long mate comments are shortened
-                // (ChessDisplay.judgmentComment); anything still too wide
-                // elides, and the badge and arrow keep the meaning.
+                // (ChessDisplay.judgmentComment) and the suggested line
+                // drops whole moves until the row fits; a first move still
+                // too wide elides, and the badge and arrow keep the meaning.
                 Text {
+                    id: reviewMoveJudgment
                     objectName: "reviewMoveJudgment"
                     visible: text.length > 0
                     text: chessDisplay.judgmentText(gameReviewScreen.displayedArchiveAnalysis,
-                                                    gameReviewScreen.currentIndex, gameReviewScreen.fens[0])
+                                                    gameReviewScreen.currentIndex, gameReviewScreen.fens[0],
+                                                    function(candidate) {
+                                                        return judgmentMetrics.advanceWidth(candidate) <= reviewMoveJudgment.width
+                                                    })
                     textFormat: Text.PlainText
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall

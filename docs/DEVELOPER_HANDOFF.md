@@ -417,8 +417,11 @@ Minimum emulator smoke test:
   (`home_goes_before` in `backend_app.rs`, `HomeReadState.goesBefore` in
   QML). Before your first move a summary carries the time its clock starts
   from (`unstarted_seconds_left`, which Lichess sends as `secondsLeft`) for
-  this order only: it is never shown and does not age. A game with no clock
-  counts as endless time.
+  this order only: it is never shown. A real-time clock stands still there,
+  but a deadline ages (lila's `CorrespondenceClock` runs from the game's
+  start), so QML keeps it in Home's clocks marked `unmoved`, which no label
+  reads. A game with no clock counts as endless time, and `unmoved` on the
+  summary says whether you have moved in it.
   A real-time row shows your clock only on your turn after your first move,
   as lila's lobby does; before it, "Your turn". An invitation from someone
   not signed in is from "Anonymous", and a list row that does not parse is
@@ -670,12 +673,17 @@ Minimum emulator smoke test:
   Challenge a friend. A kept position start shows as a note, and another mode
   or Rated drops it. The card's two rows go three-up at `fontSmall` instead of
   gaining a third row, which would push the card over the board.
-- Quick pairing's Opponents row (Any, ±200, ±400) sits under the rating line
+- Quick pairing's Opponents row (Near, ±200, ±400) sits under the rating line
   and sends `CreateSeek.rating_range: {min, max}`: your rating at the chosen
   speed (correspondence for Days) ± the choice, clamped to lila's Glicko
-  bounds 400–4000. "Any" leaves the field out, and so does a provisional or
+  bounds 400–4000. "Near" leaves the field out, and so does a provisional or
   missing rating, as in Lichess mobile; a muted note then holds the row's
-  place. The backend sends `ratingRange=min-max` for real-time and
+  place. Without a range lila still pairs a real-time seek near your rating
+  (`RatingRange.defaultFor`, the fifth of players around it, or a pool's own
+  gap), hence "Near"; a correspondence seek is open to anyone, so Days says
+  "Any". A real-time seek that chose a side pairs only with one that chose
+  the other (`TriColor.compatibleWith`) and skips the pools, so a muted note
+  under the side says the wait is often longer. The backend sends `ratingRange=min-max` for real-time and
   correspondence seeks alike (the spec puts it in their shared part) and
   answers min ≥ max or a bound outside 400–4000 with `SeekFailed`, never
   posting it. lila reads a high end of 2900 or more (`RatingRange.max`) as no
@@ -712,7 +720,9 @@ Minimum emulator smoke test:
   best." replaced by Lichess's suggested line from that move (`best_line`,
   at most 20 plies replayed legal by `review_best_line`), numbered as the
   score sheet numbers it (`ChessDisplay.judgmentText`); the row stays one
-  line and elides the tail. Review options lists the opponent's accuracy
+  line, dropping whole moves from the line's tail, marked " …", until it
+  fits its width (a `FontMetrics` measure), and elides only if the first
+  move alone is too wide. Review options lists the opponent's accuracy
   and counts under your own (`opponent_analysis`, a caption), as Lichess's
   summary lists both players; a seat correction drops it with yours.
 

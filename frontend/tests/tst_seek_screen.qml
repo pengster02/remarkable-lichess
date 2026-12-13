@@ -496,9 +496,12 @@ TestCase {
         compare(findChild(seek, "incrementField").text, "10")
     }
 
+    // Every Lichess form stops increments at 180 s (lila HookConfig).
     function test_incrementStepperStopsAtTheModeLimit_data() {
         return [{tag: "quick pairing", mode: "seek", limit: 180},
-                {tag: "challenge", mode: "challenge", limit: 60}]
+                {tag: "challenge", mode: "challenge", limit: 180},
+                {tag: "share link", mode: "open", limit: 180},
+                {tag: "computer", mode: "computer", limit: 180}]
     }
 
     function test_incrementStepperStopsAtTheModeLimit(data) {
@@ -537,19 +540,32 @@ TestCase {
         verify(seek.formError.length > 0)
     }
 
-    function test_incrementLimitMatchesTheChosenAction() {
-        findChild(seek, "minutesField").text = "1"
-        findChild(seek, "incrementField").text = "120"
-        seek.submitSeek()
-        compare(sentMessages.length, 1)
-        compare(sentMessages[0].type, "CreateSeek")
+    // Lichess's seek, challenge and computer forms all take increments up
+    // to 180 s (lila SetupForm.api.clockMapping), so a rematch of a 10+120
+    // game, say, is not turned down here.
+    function test_incrementLimitMatchesLichess_data() {
+        return [
+            {tag: "public seek", mode: "seek", submit: "submitSeek", type: "CreateSeek"},
+            {tag: "direct challenge", mode: "challenge", submit: "submitChallenge", type: "CreateChallenge"},
+            {tag: "share link", mode: "open", submit: "submitOpenChallenge", type: "CreateOpenChallenge"},
+            {tag: "computer", mode: "computer", submit: "submitComputerGame", type: "ChallengeAi"}
+        ]
+    }
 
-        seek.pendingAction = ""
-        sentMessages = []
+    function test_incrementLimitMatchesLichess(data) {
+        seek.selectMode(data.mode)
+        findChild(seek, "minutesField").text = "10"
         findChild(seek, "usernameField").text = "opponent"
-        seek.submitChallenge()
+        findChild(seek, "incrementField").text = "181"
+        seek[data.submit]()
         compare(sentMessages.length, 0)
-        compare(seek.formError, "Increment must be between 0 and 60.")
+        compare(seek.formError, "Increment must be between 0 and 180.")
+
+        findChild(seek, "incrementField").text = "180"
+        seek[data.submit]()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].type, data.type)
+        compare(sentMessages[0].increment, 180)
     }
 
     function test_clockMinimumMatchesTheChosenAction_data() {
@@ -1285,6 +1301,44 @@ TestCase {
         compare(seek.selectedColor, "black")
     }
 
+    // lila pairs a real-time seek that chose a side only with one that chose
+    // the other, and keeps it out of the quick pools, so the form says so.
+    function test_aChosenSideSaysItCanWaitLonger() {
+        var note = findChild(seek, "seekChosenColorNote")
+        tap(findChild(seek, "timeControl_10+0"))
+        seek.selectedColor = "random"
+        verify(!note.visible)
+        seek.selectedColor = "white"
+        verify(note.visible)
+        verify(waitForRendering(seek))
+        verify(inPage(note))
+        compare(note.text, "A chosen side pairs only with someone who chose the other, so the wait is often longer.")
+        verify(!note.truncated)
+        verify(note.font.pixelSize >= 30)
+        compare(note.font.family, theme.fontFamily)
+        verify(Qt.colorEqual(note.color, theme.textMuted))
+        verify(note.mapToItem(seek, 0, 0).y >= findChild(seek, "gamePreferences").mapToItem(seek, 0, 0).y
+               + findChild(seek, "gamePreferences").height)
+        seek.selectedColor = "black"
+        verify(note.visible)
+        // Days leave the side to Lichess; other modes pair no strangers.
+        chooseDays()
+        verify(!note.visible)
+        tap(findChild(seek, "timeControl_10+0"))
+        verify(note.visible)
+        seek.selectMode("challenge")
+        verify(!note.visible)
+        seek.selectMode("computer")
+        verify(!note.visible)
+        seek.selectMode("seek")
+        verify(note.visible)
+        // A search under way shows what was asked for instead of the form.
+        seek.submitSeek()
+        verify(!note.visible)
+        seek.cancelWaiting()
+        verify(note.visible)
+    }
+
     // Lichess rates correspondence on its own; the line follows the choice.
     function test_correspondenceShowsTheCorrespondenceRating() {
         seek.speedRatings = sampleRatings
@@ -1613,7 +1667,8 @@ TestCase {
 
     // --- Opponents: a rating range for Quick pairing ---
 
-    // Tap a segment of the range control as a finger would: Any, ±200, ±400.
+    // Tap a segment of the range control as a finger would: Near (Any for
+    // days), ±200, ±400.
     function chooseRange(delta, screen) {
         screen = screen || seek
         var control = findChild(screen, "ratingRangeControl")
@@ -1675,7 +1730,10 @@ TestCase {
         verify(!label.truncated)
         verify(label.font.pixelSize >= 30)
         compare(label.font.family, theme.fontFamily)
-        compare(control.options.map(function(option) { return option.label }), ["Any", "±200", "±400"])
+        // Lichess pairs a real-time seek sent without a range near your
+        // rating (RatingRange.defaultFor); only a correspondence one is open
+        // to anyone.
+        compare(control.options.map(function(option) { return option.label }), ["Near", "±200", "±400"])
         compare(control.value, "0")
         verify(control.height >= theme.touchTarget)
         compare(control.height, findChild(seek, "gameTypeControl").height)
@@ -1686,6 +1744,8 @@ TestCase {
         compare(label.width, rated.width)
         compare(control.mapToItem(seek, 0, 0).x, color.mapToItem(seek, 0, 0).x)
         compare(control.width, color.width)
+        chooseDays()
+        compare(control.options.map(function(option) { return option.label }), ["Any", "±200", "±400"])
     }
 
     // A segment inverts and refreshes Fast only while it is held, like
@@ -1749,7 +1809,7 @@ TestCase {
         ]
     }
 
-    // "Any" leaves the range out, as the API advises ("Better left empty").
+    // Near or Any leaves the range out, as the API advises ("Better left empty").
     function test_anyOpponentSendsNoRange(data) {
         seek.speedRatings = sampleRatings
         if (data.days) chooseDays()
@@ -1764,10 +1824,10 @@ TestCase {
     function test_onlyAnEstablishedRatingCentresARange_data() {
         return [
             {tag: "provisional rating", ratings: "sample", clock: "30+0",
-             note: "Any: your rating is provisional."},
+             note: "Near your rating, still provisional."},
             {tag: "no rating at this speed", ratings: [{speed: "rapid", rating: 1520}], clock: "30+0",
-             note: "Any: no Classical rating yet."},
-            {tag: "ratings not known", ratings: [], clock: "10+0", note: "Any: no Rapid rating yet."},
+             note: "Near your rating: no Classical rating yet."},
+            {tag: "ratings not known", ratings: [], clock: "10+0", note: "Near your rating: no Rapid rating yet."},
             {tag: "provisional correspondence", days: true,
              ratings: [{speed: "rapid", rating: 1520}, {speed: "correspondence", rating: 1500, provisional: true}],
              note: "Any: your rating is provisional."},
