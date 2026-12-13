@@ -897,6 +897,28 @@ If the connection drops during installation, inspect the staging path printed by
 the script before retrying. Recheck XOVI/AppLoad compatibility with the tablet's
 current firmware before deployment.
 
+Before copying a build to the tablet, check the cross-built backend on the
+host:
+
+```bash
+./scripts/arm-smoke.py --build
+```
+
+It builds the backend for aarch64 with the shipped features, using the plain
+`aarch64-linux-gnu-gcc` linker instead of `cross`. On an x86_64 machine it runs
+the result under qemu-user with the cross toolchain's loader. Then it speaks
+AppLoad's socket protocol to the binary. It checks that the binary starts
+signed out and makes its settings folder. It checks that the binary reports
+the `Cargo.toml` version, opens a local port and draws the sign-in QR code. It
+checks that a saved setting comes back after a restart, and that the binary
+logs through the production logger. It checks that the binary exits 0 when the
+frontend closes and 1 without a socket. `--online` also sends a random token
+to lichess.org and expects Lichess to reject it, which tests TLS and
+certificate roots in the target build, and checks that the token stays out of
+the log. The script lists the packages it needs. It does not run the QML
+frontend, the e-ink screen, AppLoad, Wi-Fi or sleep, so it does not replace
+the pass on the tablet below.
+
 ## Highest-value remaining work
 
 A final real-device pass for ghosting, latency, physical touch size, and

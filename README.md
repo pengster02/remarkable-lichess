@@ -403,6 +403,9 @@ and resources are ready. A failed build leaves the previous bundle available.
 the copy under `/home/root/xovi/exthome/appload-backups`. It installs the bundle
 and keeps the previously installed version there for rollback.
 
+To check the aarch64 backend on the host first, run `./scripts/arm-smoke.py --build`.
+It runs the binary under qemu-user, not on the tablet; see the developer handoff.
+
 The build uses a local Qt resource compiler when available. Set `RCC_BIN` to
 select a particular `rcc` executable. With no host compiler, Docker builds a
 small Ubuntu Qt compiler image on first use. Later builds reuse the cached image
@@ -597,6 +600,7 @@ scripts/
   connect-lichess.sh   Save a token and start the emulator
   run-local.sh         Start the emulator
   build-rm.sh          Cross-compile and stage dist/
+  arm-smoke.py         Run the aarch64 backend under qemu before deploying
   deploy.sh            Stage-and-swap deploy over SSH
 
 docker/local-pc/       The emulator image
