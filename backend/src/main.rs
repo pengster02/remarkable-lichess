@@ -19,6 +19,9 @@ async fn main() {
     let token_path = credentials::token_path(std::env::var_os("REMARKABLE_LICHESS_CONFIG_DIR"));
     if let Some(parent) = token_path.parent() {
         let _ = std::fs::create_dir_all(parent);
+        // Before the backend saves anything: a crash mid-save can leave a
+        // copy of the token beside it.
+        backend::remove_stray_temporaries(parent);
     }
     // A bare `.unwrap()` here used to panic with an unstructured backtrace on
     // either failure -- log a clean, greppable error through the logger this

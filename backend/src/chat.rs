@@ -25,6 +25,8 @@ pub const END_PRESETS: [&str; 3] = ["Good game", "Well played", "Thank you"];
 /// lila's `Line.textMaxSize`: Lichess accepts no longer line, so a longer one
 /// on the stream is cut to this length rather than shown in full.
 const LINE_LIMIT: usize = 140;
+// Combining marks kept on one character (see one_line).
+const MAX_STACKED_MARKS: usize = 2;
 
 /// The only text the app writes to a Lichess chat. It can only be made from
 /// the preset lists, so no other text can reach the chat request.
@@ -65,10 +67,22 @@ pub fn opponent_line(game_id: &str, line: &ChatLine, opponent_id: Option<&str>) 
 
 /// Untrusted text as one plain line: line breaks, tabs and other control
 /// characters become spaces, and invisible direction and width marks, which
-/// could reorder or hide what the name says, are dropped.
+/// could reorder or hide what the name says, are dropped, as are fillers that
+/// draw nothing, so a line of only those is empty. Combining marks stacked on
+/// one character, which would paint above and below the line's slot, keep
+/// the first two: decomposed Vietnamese, the most any common script stacks.
 fn one_line(text: &str) -> Option<String> {
+    let mut stacked = 0;
     let visible = text.chars()
-        .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'))
+        .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+            | '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{3164}' | '\u{FFA0}'))
+        .filter(|&c| {
+            let combining = matches!(c, '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}' | '\u{1AB0}'..='\u{1AFF}'
+                | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}');
+            stacked = if combining { stacked + 1 } else { 0 };
+            stacked <= MAX_STACKED_MARKS
+        })
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>();
     let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -189,6 +203,14 @@ mod tests {
         assert_eq!(shown("ab\u{202E}cd\u{200B}ef\u{2066}gh\u{FEFF}"), "abcdefgh");
         assert_eq!(shown("bell\u{7}here"), "bell here");
         assert_eq!(shown("<b>bold</b> &amp;"), "<b>bold</b> &amp;");
+        // Stacked marks keep two per character; Vietnamese keeps its own.
+        let zalgo = format!("a{}b", "\u{0301}".repeat(200));
+        assert_eq!(shown(&zalgo), "a\u{0301}\u{0301}b");
+        assert_eq!(shown("Ch\u{00FA}c may m\u{1EAF}n"), "Ch\u{00FA}c may m\u{1EAF}n");
+        assert_eq!(shown("e\u{0323}\u{0302} n"), "e\u{0323}\u{0302} n");
+        // Fillers that draw nothing are dropped; a line of only those is no line.
+        assert_eq!(shown("g\u{00AD}g\u{3164}"), "gg");
+        assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "rival", "\u{3164}\u{115F}\u{00AD}\u{061C}"), Some("rival")), None);
         let long = "é".repeat(500);
         assert_eq!(shown(&long).chars().count(), LINE_LIMIT);
     }

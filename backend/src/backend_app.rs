@@ -2048,6 +2048,9 @@ impl LichessBackend {
 
     async fn install_sign_in(&mut self, replier: &BackendReplier<Self>, request: SignInRequest, verified: VerifiedSignIn) {
         let VerifiedSignIn { token, client, my_id, username, ratings, minted } = verified;
+        // A token this replaces is not revoked: unlike at sign-out, nothing
+        // has told the player, and a pasted personal token may serve their
+        // other tools too.
         if let Err(error) = credentials::save(&self.token_path, &token) {
             log::warn!("could not persist verified sign-in: {error}");
             if request.request_id.is_some() {
@@ -2245,15 +2248,31 @@ impl LichessBackend {
         let profile = self.account_profile.clone();
         let sign_in_wait = self.sign_in_retry_after.clone();
         self.spawn_sign_in(replier, request, async move {
-            let token = match tokio::time::timeout(oauth::LOGIN_TIMEOUT, pending.complete(&base_url)).await {
-                Ok(Ok(token)) => token,
-                Ok(Err(error)) => return Err(RetryWait::after_error(&error)
-                    .map(SignInError::CredentialCoolingDown)
-                    .unwrap_or_else(|| SignInError::Qr(error.to_string()))),
+            let refused = |error: anyhow::Error| RetryWait::after_error(&error)
+                .map(SignInError::CredentialCoolingDown)
+                .unwrap_or_else(|| SignInError::Qr(error.to_string()));
+            let code = match tokio::time::timeout(oauth::LOGIN_TIMEOUT, pending.wait_for_code()).await {
+                Ok(Ok(code)) => code,
+                Ok(Err(error)) => return Err(refused(error)),
                 Err(_) => return Err(SignInError::Qr("The sign-in code expired. Start again.".into())),
             };
+            // Lichess issues the token whether or not this attempt is still
+            // waiting: the trade runs on its own, and revokes a token that
+            // arrives after a cancel dropped this task.
+            let exchange = pending.exchange(&base_url, code);
             drop(pending);
-            // From here the token exists at Lichess: a failure, or a cancel
+            let (issued, token) = oneshot::channel();
+            tokio::spawn(async move {
+                if let Err(Ok(orphan)) = issued.send(exchange.await) {
+                    drop(MintedToken(Some(orphan)));
+                }
+            });
+            let token = match token.await {
+                Ok(Ok(token)) => token,
+                Ok(Err(error)) => return Err(refused(error)),
+                Err(_) => return Err(SignInError::Qr("The sign-in did not finish. Start again.".into())),
+            };
+            // From here this task holds the token: a failure, or a cancel
             // that drops this task, revokes it.
             let minted = MintedToken(Some(token.clone()));
             if let Some(request_id) = request_id {

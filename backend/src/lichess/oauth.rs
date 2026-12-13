@@ -109,7 +109,16 @@ impl PendingLogin {
         exchange_code(base_url, &self.redirect_uri, &self.verifier, &code).await
     }
 
-    async fn wait_for_code(&self) -> Result<String> {
+    /// The trade of a code from `wait_for_code` for a token, owning what it
+    /// needs, so it can run on after this attempt is dropped: Lichess may
+    /// issue the token however the attempt ends.
+    pub fn exchange(&self, base_url: &str, code: String) -> impl std::future::Future<Output = Result<String>> + Send + 'static {
+        let (base_url, redirect_uri, verifier) = (base_url.to_owned(), self.redirect_uri.clone(), self.verifier.clone());
+        async move { exchange_code(&base_url, &redirect_uri, &verifier, &code).await }
+    }
+
+    /// Waits for the phone's redirect and returns its code.
+    pub async fn wait_for_code(&self) -> Result<String> {
         // Serial reads wait behind browser preconnects. Spawned readers need cleanup on cancellation.
         let mut requests = FuturesUnordered::new();
         loop {

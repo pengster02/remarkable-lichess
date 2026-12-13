@@ -435,7 +435,8 @@ fn settings_survive_a_frontend_reload() {
 
 /// The installed backend, not this test's copy of its start-up: it makes its
 /// settings folder, starts signed out, offers the emulator only a pasted
-/// token, and exits cleanly when the frontend closes. Without an AppLoad
+/// token, removes a copy of a token a crash left mid-save, and exits cleanly
+/// when the frontend closes. Without an AppLoad
 /// socket to reach it fails with a non-zero status instead of hanging.
 fn the_installed_backend_starts_and_stops() {
     let program = Path::new(env!("CARGO_BIN_EXE_backend"));
@@ -453,14 +454,25 @@ fn the_installed_backend_starts_and_stops() {
     #[cfg(feature = "test-endpoint")]
     {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let mut frontend = Frontend::start_program("installed-token-only", program, |_| vec![
-            ("REMARKABLE_LICHESS_TEST_BASE_URL", format!("http://{closed}")),
-            ("REMARKABLE_LICHESS_SIGN_IN", "token".to_owned()),
-        ]);
+        // A save a crash cut short left a copy of a token beside the settings.
+        let mut stray = None;
+        let mut frontend = Frontend::start_program("installed-token-only", program, |dir| {
+            let config = dir.join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            let left = config.join(".remarkable-lichess-0123456789abcdef0123456789abcdef.tmp");
+            std::fs::write(&left, "lip_left_by_a_crash").unwrap();
+            stray = Some(left);
+            vec![
+                ("REMARKABLE_LICHESS_CONFIG_DIR", config.display().to_string()),
+                ("REMARKABLE_LICHESS_TEST_BASE_URL", format!("http://{closed}")),
+                ("REMARKABLE_LICHESS_SIGN_IN", "token".to_owned()),
+            ]
+        });
         frontend.send_raw(NEW_COORDINATOR, "");
         let replies = frontend.read_until("the token-only start", |replies| has_type(replies, "SignInOptions"));
         let options = replies.iter().find(|reply| reply["type"] == "SignInOptions").unwrap();
         assert_eq!(options["qr_available"], false, "{options}");
+        assert!(!stray.unwrap().exists(), "the start-up removes what a crash left");
     }
 
     let dir = std::env::temp_dir().join(format!("appload-router-unreachable-{}", std::process::id()));
@@ -2557,7 +2569,8 @@ fn phone_visits(redirect_uri: &str, query: &str) -> String {
 /// code stops listening; a sign-in declined on the phone and a code Lichess
 /// refuses are reported; a visit with the wrong state is turned away and
 /// trades nothing; the right one trades the code for a token, which is saved
-/// only once the player continues.
+/// only once the player continues. A token the sign-in cannot use is revoked,
+/// even one Lichess issues after a cancel cut the trade short.
 #[cfg(feature = "test-endpoint")]
 fn a_qr_sign_in_from_the_phone() {
     const TOKEN: &str = "POST /api/token";
@@ -2653,6 +2666,22 @@ fn a_qr_sign_in_from_the_phone() {
     frontend.send(json!({"type": "CancelLogin", "request_id": 406}));
     wait_for_revokes(2);
     assert!(!frontend.config_dir().join("token").exists());
+    // Cancelled while Lichess trades the code: the token it issues anyway is
+    // revoked as it arrives.
+    lichess.hold(TOKEN);
+    let (redirect, state) = start(&mut frontend, 407);
+    let before = exchanges();
+    assert!(phone_visits(&redirect, &format!("code=abc&state={state}")).starts_with("HTTP/1.1 200"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while exchanges() == before {
+        assert!(Instant::now() < deadline, "the code was never traded: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    frontend.send(json!({"type": "CancelLogin", "request_id": 407}));
+    settle(&mut frontend, "the cancel during the trade");
+    lichess.release(TOKEN);
+    wait_for_revokes(3);
+    assert!(!frontend.config_dir().join("token").exists());
 
     let (redirect, state) = start(&mut frontend, 403);
     let before = exchanges();
@@ -2670,7 +2699,7 @@ fn a_qr_sign_in_from_the_phone() {
     assert_eq!(replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap()["username"], "Me");
     assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap().trim(), "lio_qr");
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(revokes(), 2, "the installed token is kept: {:#?}", lichess.requests());
+    assert_eq!(revokes(), 3, "the installed token is kept: {:#?}", lichess.requests());
 }
 
 /// Home asks again for ratings and challenges. Ratings come back for the

@@ -65,9 +65,53 @@ pub(crate) fn create(path: &Path, contents: &[u8]) -> io::Result<bool> {
     result
 }
 
+/// Removes the private siblings a crash left between writing one and moving
+/// it into place, from the config folder and the folders saved into beside
+/// it: one can hold a token that a sign-out would never otherwise remove.
+/// Run at start-up, before anything is saved, so no write is in flight.
+pub fn remove_stray_temporaries(config_dir: &Path) {
+    for directory in [config_dir.to_path_buf(), config_dir.join("review-variations-v1"), config_dir.join("exports")] {
+        let Ok(entries) = fs::read_dir(&directory) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let stray = name.to_str()
+                .is_some_and(|name| name.starts_with(".remarkable-lichess-") && name.ends_with(".tmp"));
+            if stray && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stray_temporaries_from_a_crash_are_removed_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-stray-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("review-variations-v1")).unwrap();
+        fs::create_dir_all(dir.join("exports")).unwrap();
+        let strays = [
+            dir.join(".remarkable-lichess-0123456789abcdef0123456789abcdef.tmp"),
+            dir.join("review-variations-v1/.remarkable-lichess-00000000000000000000000000000001.tmp"),
+            dir.join("exports/.remarkable-lichess-00000000000000000000000000000002.tmp"),
+        ];
+        for stray in &strays {
+            fs::write(stray, b"lip_secret").unwrap();
+        }
+        let kept = [dir.join("token"), dir.join("settings.json"), dir.join("notes.tmp"), dir.join("exports/abcd1234.pgn")];
+        for file in &kept {
+            fs::write(file, b"kept").unwrap();
+        }
+        fs::create_dir_all(dir.join(".remarkable-lichess-folder.tmp")).unwrap();
+        remove_stray_temporaries(&dir);
+        assert!(strays.iter().all(|stray| !stray.exists()), "{strays:?}");
+        assert!(kept.iter().all(|file| file.exists()), "{kept:?}");
+        assert!(dir.join(".remarkable-lichess-folder.tmp").is_dir(), "only files are removed");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn create_writes_a_new_file_but_never_replaces_one() {
