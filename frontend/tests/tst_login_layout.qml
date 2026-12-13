@@ -45,6 +45,16 @@ TestCase {
                 qr_size: size, qr_rows: rows, expires_in_secs: 300, request_id: login.signInRequestId}
     }
 
+    // A test that turns the surface puts it back even when it fails, so the
+    // tests after it see the Move's portrait canvas.
+    function cleanup() {
+        login.errorMessage = ""
+        testCase.width = 954
+        testCase.height = 1696
+        login.parent.width = 954
+        login.parent.height = 1696 - theme.topBarHeight
+    }
+
     function init() {
         login.signInCoolingDown = false
         login.savedSignInError = ""
@@ -194,6 +204,49 @@ TestCase {
         verify(link.y >= plate.bottom && link.bottom <= rectOf("tokenField").y)
         verify(findChild(login, "tokenLinkText").visible)
         verifyOnePageWithTouchTargets("token code")
+    }
+
+    // A landscape surface (a keyboard folio) is too short for the steps,
+    // the code, the field and Sign in under the title: the first page showed
+    // the title alone. The field and Sign in sit beside the steps and code,
+    // so the whole page, the other sign-in included, shows at once, with
+    // the steps on one line each and the code at a size phones read.
+    function test_landscapeTokenEntryShowsAtOnce_data() {
+        return [{tag: "the Move", width: 1696, height: 954},
+                {tag: "Paper Pro", width: 2160, height: 1620},
+                {tag: "reMarkable 2", width: 1872, height: 1404},
+                {tag: "the Move with an error", width: 1696, height: 954,
+                 error: "Lichess rejected this sign-in. Check the token and its permissions."}]
+    }
+
+    function test_landscapeTokenEntryShowsAtOnce(data) {
+        var host = login.parent
+        testCase.width = data.width
+        testCase.height = data.height
+        host.width = data.width
+        host.height = data.height - theme.topBarHeight
+        login.showManualEntry()
+        if (data.error) login.errorMessage = data.error
+        verify(waitForRendering(login))
+        verifyOnePageWithTouchTargets(data.tag)
+        verify(findChild(login, "backToScanButton").visible)
+        var plate = rectOf("tokenQrPlate")
+        var steps = rectOf("tokenSteps")
+        verify(steps.right < plate.x)
+        compare(rectOf("tokenForm").y, plate.y, "the form starts beside the code")
+        for (var name of ["tokenField", "saveTokenButton"]) {
+            var item = rectOf(name)
+            verify(item.x >= plate.right, name + " at " + item.x + ", code ends at " + plate.right)
+            verify(item.right <= login.width - theme.pageSideMargin + 0.5, name)
+        }
+        // The other sign-in sits under the steps, left of the code.
+        var back = rectOf("backToScanButton")
+        verify(back.y >= steps.bottom && back.right <= plate.x, "other sign-in under the steps")
+        // One line each: three badges and the gaps between them.
+        verify(steps.height <= 3 * 60 + 2 * theme.spacingSmall, "steps " + steps.height)
+        verify(findChild(login, "tokenQrCode").moduleSize >= 7)
+        if (data.error) verify(findChild(login, "tokenErrorText").visible)
+        else verify(findChild(login, "tokenLinkText").visible)
     }
 
     // Opening the keyboard must not move anything: the field, Done typing

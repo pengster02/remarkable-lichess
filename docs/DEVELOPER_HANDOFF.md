@@ -573,6 +573,18 @@ Minimum emulator smoke test:
   instead of reading `boardToolbar.y`. The stacked room counts the
   opponent's card with its full status band, so a stopped-updates notice,
   which narrows that band, never turns the layout.
+- Sign-in in landscape (`LoginScreen.tokenFormBeside`, width over height).
+  The token page's steps, code, field and Sign in did not fit under the
+  title: page 1 of 3 held the title alone. Now the field and Sign in sit
+  beside the steps and code, under the link (or the problem with the token)
+  that shares the code's slot in portrait. "Sign in without a token" moves
+  under the steps (a `parent` binding), so the page keeps its height for
+  the code and the form. The steps keep one line each and the code grows
+  to 7 px modules on the Move, all on one page, an error included.
+  `tokenFormWidth` leaves room for the code at its largest and never
+  follows the code's size: the code follows the height the form shares, so
+  a form that followed the code's laid-out width fed back into itself
+  (binding loops on `tokenQrRoom` and the form's width).
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`

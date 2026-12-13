@@ -63,10 +63,41 @@ Rectangle {
     // left, in whole-pixel modules (8 px at most, never under 4 px).
     readonly property real keyboardTop: height - theme.loginKeyboardHeight
     readonly property int tokenStepsMinWidth: 400
+    // A landscape surface (a keyboard folio) is too short for the steps, the
+    // code, the field and Sign in under the title: the field and Sign in sit
+    // beside the steps and code, under the link that shares the code's slot
+    // in portrait, the other sign-in moves under the steps, and the code
+    // takes the height left on the page, so the whole page shows at once.
+    readonly property bool tokenFormBeside: width > height
+    // Beside the form the steps keep to one line each (a LoginStep's 60 px
+    // badge, its gap and the widest title), the other sign-in under them
+    // keeps its label whole, and the form keeps a usable width; the code
+    // takes the width between them.
+    readonly property int tokenFormMinWidth: 600
+    readonly property real tokenStepsWidth: tokenFormBeside
+        ? Math.max(tokenStepsMinWidth, Math.ceil(backToScanButton.naturalWidth),
+            60 + theme.spacingSmall + Math.ceil(Math.max(tokenStepMetrics1.advanceWidth,
+                tokenStepMetrics2.advanceWidth, tokenStepMetrics3.advanceWidth)))
+        : tokenStepsMinWidth
+    // The form's width leaves room for the code at its largest and never
+    // follows the code's size: the code follows the height the form shares,
+    // so a form that followed the code fed back into its own width.
+    readonly property real tokenFormWidth: Math.max(tokenFormMinWidth,
+        tokenCard.width - tokenCard.spacing - tokenStepsWidth - tokenIntro.spacing -
+            theme.loginQrModuleMax * tokenQrCode.totalModules)
+    readonly property var tokenStepTitles: ["Scan with your phone", "Create the token",
+        tokenFormBeside ? "Type it on the right" : "Type it below"]
+    TextMetrics { id: tokenStepMetrics1; font.family: theme.fontFamily; font.pixelSize: theme.fontBody; text: loginScreen.tokenStepTitles[0] }
+    TextMetrics { id: tokenStepMetrics2; font.family: theme.fontFamily; font.pixelSize: theme.fontBody; text: loginScreen.tokenStepTitles[1] }
+    TextMetrics { id: tokenStepMetrics3; font.family: theme.fontFamily; font.pixelSize: theme.fontBody; text: loginScreen.tokenStepTitles[2] }
     readonly property real tokenQrRoom: Math.min(
-        tokenCard.width - tokenStepsMinWidth - tokenIntro.spacing,
-        keyboardTop - pager.y - topGroup.y - tokenCard.y - tokenCard.spacing * 3 -
-            tokenHelp.height - tokenFieldRow.height - saveTokenButton.height)
+        tokenFormBeside
+            ? tokenCard.width - tokenCard.spacing - tokenFormWidth - tokenStepsWidth - tokenIntro.spacing
+            : tokenCard.width - tokenStepsMinWidth - tokenIntro.spacing,
+        tokenFormBeside
+            ? pager.height - topGroup.y - tokenCard.y - theme.spacingMedium - bottomGroup.height
+            : keyboardTop - pager.y - topGroup.y - tokenCard.y - theme.spacingSmall * 3 -
+                tokenHelp.height - tokenFieldRow.height - saveTokenButton.height)
     readonly property int tokenQrModuleSize: tokenQrCode.totalModules > 0
         ? Math.max(theme.loginQrModuleMin, Math.min(theme.loginQrModuleMax,
             Math.floor(tokenQrRoom / tokenQrCode.totalModules)))
@@ -332,43 +363,54 @@ Rectangle {
                 // Token entry as short steps: scan, create, type, sign in. The
                 // code sits beside the steps so the field and Sign in stay
                 // above the on-screen keyboard; only the code's size gives way.
-                Column {
+                // On a landscape surface the form takes a column of its own
+                // beside the steps, and the other sign-in sits under them.
+                Grid {
                     id: tokenCard
                     objectName: "tokenCard"
                     width: parent.width
+                    columns: loginScreen.tokenFormBeside ? 2 : 1
                     spacing: theme.spacingSmall
                     visible: loginScreen.showingTokenEntry
 
                     Row {
                         id: tokenIntro
                         objectName: "tokenIntro"
-                        width: parent.width
+                        width: loginScreen.tokenFormBeside
+                            ? tokenCard.width - tokenCard.spacing - loginScreen.tokenFormWidth : tokenCard.width
                         spacing: theme.spacingSmall
 
                         Column {
-                            id: tokenSteps
-                            objectName: "tokenSteps"
+                            id: tokenLead
+                            objectName: "tokenLead"
                             width: tokenIntro.width - tokenQrPlate.width - tokenIntro.spacing
-                            spacing: theme.spacingSmall
+                            spacing: theme.spacingMedium
 
-                            // One line each where the column allows: at the
-                            // smallest code these three are as tall as it is.
-                            LoginStep {
-                                darkMode: loginScreen.darkMode
-                                number: 1
-                                title: "Scan with your phone"
-                            }
+                            Column {
+                                id: tokenSteps
+                                objectName: "tokenSteps"
+                                width: parent.width
+                                spacing: theme.spacingSmall
 
-                            LoginStep {
-                                darkMode: loginScreen.darkMode
-                                number: 2
-                                title: "Create the token"
-                            }
+                                // One line each where the column allows: at the
+                                // smallest code these three are as tall as it is.
+                                LoginStep {
+                                    darkMode: loginScreen.darkMode
+                                    number: 1
+                                    title: loginScreen.tokenStepTitles[0]
+                                }
 
-                            LoginStep {
-                                darkMode: loginScreen.darkMode
-                                number: 3
-                                title: "Type it below"
+                                LoginStep {
+                                    darkMode: loginScreen.darkMode
+                                    number: 2
+                                    title: loginScreen.tokenStepTitles[1]
+                                }
+
+                                LoginStep {
+                                    darkMode: loginScreen.darkMode
+                                    number: 3
+                                    title: loginScreen.tokenStepTitles[2]
+                                }
                             }
                         }
 
@@ -391,89 +433,96 @@ Rectangle {
                         }
                     }
 
-                    // One slot under the code: the link and the scopes for a
-                    // device without a camera, or, once there is one, the
-                    // problem with the token. Sharing it keeps the form from
-                    // growing toward the keyboard.
-                    Item {
-                        id: tokenHelp
-                        objectName: "tokenHelp"
-                        width: parent.width
-                        height: loginScreen.showingTokenNotice ? tokenNotice.height : tokenLink.height
+                    Column {
+                        id: tokenForm
+                        objectName: "tokenForm"
+                        width: loginScreen.tokenFormBeside ? loginScreen.tokenFormWidth : tokenCard.width
+                        spacing: theme.spacingSmall
 
-                        Text {
-                            id: tokenLink
-                            objectName: "tokenLinkText"
-                            visible: !loginScreen.showingTokenNotice
+                        // One slot under the code: the link and the scopes for a
+                        // device without a camera, or, once there is one, the
+                        // problem with the token. Sharing it keeps the form from
+                        // growing toward the keyboard.
+                        Item {
+                            id: tokenHelp
+                            objectName: "tokenHelp"
                             width: parent.width
-                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                            textFormat: Text.StyledText
-                            text: "No camera? Open " + loginScreen.literal(LoginText.keepWhole(LoginText.tokenCreatePath)) +
-                                " on a computer and tick " + LoginText.scopeList(loginScreen.literal) + "."
-                            font.family: theme.fontFamily
-                            font.pixelSize: theme.fontSmall
-                            color: theme.textMuted
+                            height: loginScreen.showingTokenNotice ? tokenNotice.height : tokenLink.height
+
+                            Text {
+                                id: tokenLink
+                                objectName: "tokenLinkText"
+                                visible: !loginScreen.showingTokenNotice
+                                width: parent.width
+                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                textFormat: Text.StyledText
+                                text: "No camera? Open " + loginScreen.literal(LoginText.keepWhole(LoginText.tokenCreatePath)) +
+                                    " on a computer and tick " + LoginText.scopeList(loginScreen.literal) + "."
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontSmall
+                                color: theme.textMuted
+                            }
+
+                            LoginNotice {
+                                id: tokenNotice
+                                objectName: "tokenErrorText"
+                                darkMode: loginScreen.darkMode
+                                visible: loginScreen.showingTokenNotice
+                                text: loginScreen.tokenNoticeText
+                                tone: loginScreen.signInCoolingDown ? "wait" : "error"
+                                detail: loginScreen.signInCoolingDown ? "Sign in unlocks when the wait is over."
+                                    : LoginText.tokenErrorHint(loginScreen.errorMessage)
+                            }
                         }
 
+                        // Done typing joins the field's row while the keyboard is
+                        // up instead of taking a row of its own above Sign in.
+                        Row {
+                            id: tokenFieldRow
+                            width: parent.width
+                            spacing: theme.spacingXs
+
+                            AppTextField {
+                                id: tokenField
+                                objectName: "tokenField"
+                                width: tokenFieldRow.width -
+                                    (tokenDoneButton.visible ? tokenDoneButton.width + tokenFieldRow.spacing : 0)
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontLarge
+                                placeholderText: "lip_..."
+                                echoMode: TextInput.Password
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                readOnly: loginScreen.manualPending
+                                Keys.onReturnPressed: loginScreen.saveToken()
+                                Keys.onEnterPressed: loginScreen.saveToken()
+                            }
+
+                            KeyboardDismissButton {
+                                id: tokenDoneButton
+                                objectName: "tokenKeyboardDoneButton"
+                                editing: tokenField.activeFocus
+                                onDismissRequested: loginScreen.dismissKeyboard()
+                            }
+                        }
+
+                        AppButton {
+                            id: saveTokenButton
+                            objectName: "saveTokenButton"
+                            width: parent.width
+                            text: loginScreen.manualPending ? "Verifying token…" : "Sign in"
+                            enabled: !loginScreen.manualPending && !loginScreen.signInCoolingDown
+                            highlighted: true
+                            onClicked: loginScreen.saveToken()
+                        }
+
+                        // Below Sign in, in the room the keyboard takes only
+                        // while typing, so it never pushes the form under it.
                         LoginNotice {
-                            id: tokenNotice
-                            objectName: "tokenErrorText"
+                            objectName: "signOutNoteText"
+                            width: parent.width
                             darkMode: loginScreen.darkMode
-                            visible: loginScreen.showingTokenNotice
-                            text: loginScreen.tokenNoticeText
-                            tone: loginScreen.signInCoolingDown ? "wait" : "error"
-                            detail: loginScreen.signInCoolingDown ? "Sign in unlocks when the wait is over."
-                                : LoginText.tokenErrorHint(loginScreen.errorMessage)
+                            text: loginScreen.signOutNote
                         }
-                    }
-
-                    // Done typing joins the field's row while the keyboard is
-                    // up instead of taking a row of its own above Sign in.
-                    Row {
-                        id: tokenFieldRow
-                        width: parent.width
-                        spacing: theme.spacingXs
-
-                        AppTextField {
-                            id: tokenField
-                            objectName: "tokenField"
-                            width: tokenFieldRow.width -
-                                (tokenDoneButton.visible ? tokenDoneButton.width + tokenFieldRow.spacing : 0)
-                            font.family: theme.fontFamily
-                            font.pixelSize: theme.fontLarge
-                            placeholderText: "lip_..."
-                            echoMode: TextInput.Password
-                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                            readOnly: loginScreen.manualPending
-                            Keys.onReturnPressed: loginScreen.saveToken()
-                            Keys.onEnterPressed: loginScreen.saveToken()
-                        }
-
-                        KeyboardDismissButton {
-                            id: tokenDoneButton
-                            objectName: "tokenKeyboardDoneButton"
-                            editing: tokenField.activeFocus
-                            onDismissRequested: loginScreen.dismissKeyboard()
-                        }
-                    }
-
-                    AppButton {
-                        id: saveTokenButton
-                        objectName: "saveTokenButton"
-                        width: parent.width
-                        text: loginScreen.manualPending ? "Verifying token…" : "Sign in"
-                        enabled: !loginScreen.manualPending && !loginScreen.signInCoolingDown
-                        highlighted: true
-                        onClicked: loginScreen.saveToken()
-                    }
-
-                    // Below Sign in, in the room the keyboard takes only
-                    // while typing, so it never pushes the form under it.
-                    LoginNotice {
-                        objectName: "signOutNoteText"
-                        width: parent.width
-                        darkMode: loginScreen.darkMode
-                        text: loginScreen.signOutNote
                     }
                 }
             }
@@ -525,7 +574,12 @@ Rectangle {
                 }
 
                 AppButton {
+                    id: backToScanButton
                     objectName: "backToScanButton"
+                    // Under the steps when the form sits beside them, where
+                    // the code leaves room, so the page keeps its height for
+                    // the code and the form.
+                    parent: loginScreen.tokenFormBeside && loginScreen.showingTokenEntry ? tokenLead : bottomGroup
                     width: parent.width
                     // Not "Scan a code": the token steps show a code too.
                     text: "Sign in without a token"

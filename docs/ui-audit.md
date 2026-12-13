@@ -333,6 +333,10 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
     rematch buttons. The minimum is now 784 px. That leaves the Move's
     full-height board and 796 px panel as they were, and gives 0 findings
     at both sizes.
+  - Sign-in's token page reported 0 findings in landscape while page 1 of
+    3 held only the title: the audit checks each page, not whether a page
+    is empty. The form now sits beside the steps and code on one page at
+    all three sizes (`test_landscapeTokenEntryShowsAtOnce`).
 
 ## 3. Screen-by-screen critique
 
