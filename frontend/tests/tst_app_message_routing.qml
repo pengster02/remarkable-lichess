@@ -10518,6 +10518,47 @@ TestCase {
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "DeclineChallenge")
     }
 
+    // A details wait names its cause, on Home and in the reply a tapped
+    // answer gets: Lichess's limit when it says so, else its unavailability.
+    // A reloaded screen's replay keeps it, and the latest wait's cause wins.
+    function test_aDetailsWaitNamesItsCause_data() {
+        var unavailable = "Lichess challenge details are temporarily unavailable. Try again shortly."
+        var limited = "Lichess is limiting challenge details. Try again shortly."
+        return [{tag: "no reason", text: unavailable, other: "rate_limited", otherText: limited},
+                {tag: "unavailable", reason: "unavailable", text: unavailable, other: "rate_limited",
+                 otherText: limited},
+                {tag: "rate limited", reason: "rate_limited", text: limited, other: "unavailable",
+                 otherText: unavailable},
+                {tag: "rate limited, from a refusal", reason: "rate_limited", refusal: true, text: limited,
+                 other: "unavailable", otherText: unavailable}]
+    }
+
+    function test_aDetailsWaitNamesItsCause(row) {
+        var unknown = {id: "unknown", challenger: "Opponent"}
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "PendingChallenges", challenges: [unknown]})
+        var wait = row.refusal ? {type: "ChallengeActionFailed", challenge_id: unknown.id, message: "Wait",
+                                  details_retry_after_ms: 60000}
+                               : {type: "ChallengeDetailsCooldown", retry_after_ms: 60000}
+        if (row.refusal) {
+            screen.item.submitChallengeAction("accept", unknown.id)
+            wait.request_id = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        }
+        if (row.reason) wait.wait_reason = row.reason
+        endpoint.reply(wait)
+        var notice = findChild(screen.item, "challengeDetailsCooldownNotice")
+        verify(notice.visible)
+        compare(notice.text, row.text)
+        compare(app.challengeReplyWait(), row.text)
+
+        // A shorter wait leaves the cause; a longer one brings its own.
+        endpoint.reply({type: "ChallengeDetailsCooldown", retry_after_ms: 1000, wait_reason: row.other})
+        compare(notice.text, row.text)
+        endpoint.reply({type: "ChallengeDetailsCooldown", retry_after_ms: 120000, wait_reason: row.other})
+        compare(notice.text, row.otherText)
+        compare(app.challengeReplyWait(), row.otherText)
+    }
+
     function test_invitationDetailsWaitPausesOnlyAcceptsThatNeedDetails() {
         var unknown = {id: "unknown", challenger: "Opponent"}
         var known = {id: "known", challenger: "Opponent", board_supported: true}

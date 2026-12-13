@@ -563,6 +563,16 @@ Minimum emulator smoke test:
   invitation (or rematch offer) is no longer Lichess's, so it leaves Home's
   list and the board's card at once, joins `resolvedChallengeIds` so that a
   read already on its way cannot bring it back, and starts no linger.
+- Accepting an invitation whose board support is unknown first reads its
+  details (`/api/challenge/{id}/show`). While that read waits
+  (`challengeDetailsCooldown`, from `details_retry_after_ms` or a replayed
+  `ChallengeDetailsCooldown`), only those accepts are held. Declines and
+  accepts of invitations already known still go. The wait names its cause
+  without a countdown, which would stand still: "Lichess is limiting
+  challenge details" when it carries `wait_reason: "rate_limited"` (a 429),
+  otherwise "Lichess challenge details are temporarily unavailable". This is
+  the reverse of a response wait, whose default is the rate limit. When waits
+  overlap, the one that ends last gives the cause.
 - A sign-in wait (`signInCooldown`, from a waiting `LoginFailed` for the
   current try, a replayed `SignInCooldown` or a waiting
   `AuthenticationCheckFailed`) holds the code request and token entry for
