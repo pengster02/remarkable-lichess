@@ -670,14 +670,10 @@ impl ChallengeList {
     // Tells the challenger why the board cannot take a listed invitation.
     fn decline_reason(&self, id: &str) -> Option<DeclineReason> {
         let challenge = self.snapshot.as_ref()?.iter().find(|challenge| challenge.id == id)?;
-        (challenge.board_supported == Some(false)).then(|| {
-            // lila's "variant" reason also covers a starting position.
-            if challenge.board_unavailable_reason.as_deref() == Some(TOO_FAST_FOR_THE_BOARD) {
-                DeclineReason::TooFast
-            } else {
-                DeclineReason::Variant
-            }
-        })
+        // lila's "variant" reason also covers a starting position.
+        let too_fast = matches!(challenge.board_unavailable_reason.as_deref(), Some(TOO_FAST_FOR_THE_BOARD | SEEK_REMATCH_TOO_FAST));
+        (challenge.board_supported == Some(false))
+            .then_some(if too_fast { DeclineReason::TooFast } else { DeclineReason::Variant })
     }
 
     fn observe_resolution(&mut self, id: &str) -> Option<Vec<ChallengeInfo>> {
@@ -3577,6 +3573,22 @@ fn challenge_board_support(terms: &ChallengeTerms) -> BoardSupport {
 }
 
 const TOO_FAST_FOR_THE_BOARD: &str = "Lichess allows Blitz or slower for challenges played on the tablet.";
+const SEEK_REMATCH_TOO_FAST: &str = "Lichess allows Rapid or slower for a rematch of a lobby game on the tablet.";
+
+// lila makes a rematch under its game's source, and keeps a Blitz game
+// paired by a seek off the Board API. An unknown source stays playable.
+fn limit_seek_rematch(info: &mut ChallengeInfo, decision: &mut BoardSupport, games: &HomeGameList) {
+    use crate::protocol::ChallengeTimeControlKind;
+    let blitz = info.time_control == ChallengeTimeControlKind::Clock &&
+        info.limit_seconds.zip(info.increment_seconds).is_some_and(|(limit, increment)| {
+            board_clock_estimate_seconds(u64::from(limit), increment) < BOARD_RAPID_MIN_ESTIMATE_SECONDS
+        });
+    if matches!(decision, BoardSupport::Playable) && blitz &&
+        info.rematch_of.as_deref().is_some_and(|game_id| games.paired_by_seek(game_id)) {
+        *decision = BoardSupport::Unavailable(SEEK_REMATCH_TOO_FAST.into());
+        (info.board_supported, info.board_unavailable_reason) = decision.summary_fields();
+    }
+}
 const UNPLAYABLE_START: &str = "This starting position can't be played on the tablet.";
 
 #[cfg(test)]
@@ -3809,7 +3821,8 @@ async fn read_account_events(
                             !challenge.id.trim().is_empty() &&
                             (player_id.is_empty() || challenge.dest_user.as_ref().is_none_or(|dest| dest.id.eq_ignore_ascii_case(player_id))));
                         if let Some(offer) = offer {
-                            let (offer, support) = challenge_info(*offer);
+                            let (mut offer, mut support) = challenge_info(*offer);
+                            limit_seek_rematch(&mut offer, &mut support, &games.list.lock().expect("home game list lock poisoned"));
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             if let Some(challenges) = list.offer_rematch(offer, support, Instant::now()) {
                                 send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
@@ -4140,9 +4153,9 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
 const CHALLENGE_RULES: [&str; 5] = ["noAbort", "noRematch", "noGiveTime", "noClaimWin", "noEarlyDraw"];
 
 // The side accepting gives the account, as lila's challenge view works it
-// out: a random choice stays random (the draw is redone when the game is
-// made) except from a position, where the side is already fixed; otherwise
-// the account plays the other side to the challenger's.
+// out: a random choice shows as random (lila draws finalColor once, but its
+// view keeps the draw hidden) except from a position, where the side is shown;
+// otherwise the account plays the other side to the challenger's.
 fn challenge_your_color(color: Option<&str>, final_color: Option<&str>, variant: Option<&str>) -> Option<String> {
     let challenger_side = match color {
         Some("random") if variant != Some("fromPosition") => return Some("random".to_owned()),
@@ -4160,10 +4173,12 @@ fn challenge_list_reply(
     match result {
         Ok(challenges) => {
             let mut known_support = HashMap::new();
+            let home = games.list.lock().expect("home game list lock poisoned");
             let mut challenges: Vec<_> = challenges
                 .into_iter()
                 .map(|c| {
-                    let (info, decision) = challenge_info(c);
+                    let (mut info, mut decision) = challenge_info(c);
+                    limit_seek_rematch(&mut info, &mut decision, &home);
                     if info.board_supported.is_some() {
                         known_support.insert(info.id.clone(), decision);
                     }
@@ -4175,7 +4190,7 @@ fn challenge_list_reply(
             for challenge in &challenges {
                 games.record_challenge_rules(&challenge.id, ChallengeRules::from_keys(challenge.rules.iter().map(String::as_str)));
             }
-            let games = games.list.lock().expect("home game list lock poisoned");
+            let games = home;
             let pending = |id: &str| !list.resolved.contains(id) &&
                 !list.announced_games.contains(id) && !games.has_finished(id);
             challenges.retain(|challenge| pending(&challenge.id));
@@ -4348,6 +4363,47 @@ mod challenge_list_tests {
             if let Some(final_color) = final_color { extra["finalColor"] = serde_json::json!(final_color); }
             assert_eq!(info(extra).your_color.as_deref(), expected, "{color:?} {final_color:?} {variant}");
         }
+    }
+
+    // Rematcher keeps the game's source; Game.isBoardCompatible lets a Blitz
+    // game onto the Board API only from a friend, the API or the computer.
+    #[test]
+    fn a_blitz_rematch_of_a_seek_game_is_unavailable_on_the_board() {
+        let games = AccountGames::default();
+        {
+            let mut home = games.list.lock().unwrap();
+            home.note_source("seek1", Some("pool"));
+            home.note_source("friend1", Some("friend"));
+        }
+        let challenge = |id: &str, rematch_of: &str, limit: u32, increment: u32| serde_json::json!({
+            "id": id, "challenger": {"id": "opp", "name": "Opp"}, "rematchOf": rematch_of,
+            "variant": {"key": "standard", "name": "Standard"},
+            "timeControl": {"type": "clock", "limit": limit, "increment": increment},
+        });
+        let rows = serde_json::json!([
+            challenge("blitz001", "seek1", 180, 2),
+            // 5+3 is still Blitz in lila's estimate: 300 + 40 * 3 is 420, under 480.
+            challenge("blitz002", "seek1", 300, 3),
+            challenge("rapid001", "seek1", 600, 0),
+            challenge("friend01", "friend1", 180, 2),
+            challenge("unknown1", "elsewhere", 180, 2),
+        ]);
+        let mut list = ChallengeList::default();
+        let reply = challenge_list_reply(serde_json::from_value(rows).map_err(anyhow::Error::from), &mut list, &games);
+        let BackendMessage::PendingChallenges { challenges, .. } = reply else { panic!("{reply:?}") };
+        let support: Vec<_> = challenges.iter()
+            .map(|c| (c.id.as_str(), c.board_supported, c.board_unavailable_reason.as_deref()))
+            .collect();
+        assert_eq!(support, [
+            ("blitz001", Some(false), Some(super::SEEK_REMATCH_TOO_FAST)),
+            ("blitz002", Some(false), Some(super::SEEK_REMATCH_TOO_FAST)),
+            ("rapid001", Some(true), None),
+            ("friend01", Some(true), None),
+            ("unknown1", Some(true), None),
+        ]);
+        assert!(matches!(list.support.get("blitz001"), Some(super::BoardSupport::Unavailable(_))));
+        assert!(matches!(list.decline_reason("blitz001"), Some(super::DeclineReason::TooFast)));
+        assert!(list.decline_reason("rapid001").is_none());
     }
 
     #[test]
