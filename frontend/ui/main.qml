@@ -1446,7 +1446,8 @@ Rectangle {
                 var login = screenLoader.item
                 if (typeof msg.request_id === "number" &&
                         (!login || !login.acceptsCommittedSignIn || !login.acceptsCommittedSignIn(msg))) return
-                if (root.username !== (msg.username || "")) {
+                var otherAccount = root.username !== (msg.username || "")
+                if (otherAccount) {
                     if (root.hasToken) {
                         homeReadState.reset()
                         root.challengeRetryPending = false
@@ -1489,6 +1490,10 @@ Rectangle {
                 if (homeReadState.gamesWait) root.accountOngoingGames = root.accountGameRows(homeReadState.gamesWait.games)
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
+                // Another account's Home starts afresh. Setting the same source
+                // keeps an open Home, with the old account's invitations and
+                // what its reads last listed.
+                if (otherAccount) screenLoader.source = ""
                 screenLoader.source = "HomeScreen.qml"
             } else if (msg.type === "AuthenticationRequired") {
                 root.requireAuthentication()

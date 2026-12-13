@@ -694,7 +694,9 @@ Minimum emulator smoke test:
   (up to `SeekMemory.postingLimit`) to record a late answer, since the age
   is wall-clock time; one dated after now (the clock went back) stops
   holding too, as its age is unknown, and an expired one never holds again. A sign-in as another account, with or without a sign-out, clears
-  `SeekMemory` and the sent-preset log. Link or QR code mode stays real-time.
+  `SeekMemory` and the sent-preset log, and rebuilds an open Home, so the
+  old account's invitations are neither shown nor counted as having left a
+  read. Link or QR code mode stays real-time.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch
