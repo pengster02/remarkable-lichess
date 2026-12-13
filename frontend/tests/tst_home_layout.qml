@@ -426,6 +426,64 @@ TestCase {
         verify(!accept.enabled && !decline.enabled)
     }
 
+    // An invitation reads as Lichess shows one: "IM Owl 1500?", then the
+    // side accepting gives you, the terms and any rules. A long name elides
+    // and the rating keeps its place.
+    function test_anInvitationNamesItsChallengerSideAndRules() {
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "c1", challenger: "Owl", challenger_title: "IM", challenger_rating: 1500,
+             challenger_provisional: true, your_color: "black", rules: ["noAbort", "noEarlyDraw", "future"],
+             time_control: "clock", limit_seconds: 300, increment_seconds: 3, variant: "standard", rated: true,
+             board_supported: true},
+            {id: "c2", challenger: "AnExtraordinarilyLongUsername30", challenger_title: "WGM",
+             challenger_rating: 2412, your_color: "random", time_control: "unlimited", rated: false,
+             board_supported: true}
+        ]})
+        verify(waitForRendering(home))
+        var declines = []
+        var collect = function(item) {
+            for (var i = 0; i < item.children.length; ++i) {
+                if (item.children[i].objectName === "homeDeclineChallenge") declines.push(item.children[i])
+                collect(item.children[i])
+            }
+        }
+        collect(home)
+        compare(declines.length, 2)
+        var rowOf = function(id) {
+            for (var i = 0; i < declines.length; ++i)
+                if (declines[i].parent.parent.cardId === id) return declines[i].parent.parent
+            return null
+        }
+        var first = rowOf("c1")
+        var name = findChild(first, "homeChallengeName")
+        var rating = findChild(first, "homeChallengeRating")
+        compare(name.text, "IM Owl")
+        compare(rating.text, "1500?")
+        verify(!name.truncated)
+        fuzzyCompare(topOf(rating) + rating.baselineOffset, topOf(name) + name.baselineOffset, 0.5)
+        verify(rating.mapToItem(home, 0, 0).x >= name.mapToItem(home, name.width, 0).x)
+        compare(findChild(first, "homeChallengeDetails").text,
+                "You play Black · 5+3 · Rated · Standard · No abort · No early draw")
+
+        var second = rowOf("c2")
+        name = findChild(second, "homeChallengeName")
+        rating = findChild(second, "homeChallengeRating")
+        compare(rating.text, "2412")
+        verify(rating.visible)
+        var rowRight = second.mapToItem(home, second.width, 0).x
+        verify(rating.mapToItem(home, rating.width, 0).x <= rowRight)
+        compare(findChild(second, "homeChallengeDetails").text, "Random side · Untimed · Casual")
+        // Without a rating, the name has the line.
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "c3", challenger: "Visitor", your_color: "white", time_control: "unlimited", board_supported: true}
+        ]})
+        verify(waitForRendering(home))
+        var row = findChild(home, "homeDeclineChallenge").parent.parent
+        verify(!findChild(row, "homeChallengeRating").visible)
+        compare(findChild(row, "homeChallengeName").text, "Visitor")
+        compare(findChild(row, "homeChallengeDetails").text, "You play White · Untimed")
+    }
+
     // A reason long enough to wrap used to sit in an anchor chain that the
     // row's own height read while the delegate was created, and Qt reported a
     // binding loop on HomeChallengeRow.height. The row must lay out in one

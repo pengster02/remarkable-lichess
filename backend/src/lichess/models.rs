@@ -344,10 +344,19 @@ pub struct GameFinishInfo {
 }
 
 // Confirmed against lichess-org/api's ChallengeJson.yaml / ChallengeUser.yaml.
+// The rating, its provisional mark and the title are what Lichess shows
+// beside a challenger's name (lila challenge JsonView); an unusable value
+// drops only itself.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ChallengeUser {
     pub id: String,
     pub name: String,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub rating: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub provisional: Option<bool>,
 }
 
 // Keep the tag and optional details separate. A strict tagged enum would reject
@@ -389,6 +398,16 @@ pub struct IncomingChallenge {
     pub rematch_of: Option<String>,
     #[serde(default, rename = "destUser", deserialize_with = "deserialize_optional_metadata")]
     pub dest_user: Option<ChallengeUser>,
+    // The challenger's choice ("white", "black", "random") and the side the
+    // draw gave the challenger; the account plays the other (lila
+    // ChallengeJoiner).
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub color: Option<String>,
+    #[serde(default, rename = "finalColor", deserialize_with = "deserialize_optional_metadata")]
+    pub final_color: Option<String>,
+    // lila GameRule keys the challenger set (noAbort, noEarlyDraw, ...).
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub rules: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]

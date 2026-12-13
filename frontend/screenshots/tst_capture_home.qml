@@ -88,9 +88,11 @@ TestCase {
 
     function challenges() {
         return [
-            {id: "c1", challenger: "EndgameStudy", time_control: "correspondence", days_per_turn: 3,
+            {id: "c1", challenger: "EndgameStudy", challenger_title: "FM", challenger_rating: 2214,
+             your_color: "black", rules: ["noAbort"], time_control: "correspondence", days_per_turn: 3,
              variant: "standard", rated: true, board_supported: true},
-            {id: "c2", challenger: "FastPlayer", time_control: "clock", limit_seconds: 60, increment_seconds: 0,
+            {id: "c2", challenger: "FastPlayer", challenger_rating: 1500, challenger_provisional: true,
+             your_color: "random", time_control: "clock", limit_seconds: 60, increment_seconds: 0,
              variant: "standard", rated: true, board_supported: false,
              board_unavailable_reason: "Lichess allows Blitz or slower for invitations played on the tablet."}
         ]

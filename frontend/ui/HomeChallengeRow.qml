@@ -18,6 +18,14 @@ Rectangle {
     property bool accepting: false
     property bool declining: false
     readonly property bool boardSupported: modelData.board_supported !== false
+    // "IM Owl 1500?": the title, name and rating Lichess shows for a
+    // challenger, with the rating written as Home's game rows write theirs.
+    readonly property string nameLabel: (typeof modelData.challenger_title === "string" &&
+        modelData.challenger_title.length > 0 ? modelData.challenger_title + " " : "") +
+        (modelData.challenger || "Opponent")
+    readonly property string ratingLabel: typeof modelData.challenger_rating === "number" &&
+        modelData.challenger_rating > 0
+        ? modelData.challenger_rating + (modelData.challenger_provisional === true ? "?" : "") : ""
     readonly property real horizontalPadding: theme.spacingSmall
     readonly property real verticalPadding: theme.spacingSmall
     signal acceptRequested(string challengeId)
@@ -57,17 +65,38 @@ Rectangle {
         anchors.top: parent.top
         anchors.topMargin: challengeRow.verticalPadding
 
-        Text {
-            id: nameText
-            objectName: "homeChallengeName"
+        // The rating keeps its place beside a long name, which elides.
+        Row {
+            id: nameRow
             width: parent.width
-            text: challengeRow.modelData.challenger || "Opponent"
-            textFormat: Text.PlainText
-            elide: Text.ElideRight
-            font.family: theme.fontFamily
-            font.pixelSize: theme.fontLarge
-            font.bold: true
-            color: theme.text
+            spacing: theme.spacingXs
+
+            Text {
+                id: nameText
+                objectName: "homeChallengeName"
+                width: Math.min(Math.ceil(implicitWidth), Math.max(0, nameRow.width -
+                    (ratingText.visible ? ratingText.width + nameRow.spacing : 0)))
+                text: challengeRow.nameLabel
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontLarge
+                font.bold: true
+                color: theme.text
+            }
+
+            Text {
+                id: ratingText
+                objectName: "homeChallengeRating"
+                visible: text.length > 0
+                width: Math.ceil(implicitWidth)
+                anchors.baseline: nameText.baseline
+                text: challengeRow.ratingLabel
+                textFormat: Text.PlainText
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontLabel
+                color: theme.textMuted
+            }
         }
 
         Item { width: 1; height: theme.spacingXs / 3 }

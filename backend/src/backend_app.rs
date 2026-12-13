@@ -3835,10 +3835,22 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
         .and_then(|days| u32::try_from(days).ok())
         .filter(|days| *days > 0);
     let variant = c.terms.variant.map(|variant| variant.key);
+    let your_color = challenge_your_color(c.color.as_deref(), c.final_color.as_deref(), variant.as_deref());
+    let rules = CHALLENGE_RULES.iter()
+        .filter(|rule| c.rules.as_ref().is_some_and(|rules| rules.iter().any(|set| set == *rule)))
+        .map(|rule| (*rule).to_owned())
+        .collect();
+    let challenger = c.challenger;
     let info = ChallengeInfo {
         id: c.id,
         // As Lichess's challenge menu names a challenger who is not signed in.
-        challenger: c.challenger.map(|user| user.name).unwrap_or_else(|| "Anonymous".to_owned()),
+        challenger: challenger.as_ref().map(|user| user.name.clone()).unwrap_or_else(|| "Anonymous".to_owned()),
+        challenger_title: challenger.as_ref().and_then(|user| user.title.as_deref())
+            .map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned),
+        challenger_rating: challenger.as_ref().and_then(|user| user.rating).filter(|rating| *rating > 0),
+        challenger_provisional: challenger.as_ref().and_then(|user| user.provisional).unwrap_or(false),
+        your_color,
+        rules,
         limit_seconds: clock.limit,
         increment_seconds: clock.increment,
         time_control,
@@ -3850,6 +3862,22 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
         rematch_of: c.rematch_of.filter(|game_id| !game_id.trim().is_empty()),
     };
     (info, decision)
+}
+
+// lila's GameRule values, in its order.
+const CHALLENGE_RULES: [&str; 5] = ["noAbort", "noRematch", "noGiveTime", "noClaimWin", "noEarlyDraw"];
+
+// The side accepting gives the account, as lila's challenge view works it
+// out: a random choice stays random (the draw is redone when the game is
+// made) except from a position, where the side is already fixed; otherwise
+// the account plays the other side to the challenger's.
+fn challenge_your_color(color: Option<&str>, final_color: Option<&str>, variant: Option<&str>) -> Option<String> {
+    let challenger_side = match color {
+        Some("random") if variant != Some("fromPosition") => return Some("random".to_owned()),
+        Some("random" | "white" | "black") | None => final_color.filter(|side| matches!(*side, "white" | "black")),
+        Some(_) => None,
+    }?;
+    Some(if challenger_side == "white" { "black" } else { "white" }.to_owned())
 }
 
 fn challenge_list_reply(
@@ -3954,6 +3982,57 @@ mod challenge_list_tests {
             "id": "named001", "challenger": {"id": "owl", "name": "Owl"},
         })).unwrap());
         assert_eq!(named.challenger, "Owl");
+        assert_eq!((named.challenger_title, named.challenger_rating, named.challenger_provisional), (None, None, false));
+        assert_eq!((named.your_color, named.rules), (None, Vec::<String>::new()));
+    }
+
+    // What Lichess shows of an invitation: the challenger's title and rating
+    // with its provisional mark, the side accepting gives you, and the rules.
+    #[test]
+    fn an_invitation_names_its_challenger_side_and_rules_as_lichess_does() {
+        let info = |extra: serde_json::Value| {
+            let mut row = serde_json::json!({
+                "id": "invite01", "rated": true, "speed": "blitz",
+                "variant": {"key": "standard", "name": "Standard"},
+                "timeControl": {"type": "clock", "limit": 300, "increment": 3},
+                "challenger": {"id": "owl", "name": "Owl", "title": "IM", "rating": 1500, "provisional": true},
+            });
+            row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            challenge_info(serde_json::from_value(row).unwrap()).0
+        };
+        let invitation = info(serde_json::json!({"rules": ["noEarlyDraw", "future", "noAbort"]}));
+        assert_eq!(invitation.challenger_title.as_deref(), Some("IM"));
+        assert_eq!((invitation.challenger_rating, invitation.challenger_provisional), (Some(1500), true));
+        assert_eq!(invitation.rules, ["noAbort", "noEarlyDraw"], "lila's order; unknown rules dropped");
+        let json = serde_json::to_value(&invitation).unwrap();
+        assert_eq!((&json["challenger_title"], &json["challenger_rating"], &json["challenger_provisional"]),
+                   (&serde_json::json!("IM"), &serde_json::json!(1500), &serde_json::json!(true)));
+        // An unusable rating or title drops only itself.
+        let odd = info(serde_json::json!({
+            "challenger": {"id": "owl", "name": "Owl", "title": " ", "rating": "high", "provisional": 1},
+        }));
+        assert_eq!((odd.challenger.as_str(), odd.challenger_title.as_deref(), odd.challenger_rating, odd.challenger_provisional),
+                   ("Owl", None, None, false));
+        assert!(serde_json::to_value(&odd).unwrap().get("challenger_provisional").is_none());
+
+        // lila's view: you play the other side to the challenger's final one;
+        // a random choice stays random except from a position.
+        for (color, final_color, variant, expected) in [
+            (Some("white"), Some("white"), "standard", Some("black")),
+            (Some("black"), Some("black"), "standard", Some("white")),
+            (Some("random"), Some("black"), "standard", Some("random")),
+            (Some("random"), Some("black"), "fromPosition", Some("white")),
+            (Some("random"), Some("white"), "fromPosition", Some("black")),
+            (None, Some("white"), "standard", Some("black")),
+            (Some("white"), None, "standard", None),
+            (Some("purple"), Some("white"), "standard", None),
+            (Some("white"), Some("purple"), "standard", None),
+        ] {
+            let mut extra = serde_json::json!({"variant": {"key": variant, "name": variant}});
+            if let Some(color) = color { extra["color"] = serde_json::json!(color); }
+            if let Some(final_color) = final_color { extra["finalColor"] = serde_json::json!(final_color); }
+            assert_eq!(info(extra).your_color.as_deref(), expected, "{color:?} {final_color:?} {variant}");
+        }
     }
 
     #[test]

@@ -358,13 +358,32 @@ Rectangle {
         return (minutes > 0 ? minutes + "m " : "") + seconds + "s + " + increment + "s"
     }
 
+    // lila GameRule keys a challenger can set.
+    readonly property var invitationRuleLabels: ({
+        noAbort: "No abort",
+        noRematch: "No rematch",
+        noGiveTime: "No extra time",
+        noClaimWin: "No win claims",
+        noEarlyDraw: "No early draw"
+    })
+
     function invitationDetails(challenge) {
         var details = [homeScreen.invitationTimeText(challenge)]
+        // The side accepting gives you leads, as on Lichess.
+        if (challenge.your_color === "white") details.unshift("You play White")
+        else if (challenge.your_color === "black") details.unshift("You play Black")
+        else if (challenge.your_color === "random") details.unshift("Random side")
         // The opponent's Rematch after a game reaches the account as an
         // invitation to the next one.
         if (typeof challenge.rematch_of === "string" && challenge.rematch_of.length > 0) details.unshift("Rematch")
         if (typeof challenge.rated === "boolean") details.push(challenge.rated ? "Rated" : "Casual")
         if (challenge.variant) details.push(chessDisplay.variantLabel(challenge.variant) || "Standard")
+        // The rules the challenger set, which accepting agrees to.
+        var rules = Array.isArray(challenge.rules) ? challenge.rules : []
+        for (var i = 0; i < rules.length; ++i) {
+            var label = homeScreen.invitationRuleLabels[rules[i]]
+            if (typeof label === "string") details.push(label)
+        }
         return details.join(" · ")
     }
 

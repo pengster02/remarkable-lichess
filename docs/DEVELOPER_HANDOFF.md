@@ -411,6 +411,14 @@ Minimum emulator smoke test:
   as lila's lobby does; before it, "Your turn". An invitation from someone
   not signed in is from "Anonymous", and a list row that does not parse is
   skipped rather than losing the list.
+- An invitation row shows what Lichess's challenge menu does: the
+  challenger's title and rating ("FM EndgameStudy 2214", "?" when
+  provisional), then the side accepting gives you, the terms and any rules
+  the challenger set ("You play Black · 3 days per move · Rated · Standard ·
+  No abort"). The side follows lila's `ui/challenge` view: the opposite of
+  `finalColor`, or "Random side" when the challenger chose random, except
+  from a position, where the side is already fixed (`challenge_your_color`
+  in `backend_app.rs`).
 - Buttons on Home's list cards are `CardAction`s: a press only fires for the
   card it started on, even if the list reorders under the pen. Result and
   offer buttons sit behind BoardScreen's inline `TapGuard` for a second after

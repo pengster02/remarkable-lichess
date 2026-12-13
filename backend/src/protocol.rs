@@ -400,6 +400,20 @@ pub enum ChallengeTimeControlKind {
 pub struct ChallengeInfo {
     pub id: String,
     pub challenger: String,
+    // Shown beside the name as Lichess does: "IM Owl 1500?".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenger_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenger_rating: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub challenger_provisional: bool,
+    // The side accepting gives the account: "white", "black" or "random",
+    // by lila's challenge view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub your_color: Option<String>,
+    // Known lila GameRule keys, in Lichess's order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
     pub limit_seconds: Option<u32>,
     pub increment_seconds: Option<u32>,
     pub time_control: ChallengeTimeControlKind,
