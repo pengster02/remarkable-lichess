@@ -564,6 +564,64 @@ TestCase {
         compare(top.materialText, data.topScore)
     }
 
+    // An hour or more reads with hours, as Lichess shows it, and the chip
+    // widens to hold it, running or waiting.
+    function test_anHourOrMoreShowsHours_data() {
+        return [
+            {tag: "an hour and a half", ms: 5400000, text: "1:30:00", active: true},
+            {tag: "an hour, waiting", ms: 3600000, text: "1:00:00", active: false},
+            {tag: "ten hours", ms: 36000000, text: "10:00:00", active: true},
+            {tag: "just under an hour", ms: 3599000, text: "59:59", active: true}
+        ]
+    }
+
+    function test_anHourOrMoreShowsHours(data) {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 860, playerName: "Rival", clockMs: data.ms, showClock: true, active: data.active
+        })
+        verify(bar && waitForRendering(bar))
+        var chip = findChild(bar, "playerClockChip")
+        var text = findChild(bar, "playerClockText")
+        compare(text.text, data.text)
+        var r = rectIn(text, chip)
+        verify(r.x >= theme.spacingXs - 1 && r.x + r.w <= chip.width - theme.spacingXs + 1, JSON.stringify(r))
+        verify(chip.width >= theme.clockChipWidth)
+        // The name keeps the rest of the card.
+        verify(rectIn(chip, bar).x > bar.width / 2)
+    }
+
+    // Lichess's low-time threshold (clockCtrl.ts emergMs): 1/8 of the start
+    // in [10s, 60s], and a fifth of a start under a minute, at least 2s.
+    function test_lowTimeFollowsLichess_data() {
+        return [
+            {tag: "15s start, 9s left", ms: 9000, total: 15000, low: false},
+            {tag: "15s start, 2.9s left", ms: 2900, total: 15000, low: true},
+            {tag: "5s start, 1.9s left", ms: 1900, total: 5000, low: true},
+            {tag: "5s start, 2.1s left", ms: 2100, total: 5000, low: false},
+            {tag: "30s start, 8s left", ms: 8000, total: 30000, low: false},
+            {tag: "30s start, 5s left", ms: 5000, total: 30000, low: true},
+            {tag: "1 minute start, 9s left", ms: 9000, total: 60000, low: true},
+            {tag: "1 minute start, 11s left", ms: 11000, total: 60000, low: false},
+            {tag: "5 minute start, 37s left", ms: 37000, total: 300000, low: true},
+            {tag: "5 minute start, 38s left", ms: 38000, total: 300000, low: false},
+            {tag: "1 hour start, 59s left", ms: 59000, total: 3600000, low: true},
+            {tag: "1 hour start, 61s left", ms: 61000, total: 3600000, low: false},
+            {tag: "no clock", ms: 1000, total: null, low: false}
+        ]
+    }
+
+    function test_lowTimeFollowsLichess(data) {
+        compare(board.isLowTime(data.ms, data.total), data.low)
+    }
+
+    // The first move counts down for whichever side must make it, as on
+    // Lichess, where an unmade first move aborts the game.
+    function test_theFirstMoveCountsDownForEitherSide() {
+        open({fen: start, turn: "white", your_color: "black", position_history: [start], move_history: [],
+              last_move: null, legal_moves: [], first_move_time_ms: 25400})
+        verify(/^Opponent to move in ~2[56]s$/.test(board.topStatusText()), board.topStatusText())
+    }
+
     function test_lowTimeClockCarriesANonColorCue_data() {
         return [
             {tag: "running", active: true, lowTime: true},

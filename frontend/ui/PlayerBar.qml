@@ -123,9 +123,13 @@ Item {
         // A subsecond label keeps the one-second cadence. Alternatives are tenths or rounding up.
         if (ms > 0 && ms < 1000) return "<1s"
         var totalSeconds = Math.floor(ms / 1000)
-        var minutes = Math.floor(totalSeconds / 60)
+        var hours = Math.floor(totalSeconds / 3600)
+        var minutes = Math.floor((totalSeconds % 3600) / 60)
         var seconds = totalSeconds % 60
-        return minutes + ":" + (seconds < 10 ? "0" : "") + seconds
+        var tail = (seconds < 10 ? "0" : "") + seconds
+        // An hour or more reads as Lichess shows it (clockView.ts), with hours.
+        if (hours > 0) return hours + ":" + (minutes < 10 ? "0" : "") + minutes + ":" + tail
+        return minutes + ":" + tail
     }
 
     Theme { id: theme; darkMode: playerBar.darkMode }
@@ -293,9 +297,9 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: theme.spacingXs
             anchors.verticalCenter: parent.verticalCenter
-            width: playerBar.clockLabel.length > 0
-                ? Math.max(theme.clockChipWidth, clockText.implicitWidth + theme.spacingXs * 2)
-                : theme.clockChipWidth
+            // Wider only for what the usual width cannot hold: a label, or a
+            // clock of an hour or more.
+            width: Math.max(theme.clockChipWidth, clockText.implicitWidth + theme.spacingXs * 2)
             height: parent.height - theme.spacingXs * 2
             radius: theme.compactControlRadius
             // Running clock = solid ink chip; idle clock = outlined chip, so both

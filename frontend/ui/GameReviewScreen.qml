@@ -67,7 +67,8 @@ Rectangle {
     property var boardAppearance: ({fen: "", previousFen: "", pieces: {}, previousPieces: {},
                                     lastMove: {}, moveSquares: [], checkedKing: ""})
     // Board overlay (lila's autoShape): the judged move's badge and, with
-    // Show arrows, its best alternative and the cloud line's first move.
+    // Show arrows, its best alternative, the best move on from the shown
+    // position and, where it goes on more than one way, each of them.
     // Committed only when its content changes, so the canvas never repaints
     // an unchanged overlay; a board step's clearing pulse covers its squares.
     property var overlayArrows: []
@@ -316,18 +317,51 @@ Rectangle {
         }
     }
 
-    // A UCI move ("d5e4", "e7e8q") as an arrow's squares, or null.
+    // A UCI move ("d5e4", "e7e8q") as an arrow's squares, with the piece a
+    // promotion makes (lila draws it on the destination), or null.
     function uciArrow(uci) {
-        return typeof uci === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)
-            ? {from: uci.slice(0, 2), to: uci.slice(2, 4)} : null
+        if (typeof uci !== "string" || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) return null
+        var arrow = {from: uci.slice(0, 2), to: uci.slice(2, 4)}
+        if (uci.length === 5) arrow.promotion = uci.charAt(4)
+        return arrow
+    }
+
+    // The moves on from the shown position, as lila's hiliteVariations draws
+    // them where there is more than one: on the game line, the game's move
+    // and the lines saved from that position; in a line, its continuations.
+    // The position is read from currentIndex, not through activeVariation,
+    // whose binding may not have caught up with a step yet.
+    function continuationArrows(appearance) {
+        var index = gameReviewScreen.currentIndex
+        var node = gameReviewScreen.activeVariationNode
+        var root = VariationTree.position(gameReviewScreen.reviewVariations, index, gameReviewScreen.fens[index] || "")
+        var next = []
+        if (node === null && index + 1 < gameReviewScreen.fens.length) next.push(gameReviewScreen.fens[index + 1])
+        root.nodes.forEach(function(child) {
+            if (child.parent === node && next.indexOf(child.fen) < 0) next.push(child.fen)
+        })
+        if (next.length < 2) return []
+        var arrows = []
+        next.forEach(function(fen) {
+            var pieces = gameReviewScreen.buildPieceMap(fen)
+            var squares = chessDisplay.moveEndpoints(appearance.fen, appearance.pieces, pieces)
+            if (squares.length !== 2) return
+            var arrow = {from: squares[0], to: squares[1], innerInk: String(theme.reviewVariationArrow)}
+            var mover = appearance.pieces[squares[0]] || ""
+            var made = pieces[squares[1]] || ""
+            if (mover.toLowerCase() === "p" && made && made.toLowerCase() !== "p") arrow.promotion = made.toLowerCase()
+            arrows.push(arrow)
+        })
+        return arrows
     }
 
     // As Lichess's analysis board draws them (ui/analyse autoShape.ts): a
     // judged move's glyph on its destination; in ink, the better move Lichess
     // found instead of the move just played, from the position before it,
-    // judged or not; and in the second ink the best move from the shown
+    // judged or not; in the second ink the best move from the shown
     // position, which a cloud evaluation gives, or else Lichess's analysis of
-    // the game's next move. The cloud state is read by FEN, not through
+    // the game's next move; and in grey each way on from a position that has
+    // more than one. The cloud state is read by FEN, not through
     // cloudFen, whose binding may not have caught up with a step yet.
     function buildOverlay(appearance) {
         var arrows = []
@@ -351,6 +385,11 @@ Rectangle {
                 nextBest.innerInk = String(theme.reviewNextBestArrow)
                 arrows.push(nextBest)
             }
+            // Under the others, and not again for a move they already draw.
+            var continuations = gameReviewScreen.continuationArrows(appearance).filter(function(line) {
+                return !arrows.some(function(arrow) { return arrow.from === line.from && arrow.to === line.to })
+            })
+            arrows = continuations.concat(arrows)
         }
         return {arrows: arrows, badge: badge}
     }
@@ -2223,6 +2262,8 @@ Rectangle {
                 var hasUnsavedMoves = VariationTree.unsavedPositions(reviewVariations, msg.variations).positions.length > 0
                 savedReviewVariations = msg.variations
                 reviewVariations = VariationTree.mergeSaved(reviewVariations, msg.variations)
+                // Saved lines from the shown position add their arrows.
+                gameReviewScreen.refreshOverlay()
                 variationStoreState = "ready"
                 variationLoadError = ""
                 if (hasUnsavedMoves) {

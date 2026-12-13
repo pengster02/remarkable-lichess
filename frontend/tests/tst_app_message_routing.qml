@@ -4462,7 +4462,7 @@ TestCase {
         var expected = Object.assign({}, selected, {speed: data.speed, variant: data.variant,
             opening_name: data.opening, created_at_ms: data.date})
         var labels = ["Rated", data.speed === "rapid" ? "Rapid" : "Blitz"]
-        if (data.variant === "fromPosition") labels.push("Custom position")
+        if (data.variant === "fromPosition") labels.push("From Position")
         labels.push(data.opening, new Date(data.date).toLocaleDateString())
         compare(review.game, expected)
         compare(review.gameDetailsLabel(), labels.join(" · "))
@@ -4849,7 +4849,7 @@ TestCase {
         endpoint.reply({type: "GameMoves", request_id: request.request_id,
                         moves: ["e5", "a4"], fens: [base, afterBlack, afterWhite]})
         verify(String(screen.source).endsWith("GameReviewScreen.qml"))
-        compare(screen.item.gameDetailsLabel(), "Casual · Rapid · Custom position")
+        compare(screen.item.gameDetailsLabel(), "Casual · Rapid · From Position")
         compare(screen.item.fens[0], base)
         var rows = screen.item.moveRows()
         compare(rows[0].number, 17)
@@ -7493,7 +7493,7 @@ TestCase {
     function test_homeOffersResumeForPlayableGames_data() {
         return [
             {tag: "standard", variant: "standard", supported: true, suffix: ""},
-            {tag: "custom position", variant: "fromPosition", supported: true, suffix: " · Custom position"},
+            {tag: "custom position", variant: "fromPosition", supported: true, suffix: " · From Position"},
             {tag: "older payload", suffix: ""}
         ]
     }

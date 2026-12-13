@@ -137,9 +137,10 @@ Tap the score sheet to jump to a move. The board and move list stay in sync, and
 network analysis runs on request. On an analysed game, each of your
 inaccuracies, mistakes and blunders gets a `?!`, `?` or `??` badge on its
 square; as on Lichess, an arrow shows the better move wherever the analysis
-found one, and a blue arrow the best move from the position shown;
-**Menu → Next mistake** (and the
-**Next ›** button under the board) jumps straight to the next one.
+found one, a blue arrow the best move from the position shown, grey arrows
+each way on where your saved lines part from the game, and a promotion its
+piece; **Menu → Next mistake** (and the **Next ›** button under the board)
+jumps straight to the next one.
 
 | History | Replay | Review options |
 | --- | --- | --- |

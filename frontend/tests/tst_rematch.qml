@@ -106,6 +106,16 @@ TestCase {
                  return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 10, increment: 0,
                          rated: false, color: "black", fen: testCase.odds}
              }},
+            // A rated pairing from a position (a thematic Swiss): Lichess
+            // plays positions casual only, so the rematch keeps the position.
+            {tag: "friend, a rated game from a position",
+             request: {kind: "challenge", username: "Rival", minutes: 10, increment: 0, rated: true,
+                       color: "black", fen: testCase.odds},
+             mode: "challenge", summary: "Rival · 10+0 Rapid · Casual · Black · From position",
+             expected: function(id) {
+                 return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 10, increment: 0,
+                         rated: false, color: "black", fen: testCase.odds}
+             }},
             {tag: "computer",
              request: {kind: "computer", level: 3, minutes: 10, increment: 5, rated: false, color: "black"},
              mode: "computer",
@@ -536,10 +546,52 @@ TestCase {
         compare(next.gameId, "next1234")
         endpoint.reply({type: "GameStarted", game_id: "next1234"})
         compare(resumes(), 2)
-        // A later refusal of the loaded game is retried on its next start.
+        // A later refusal of the loaded game is retried on its next start,
+        // and not before.
         endpoint.reply({type: "GameStreamFailed", game_id: "next1234", message: "Could not load this game."})
+        compare(resumes(), 2)
+        compare(next.streamError, "Could not load this game.")
         endpoint.reply({type: "GameStarted", game_id: "next1234"})
         compare(resumes(), 3)
+    }
+
+    // The accepted rematch's one retry is spent once used, once its stream
+    // answers, or once another game is opened: a later refusal shows.
+    function test_anAcceptedRematchsRetryIsSpentOnce_data() {
+        return [{tag: "retried on its start", path: "start"},
+                {tag: "its stream answered", path: "stream"},
+                {tag: "another game opened", path: "away"}]
+    }
+
+    function test_anAcceptedRematchsRetryIsSpentOnce(data) {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(resultButton("rematchButton"))
+        var accept = sentOfType("AcceptChallenge")[0]
+        endpoint.reply({type: "ChallengeAccepted", game_id: "next1234", request_id: accept.request_id})
+        var resumes = function() {
+            return sentOfType("ResumeGame").filter(function(message) { return message.game_id === "next1234" }).length
+        }
+        if (data.path === "start") {
+            endpoint.reply({type: "GameStreamFailed", game_id: "next1234", message: "No such game"})
+            endpoint.reply({type: "GameStarted", game_id: "next1234"})
+            compare(resumes(), 2)
+        } else if (data.path === "stream") {
+            endpoint.reply({type: "GameStarted", game_id: "next1234"})
+            endpoint.reply(Object.assign(finished(), {game_id: "next1234", outcome: undefined, from_game_stream: true,
+                                                      legal_moves: [{from: "g1", to: "f3", promotion: null}]}))
+        } else {
+            endpoint.reply({type: "GameStarted", game_id: "next1234"})
+            app.openGame("other001")
+            app.openGame("next1234")
+            compare(resumes(), 2)
+        }
+        var sent = resumes()
+        endpoint.reply({type: "GameStreamFailed", game_id: "next1234", message: "No such game"})
+        compare(resumes(), sent)
+        compare(findChild(app, "screenLoader").item.streamError, "No such game")
     }
 
     // Lichess can start the game, dropping its offer from the list, before
@@ -606,14 +658,72 @@ TestCase {
         compare(sentOfType("AcceptChallenge").length, 0)
         compare(resultButton("rematchRefusalNotice").text,
                 "Lichess is still answering another invitation. Try again shortly.")
+        verify(resultButton("rematchRefusalNotice").visible)
+        // That answer ends the wait, and the message with it.
+        var decline = sentOfType("DeclineChallenge")[0]
+        endpoint.reply({type: "ChallengeDeclined", challenge_id: "other999", request_id: decline.request_id})
+        verify(!resultButton("rematchRefusalNotice").visible)
+    }
+
+    // A refusal belongs to the offer it refused: a newer offer on the board
+    // shows without it, on the card and in the status line.
+    function test_aRefusalGoesWithItsOffer_data() {
+        return [{tag: "a newer offer after the refusal", menu: false, before: false},
+                {tag: "a newer offer already there", menu: false, before: true},
+                {tag: "in the status line", menu: true, before: false},
+                {tag: "in the status line, a newer offer already there", menu: true, before: true}]
+    }
+
+    function test_aRefusalGoesWithItsOffer(data) {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        var result = board.statusText
+        if (data.menu) {
+            board.showGameOverDialog = false
+            board.showGameActions = true
+        } else {
+            tryVerify(function() { return board.resultActionsArmed }, 3000)
+        }
+        var button = data.menu ? findChild(board, "rematchActionButton") : resultButton("rematchButton")
+        if (data.menu) verify(waitForRendering(button))
+        mouseClick(button, button.width / 2, button.height / 2)
+        var accept = sentOfType("AcceptChallenge")[0]
+        if (data.before)
+            endpoint.reply({type: "PendingChallenges", cached: true,
+                            challenges: [rematchOffer({id: "next5678"}), rematchOffer()]})
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "next1234", request_id: accept.request_id,
+                        message: "This rematch offer is no longer available."})
+        var shown = function() {
+            return data.menu ? board.statusText === "This rematch offer is no longer available."
+                             : resultButton("rematchRefusalNotice").visible
+        }
+        if (!data.before) {
+            verify(shown())
+            endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer({id: "next5678"})]})
+        }
+        compare(button.text, "Accept rematch")
+        compare(board.rematchOffer.id, "next5678")
+        verify(!shown())
+        if (data.menu) compare(board.statusText, result)
     }
 
     // A wait shows for as long as Lichess holds replies back, on the card
     // and in the status line, and the result comes back after it.
     function test_aWaitGoesWhenItEnds_data() {
-        return [{tag: "on the card", menu: false, failure: false},
-                {tag: "in the status line", menu: true, failure: false},
-                {tag: "a refusal with a wait", menu: false, failure: true}]
+        var limited = "Lichess is limiting challenge responses. Try again shortly."
+        return [{tag: "on the card", menu: false, failure: null, shown: limited},
+                {tag: "in the status line", menu: true, failure: null, shown: limited},
+                {tag: "a refusal with a wait", menu: false, shown: limited,
+                 failure: {message: "Lichess is limiting challenge responses. Try again in 1s.", retry_after_ms: 700}},
+                {tag: "a refusal while details wait", menu: false,
+                 shown: "Lichess challenge details are temporarily unavailable. Try again shortly.",
+                 failure: {message: "Lichess challenge details are temporarily unavailable. Try again in 1s.",
+                           details_retry_after_ms: 700}},
+                {tag: "a details wait in the status line", menu: true,
+                 shown: "Lichess challenge details are temporarily unavailable. Try again shortly.",
+                 failure: {message: "Lichess challenge details are temporarily unavailable. Try again in 1s.",
+                           details_retry_after_ms: 700}}]
     }
 
     function test_aWaitGoesWhenItEnds(data) {
@@ -632,9 +742,8 @@ TestCase {
         if (data.menu) verify(waitForRendering(button))
         if (data.failure) {
             mouseClick(button, button.width / 2, button.height / 2)
-            endpoint.reply({type: "ChallengeActionFailed", challenge_id: "next1234",
-                            request_id: sentOfType("AcceptChallenge")[0].request_id,
-                            message: "Lichess is limiting challenge responses. Try again shortly.", retry_after_ms: 700})
+            endpoint.reply(Object.assign({type: "ChallengeActionFailed", challenge_id: "next1234",
+                                          request_id: sentOfType("AcceptChallenge")[0].request_id}, data.failure))
         } else {
             endpoint.reply({type: "ChallengeActionCooldown", retry_after_ms: 700})
             mouseClick(button, button.width / 2, button.height / 2)
@@ -643,8 +752,8 @@ TestCase {
         var shown = function() {
             return data.menu ? board.statusText : resultButton("rematchRefusalNotice").text
         }
-        compare(shown(), "Lichess is limiting challenge responses. Try again shortly.")
-        tryVerify(function() { return shown() !== "Lichess is limiting challenge responses. Try again shortly." }, 5000)
+        compare(shown(), data.shown)
+        tryVerify(function() { return shown() !== data.shown }, 5000)
         if (data.menu) compare(board.statusText, result)
         else verify(!resultButton("rematchRefusalNotice").visible)
     }
@@ -840,9 +949,10 @@ TestCase {
         verify(waitForRendering(button))
         mouseClick(button, button.width / 2, button.height / 2)
         var accept = sentOfType("AcceptChallenge")[0]
+        // A wait names its cause; its countdown would stand still.
         endpoint.reply({type: "ChallengeActionFailed", challenge_id: "next1234", request_id: accept.request_id,
-                        message: "This challenge is no longer available.", retry_after_ms: 30000})
-        compare(board.boardNotice.text, "This challenge is no longer available.")
+                        message: "Lichess is limiting challenge responses. Try again in 30s.", retry_after_ms: 30000})
+        compare(board.boardNotice.text, "Lichess is limiting challenge responses. Try again shortly.")
         compare(app.invitationFailure, "")
         board.boardNotice = null
         mouseClick(button, button.width / 2, button.height / 2)

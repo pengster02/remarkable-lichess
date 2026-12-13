@@ -506,7 +506,12 @@ Minimum emulator smoke test:
   keepalive so a half-open TCP connection cannot freeze authoritative updates.
 - Move notation is directly tappable and automatically reveals the current move.
 - Clock chips use a fixed shared width so both player bars remain aligned when
-  a clock changes from two-digit to one-digit minutes.
+  a clock changes from two-digit to one-digit minutes; a clock of an hour or
+  more reads "1:30:00", as Lichess shows hours, and its chip widens to hold
+  it. Low time is Lichess's `emergMs` (ui/lib `clockCtrl.ts`): 1/8 of the
+  starting clock in [10 s, 60 s], or for a start under a minute a fifth of it,
+  at least 2 s. The first-move deadline counts down for whichever side must
+  move ("Opponent to move in ~Ns" on theirs), as `view/expiration.ts` does.
 - Use tap and drag. `Theme.boardDragThreshold` prevents pen jitter from becoming
   an accidental drag.
 - Action visibility comes from backend-derived `BoardState` flags. Do not infer
@@ -597,7 +602,14 @@ Minimum emulator smoke test:
   one, judged or not; and, in the second ink (`theme.reviewNextBestArrow`),
   the best move from the shown position: a cloud evaluation's first move,
   else, on the game line only, the analysis's better move for the game's
-  next move. It reuses the live board's `BoardArrows.qml`. Every ink is opaque: alpha brushes dither
+  next move. Where the shown position goes on more than one way (the game's
+  move and saved lines, or a line's continuations), each gets a grey arrow
+  under the others (lila's `hiliteVariations`; `theme.reviewVariationArrow`),
+  read from `currentIndex` rather than the `activeVariation` binding, which
+  lags a step inside the index handler. A promotion's arrow carries
+  `promotion`, and `BoardArrows.qml` draws the piece's letter in a disc on
+  the destination, as lila draws the piece there. It reuses the live
+  board's `BoardArrows.qml`. Every ink is opaque: alpha brushes dither
   on the colour panel. Only a board step pulses the overlay squares; a cloud
   reply or the Show arrows toggle redraws without one. Judged-move jumps count
   only the mover's own moves, read from each position's side to move.

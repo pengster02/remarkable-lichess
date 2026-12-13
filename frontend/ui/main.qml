@@ -248,6 +248,8 @@ Rectangle {
     property string selectedGameId: ""
     onSelectedGameIdChanged: {
         if (pgnExport.visible && pgnExport.gameId !== selectedGameId) pgnExport.reset()
+        // An accepted rematch's one retry is for its board alone.
+        if (selectedGameId !== root.acceptedRematchId) root.acceptedRematchId = ""
         var review = root.pendingReview || root.reviewRetryCandidate
         if (selectedGameId && review && review.gameId !== selectedGameId)
             root.cancelPendingReview()
@@ -272,7 +274,8 @@ Rectangle {
     // Those Lichess listed last; rematchOffers adds the one being accepted.
     property var listedRematchOffers: []
     // A rematch accepted on its board, until its stream is retried once
-    // after the game's start (see retryRefusedStream).
+    // after the game's start (see retryRefusedStream), its stream answers,
+    // or another game is selected.
     property string acceptedRematchId: ""
 
     function connectivityLabel(compact) {
@@ -700,10 +703,15 @@ Rectangle {
         // openOnSuccess.
         if (request.openOnSuccess && home && home.hasOwnProperty("rematchOffers")) {
             if (accepted) {
-                root.acceptedRematchId = id
+                // After the open: the old board's going clears the selection.
                 root.openGame(id, true)
+                root.acceptedRematchId = id
             } else if (msg.type === "ChallengeActionFailed") {
-                home.showRematchRefusal(msg.message, msg.retry_after_ms > 0)
+                // A wait's "Try again in Ns" would stand still on the board,
+                // so it names the cause, and goes when the wait ends.
+                var waits = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
+                home.showRematchRefusal(waits && root.challengeReplyWait() ? root.challengeReplyWait() : msg.message,
+                                        waits, id)
             }
             return
         }
@@ -1038,12 +1046,28 @@ Rectangle {
     // board stream refuses it until then ("No such game"). The game's
     // start says it is live now: the board showing that refusal asks again,
     // and so does an accepted rematch's board refused after its start.
+    // Whether it asked again.
     function retryRefusedStream(gameId) {
         var board = screenLoader.item
         if (!gameId || root.selectedGameId !== gameId || !board || !board.hasOwnProperty("streamFailure") ||
-                !board.streamError) return
+                !board.streamError) return false
         board.streamFailure = null
         root.sendToBackend({type: "ResumeGame", game_id: gameId})
+        return true
+    }
+
+    // Why an invitation's answer cannot go now, while it cannot: Lichess
+    // holding replies back, its challenge details on hold, or another
+    // answer on its way. Without the countdown, which would stand still.
+    function challengeReplyWait() {
+        if (challengeActionCooldown.running) {
+            return challengeActionCooldown.unavailable
+                ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
+                : "Lichess is limiting challenge responses. Try again shortly."
+        }
+        if (challengeDetailsCooldown.running) return "Lichess challenge details are temporarily unavailable. Try again shortly."
+        if (root.pendingInvitation) return "Lichess is still answering another invitation. Try again shortly."
+        return ""
     }
 
     function forgetAccountGames() {
@@ -1507,7 +1531,10 @@ Rectangle {
                     accountScreen.handleMessage(msg, receivedAtMs)
                 }
                 if (newStart) root.openClosedSeekMatch(msg)
-                if (msg.type === "GameStarted") root.retryRefusedStream(msg.game_id)
+                // An accepted rematch retried on its start has had its one retry.
+                if (msg.type === "GameStarted" && root.retryRefusedStream(msg.game_id) &&
+                        msg.game_id === root.acceptedRematchId)
+                    root.acceptedRematchId = ""
             } else if (msg.type === "MatchCreationCooldown") {
                 if (matchCreationCooldown.extend(msg.retry_after_ms)) {
                     matchCreationCooldown.unavailable = msg.wait_reason === "unavailable"
@@ -1728,6 +1755,9 @@ Rectangle {
                 if (hasBoardOutcome || msg.type === "FinalPositionUnavailable")
                     root.releaseReviewBoard(msg.game_id)
                 if (!root.selectedGameId || msg.game_id !== root.selectedGameId) return
+                // Its stream answered: a later refusal is a real one.
+                if (msg.type === "BoardState" && msg.from_game_stream === true && msg.game_id === root.acceptedRematchId)
+                    root.acceptedRematchId = ""
                 if (msg.type === "BoardState" && msg.from_game_stream === true &&
                         (!root.connectivityKnown || !root.online)) {
                     root.applyConnectivity({type: "ConnectivityState", online: true})
@@ -2133,17 +2163,14 @@ Rectangle {
                     return root.pendingInvitation && root.pendingInvitation.action === "accept"
                         ? root.pendingInvitation.challengeId : ""
                 })
-                item.challengeRepliesWaiting = Qt.binding(function() { return challengeActionCooldown.running })
+                item.challengeRepliesWaiting = Qt.binding(function() { return root.challengeReplyWait().length > 0 })
                 // Null once sent, else why not: {message, waits}, where a wait
-                // lasts as long as Lichess holds replies back.
+                // lasts as long as challengeReplyWait names one.
                 item.acceptRematchOffer = function(id) {
-                    if (challengeActionCooldown.running) {
-                        return {waits: true, message: challengeActionCooldown.unavailable
-                            ? "Lichess challenge responses are temporarily unavailable. Try again shortly."
-                            : "Lichess is limiting challenge responses. Try again shortly."}
-                    }
+                    if (challengeActionCooldown.running || root.pendingInvitation)
+                        return {waits: true, message: root.challengeReplyWait()}
                     if (!root.respondToChallenge("accept", id))
-                        return {waits: false, message: "Lichess is still answering another invitation. Try again shortly."}
+                        return {waits: false, message: "Lichess could not accept the rematch."}
                     return null
                 }
             }

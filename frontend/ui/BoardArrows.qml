@@ -10,7 +10,9 @@ import QtQuick 2.9
 //
 //   arrows        [{from: "e2", to: "e4"}, ...]; a mark whose from equals its
 //                 to is a ring around that square. An entry may carry its own
-//                 `outerInk`/`innerInk` to stand apart from the others.
+//                 `outerInk`/`innerInk` to stand apart from the others, and a
+//                 `promotion` ("q", "r", "b", "n"): the piece's letter in a
+//                 disc on the destination, as lila draws the piece there.
 //   displayOrder  {files: [...], ranks: [...]} in screen order, left to right
 //                 and top to bottom (the board's own orientation)
 //
@@ -77,6 +79,23 @@ Canvas {
         context.fill()
     }
 
+    // A paper disc ringed in the arrow's core ink, the piece's letter in it.
+    function drawPromotion(context, center, piece, outer, inner) {
+        var radius = width / 8 * 0.22
+        context.beginPath()
+        context.arc(center.x, center.y, radius, 0, Math.PI * 2)
+        context.fillStyle = outer
+        context.fill()
+        context.strokeStyle = inner
+        context.lineWidth = Math.max(3, width * 0.004)
+        context.stroke()
+        context.fillStyle = inner
+        context.font = "bold " + Math.round(radius * 1.25) + "px sans-serif"
+        context.textAlign = "center"
+        context.textBaseline = "middle"
+        context.fillText(piece.toUpperCase(), center.x, center.y)
+    }
+
     function drawRing(context, center, color, lineWidth) {
         context.beginPath()
         context.arc(center.x, center.y, width / 8 * 0.34, 0, Math.PI * 2)
@@ -102,6 +121,15 @@ Canvas {
                 drawArrow(context, start, end, outer, Math.max(18, width * 0.022))
                 drawArrow(context, start, end, inner, Math.max(9, width * 0.011))
             }
+        }
+        // Over every arrow, so no shaft crosses a letter.
+        for (var j = 0; j < arrows.length; j++) {
+            var promoted = arrows[j]
+            if (!/^[qrbn]$/.test(promoted.promotion || "") || promoted.from === promoted.to) continue
+            var square = squareCenter(promoted.to)
+            if (square === null || squareCenter(promoted.from) === null) continue
+            drawPromotion(context, square, promoted.promotion, promoted.outerInk || outerInk,
+                          promoted.innerInk || innerInk)
         }
     }
 }

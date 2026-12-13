@@ -544,6 +544,114 @@ TestCase {
         compare(review.overlayArrows, [])
     }
 
+    // --- Ways on (lila's variation arrows) ------------------------------------
+
+    readonly property string grey: "#6f6c66"
+    readonly property string afterD6: "rnbqkbnr/ppp2ppp/3p4/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3"
+    readonly property string afterD6D4: "rnbqkbnr/ppp2ppp/3p4/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq - 0 3"
+    readonly property string afterD6Bc4: "rnbqkbnr/ppp2ppp/3p4/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 1 3"
+    readonly property string afterNc3: "rnbqkbnr/pppp1ppp/8/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR b KQkq - 1 2"
+
+    // The sample game with these lines saved, as a load delivers them.
+    function openSampleWithLines(positions) {
+        screen.item.selectGameForReview({game_id: "judged", opponent_name: "Owl", result: "win", your_color: "white"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, moves: sans, fens: fens,
+                        analysis: sampleAnalysis(), variation_storage: true})
+        var review = screen.item
+        verify(waitForRendering(review))
+        review.currentIndex = 3
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "RequestReviewVariations")
+        // Before the load, 2… Nc6 is the one way on: no grey arrows.
+        compare(review.overlayArrows, [{from: "b1", to: "c3"}])
+        endpoint.reply({type: "ReviewVariations", review_id: request.review_id, variations: {positions: positions}})
+        compare(review.variationStoreState, "ready")
+        return review
+    }
+
+    // Where the game's move and a saved line part, each has a grey arrow,
+    // under the move's analysis; a lone way on has none.
+    function test_eachWayOnFromAPositionHasAnArrow() {
+        var review = openSampleWithLines([{ply: 3, fen: fens[3], nodes: [
+            {parent: null, san: "d6", fen: afterD6},
+            {parent: 0, san: "d4", fen: afterD6D4},
+            {parent: 0, san: "Bc4", fen: afterD6Bc4},
+            // An older save's copy of the game's move draws no second arrow.
+            {parent: null, san: "Nc6", fen: fens[4]}]}])
+        compare(review.overlayArrows, [{from: "b8", to: "c6", innerInk: grey}, {from: "d7", to: "d6", innerInk: grey},
+                                       {from: "b1", to: "c3"}])
+        review.currentIndex = 4
+        compare(review.overlayArrows, [])
+        // In the line, its two continuations.
+        review.currentIndex = 3
+        review.beginExploration()
+        review.selectVariationNode(0)
+        compare(review.currentFen(), afterD6)
+        compare(review.overlayArrows, [{from: "d2", to: "d4", innerInk: grey}, {from: "f1", to: "c4", innerInk: grey}])
+        review.selectVariationNode(1)
+        compare(review.overlayArrows, [])
+        // Show arrows off takes them too.
+        review.selectVariationNode(0)
+        review.showArrows = false
+        compare(review.overlayArrows, [])
+    }
+
+    // A way on that an analysis arrow already draws is not drawn twice.
+    function test_aWayOnTheAnalysisDrawsIsNotDrawnAgain() {
+        var review = openSampleWithLines([{ply: 2, fen: fens[2], nodes: [{parent: null, san: "Nc3", fen: afterNc3}]}])
+        review.currentIndex = 2
+        compare(review.overlayArrows, [{from: "g1", to: "f3", innerInk: grey},
+                                       {from: "b1", to: "c3", innerInk: "#315f7c"}])
+    }
+
+    // A promotion shows its piece on the destination, as lila draws it.
+    readonly property var promotionFens: ["4k3/1P6/8/8/8/8/8/4K3 w - - 0 1", "4k3/1P6/8/8/8/8/3K4/8 b - - 1 1",
+                                          "8/1P1k4/8/8/8/8/3K4/8 w - - 2 2"]
+
+    function test_aPromotionShowsItsPiece() {
+        var review = openReview({game_id: "promo", opponent_name: "Owl", result: "win", your_color: "white"},
+                                {moves: ["Kd2", "Kd7"], fens: promotionFens,
+                                 analysis: [{eval_cp: 900, judgment: "Mistake", judgment_comment: "Mistake. b8=Q was best.",
+                                             best: "b7b8q"}, {eval_cp: 900}]})
+        review.currentIndex = 1
+        compare(review.overlayArrows, [{from: "b7", to: "b8", promotion: "q"}])
+        var arrows = findChild(review, "reviewBoardArrows")
+        var square = arrows.squareCenter("b8")
+        var unit = arrows.width / 8
+        // Inside the disc, clear of the letter and the arrowhead: paper.
+        verifyPainted(review, {x: square.x - unit * 0.16, y: square.y}, "#fffdf7", "promotion disc")
+        // The letter in core ink somewhere near the middle.
+        var inked = false
+        var image = grabImage(testCase)
+        for (var dx = -0.08; dx <= 0.08 && !inked; dx += 0.02) {
+            for (var dy = -0.08; dy <= 0.08 && !inked; dy += 0.02) {
+                var scene = arrows.mapToItem(null, square.x + dx * unit, square.y + dy * unit)
+                inked = Qt.colorEqual(image.pixel(Math.round(scene.x), Math.round(scene.y)), "#191817")
+            }
+        }
+        verify(inked, "the piece letter")
+        // Without a promotion, that point keeps the square's shade.
+        review.currentIndex = 2
+        var bare = findChild(review, "boardSquare-b8").color
+        verifyPainted(review, {x: square.x - unit * 0.16, y: square.y}, bare, "b8 without the disc")
+    }
+
+    // A line's promotion shows its piece too.
+    function test_aLinesPromotionShowsItsPiece() {
+        screen.item.selectGameForReview({game_id: "promo", opponent_name: "Owl", result: "win", your_color: "white"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, moves: ["Kd2", "Kd7"], fens: promotionFens,
+                        variation_storage: true})
+        var review = screen.item
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "ReviewVariations", review_id: request.review_id, variations: {positions: [
+            {ply: 0, fen: promotionFens[0], nodes: [{parent: null, san: "b8=N", fen: "1N2k3/8/8/8/8/8/8/4K3 b - - 0 1"}]}]}})
+        review.currentIndex = 0
+        compare(review.overlayArrows, [{from: "e1", to: "d2", innerInk: grey},
+                                       {from: "b7", to: "b8", innerInk: grey, promotion: "n"}])
+    }
+
     // --- Cloud line ----------------------------------------------------------
 
     function cloudReply(review, evaluation) {

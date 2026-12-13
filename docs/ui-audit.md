@@ -240,12 +240,17 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   game afresh, so the old card and its replays go at once, and a board
   stream that refuses the game in the moment before Lichess creates it
   asks again when the game's start arrives, or once more when that
-  refusal reaches the app after the start; a refused accept, or one held
-  back while Lichess limits challenge replies, says so on the card or the
-  status line of the board that asked, not later on Home. A wait's
-  message goes when the wait ends, and a refusal in the status line goes
-  at the next accept or when Game actions opens again. An accept not
-  sent because another invitation's answer is on its way says so. The
+  refusal reaches the app after the start; that one retry is spent once
+  used, once the stream answers, or once another game is opened, so a
+  later refusal shows. A refused accept, or one held back while Lichess
+  limits challenge replies or its challenge details, says so on the card
+  or the status line of the board that asked, not later on Home. A wait
+  names its cause without the countdown, which would stand still, and
+  goes when the wait ends; a refusal in the status line goes at the next
+  accept, when Game actions opens again or when a newer offer comes, and
+  a refusal never shows beside a newer offer. An accept not sent because
+  another invitation's answer is on its way says so until that answer
+  comes. The
   offer being accepted holds the board until Lichess answers, even when
   the game's start drops it from the invitation list first, so the board
   shows "Accepting…" and never turns back into a challenge; a newer offer

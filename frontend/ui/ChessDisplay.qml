@@ -225,7 +225,8 @@ QtObject {
         if (variant === "kingOfTheHill") return "King of the Hill"
         if (variant === "racingKings") return "Racing Kings"
         if (variant === "threeCheck") return "Three-check"
-        if (variant === "fromPosition") return "Custom position"
+        // Lichess's own name, as the board's game description gives it.
+        if (variant === "fromPosition") return "From Position"
         return humanizeIdentifier(variant)
     }
 

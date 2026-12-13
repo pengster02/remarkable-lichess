@@ -59,7 +59,8 @@ Rectangle {
     // ui/round's getPresetGroup does: the start group while fewer than five
     // plies have been played since the game's start (steps.length < 6), the
     // end group with a result. An aborted game, with no result to remark on,
-    // gets neither.
+    // gets neither, where lila (which counts abort as unfinished) leaves it
+    // the start group's greetings.
     readonly property string chatPresetGroup: !gameChat.available || boardScreen.awaitingBoard ? ""
         : boardScreen.gameOver ? (boardScreen.abortedGameId === boardScreen.gameId ? "" : "end")
         : boardScreen.awaitingFinalPosition ? ""
@@ -394,10 +395,14 @@ Rectangle {
     property var rematchOffers: []
     property var acceptRematchOffer: null
     property string acceptingInvitationId: ""
-    // Why Lichess refused the accept, shown on the card that asked. A wait
-    // (Lichess holding challenge replies back) goes when the wait ends.
+    // Why Lichess refused the accept, shown on the card that asked while
+    // that offer, or none, is the one on the board. A wait (main.qml's
+    // challengeReplyWait) goes when the wait ends.
     property string rematchRefusal: ""
     property bool rematchRefusalWaits: false
+    property string rematchRefusalOfferId: ""
+    readonly property bool rematchRefusalShown: boardScreen.rematchRefusal.length > 0 &&
+        (boardScreen.rematchOffer === null || boardScreen.rematchOffer.id === boardScreen.rematchRefusalOfferId)
     property bool challengeRepliesWaiting: false
     onChallengeRepliesWaitingChanged: if (!challengeRepliesWaiting) boardScreen.clearRematchNotice(true)
     onGameIdChanged: {
@@ -415,6 +420,13 @@ Rectangle {
             if (found === null) found = offers[i]
         }
         return found
+    }
+    // A newer offer takes the status line back from an older one's refusal.
+    onRematchOfferChanged: {
+        var notice = boardScreen.boardNotice
+        if (notice !== null && notice.rematch === true && boardScreen.rematchOffer !== null &&
+                boardScreen.rematchOffer.id !== notice.offerId)
+            boardScreen.boardNotice = null
     }
     readonly property bool acceptingRematch: boardScreen.rematchOffer !== null &&
         boardScreen.acceptingInvitationId === boardScreen.rematchOffer.id
@@ -769,15 +781,16 @@ Rectangle {
     // Written as two plain literals rather than slice().reverse() -- qmllint
     // infers a QVariantList type for these array literals under Qt6's stricter
     // QML type system, which doesn't reliably expose Array.prototype methods.
-    // Threshold matches the official lichess-org/mobile app's own low-time
-    // warning (confirmed via that project's issue #785, not invented): 1/8
-    // of the side's total time control, clamped to [10s, 60s] -- a 3-minute
-    // blitz game's "low time" kicks in a lot sooner than a 2-hour classical
-    // game's does. Returns false
-    // (not low) for an untimed/correspondence game, where totalMs is null.
+    // Lichess's own low-time threshold (ui/lib clockCtrl.ts emergMs, also the
+    // lichess-org/mobile app's, issue #785): 1/8 of the starting clock,
+    // clamped to [10s, 60s] -- a 3-minute blitz game's "low time" kicks in a
+    // lot sooner than a 2-hour classical game's does -- and for a clock that
+    // starts under a minute a fifth of it, at least 2s. Returns false (not
+    // low) for an untimed/correspondence game, where totalMs is null.
     function isLowTime(ms, totalMs) {
         if (totalMs === null || totalMs === undefined) return false
-        return ms < Math.min(60000, Math.max(10000, totalMs / 8))
+        var threshold = totalMs < 60000 ? Math.max(2000, totalMs * 0.2) : Math.max(10000, totalMs / 8)
+        return ms < Math.min(60000, threshold)
     }
 
     function filesRanks() {
@@ -1017,10 +1030,13 @@ Rectangle {
                 ? "Check — your move"
                 : "Opponent is in check"
         }
-        if (boardScreen.turn === boardScreen.yourColor &&
-                boardScreen.displayFirstMoveTimeMs() !== null) {
-            return "Move in ~" +
-                Math.ceil(boardScreen.displayFirstMoveTimeMs() / 1000) + "s"
+        // Lichess counts the first move down for whichever side must make
+        // it (ui/round view/expiration.ts); unmade, the game is aborted.
+        if (boardScreen.displayFirstMoveTimeMs() !== null) {
+            var firstMoveSeconds = Math.ceil(boardScreen.displayFirstMoveTimeMs() / 1000)
+            return boardScreen.turn === boardScreen.yourColor
+                ? "Move in ~" + firstMoveSeconds + "s"
+                : "Opponent to move in ~" + firstMoveSeconds + "s"
         }
         // Waiting on a player who left is misleading; say what can happen next.
         if (boardScreen.opponentGone && boardScreen.turn !== boardScreen.yourColor) {
@@ -2965,7 +2981,7 @@ Rectangle {
                 Text {
                     objectName: "rematchRefusalNotice"
                     width: parent.width
-                    visible: text.length > 0
+                    visible: boardScreen.rematchRefusalShown
                     text: boardScreen.rematchRefusal
                     wrapMode: Text.WordWrap
                     font.family: theme.fontFamily
@@ -3275,7 +3291,7 @@ Rectangle {
             if (boardScreen.acceptingRematch || !boardScreen.acceptRematchOffer) return
             boardScreen.clearRematchNotice(false)
             var refusal = boardScreen.acceptRematchOffer(offer.id)
-            if (refusal) boardScreen.showRematchRefusal(refusal.message, refusal.waits)
+            if (refusal) boardScreen.showRematchRefusal(refusal.message, refusal.waits, offer.id)
             return
         }
         var terms = boardScreen.rematchTerms
@@ -3289,15 +3305,21 @@ Rectangle {
     }
 
     // On the result card when it is up, else in the status line until the
-    // next accept or Game actions opens again; a wait, until it ends.
-    function showRematchRefusal(message, waits) {
+    // next accept, Game actions opens again or a newer offer comes; a wait,
+    // until it ends. Not at all once a newer offer is on the board: the
+    // refusal was of one that is no longer there.
+    function showRematchRefusal(message, waits, offerId) {
+        var offer = boardScreen.rematchOffer
+        if (offerId && offer !== null && offer.id !== offerId) return
         var text = message || "Lichess could not accept the rematch."
         var bound = waits === true
         if (boardScreen.gameOver && boardScreen.showGameOverDialog) {
             boardScreen.rematchRefusal = text
             boardScreen.rematchRefusalWaits = bound
+            boardScreen.rematchRefusalOfferId = offerId || ""
         } else {
-            boardScreen.boardNotice = {text: text, positionBound: false, rematch: true, waits: bound}
+            boardScreen.boardNotice = {text: text, positionBound: false, rematch: true, waits: bound,
+                                       offerId: offerId || ""}
         }
     }
 

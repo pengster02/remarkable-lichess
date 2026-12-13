@@ -330,7 +330,7 @@ TestCase {
             {tag: "standard", fields: {variant: "standard", review_supported: true},
                 label: "", canReview: true},
             {tag: "custom starting position", fields: {variant: "fromPosition", review_supported: true},
-                label: "Custom position", canReview: true},
+                label: "From Position", canReview: true},
             {tag: "no variant metadata", fields: {variant: null, review_supported: null},
                 label: "", canReview: true},
             {tag: "older backend", fields: {}, label: "", canReview: true},
