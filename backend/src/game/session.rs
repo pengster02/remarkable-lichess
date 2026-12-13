@@ -345,6 +345,7 @@ pub struct GameMemory {
     clock_started: bool,
     own_draw_offer_plies: Vec<usize>,
     takeback_declines: TakebackDeclines,
+    plies: usize,
     berserked: bool,
 }
 
@@ -1325,7 +1326,17 @@ impl GameSession {
             clock_started: self.clock_started,
             own_draw_offer_plies: self.own_draw_offer_plies.clone(),
             takeback_declines: self.takeback_declines,
+            plies: self.move_history.len(),
             berserked: self.berserked,
+        }
+    }
+
+    /// An earlier board's declined takebacks, unless this board shows fewer
+    /// plies: a takeback accepted meanwhile resets Lichess's count
+    /// (Takebacker.yes).
+    pub fn carry_takeback_declines(&mut self, declines: TakebackDeclines, plies: usize) {
+        if self.move_history.len() >= plies {
+            self.takeback_declines = declines;
         }
     }
 
@@ -1335,7 +1346,7 @@ impl GameSession {
         if memory.game_id != self.game_id || self.position_history.first() != Some(&memory.start) {
             return;
         }
-        self.takeback_declines = memory.takeback_declines;
+        self.carry_takeback_declines(memory.takeback_declines, memory.plies);
         if memory.berserked && !self.berserked {
             self.mark_berserked();
         }
@@ -2871,6 +2882,13 @@ mod tests {
         back.recall(&memory);
         assert_eq!(back.own_draw_offer_plies, [4]);
         assert_eq!(back.takeback_declines, first.takeback_declines);
+        // A takeback accepted meanwhile reset Lichess's count of declines.
+        let (mut accepted, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5"), "my-id").unwrap();
+        accepted.recall(&memory);
+        assert_eq!(accepted.takeback_declines, TakebackDeclines::default());
+        let (mut reconnected, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5"), "my-id").unwrap();
+        reconnected.carry_takeback_declines(first.takeback_declines, first.ply_count());
+        assert_eq!(reconnected.takeback_declines, TakebackDeclines::default());
 
         let mut rewound_first = first.clone_for_test("e2e4");
         rewound_first.clock_started = true;
