@@ -2600,6 +2600,28 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     let refused = replies.iter().find(|reply| settled(752)(reply)).unwrap();
     assert_eq!((&refused["type"], &refused["account_only"]), (&json!("LoginFailed"), &json!(true)), "{refused}");
     assert_eq!(account_reads(), asked, "{:#?}", lichess.requests());
+    // A sign-in cancelled while its token check is out still keeps the limit
+    // Lichess answers the check with.
+    let checks = || lichess.requests().iter().filter(|request| *request == "POST /api/token/test").count();
+    lichess.route("POST /api/token/test", 429, json!({"error": "Too many requests"}));
+    lichess.hold("POST /api/token/test");
+    let asked = checks();
+    frontend.send(json!({"type": "SaveToken", "token": "lip_third", "request_id": 753}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while checks() == asked {
+        assert!(Instant::now() < deadline, "the token is checked: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    frontend.send(json!({"type": "CancelLogin", "request_id": 753}));
+    lichess.release("POST /api/token/test");
+    std::thread::sleep(Duration::from_millis(300));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_third", "request_id": 754}));
+    let replies = frontend.read_until("the sign-in after the cancel", |replies| replies.iter().any(settled(754)));
+    let refused = replies.iter().find(|reply| settled(754)(reply)).unwrap();
+    assert_eq!(refused["type"], "LoginFailed", "{refused}");
+    assert!(refused["retry_after_ms"].as_u64().is_some_and(|left| left >= 55_000), "{refused}");
+    assert!(refused.get("account_only").is_none(), "{refused}");
+    assert_eq!(checks(), asked + 1, "not checked again: {:#?}", lichess.requests());
     frontend.assert_alive("after the waits");
 }
 

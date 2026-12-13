@@ -2122,7 +2122,7 @@ impl LichessBackend {
         if !self.sign_in_allowed(replier, request) {
             return;
         }
-        self.spawn_sign_in(replier, request, verify_sign_in(token, self.account_profile.clone()));
+        self.spawn_sign_in(replier, request, verify_sign_in(token, self.account_profile.clone(), self.sign_in_retry_after.clone()));
     }
 
     // Awaiting the probe would hold up sign-in. Detaching it lets an old
@@ -2197,6 +2197,7 @@ impl LichessBackend {
         let progress_replier = replier.clone();
         let write_lock = Arc::clone(&self.write_lock);
         let profile = self.account_profile.clone();
+        let sign_in_wait = self.sign_in_retry_after.clone();
         self.spawn_sign_in(replier, request, async move {
             let token = match tokio::time::timeout(oauth::LOGIN_TIMEOUT, pending.complete(&base_url)).await {
                 Ok(Ok(token)) => token,
@@ -2212,7 +2213,7 @@ impl LichessBackend {
             if let Some(request_id) = request_id {
                 send_locked(&progress_replier, &write_lock, &BackendMessage::LoginVerifying { request_id });
             }
-            let mut verified = verify_sign_in(token, profile).await?;
+            let mut verified = verify_sign_in(token, profile, sign_in_wait).await?;
             verified.minted = Some(minted);
             Ok(verified)
         });
@@ -2238,7 +2239,9 @@ impl LichessBackend {
             Ok(token) if !token.trim().is_empty() => {
                 let request = SignInRequest { method: SignInMethod::Saved, request_id: None };
                 if self.sign_in_allowed(replier, request) {
-                    self.spawn_sign_in(replier, request, verify_sign_in(token.trim().to_owned(), self.account_profile.clone()));
+                    self.spawn_sign_in(replier, request, verify_sign_in(
+                        token.trim().to_owned(), self.account_profile.clone(), self.sign_in_retry_after.clone(),
+                    ));
                 }
             }
             Ok(_) => self.send(replier, &BackendMessage::AuthenticationRequired),
@@ -3894,7 +3897,30 @@ fn settings_from_account_preferences(prefs: &AccountPreferences) -> crate::setti
     settings.normalized()
 }
 
-async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<VerifiedSignIn, SignInError> {
+// The token check runs in its own task and records a wait there, so a sign-in
+// cancelled after Lichess has answered still keeps it. Only the check: a QR
+// sign-in's wait for the phone must stop with its cancel.
+async fn checked_token_grant(
+    client: &LichessClient,
+    sign_in_wait: &Arc<std::sync::Mutex<Option<RetryWait>>>,
+) -> Result<Option<crate::lichess::models::TokenGrant>, SignInError> {
+    let (client, sign_in_wait) = (client.clone(), sign_in_wait.clone());
+    tokio::spawn(async move {
+        client.get_token_grant().await.map_err(|error| {
+            let error = SignInError::from(error);
+            if let SignInError::CredentialCoolingDown(wait) = &error {
+                *sign_in_wait.lock().expect("sign-in retry deadline lock poisoned") = Some(*wait);
+            }
+            error
+        })
+    }).await.unwrap_or_else(|error| Err(SignInError::Verification(Some(format!("The token check stopped: {error}")))))
+}
+
+async fn verify_sign_in(
+    token: String,
+    profile: Arc<AccountProfile>,
+    sign_in_wait: Arc<std::sync::Mutex<Option<RetryWait>>>,
+) -> Result<VerifiedSignIn, SignInError> {
     let client = LichessClient::for_router(token.clone());
     // lila reads the grant from a replica (AccessTokenApi.test): no grant yet
     // is lag, not refusal.
@@ -3904,7 +3930,7 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
     // waits under a new token too while another account signs in. No grant
     // yet names no account: the account read then answers a wrong token
     // (401) and gives a fresh one the replica time, as without a wait.
-    let early_grant = if profile.holds_an_account() { client.get_token_grant().await? } else { None };
+    let early_grant = if profile.holds_an_account() { checked_token_grant(&client, &sign_in_wait).await? } else { None };
     let account = profile.read(&client, early_grant.as_ref().map(|grant| grant.user_id.as_str())).await
         .map_err(|error| match error {
             AccountProfileError::CoolingDown(wait, account_only) => SignInError::ProfileCoolingDown(wait, account_only),
@@ -3916,7 +3942,7 @@ async fn verify_sign_in(token: String, profile: Arc<AccountProfile>) -> Result<V
     // replica time.
     let grant = match early_grant {
         Some(grant) => grant,
-        None => client.get_token_grant().await?.ok_or_else(unconfirmed)?,
+        None => checked_token_grant(&client, &sign_in_wait).await?.ok_or_else(unconfirmed)?,
     };
     if grant.user_id != account.id {
         return Err(SignInError::Verification(Some("Lichess named another account for this token.".into())));

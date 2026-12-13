@@ -140,9 +140,9 @@ lichess.org and its opening explorer:
   start-up, a reload during the sign-in check, a revoked token, a rate-limited
   sign-in or token check (another account still signs in, a wait that holds
   one account says so and outlasts another account's, a mistyped token is
-  still refused, and a limit answered after a sign-out still holds), storage
-  that cannot be read or written (at sign-out too), the emulator's token-only
-  sign-in while Lichess is unreachable.
+  still refused, and a limit answered after a sign-out or a cancelled sign-in
+  still holds), storage that cannot be read or written (at sign-out too), the
+  emulator's token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once
