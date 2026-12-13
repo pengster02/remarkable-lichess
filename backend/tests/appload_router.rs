@@ -2055,6 +2055,52 @@ fn an_arena_game_berserks_claims_a_draw_and_is_left() {
     assert!(again.position_id > board.position_id, "a new position for the new attachment");
     let streams = lichess.requests().iter().filter(|request| request.starts_with(&format!("GET {GAME}"))).count();
     assert_eq!(streams, 2, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
+
+    // An arena made without berserk: its tournament lists no berserkable, read
+    // once when Lichess announces the game, and the open board stops offering it.
+    let (lichess, mut frontend) = signed_in("arena-no-berserk");
+    lichess.route("GET /api/tournament/arena2", 200, json!({"id": "arena2", "fullName": "No Berserk Arena", "system": "arena"}));
+    let mut full = game_full(&[], human());
+    full["tournamentId"] = json!("arena2");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the arena board", 0);
+    assert_eq!(board.last["can_berserk"], true, "unread, berserk stays on offer");
+    let start = json!({"type": "gameStart", "game": {
+        "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "", "source": "arena", "speed": "rapid", "rated": true,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+        "tournamentId": "arena2",
+    }});
+    lichess.push("/api/stream/event", start.clone());
+    let refused = frontend.read_until("the board without berserk", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["can_berserk"] == false)
+    });
+    assert!(!refused.iter().any(|reply| reply["type"] == "BoardState" && reply["game_id"] != "g1"), "{refused:#?}");
+    // Announced again, the arena is not read again.
+    lichess.push("/api/stream/event", start);
+    let until = Instant::now() + Duration::from_millis(300);
+    frontend.read_until("a second announcement", |_| Instant::now() >= until);
+    let reads = lichess.requests().iter().filter(|request| *request == "GET /api/tournament/arena2").count();
+    assert_eq!(reads, 1, "{:#?}", lichess.requests());
+
+    // A board opened again keeps what the arena said.
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+        assert!(Instant::now() < deadline, "the stream was not hung up: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut full = game_full(&[], human());
+    full["tournamentId"] = json!("arena2");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let mut again = BoardModel::default();
+    again.read(&mut frontend, "the arena board reopened", 0);
+    assert_eq!(again.last["can_berserk"], false, "{}", again.last);
 }
 
 #[cfg(feature = "test-endpoint")]

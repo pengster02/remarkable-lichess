@@ -110,6 +110,9 @@ pub struct GameSession {
     // The challenge's own rules, which gameFull leaves out; kept from the
     // challenge the account was sent.
     pub rules: ChallengeRules,
+    // An arena created without berserk (lila Tournament.noBerserk), once its
+    // tournament is read; the Board API then ignores a berserk silently.
+    pub berserk_refused: bool,
     // The start position's ply (lila Game.ply counts from the FEN's move
     // number), for rules that count plies that way.
     start_ply: usize,
@@ -489,7 +492,10 @@ fn to_board_state(
         resign_unavailable: active && move_count < 2 && !session.is_mandatory() && session.rules.no_abort,
         // As Lichess (Game.berserkable, ui berserkableBy): until both players
         // have moved, whichever side the start position gives the move.
-        can_berserk: active && session.is_tournament && !session.berserked && move_count < 2,
+        // And only with a clock that allows it (Clock.Config.berserkable), in an
+        // arena that does (Tournament.berserkable).
+        can_berserk: active && session.is_tournament && !session.berserked && move_count < 2
+            && session.clock_berserkable() && !session.berserk_refused,
         can_offer_draw: offers.draw.can_offer,
         // Lichess's draw endpoint ends a threefold position at once, but only
         // for a player it would let offer (BotPlayer.offerDraw, Drawer.yes).
@@ -627,6 +633,7 @@ impl GameSession {
             takeback_declines: TakebackDeclines::default(),
             takeback_preference: None,
             rules: ChallengeRules::default(),
+            berserk_refused: false,
             start_ply: start_ply(&full.initial_fen),
             rematch: rematch_terms(full, known_color),
             from_seek: false,
@@ -728,6 +735,12 @@ impl GameSession {
     // stream lists the configured increment.
     fn berserk_penalty(&self) -> Option<(u64, u64)> {
         self.initial_clock_ms.map(|initial| (initial, if initial < 40 * self.state.winc { 0 } else { initial / 2 }))
+    }
+
+    // scalachess Clock.Config.berserkable: a clock of increment alone has
+    // nothing to halve.
+    fn clock_berserkable(&self) -> bool {
+        self.initial_clock_ms.is_some_and(|initial| initial > 0 || self.state.winc == 0)
     }
 
     // A rebuilt session (after a restart) has only the clock: before both
@@ -2625,6 +2638,23 @@ mod tests {
             BackendMessage::BoardState { can_berserk, .. } => assert!(!can_berserk),
             _ => panic!("expected BoardState"),
         }
+
+        // Not with increment alone (Clock.Config.berserkable), nor in an arena
+        // made without berserk.
+        let can_berserk = |session: &GameSession| matches!(session.board_state(),
+            BackendMessage::BoardState { can_berserk: true, .. });
+        let mut arena = sample_full("");
+        arena.tournament_id = Some("arena-id".into());
+        let (mut session, _) = GameSession::from_game_full(&arena, "my-id").unwrap();
+        assert!(can_berserk(&session));
+        session.berserk_refused = true;
+        assert!(!can_berserk(&session), "a no-berserk arena");
+        let mut increment_only = arena.clone();
+        increment_only.clock.as_mut().unwrap().initial = 0;
+        (increment_only.state.wtime, increment_only.state.btime) = (2_000, 2_000);
+        (increment_only.state.winc, increment_only.state.binc) = (2_000, 2_000);
+        increment_only.clock.as_mut().unwrap().increment = 2_000;
+        assert!(!can_berserk(&GameSession::from_game_full(&increment_only, "my-id").unwrap().0), "0+2");
     }
 
     // After a restart the snapshot's clock is the only record of a berserk:

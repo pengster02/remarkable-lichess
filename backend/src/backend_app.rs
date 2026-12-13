@@ -301,6 +301,8 @@ struct AccountGames {
     // The rules of challenges the account was sent, by game id (a challenge's
     // id is its game's). gameFull leaves them out; newest last, bounded.
     challenge_rules: std::sync::Mutex<VecDeque<(String, ChallengeRules)>>,
+    // Arenas read as made without berserk, by tournament id.
+    arenas_without_berserk: std::sync::Mutex<HashSet<String>>,
 }
 
 const KEPT_CHALLENGE_RULES: usize = 32;
@@ -315,6 +317,10 @@ impl AccountGames {
                 kept.pop_front();
             }
         }
+    }
+
+    fn arena_refuses_berserk(&self, tournament_id: &str) -> bool {
+        self.arenas_without_berserk.lock().expect("arena lock poisoned").contains(tournament_id)
     }
 
     fn challenge_rules(&self, id: &str) -> ChallengeRules {
@@ -3171,6 +3177,8 @@ impl LichessBackend {
         // Keep one refresh queued behind the active fetch. Awaiting it inside the
         // stream blocked game events, and spawning per event overlaps requests.
         let (challenge_refresh, mut refreshes) = mpsc::channel(1);
+        // Arena games to read their tournament for, as (game, tournament).
+        let (arena_reads, mut arena_games) = mpsc::channel::<(String, String)>(8);
         let event_refresh = challenge_refresh.clone();
         let challenge_list = Arc::new(std::sync::Mutex::new(ChallengeList::default()));
         let list = challenge_list.clone();
@@ -3276,14 +3284,38 @@ impl LichessBackend {
                     backend.seed_settings(&replier, account_id, &prefs);
                 }
             };
+            // One read per arena. A failed read keeps berserk on offer, as
+            // before the read; Lichess then ignores a refused berserk.
+            let arenas = async {
+                let mut read = HashSet::new();
+                while let Some((game_id, tournament_id)) = arena_games.recv().await {
+                    if !read.insert(tournament_id.clone()) {
+                        continue;
+                    }
+                    match client.get_arena_berserkable(&tournament_id).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            games.arenas_without_berserk.lock().expect("arena lock poisoned").insert(tournament_id);
+                            if let Some(session) = board_session.lock().await.as_mut().filter(|session| session.game_id == game_id) {
+                                if !session.berserk_refused {
+                                    session.berserk_refused = true;
+                                    send_board_update_locked(&replier, &write_lock, session.board_update());
+                                }
+                            }
+                        }
+                        Err(error) => log::info!("arena {tournament_id} unavailable: {error}"),
+                    }
+                }
+            };
             tokio::join!(
                 read_account_events(&client, &replier, &write_lock, &event_refresh, AccountEventScope {
                     games: &games, challenges: &list, board_session: &board_session,
                     credential_rejected: &rejected, cooldown: &cooldown, declines: &declines,
-                    player_id: &player_id,
+                    player_id: &player_id, arena_reads: &arena_reads,
                 }),
                 refresh,
                 preferences,
+                arenas,
             );
         });
         self.account_stream = Some(AccountStream {
@@ -3622,6 +3654,7 @@ struct AccountEventScope<'a> {
     cooldown: &'a HeaderRetryCooldown,
     declines: &'a ChallengeDeclines,
     player_id: &'a str,
+    arena_reads: &'a mpsc::Sender<(String, String)>,
 }
 
 async fn read_account_events(
@@ -3631,7 +3664,9 @@ async fn read_account_events(
     refresh_challenges: &mpsc::Sender<()>,
     scope: AccountEventScope<'_>,
 ) {
-    let AccountEventScope { games, challenges, board_session, credential_rejected, cooldown, declines, player_id } = scope;
+    let AccountEventScope {
+        games, challenges, board_session, credential_rejected, cooldown, declines, player_id, arena_reads,
+    } = scope;
     let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(30));
     let mut reconnecting = false;
     loop {
@@ -3661,6 +3696,11 @@ async fn read_account_events(
                 }
                 match parse_ndjson_line::<EventStreamMessage>(&line) {
                     Some(EventStreamMessage::GameStart { game }) => {
+                        // Lichess announces each game on connecting, so a
+                        // resumed arena game is read too.
+                        if let Some(tournament_id) = game.tournament_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                            let _ = arena_reads.try_send((game.id.clone(), tournament_id.to_owned()));
+                        }
                         let first_announcement = {
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             let (first, changed) = list.observe_start(&game.id);
@@ -5896,6 +5936,8 @@ fn spawn_game_stream(
                                             s.paired_event = paired_event;
                                             s.takeback_preference = account.home_games.takeback_preference();
                                             s.rules = account.home_games.challenge_rules(&s.game_id);
+                                            s.berserk_refused = full.tournament_id.as_deref()
+                                                .is_some_and(|id| account.home_games.arena_refuses_berserk(id));
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
