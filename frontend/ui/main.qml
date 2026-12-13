@@ -1058,8 +1058,30 @@ Rectangle {
         // Only from an event game, to the same kind of event.
         if (!board || !board.hasOwnProperty("pairedEvent") || board.pairedEvent.length === 0 ||
                 board.pairedEvent !== msg.paired_event) return
-        if (!board.finishedGameSelected || board.gameId === msg.game_id) return
+        if (board.gameId === msg.game_id) return
+        if (!board.finishedGameSelected) {
+            // Paired before the board shows its game over (its final
+            // position still on the way, or its stream reconnecting): an
+            // arena or Swiss plays one game at a time, so this one follows
+            // the finish. A simul host's other boards are not next.
+            if (msg.paired_event === "arena" || msg.paired_event === "swiss")
+                root.heldEventPairing = {msg: msg, board: board, fromGameId: board.gameId}
+            return
+        }
         root.openGame(msg.game_id, true)
+    }
+
+    // A pairing waiting on the board's finish; dropped once that board shows
+    // another game, or another screen opens (screenLoader's onSourceChanged).
+    property var heldEventPairing: null
+    Connections {
+        target: root.heldEventPairing ? root.heldEventPairing.board : null
+        ignoreUnknownSignals: true
+        function onFinishedGameSelectedChanged() {
+            var held = root.heldEventPairing
+            if (held.board.gameId !== held.fromGameId) root.heldEventPairing = null
+            else root.followEventPairing(held.msg)
+        }
     }
 
     // Lichess answers an accepted rematch before the game exists, and its
@@ -2009,6 +2031,7 @@ Rectangle {
             // The stream that dropped was the board's, which is gone now.
             root.gameStreamDown = false
             root.cancelPendingReview()
+            root.heldEventPairing = null
             var previousGameId = root.selectedGameId
             root.selectedGameId = ""
             // A match here is the handoff from Board into Review.

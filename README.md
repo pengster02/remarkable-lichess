@@ -231,7 +231,8 @@ Settings already saved on the tablet are never replaced.
 - Clocks with first-move deadlines
 - Player titles, provisional ratings, and one-shot presence/profile metadata
 - Draw and takeback offers (takebacks also against Stockfish, which Lichess
-  applies at once), abort, resign, opponent-left claims, time gifts
+  applies at once), abort, resign, opponent-left claims, time gifts; a
+  challenge's no-abort rule keeps Resign closed until both players have moved
 - The opponent's chat line and one-tap preset messages, once per game (not in
   arena, Swiss or simul games, which have the event's chat)
 - Berserk in eligible arena games; after an arena or Swiss game the board

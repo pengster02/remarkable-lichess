@@ -208,6 +208,9 @@ Rectangle {
     property bool takebackOfferedByYou: false
     property bool canAbort: false
     property bool canBerserk: false
+    // A challenge's noAbort rule: Lichess takes neither abort nor resign
+    // until both players have moved.
+    property bool resignUnavailable: false
     // "arena", "swiss" or "simul" for a game an event paired (BoardState's
     // paired_event); main.qml follows such an event's next pairing.
     property string pairedEvent: ""
@@ -2783,8 +2786,18 @@ Rectangle {
             critical: true
             extraConfirm: boardScreen.confirmResign
             enabled: !boardScreen.gameActionCoolingDown
-            visible: boardScreen.gameplayAvailable && !boardScreen.canAbort
+            visible: boardScreen.gameplayAvailable && !boardScreen.canAbort && !boardScreen.resignUnavailable
             onConfirmed: boardScreen.requestGameAction({type: "Resign"}, "Resign")
+        }
+        Text {
+            objectName: "resignUnavailableNotice"
+            width: parent.width
+            visible: boardScreen.gameplayAvailable && !boardScreen.canAbort && boardScreen.resignUnavailable
+            text: "This challenge allows no abort: Resign opens once both players have moved."
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
         }
 
             // Pinned like the Moves footer, so Close never pages away.
@@ -3785,6 +3798,7 @@ Rectangle {
             boardScreen.drawOfferedByYou = msg.draw_offered_by_you || false
             boardScreen.takebackOfferedByYou = msg.takeback_offered_by_you || false
             boardScreen.canAbort = msg.can_abort || false
+            boardScreen.resignUnavailable = msg.resign_unavailable === true
             boardScreen.canBerserk = msg.can_berserk || false
             boardScreen.pairedEvent = typeof msg.paired_event === "string" ? msg.paired_event : ""
             boardScreen.canOfferDraw = msg.can_offer_draw || false

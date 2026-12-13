@@ -5847,6 +5847,56 @@ TestCase {
         }
     }
 
+    // A pairing can come before the board shows its game over (the final
+    // position on its way, or the board's stream reconnecting): an arena or
+    // Swiss board follows it once the finish shows.
+    function test_aPairingBeforeTheFinishFollowsIt_data() {
+        return [
+            {tag: "arena", event: "arena", follows: true},
+            {tag: "swiss", event: "swiss", follows: true},
+            // A simul host's other boards started with this one.
+            {tag: "simul", event: "simul", follows: false},
+            {tag: "left for Home first", event: "arena", follows: false, leave: true},
+            {tag: "the board moved to another game", event: "arena", follows: false, otherGame: true},
+            {tag: "another kind of event", event: "arena", next: "swiss", follows: false}
+        ]
+    }
+
+    function test_aPairingBeforeTheFinishFollowsIt(data) {
+        app.openGame("event1")
+        var state = boardState("event1")
+        state.opponent_player = {id: "rival", name: "Rival"}
+        state.paired_event = data.event
+        endpoint.reply(state)
+        var board = screen.item
+        verify(!board.finishedGameSelected)
+        endpoint.reply({type: "GameStarted", game_id: "event2", speed: "blitz", board_supported: true,
+                        paired_event: data.next || data.event})
+        compare(app.selectedGameId, "event1")
+        verify(screen.item === board)
+        if (data.leave) {
+            app.navigateTo("HomeScreen.qml")
+            app.openGame("event1")
+            endpoint.reply(state)
+            board = screen.item
+        }
+        if (data.otherGame) {
+            // The same board, opened on another game of the event.
+            app.openGame("event3")
+            verify(screen.item === board)
+            var other = boardState("event3")
+            other.opponent_player = {id: "rival", name: "Rival"}
+            other.paired_event = data.event
+            endpoint.reply(other)
+        }
+        endpoint.reply({type: "GameOver", game_id: data.otherGame ? "event3" : "event1", result: "white",
+                        reason: "Checkmate"})
+        if (!data.follows) verify(board.finishedGameSelected)
+        compare(app.selectedGameId, data.follows ? "event2" : (data.otherGame ? "event3" : "event1"))
+        compare(screen.item === board, !data.follows)
+        compare(app.heldEventPairing, null)
+    }
+
     // Next game moves between boards without passing Home, so a game that
     // starts meanwhile must join its list.
     function test_aGameStartedOnABoardJoinsNextGame() {
