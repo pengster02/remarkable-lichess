@@ -1061,8 +1061,10 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
 
 /// Game history pages through the router, with the cursor carried by the
 /// frontend between pages. Two games share the page boundary's timestamp, so
-/// Lichess sends the earlier one again; it must not be listed twice. Then one
-/// game's PGN is exported and saved exactly as Lichess sent it.
+/// Lichess sends the earlier one again; it must not be listed twice. A game
+/// drawn on time is named from its final position, and a provisional
+/// opponent rating is marked. Then one game's PGN is exported and saved
+/// exactly as Lichess sent it.
 #[cfg(feature = "test-endpoint")]
 fn history_pages_without_repeats_and_exports_pgn_unchanged() {
     const HISTORY: &str = "GET /api/games/user/me";
@@ -1078,6 +1080,15 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
         },
         "clock": {"initial": 600, "increment": 0, "totalTime": 600},
     }).to_string();
+    // Black flagged against a lone king: a draw, as Lichess names it.
+    let row = |index: i64| if index != 1 { row(index) } else {
+        let mut drawn: Value = serde_json::from_str(&row(1)).unwrap();
+        drawn["status"] = json!("outoftime");
+        drawn.as_object_mut().unwrap().remove("winner");
+        drawn["lastFen"] = json!("8/8/8/4k3/8/8/2q5/K7 b - - 10 60");
+        drawn["players"]["black"]["provisional"] = json!(true);
+        drawn.to_string()
+    };
     let ndjson = |range: std::ops::Range<i64>| range.map(|index| row(index) + "\n").collect::<String>();
     let ndjson_headers = [("content-type", "application/x-ndjson")];
     lichess.route_raw(HISTORY, 200, ndjson(0..21), &ndjson_headers);
@@ -1091,6 +1102,12 @@ fn history_pages_without_repeats_and_exports_pgn_unchanged() {
     assert_eq!(first_ids.len(), 20, "{first_ids:?}");
     assert_eq!(first_ids[0], "hist0000");
     assert!(first["next_cursor"].is_object(), "there is another page: {first}");
+    let drawn = &first["games"][1];
+    assert_eq!((&drawn["result"], &drawn["termination"]), (&json!("draw"), &json!("Black ran out of time")), "{drawn}");
+    assert_eq!(drawn["opponent_provisional"], true, "{drawn}");
+    assert!(first["games"][0].get("opponent_provisional").is_none(), "{first}");
+    assert!(lichess.requests().iter().any(|request| request.starts_with(HISTORY) && request.contains("lastFen=true")),
+        "{:#?}", lichess.requests());
 
     // Lichess answers "until" with every game before it, the tied one included.
     lichess.route_raw(HISTORY, 200, ndjson(19..25), &ndjson_headers);
