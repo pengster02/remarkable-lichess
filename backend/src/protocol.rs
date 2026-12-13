@@ -1439,6 +1439,9 @@ pub enum BackendMessage {
         retry_after_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_reason: Option<ReadWaitReason>,
+        // The move may have reached Lichess: no answer came back.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        outcome_unknown: bool,
     },
     // A late rejection may no longer have a Board to roll back. A scoped
     // reply alone misses that case, and a board snapshot may never arrive.

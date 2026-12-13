@@ -468,7 +468,8 @@ lichess.org and its opening explorer:
   (a rested draw offer stays rested on return), switching between two games,
   the Chess960 refusal and a starting position the board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
-  repeats the games in progress, a reload mid-game, a rate-limited move,
+  repeats the games in progress, a reload mid-game, a rate-limited move, a
+  move whose answer is lost (the next waits for Lichess to show the board),
   replies that overtake a slow move or resignation, garbled stream lines, an
   unknown ending, Home and game-stream outages that are waited out, an
   account-stream outage, a limit on that stream that holds only its own

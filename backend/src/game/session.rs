@@ -54,6 +54,9 @@ pub struct GameSession {
     // Lichess answers before its round goes back (BotPlayer.setTakeback tells
     // the round and returns), so moves wait until a board shows it.
     takeback_sent: Option<(usize, Instant)>,
+    // When a move whose answer was lost (it may have been played) was rolled
+    // back: moves wait until Lichess shows the board.
+    move_unseen: Option<Instant>,
     pub initial_fen: String,
     review_requires_initial_fen: bool,
     initial_in_check: bool,
@@ -159,6 +162,9 @@ const SILENT_CLOCK_START_MARGIN_MS: u64 = 2000;
 // How long moves wait for an answered takeback to show before Lichess is
 // taken to have dropped it, as it does an offer it cannot take, silently.
 const TAKEBACK_ECHO_WAIT: Duration = Duration::from_millis(2500);
+// How long a move whose answer was lost holds the next one while the game
+// stream is up and silent: Lichess streams a move it played at once.
+const MOVE_ECHO_WAIT: Duration = Duration::from_secs(5);
 
 // scalachess Clock.moretimeable: a player at 2 hours gets no more.
 const MORETIME_LIMIT_MS: u64 = 2 * 60 * 60 * 1000;
@@ -651,6 +657,7 @@ impl GameSession {
             pending_move: None,
             pending_game_action: None,
             takeback_sent: None,
+            move_unseen: None,
             initial_fen: full.initial_fen.clone(),
             review_requires_initial_fen: full.variant.key == "fromPosition",
             initial_in_check: replay.initial_in_check,
@@ -1204,6 +1211,7 @@ impl GameSession {
         self.wire_moves = wire_moves;
         self.state = state;
         self.release_seen_takeback();
+        self.move_unseen = None;
         self.note_own_draw_offer();
         self.state_received_at = boot_clock::now();
         self.game_stream_connected = game_stream_connected;
@@ -1385,6 +1393,12 @@ impl GameSession {
         })
     }
 
+    /// A move whose answer was lost, rolled back: the next waits for a board
+    /// from Lichess (a frame, or a reconnect's snapshot).
+    pub fn mark_move_unseen(&mut self) {
+        self.move_unseen = Some(boot_clock::now());
+    }
+
     pub fn move_pending(&self) -> bool {
         self.pending_move.is_some()
     }
@@ -1453,8 +1467,18 @@ impl GameSession {
         }
         // The move endpoint names no ply: posted beside a takeback, the move
         // could be played on the position the takeback goes back to.
-        if self.pending_game_action.as_ref().is_some_and(|pending| pending.request.action == GameAction::Takeback) {
+        // A decline or withdrawal never goes back (Takebacker.no).
+        if self.pending_game_action.as_ref()
+            .is_some_and(|pending| pending.request.action == GameAction::Takeback && pending.accept != Some(false))
+        {
             return Err("Wait for the takeback to be sent.");
+        }
+        // A move may have been played though its answer was lost: the next
+        // one, which names no ply, could land on a board not yet shown.
+        if self.move_unseen.is_some_and(|at| {
+            !self.game_stream_connected || boot_clock::now().saturating_duration_since(at) < MOVE_ECHO_WAIT
+        }) {
+            return Err("Wait for the board to show whether your move was played.");
         }
         // Lichess has answered a takeback its round may not have made yet.
         if self.takeback_unseen(boot_clock::now()) {
@@ -3329,6 +3353,49 @@ mod tests {
         let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
         session.mark_takeback_sent(session.ply_count());
         session.takeback_sent = session.takeback_sent.map(|(plies, at)| (plies, at - TAKEBACK_ECHO_WAIT));
+        session.mark_stream_disconnected();
+        assert_eq!(session.try_move("g1", "f3", None), wait);
+        let (mut reconnected, mut board) = GameSession::from_game_full(&full, "my-id").unwrap();
+        reconnected.inherit_pending_requests(&mut session, &mut board);
+        assert!(reconnected.try_move("g1", "f3", None).is_ok());
+    }
+
+    #[test]
+    fn a_move_goes_beside_a_takeback_decline_but_not_an_offer() {
+        use crate::protocol::GameAction;
+        let mut full = sample_full("e2e4 e7e5");
+        full.rated = false;
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let declining = session.begin_game_action(GameActionRequest::new(GameAction::Takeback, Some(1)), Some(false)).unwrap();
+        assert!(session.try_move("g1", "f3", None).is_ok(), "a decline never goes back");
+        drop(declining);
+        session.cancel_game_action();
+        let _offering = session.begin_game_action(GameActionRequest::new(GameAction::Takeback, Some(2)), Some(true)).unwrap();
+        assert_eq!(session.try_move("g1", "f3", None), Err("Wait for the takeback to be sent."));
+    }
+
+    #[test]
+    fn a_move_whose_answer_was_lost_holds_the_next_until_a_board_shows() {
+        let frame = |moves: &str| serde_json::from_value::<GameState>(serde_json::json!({
+            "moves": moves, "wtime": 590000, "btime": 590000, "winc": 0, "binc": 0, "status": "started",
+        })).unwrap();
+        let wait = Err("Wait for the board to show whether your move was played.");
+        let full = sample_full("e2e4 e7e5");
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.mark_move_unseen();
+        assert_eq!(session.try_move("g1", "f3", None), wait);
+        // Lichess shows the board: the lost move was not played.
+        session.apply_state_update(frame("e2e4 e7e5")).unwrap();
+        assert!(session.try_move("g1", "f3", None).is_ok());
+
+        // A silent, connected stream: the wait ends on its own.
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.mark_move_unseen();
+        session.move_unseen = session.move_unseen.map(|at| at - MOVE_ECHO_WAIT);
+        assert!(session.try_move("g1", "f3", None).is_ok());
+        // A stream down keeps it until the reconnect's snapshot.
+        session.mark_move_unseen();
+        session.move_unseen = session.move_unseen.map(|at| at - MOVE_ECHO_WAIT);
         session.mark_stream_disconnected();
         assert_eq!(session.try_move("g1", "f3", None), wait);
         let (mut reconnected, mut board) = GameSession::from_game_full(&full, "my-id").unwrap();

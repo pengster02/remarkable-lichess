@@ -3497,7 +3497,7 @@ impl LichessBackend {
     ) {
         let request_id = request.request_id;
         let reject = |game_id, reason| BackendMessage::MoveRejected {
-            game_id, request_id, reason, retry_after_ms: None, wait_reason: None,
+            game_id, request_id, reason, retry_after_ms: None, wait_reason: None, outcome_unknown: false,
         };
         let (Some(client), Some(account)) = (self.client.clone(), self.account_stream.as_ref()) else {
             self.send(replier, &reject(expected_game_id.map(str::to_owned), "Not connected to Lichess".into()));
@@ -6237,6 +6237,7 @@ fn move_cooling_down(
     BackendMessage::MoveRejected {
         game_id: Some(game_id.to_owned()), request_id, reason: message.into(),
         retry_after_ms: Some(retry_wait_ms(remaining)), wait_reason: reason.explicit_unavailability(),
+        outcome_unknown: false,
     }
 }
 
@@ -6280,7 +6281,7 @@ async fn submit_move(
             } else {
                 BackendMessage::MoveRejected {
                     game_id: Some(game_id.clone()), request_id, reason: user_facing_reason(&error),
-                    retry_after_ms: None, wait_reason: None,
+                    retry_after_ms: None, wait_reason: None, outcome_unknown: outcome_unknown(&error),
                 }
             }
         });
@@ -6299,6 +6300,9 @@ async fn submit_move(
     }
     if let Some(reply) = rejection {
         session.cancel_move();
+        if matches!(reply, BackendMessage::MoveRejected { outcome_unknown: true, .. }) {
+            session.mark_move_unseen();
+        }
         send_locked(&replier, &write_lock, &reply);
         return;
     }
