@@ -3443,6 +3443,11 @@ Rectangle {
         var gameChanged = boardScreen.gameId !== msg.game_id
         var outcome = msg.outcome || {}
         if (gameChanged) {
+            // Another game's opponent: its statuses are not this one's, and
+            // its id would open a chat this message cannot vouch for (it
+            // names no event, whose chat the players do not have).
+            boardScreen.resetPlayerStatuses()
+            boardScreen.opponentId = ""
             boardScreen.rematchTerms = null
             boardScreen.reviewInitialFen = ""
             boardScreen.reviewTerminalLineHash = ""
@@ -3462,6 +3467,10 @@ Rectangle {
         if (gameChanged || msg.opponent || !color) {
             boardScreen.opponentName = opponent.name || ""
             boardScreen.opponentRating = typeof opponent.rating === "number" ? opponent.rating : null
+            // The rest of the identity goes with them: the player bar and
+            // Review read the title and the provisional mark.
+            boardScreen.opponentTitle = opponent.title || ""
+            boardScreen.opponentProvisional = opponent.provisional === true
         }
         if (color) boardScreen.yourColor = color
         boardScreen.yourColorUnverified = !color

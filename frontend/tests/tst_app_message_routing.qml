@@ -13446,6 +13446,54 @@ TestCase {
         compare(findChild(review, "reviewOpponentRating").text, data.text)
     }
 
+    // A board built from FinalPositionUnavailable takes the opponent's whole
+    // identity from it: the player bar shows the title and provisional mark,
+    // and Review gets the mark when its reply has no archive opponent (the
+    // backend drops it at AppLoad's size limit). Coming from another game's
+    // board, nothing of that game's opponent stays: not its title, mark or
+    // status, nor its id, which would open a chat for this game.
+    function test_anUnavailableFinalPositionCarriesTheOpponentsIdentity_data() {
+        return [
+            {tag: "provisional and titled", before: false, provisional: true, title: "FM", text: "(1750?)"},
+            {tag: "after another game's titled, provisional opponent", before: true, provisional: false, title: "",
+             text: "(1750)"}
+        ]
+    }
+
+    function test_anUnavailableFinalPositionCarriesTheOpponentsIdentity(data) {
+        if (data.before) {
+            app.openGame("other001")
+            var earlier = boardState("other001")
+            earlier.opponent_player = {id: "gm1", name: "Magnus", title: "GM", rating: 2800, provisional: true}
+            endpoint.reply(earlier)
+            endpoint.reply({type: "PlayerStatuses", game_id: "other001",
+                            players: [{id: "gm1", title: "GM", online: true, patron: true}]})
+            verify(screen.item.opponentStatusKnown)
+            compare(screen.item.opponentId, "gm1")
+        }
+        app.openGame("fpu00001")
+        var opponent = {name: "Owl", rating: 1750, provisional: data.provisional}
+        if (data.title) opponent.title = data.title
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "fpu00001", review_supported: true,
+                        your_color: "white", opponent: opponent,
+                        outcome: {result: "white", reason: "Resignation"}})
+        var board = screen.item
+        verify(board.gameOver && board.finalPositionUnavailable)
+        compare(board.opponentName, "Owl")
+        compare(board.opponentTitle, data.title)
+        compare(board.opponentProvisional, data.provisional)
+        compare(board.opponentId, "")
+        verify(!board.opponentStatusKnown)
+        compare(board.opponentStatusTitle, "")
+        verify(!findChild(board, "gameChat").available)
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "fpu00001",
+                        moves: [], fens: [startFen], your_color: "white"})
+        compare(screen.item.pgnGameId, "fpu00001")
+        compare(findChild(screen.item, "reviewOpponentRating").text, data.text)
+    }
+
     function test_archiveOutcomeEnrichesOnlyTheRequestedReview() {
         app.openGameReview("archive1", null)
         var first = gameMoveRequests().slice(-1)[0]
