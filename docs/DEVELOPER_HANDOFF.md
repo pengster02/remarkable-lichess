@@ -160,11 +160,12 @@ lichess.org and its opening explorer:
   repeats the games in progress, a reload mid-game, a rate-limited move,
   replies that overtake a slow move or resignation, garbled stream lines, an
   unknown ending, Home and game-stream outages that are waited out, an
-  account-stream outage and a token revoked while it reconnects or before a
-  move or any other request, an aborted game Lichess has since removed, a game
-  that ended while the board was away or that the account stream reported as
-  over while the board reconnects, and action and Home waits that a reloaded
-  screen is told about.
+  account-stream outage, a limit on that stream that holds only its own
+  account, and a token revoked while it reconnects or before a move or any
+  other request, an aborted game Lichess has since removed, a game that ended
+  while the board was away or that the account stream reported as over while
+  the board reconnects, and action and Home waits that a reloaded screen is
+  told about.
 - Home and challenges: several games in progress at once, rating and challenge
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
@@ -172,11 +173,11 @@ lichess.org and its opening explorer:
   accepted, and refused when it is a Blitz rematch of a pool game), rating
   changes after a rated finish, an invitation Lichess no longer has (accepting
   fails, declining succeeds), invitations checked before accepting (terms
-  gone, unreadable or too vague included), declines that say why in both
-  directions, a token without challenge permission, real-time and
-  correspondence seeks, and game creation that waits out maintenance and rate
-  limits, even across a reload or answered after a sign-out (a challenge's
-  limit is its account's own).
+  gone, unreadable or too vague included, and a limit on reading them that
+  leaves declining open), declines that say why in both directions, a token
+  without challenge permission, real-time and correspondence seeks, and game
+  creation that waits out maintenance and rate limits, even across a reload or
+  answered after a sign-out (a challenge's limit is its account's own).
 - History and review: history paging and filters, a game drawn on time named
   from its final position and one drawn by repetition from its moves, a
   provisional opponent rating, a game Lichess no longer has, a page or a game
