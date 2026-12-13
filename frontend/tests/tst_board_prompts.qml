@@ -1401,15 +1401,26 @@ TestCase {
         compare(board.topStatusText(), row.ai ? "Your move" : "Waiting for opponent")
     }
 
-    // A takeback answered as the game stream drops: its snapshot may yet show
-    // the move gone back, so when the wait ends a premove planned on the old
-    // board is dropped, not played on it. Your own moves go free, as they do
-    // through a reconnect.
-    function test_aTakebackWaitDropsAPremoveThroughAReconnect() {
+    // A takeback answered as the game stream drops: the board shown may
+    // already be gone at Lichess (a computer's takeback leaves your turn on an
+    // earlier position), so the wait goes on through the reconnect, whose line
+    // says so, and no move is made on that board. The snapshot decides: a
+    // takeback drops a premove planned on the old board; a standing offer or
+    // the same board lets it play on its line.
+    function test_aTakebackWaitHoldsThroughAReconnect_data() {
+        return [
+            {tag: "a computer's takeback in the snapshot", ai: true, due: true},
+            {tag: "the offer standing in the snapshot", stands: true},
+            {tag: "the same board in the snapshot", due: true, unavailable: true}
+        ]
+    }
+
+    function test_aTakebackWaitHoldsThroughAReconnect(row) {
+        var ai = {name: "Stockfish level 3", ai_level: 3}
         var before = state([start, afterE4], ["e4"], "black")
         before.position_id = 90
         before.can_offer_takeback = true
-        before.opponent_player = {name: "Stockfish level 3", ai_level: 3}
+        if (row.ai) before.opponent_player = ai
         endpoint.reply(before)
         board.premovesEnabled = true
         board.requestOfferAction("Takeback", "offer")
@@ -1418,20 +1429,58 @@ TestCase {
         verify(board.pendingPremove !== null)
         var replied = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         replied.position_id = 91
-        replied.opponent_player = {name: "Stockfish level 3", ai_level: 3}
-        replied.legal_moves = [{from: "d2", to: "d4", promotion: null}]
-        endpoint.reply(replied)
+        if (row.ai) replied.opponent_player = ai
+        replied.legal_moves = [{from: "d2", to: "d4", promotion: null}, {from: "g1", to: "f3", promotion: null}]
+        if (row.due) endpoint.reply(replied)
         answerTakeback(false)
-        endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
+        endpoint.reply(row.unavailable
+            ? {type: "GameStreamReconnecting", game_id: "selected", retry_after_ms: 30000, wait_reason: "unavailable"}
+            : {type: "GameStreamReconnecting", game_id: "selected"})
         verify(board.streamReconnecting)
-        verify(board.takebackAwaitingBoard)
-        findChild(board, "takebackLandingWait").triggered()
-        verify(!board.takebackAwaitingBoard, "the wait ends with its timer")
-        compare(board.pendingPremove, null)
-        compare(board.boardNotice.text, "Premove canceled while the board reconnects.")
-        compare(sentMoves().length, 0)
-        board.onBoardGesture("d2", "d4")
-        compare(sentMoves().length, 1, "a move made by hand goes, as through any reconnect")
+        var wait = findChild(board, "takebackLandingWait")
+        wait.triggered()
+        verify(board.takebackAwaitingBoard, "the wait goes on through the reconnect")
+        verify(wait.running)
+        compare(board.topStatusText(), row.unavailable
+            ? "Lichess game updates temporarily unavailable · Waiting for the takeback…"
+            : "Reconnecting · Waiting for the takeback…")
+        verify(board.pendingPremove !== null, "the premove waits for the snapshot")
+        if (row.due) board.onBoardGesture("g1", "f3")
+        compare(sentMoves().length, 0, "no move on a board the takeback may have replaced")
+
+        if (row.ai) {
+            var rewound = state([start], [], "white")
+            rewound.position_id = 92
+            rewound.opponent_player = ai
+            rewound.game_stream_connected = true
+            rewound.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+            endpoint.reply(rewound)
+            verify(!board.takebackAwaitingBoard)
+            compare(board.pendingPremove, null, "the takeback drops it")
+            compare(sentMoves().length, 0)
+            compare(board.topStatusText(), "Your move")
+            return
+        }
+        var snapshot = row.stands ? state([start, afterE4], ["e4"], "black") : replied
+        snapshot.game_stream_connected = true
+        if (row.stands) {
+            snapshot.position_id = 90
+            snapshot.takeback_offered_by_you = true
+        }
+        endpoint.reply(snapshot)
+        verify(!board.streamReconnecting)
+        if (row.stands) {
+            verify(!board.takebackAwaitingBoard)
+            verify(board.pendingPremove !== null, "a premove not yet due stays")
+            replied.takeback_offered_by_you = true
+            endpoint.reply(replied)
+        } else {
+            verify(board.takebackAwaitingBoard)
+            wait.triggered()
+            verify(!board.takebackAwaitingBoard)
+        }
+        compare(sentMoves().length, 1, "the premove plays on the line it was planned on")
+        compare([sentMoves()[0].from, sentMoves()[0].to], ["d2", "d4"])
     }
 
     // When the wait ends with no board showing the takeback, the controls it
@@ -1455,36 +1504,63 @@ TestCase {
         compare(board.topStatusText(), "Your move")
     }
 
-    // An accept answered while the board still shows the opponent's offer:
-    // that offer is gone at Lichess, so Accept and Decline wait for a board
-    // without it, past the landing wait's end. A board that drops it first
-    // leaves nothing held, and a new offer can be answered.
-    function test_anAnsweredAcceptHoldsItsAnswersUntilTheOfferGoes_data() {
-        return [{tag: "until a board drops the offer"}, {tag: "until the game changes", change: true},
-                {tag: "not when the board dropped it first", early: true}]
+    // An accept or a decline answered while the board still shows the
+    // opponent's offer: that offer is gone at Lichess, so its Accept and
+    // Decline wait for a board without it, past the landing wait's end. A
+    // board with fewer plies shows the takeback, so an offer on it is a new
+    // one to answer. A refused answer holds nothing.
+    function test_anAnsweredOfferHoldsItsAnswersUntilABoardDropsIt_data() {
+        return [
+            {tag: "an accept, until a board drops it"},
+            {tag: "an accept, until the game changes", change: true},
+            {tag: "a decline, until a board drops it", decline: true},
+            {tag: "a resumed request, until a board drops it", resumed: true},
+            {tag: "an accept, not when the board dropped it first", early: true},
+            {tag: "an accept, not past a new offer on the rewound board", newOffer: true},
+            {tag: "an accept, not past a new offer in a reconnect's snapshot", newOffer: true, reconnect: true},
+            {tag: "a refused accept, not at all", refused: true}
+        ]
     }
 
-    function test_anAnsweredAcceptHoldsItsAnswersUntilTheOfferGoes(row) {
+    function test_anAnsweredOfferHoldsItsAnswersUntilABoardDropsIt(row) {
         var before = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         before.position_id = 95
         before.takeback_offered_by_opponent = true
         before.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        if (row.resumed) before.pending_game_action = {action: "Takeback", request_id: 4}
         endpoint.reply(before)
         var accept = findChild(board, "offerAcceptButton")
         var decline = findChild(board, "offerDeclineButton")
-        board.respondToOffer("accept")
-        compare(sentTakebacks().length, 1)
+        if (!row.resumed) board.respondToOffer(row.decline ? "decline" : "accept")
+        var count = sentTakebacks().length
+        compare(count, row.resumed ? 0 : 1)
         var rewound = state([start, afterE4], ["e4"], "black")
         rewound.position_id = 96
-        if (row.early) endpoint.reply(rewound)
-        answerTakeback(false)
-        if (row.early) {
-            verify(!board.takebackAcceptAnswered && !board.takebackAwaitingBoard)
+        var reoffered = state([start, afterE4], ["e4"], "black")
+        reoffered.position_id = 96
+        reoffered.takeback_offered_by_opponent = true
+        if (row.early || (row.newOffer && !row.reconnect)) endpoint.reply(rewound)
+        if (row.newOffer && !row.reconnect) endpoint.reply(reoffered)
+        if (row.reconnect) endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
+        if (row.resumed)
+            endpoint.reply({type: "GameActionCompleted", game_id: "selected", action: "Takeback", request_id: 4})
+        else
+            answerTakeback(row.refused === true)
+        if (row.reconnect) {
+            reoffered.game_stream_connected = true
+            endpoint.reply(reoffered)
+        }
+        if (row.early || row.newOffer || row.refused) {
+            verify(!board.takebackOfferStale && !board.takebackAwaitingBoard)
+            if (row.early) return
+            verify(accept.visible && accept.enabled && decline.enabled)
+            board.respondToOffer("accept")
+            compare(sentTakebacks().length, count + 1, "the offer standing is answered")
             return
         }
         findChild(board, "takebackLandingWait").triggered()
         verify(!board.takebackAwaitingBoard)
-        verify(board.takebackAcceptAnswered)
+        verify(board.takebackOfferStale)
         verify(accept.visible && !accept.enabled && !decline.enabled)
         board.showGameActions = true
         var listed = findChild(board, "acceptTakebackButton")
@@ -1493,7 +1569,7 @@ TestCase {
         board.showGameActions = false
         board.respondToOffer("accept")
         board.respondToOffer("decline")
-        compare(sentTakebacks().length, 1, "the stale offer is not answered again")
+        compare(sentTakebacks().length, count, "the stale offer is not answered again")
 
         var ticking = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         ticking.position_id = 95
@@ -1501,18 +1577,20 @@ TestCase {
         ticking.white_time_ms = 290000
         ticking.legal_moves = [{from: "g1", to: "f3", promotion: null}]
         endpoint.reply(ticking)
-        verify(board.takebackAcceptAnswered, "a board still showing it holds on")
+        verify(board.takebackOfferStale, "a board still showing it holds on")
         if (row.change) {
             appRoot.openGame("other")
             var other = state([start, afterE4, afterE5], ["e4", "e5"], "white")
             other.game_id = "other"
             other.position_id = 1
             endpoint.reply(other)
-            verify(!board.takebackAcceptAnswered)
+            verify(!board.takebackOfferStale)
             return
         }
-        endpoint.reply(rewound)
-        verify(!board.takebackAcceptAnswered)
+        var dropped = row.decline ? state([start, afterE4, afterE5], ["e4", "e5"], "white") : rewound
+        if (row.decline) dropped.position_id = 95
+        endpoint.reply(dropped)
+        verify(!board.takebackOfferStale)
         var again = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         again.position_id = 97
         again.takeback_offered_by_opponent = true
