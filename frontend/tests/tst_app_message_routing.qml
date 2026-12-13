@@ -9335,6 +9335,8 @@ TestCase {
             Object.assign({tag: "a seek's failure", mode: "seek", failure: "SeekFailed"}, seeks),
             Object.assign({tag: "a computer game's failure", mode: "computer", failure: "MatchCreationFailed"}, seeks),
             Object.assign({tag: "an open link's failure", mode: "open", failure: "MatchCreationFailed"}, links),
+            Object.assign({tag: "a challenge refused for the links' wait", mode: "challenge",
+                           failure: "ChallengeCreateFailed", failure_held_routes: "challenges_and_links"}, links),
             Object.assign({tag: "replayed for seeks and computer games", held_routes: "seeks_and_computer"}, seeks),
             Object.assign({tag: "replayed for challenges and links", held_routes: "challenges_and_links"}, links),
             {tag: "replayed for no named group", held_routes: null, held: ["seek", "computer", "challenge", "open"],
@@ -9366,11 +9368,14 @@ TestCase {
             findChild(seek, buttons[data.mode]).clicked()
             var request = sent(data.mode)[0]
             verify(request)
-            endpoint.reply({type: data.failure, request_id: request.request_id,
-                            message: "Lichess is limiting game creation. Try again in 60s.", retry_after_ms: 60000})
+            var failure = {type: data.failure, request_id: request.request_id,
+                           message: "Lichess is limiting game creation. Try again in 60s.", retry_after_ms: 60000}
+            if (data.failure_held_routes) failure.held_routes = data.failure_held_routes
+            endpoint.reply(failure)
         }
         verify(seek.showingSetup)
         compare(app.matchCreationRetryAt > 0, data.free.length === 0)
+        verify(!findChild(app, "challengeCreationCooldown").running)
         function verifyHeld() {
             data.held.forEach(function(mode) {
                 seek.selectMode(mode)

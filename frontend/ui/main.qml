@@ -1747,15 +1747,18 @@ Rectangle {
                 }
                 // Only challenges to a player answer with ChallengeCreateFailed,
                 // only seeks with SeekFailed; open links and computer games
-                // share MatchCreationFailed, told apart by their requests.
-                if (msg.type === "ChallengeCreateFailed" && msg.wait_reason !== "unavailable") {
+                // share MatchCreationFailed, told apart by their requests. A
+                // refusal for a group's wait names it in held_routes: a
+                // challenge's otherwise is the account's own limit.
+                if (msg.type === "ChallengeCreateFailed" && msg.wait_reason !== "unavailable" &&
+                        !msg.held_routes) {
                     challengeCreationCooldown.record(msg.retry_after_ms)
                 } else if (msg.type === "ChallengeCreateFailed") {
-                    root.recordCreationWait(msg, "")
+                    root.recordCreationWait(msg, msg.held_routes || "")
                 } else if (msg.type === "SeekFailed") {
-                    root.recordCreationWait(msg, "seeks_and_computer")
+                    root.recordCreationWait(msg, msg.held_routes || "seeks_and_computer")
                 } else if (msg.type === "MatchCreationFailed") {
-                    root.recordCreationWait(msg, root.creationRoutesByRequest[msg.request_id] || "")
+                    root.recordCreationWait(msg, msg.held_routes || root.creationRoutesByRequest[msg.request_id] || "")
                 }
                 if (msg.type === "MatchCreationFailed" || msg.type === "OpenChallengeCreated" ||
                         msg.type === "ComputerGameCreated") {

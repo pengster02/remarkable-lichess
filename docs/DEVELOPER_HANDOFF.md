@@ -468,7 +468,9 @@ Minimum emulator smoke test:
   plies have been played since the game's start, lila's `steps.length < 6`
   (the strip slot holds the recent moves); end presets take the blank status
   band beside the result card, above the result dock and behind the same
-  `TapGuard`, so the card is not changed.
+  `TapGuard`, so the card is not changed. A surface too short for the card
+  below that band (beside the board, a dock over both cards) shows none
+  there, as they would cover the card; Actions still has them.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -648,7 +650,11 @@ Minimum emulator smoke test:
   seek's; open links and computer games both answer with
   `MatchCreationFailed`, so main.qml notes each request's group as it is
   sent (`creationRoutesByRequest`); a replayed `MatchCreationCooldown`
-  names its group in `held_routes`, or holds every route without it. Each
+  names its group in `held_routes`, or holds every route without it. A
+  failure refused for a group's wait may name it the same way, which a
+  `ChallengeCreateFailed` needs: without it a challenge's rate limit is the
+  account's own (asked of the backend; until it is sent, a challenge
+  refused for the challenges-and-links wait is filed as the account's). Each
   button and its notice go by its own group (`canSubmitSeek`,
   `canSubmitOpen`, `canSubmitChallenge`), and a queued game by its kind.
   A rate limit on a challenge to a player holds only that action, as

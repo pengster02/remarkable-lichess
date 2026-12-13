@@ -1543,6 +1543,25 @@ TestCase {
         verify(y >= bottom.y + bottom.h - 0.5 || Math.abs(y - bottom.y) < 0.5 || Math.abs(y - top.y) < 0.5,
                "dock at " + y + ": cards " + top.y + "-" + (top.y + top.h) + ", " + bottom.y + "-" + (bottom.y + bottom.h))
         picker.item.dismissed()
+
+        // The result docks the same way. The end presets take the
+        // opponent's status band only while the card leaves it clear: a
+        // card over both cards would sit under them.
+        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        compare(board.chatPresetGroup, "end")
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        y = result.y
+        verify(y >= bottom.y + bottom.h - 0.5 || Math.abs(y - bottom.y) < 0.5 || Math.abs(y - top.y) < 0.5,
+               "result at " + y)
+        var card = rectIn(findChild(result.item, "dialogPanel"), board)
+        var chat = findChild(board, "resultChatPresets")
+        var band = rectIn(chat, board)
+        if (chat.visible)
+            verify(band.y + band.h <= card.y + 0.5 || band.y >= card.y + card.h - 0.5,
+                   "presets " + band.y + "-" + (band.y + band.h) + " over the card " + card.y + "-" + (card.y + card.h))
+        // The Move's landscape view keeps them.
+        if (data.height === 954) verify(chat.visible)
         testCase.width = 954
         testCase.height = 1696
     }

@@ -3584,7 +3584,10 @@ Rectangle {
     // the end, and the status band under the opponent's card is blank while
     // the result card shows, so they take that band: the card keeps its
     // layout and the final position stays uncovered. Above the result dock's
-    // tap catcher, opaque, and armed like the card's buttons.
+    // tap catcher, opaque, and armed like the card's buttons. A surface too
+    // short for the card below the band (the dock over both cards beside the
+    // board, or up over the board under it) has none: they would cover the
+    // card, and Actions still has them.
     Item {
         id: resultChat
         objectName: "resultChatPresets"
@@ -3594,7 +3597,7 @@ Rectangle {
         height: topPlayerBar.statusLineHeight
         z: 300
         visible: gameOverLoader.active && boardScreen.chatPresetGroup === "end" && boardColumn.visible &&
-            height >= theme.touchTarget
+            height >= theme.touchTarget && boardScreen.resultDockTop >= y + height - 0.5
         // The board's buttons are 96 px tall, like the offer's Accept/Decline.
         readonly property bool denseActions: true
 
