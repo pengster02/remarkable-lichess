@@ -432,14 +432,14 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 lichess.org and its opening explorer:
 
 - Signing in: a QR sign-in from the phone, a pasted token and tokens Lichess
-  refuses or grants to another account, a token Lichess has not confirmed
-  yet, a QR token revoked when it goes unused, settings kept across a
-  restart, a first sign-in starting from the account's Lichess preferences,
-  an outage at start-up, a reload during the sign-in check, a revoked token,
-  a rate-limited sign-in or token check (another account still signs in,
-  and a wait that holds one account says so), storage that cannot be read or
-  written (at sign-out too), the emulator's token-only sign-in while Lichess
-  is unreachable.
+  refuses or grants to another account, a token Lichess has not confirmed yet,
+  a QR token revoked when it goes unused, settings kept across a restart, a
+  first sign-in starting from the account's Lichess preferences, an outage at
+  start-up, a reload during the sign-in check, a revoked token, a rate-limited
+  sign-in or token check (another account still signs in, a wait that holds
+  one account says so and outlasts another account's, and a mistyped token is
+  still refused), storage that cannot be read or written (at sign-out too),
+  the emulator's token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once
@@ -503,9 +503,13 @@ The same checks also run on real games. Point `REAL_GAMES` at an NDJSON
 export with moves and clocks, such as a finished arena's
 `https://lichess.org/api/tournament/{id}/games?moves=true&clocks=true` or a
 Swiss's `https://lichess.org/api/swiss/{id}/games?clocks=true`; both answer
-without a token. Each standard or From Position game is streamed to the
-session with its real clocks and end, its History row must name the same
-ending, and Review must reach the same line:
+without a token. For correspondence and unlimited games, which no tournament
+holds, POST up to 300 game ids (from
+`https://lichess.org/api/user/{name}/perf/correspondence`, say) to
+`https://lichess.org/api/games/export/_ids`. Each standard or From
+Position game is streamed to the session with its real clocks (a full day,
+or Lichess's unlimited value, at each correspondence ply) and end, its
+History row must name the same ending, and Review must reach the same line:
 
 ```bash
 REAL_GAMES=/path/to/games.ndjson cargo test --release --lib real_games -- --ignored

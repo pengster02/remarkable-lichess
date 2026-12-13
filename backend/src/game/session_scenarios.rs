@@ -555,17 +555,22 @@ fn frame_cost() {
 /// `REAL_GAMES` at an NDJSON export (`/api/tournament/{id}/games?moves=true&
 /// clocks=true`, say): each standard or From Position game is fed move by move with its real
 /// clocks, then its real end, and the session, the frontend model and Review
-/// must agree with it throughout.
+/// must agree with it throughout. A correspondence game, which exports no
+/// clocks, streams its full days to move at every ply, and an unlimited one
+/// (no days either) lila's Int.MaxValue (BotJsonView.millisOf).
 #[test]
 #[ignore]
 fn real_games_replay_as_lichess_streamed_them() {
     let Ok(path) = std::env::var("REAL_GAMES") else { return };
     let mut reasons = std::collections::BTreeMap::<String, usize>::new();
     let mut played = 0;
+    let mut refused = Vec::new();
     for line in std::fs::read_to_string(&path).unwrap().lines().filter(|line| !line.trim().is_empty()) {
         let game: serde_json::Value = serde_json::from_str(line).unwrap();
         let variant = game["variant"].as_str().unwrap_or("").to_owned();
-        if !matches!(variant.as_str(), "standard" | "fromPosition") || game["clock"].is_null() {
+        let days = game["daysPerTurn"].as_u64().filter(|_| game["clock"].is_null());
+        let clocked = !game["clock"].is_null();
+        if !matches!(variant.as_str(), "standard" | "fromPosition") {
             continue;
         }
         let fen = game["initialFen"].as_str().unwrap_or("startpos").to_owned();
@@ -580,8 +585,13 @@ fn real_games_replay_as_lichess_streamed_them() {
             Some("black") => GameWinner::Color(Color::Black),
             _ => GameWinner::Missing,
         };
+        // Lichess has accepted set positions past its own limits (33 bishops);
+        // the board refuses those starts, as the router scenario shows.
+        let Ok(mut position) = starting_position(&fen) else {
+            refused.push(id);
+            continue;
+        };
         // SAN from the export, as the stream's UCI.
-        let mut position = starting_position(&fen).unwrap();
         let mut uci = Vec::new();
         for san in game["moves"].as_str().unwrap_or("").split_whitespace() {
             let chosen = san.parse::<shakmaty::san::San>().unwrap().to_move(&position)
@@ -589,8 +599,11 @@ fn real_games_replay_as_lichess_streamed_them() {
             uci.push(wire_uci(&variant, chosen));
             position.play_unchecked(chosen);
         }
-        let initial = game["clock"]["initial"].as_u64().unwrap() * 1000;
-        let increment = game["clock"]["increment"].as_u64().unwrap() * 1000;
+        let (initial, increment) = match days {
+            _ if clocked => (game["clock"]["initial"].as_u64().unwrap() * 1000, game["clock"]["increment"].as_u64().unwrap() * 1000),
+            Some(days) => (days * 86_400_000, 0),
+            None => (i32::MAX as u64, 0),
+        };
         let clocks: Vec<u64> = game["clocks"].as_array().map(|clocks| clocks.iter()
             .map(|centis| centis.as_u64().unwrap() * 10).collect()).unwrap_or_default();
         // The export lists each mover's clock after their move, ply by ply.
@@ -621,7 +634,8 @@ fn real_games_replay_as_lichess_streamed_them() {
         let full: GameFull = serde_json::from_value(serde_json::json!({
             "type": "gameFull", "id": id, "variant": {"key": variant, "name": variant},
             "speed": game["speed"], "rated": game["rated"], "initialFen": fen,
-            "clock": {"initial": initial, "increment": increment},
+            "clock": clocked.then(|| serde_json::json!({"initial": initial, "increment": increment})),
+            "daysPerTurn": days,
             "white": player("white"), "black": player("black"),
             "state": {"type": "gameState", "moves": "", "wtime": initial, "btime": initial,
                       "winc": increment, "binc": increment, "status": "started"},
@@ -687,7 +701,7 @@ fn real_games_replay_as_lichess_streamed_them() {
         }
         played += 1;
     }
-    eprintln!("{played} real games replayed");
+    eprintln!("{played} real games replayed, {} starts refused: {refused:?}", refused.len());
     for (reason, count) in reasons {
         eprintln!("{count:5}  {reason}");
     }

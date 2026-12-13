@@ -1333,6 +1333,26 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     assert!(!sent(&replies, "free text"), "{replies:#?}");
     let chats = lichess.requests().iter().filter(|request| request.ends_with("/chat")).count();
     assert_eq!(chats, 1, "one preset, posted once; free text never: {:#?}", lichess.requests());
+    // Each account keeps its own log: back from another account, the game's
+    // sent preset is still sent.
+    lichess.route("DELETE /api/token", 204, json!({}));
+    lichess.route("POST /api/token/test", 200, json!({
+        "lip_other": {"userId": "other", "scopes": "board:play"}, "lip_me": {"userId": "me", "scopes": "board:play"},
+    }));
+    for (token, account, request_id) in [("lip_other", "other", 135), ("lip_me", "me", 136)] {
+        frontend.send(json!({"type": "LogOut"}));
+        frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+        lichess.route("GET /api/account", 200, json!({"id": account, "username": account, "perfs": {}}));
+        frontend.send(json!({"type": "SaveToken", "token": token, "request_id": request_id}));
+        frontend.read_until("the pasted token", |replies| has_type(replies, "SignInReady"));
+        frontend.send(json!({"type": "CompleteSignIn", "request_id": request_id}));
+        frontend.read_until("the switch", |replies| has_type(replies, "TokenVerified"));
+    }
+    resume(&lichess, &mut frontend, &["e2e4"], human());
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    frontend.read_until("the preset after the switch", |replies| sent(replies, "Good luck"));
+    let chats = lichess.requests().iter().filter(|request| request.ends_with("/chat")).count();
+    assert_eq!(chats, 1, "not posted again: {:#?}", lichess.requests());
 
     // Only the opponent's player-room lines reach the board, as one plain line.
     for (room, username, text) in [
@@ -2502,6 +2522,27 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
         .unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"));
     assert_eq!(cooldown["account_only"], true, "{cooldown}");
     assert_eq!(cooldown["message"], "Lichess is limiting requests for this account. Try again in a minute or sign in with another account.");
+    // A token Lichess does not know names no account: it is not held by the
+    // wait, and the account read refuses it, as without one.
+    lichess.route("GET /api/account", 401, json!({"error": "No such token"}));
+    lichess.route("POST /api/token/test", 200, json!({"lip_typo": null}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_typo", "request_id": 748}));
+    let replies = frontend.read_until("a mistyped token", |replies| answered(replies, 748));
+    let typo = replies.iter().find(|reply| reply["request_id"] == 748).unwrap();
+    assert_eq!(typo["type"], "LoginFailed", "{typo}");
+    assert_eq!(typo["reason"], "Lichess rejected this sign-in. Check the token and its permissions.", "{typo}");
+    // A shorter token-check outage holds every account, but only for its own
+    // time: a reloaded screen is not held for this account's longer wait.
+    lichess.route_with_headers("POST /api/token/test", 503, json!({"error": "Service unavailable"}), &[("retry-after", "2")]);
+    frontend.send(json!({"type": "SaveToken", "token": "lip_any", "request_id": 747}));
+    frontend.read_until("the limited token check", |replies| answered(replies, 747));
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the screen during both waits", |replies| has_type(replies, "AuthenticationRequired"));
+    let cooldown = replies.iter().find(|reply| reply["type"] == "SignInCooldown")
+        .unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"));
+    assert!(cooldown["retry_after_ms"].as_u64().is_some_and(|left| left <= 2_000), "{cooldown}");
+    assert!(cooldown.get("account_only").is_none(), "{cooldown}");
+    std::thread::sleep(Duration::from_millis(2_100));
     lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
     lichess.route("POST /api/token/test", 200, json!({
         "lip_me_again": {"userId": "me", "scopes": "board:play"}, "lip_other": {"userId": "other", "scopes": "board:play"},
@@ -2526,6 +2567,19 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     let replies = frontend.read_until("the other account", |replies| has_type(replies, "TokenVerified"));
     let verified = replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap();
     assert_eq!(verified["username"], "Other", "{verified}");
+    // That account's own limit leaves the first one's in place.
+    lichess.route("GET /api/account", 429, json!({"error": "Too many requests"}));
+    frontend.send(json!({"type": "RequestHomeRatings", "request_id": 751}));
+    let (ratings, _) = ratings_reply(&mut frontend, "the other account's limit", 751);
+    assert!(ratings["retry_after_ms"].as_u64().is_some_and(|left| left >= 59_000), "{ratings}");
+    frontend.send(json!({"type": "LogOut"}));
+    frontend.read_until("the second sign-out", |replies| has_type(replies, "SignedOut"));
+    let asked = account_reads();
+    frontend.send(json!({"type": "SaveToken", "token": "lip_me_again", "request_id": 752}));
+    let replies = frontend.read_until("the first account again", |replies| replies.iter().any(settled(752)));
+    let refused = replies.iter().find(|reply| settled(752)(reply)).unwrap();
+    assert_eq!((&refused["type"], &refused["account_only"]), (&json!("LoginFailed"), &json!(true)), "{refused}");
+    assert_eq!(account_reads(), asked, "{:#?}", lichess.requests());
     frontend.assert_alive("after the waits");
 }
 
@@ -3918,6 +3972,11 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     let limited = challenge(&mut frontend, 125);
     assert!((55_000..=60_000).contains(&limited["retry_after_ms"].as_u64().unwrap()), "a fresh wait: {limited}");
     assert_eq!(posted(&lichess, FRIEND), 2, "another account's challenge is posted: {:#?}", lichess.requests());
+    // That account's wait leaves the first one's in place.
+    let found = switch(&mut frontend, "lip_me", "me", 130);
+    assert_eq!(found.len(), 1, "the first account still waits: {found:#?}");
+    challenge(&mut frontend, 131);
+    assert_eq!(posted(&lichess, FRIEND), 2, "{:#?}", lichess.requests());
 }
 
 /// AppLoad reopens the app while a game is on: the backend keeps the sign-in
