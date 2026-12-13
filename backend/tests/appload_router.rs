@@ -101,6 +101,7 @@ fn main() {
             a_home_with_several_games_shows_each_as_it_stands,
             a_removed_aborted_game_opens_as_aborted,
             a_boards_rules_are_read_from_the_game_stream,
+            a_move_whose_answer_is_lost_holds_the_next,
             a_clock_started_without_a_frame_runs_on_the_board,
             an_account_stream_wait_holds_only_that_account,
             a_limited_challenge_details_read_leaves_declining_open,
@@ -2022,6 +2023,45 @@ fn a_boards_rules_are_read_from_the_game_stream() {
     let settle = Instant::now() + Duration::from_millis(400);
     frontend.read_until("the reconnect to settle", |_| Instant::now() >= settle);
     assert_eq!(reads(), 2, "read once: {:#?}", lichess.requests());
+    drop((frontend, lichess));
+}
+
+/// A move whose answer is lost may have been played. The board rolls it
+/// back, but the next move, which names no ply, waits for Lichess to show
+/// the board: posted now it could land after an opponent's reply not seen.
+#[cfg(feature = "test-endpoint")]
+fn a_move_whose_answer_is_lost_holds_the_next() {
+    const LOST: &str = "POST /api/board/game/g1/move/e2e4";
+    let (lichess, mut frontend, mut board) = signed_in_board("lost-move", &[], human());
+    lichess.hang_up(LOST);
+    let make_move = |frontend: &mut Frontend, board: &BoardModel, request_id: u64, from: &str, to: &str| {
+        frontend.send(json!({
+            "type": "MakeMove", "from": from, "to": to, "request_id": request_id,
+            "expected_game_id": "g1", "expected_position_id": board.position_id,
+        }));
+        let replies = frontend.read_until("the move's answer", |replies| {
+            replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == request_id)
+        });
+        replies.into_iter().find(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == request_id).unwrap()
+    };
+    let lost = make_move(&mut frontend, &board, 1, "e2", "e4");
+    assert_eq!(lost["outcome_unknown"], true, "{lost}");
+    let held = make_move(&mut frontend, &board, 2, "d2", "d4");
+    assert_eq!(held["reason"], "Wait for the board to show whether your move was played.", "{held}");
+    assert!(held.get("outcome_unknown").is_none(), "{held}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/move/d2d4")), "{:#?}", lichess.requests());
+
+    // Lichess played it, and the opponent answered: the board shows both.
+    lichess.push(GAME, game_state(&["e2e4"], "started", None));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5"], "started", None));
+    board.read(&mut frontend, "the lost move and its answer", 2);
+    const NEXT: &str = "POST /api/board/game/g1/move/g1f3";
+    lichess.route(NEXT, 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 3,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(NEXT);
     drop((frontend, lichess));
 }
 
