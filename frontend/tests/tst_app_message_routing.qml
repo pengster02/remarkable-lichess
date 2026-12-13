@@ -4305,12 +4305,15 @@ TestCase {
              rating: null, result: "Win", reason: "Checkmate", change: "+6"},
             {tag: "archive analysis updates the matching row", exact: true, side: "black", archiveSide: "black",
              priorAnalysis: {accuracy: 93, inaccuracies: 7, mistakes: 3, acpl: 31},
+             priorOpponentAnalysis: {accuracy: 70, mistakes: 1}, archiveOpponentAnalysis: {accuracy: 71, blunders: 2},
+             expectedOpponentAnalysis: {accuracy: 71, mistakes: 1, blunders: 2},
              archiveAnalysis: {accuracy: 0, inaccuracies: null, mistakes: 0, acpl: 4294967296, blunders: 1.25},
              expectedAnalysis: {accuracy: 0, inaccuracies: 7, mistakes: 0, acpl: 31},
              reviewAnalysis: "Your accuracy: 0% · 7 inaccuracies, 0 mistakes · Average centipawn loss 31",
              historyAnalysis: "Accuracy 0% · 0 mistakes", rating: null, result: "Win", reason: "Checkmate", change: "+6"},
             {tag: "corrected side replaces the other seat analysis", exact: true, side: "white", archiveSide: "black",
              expectedOpponent: null, priorAnalysis: {accuracy: 93, mistakes: 3}, archiveAnalysis: {acpl: 0},
+             priorOpponentAnalysis: {accuracy: 70}, expectedOpponentAnalysis: null,
              expectedAnalysis: {acpl: 0}, reviewAnalysis: "Average centipawn loss 0", historyAnalysis: "",
              outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "±0"},
             {tag: "sparse same-seat export retains prior analysis", exact: true, side: "black", archiveSide: "black",
@@ -4365,6 +4368,7 @@ TestCase {
         if (data.side !== undefined) game.your_color = data.side
         if (data.priorOpponentRating !== undefined) game.opponent_rating = data.priorOpponentRating
         if (data.priorAnalysis !== undefined) game.your_analysis = data.priorAnalysis
+        if (data.priorOpponentAnalysis !== undefined) game.opponent_analysis = data.priorOpponentAnalysis
         var peer = {game_id: "peer0001", opponent_name: "Fox", result: "draw", pgn_fallback: true}
         var cursor = {until_ms: 1765526400001}
         endpoint.reply({type: "GameHistory", request_id: historyRequest, games: [game, peer], next_cursor: cursor})
@@ -4379,6 +4383,7 @@ TestCase {
         if (data.archiveSide) packet.your_color = data.archiveSide
         if (data.archiveOpponent) packet.archive_opponent = data.archiveOpponent
         if (data.archiveAnalysis) packet.archive_analysis = data.archiveAnalysis
+        if (data.archiveOpponentAnalysis) packet.opponent_analysis = data.archiveOpponentAnalysis
         endpoint.reply(Object.assign({}, packet, {game_id: peer.game_id}))
         endpoint.reply(Object.assign({}, packet, {game_id: game.game_id, request_id: historyRequest}))
         compare(screen.item, history)
@@ -4390,6 +4395,9 @@ TestCase {
         var opponent = data.expectedOpponent !== undefined ? data.expectedOpponent : game.opponent_name
         compare(review.game.opponent_name, opponent)
         if (data.expectedOpponentRating !== undefined) compare(review.game.opponent_rating, data.expectedOpponentRating)
+        // The opponent's summary follows the same seat as yours.
+        if (data.expectedOpponentAnalysis !== undefined)
+            compare(review.game.opponent_analysis, data.expectedOpponentAnalysis)
         if (data.reviewAnalysis !== undefined) {
             compare(review.game.your_analysis, data.expectedAnalysis)
             compare(findChild(review, "reviewPlayerAnalysis").text, data.reviewAnalysis)
@@ -11250,10 +11258,19 @@ TestCase {
         compare(request.game_id, "finished")
         endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "finished",
                         moves: [], fens: [startFen], archive_rated: false, your_color: "white",
-                        archive_outcome: {result: "win", termination: "Resignation"}})
+                        archive_outcome: {result: "win", termination: "Resignation"},
+                        opponent_analysis: {accuracy: 64, blunders: 1}})
         compare(screen.item.pgnGameId, "finished")
         compare(screen.item.game.result, "win")
         compare(screen.item.game.rated, false)
+        compare(screen.item.game.opponent_analysis, {accuracy: 64, blunders: 1})
+        // The board's final state arriving later keeps the archive's summaries.
+        verify(screen.item.pendingBoardOutcome !== null)
+        var finalState = boardState("finished")
+        finalState.outcome = {result: "white", reason: "Resignation"}
+        endpoint.reply(finalState)
+        compare(screen.item.pendingBoardOutcome, null)
+        compare(screen.item.game.opponent_analysis, {accuracy: 64, blunders: 1})
     }
 
     function test_boardDescriptionFollowsConfirmedMode_data() {

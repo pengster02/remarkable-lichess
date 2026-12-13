@@ -525,7 +525,7 @@ Rectangle {
                         prior.your_color !== side) {
                     // These fields were taken from the seats in the earlier summary.
                     Object.assign(archiveFields, {opponent_name: null, opponent_rating: null,
-                        your_analysis: null, rating_diff: null})
+                        your_analysis: null, opponent_analysis: null, rating_diff: null})
                     if (prior.result === "win" || prior.result === "loss") archiveFields.result = "unknown"
                 }
                 if (prior && (prior.result === "white" || prior.result === "black"))
@@ -544,6 +544,9 @@ Rectangle {
                 var analysis = chessDisplay.mergePlayerAnalysis(
                     prior && prior.your_color === side ? prior.your_analysis : null, msg.archive_analysis)
                 if (analysis) archiveFields.your_analysis = analysis
+                var opponentAnalysis = chessDisplay.mergePlayerAnalysis(
+                    prior && prior.your_color === side ? prior.opponent_analysis : null, msg.opponent_analysis)
+                if (opponentAnalysis) archiveFields.opponent_analysis = opponentAnalysis
             }
             if (outcome && !knownAbort) {
                 var result = outcome.result
@@ -1764,6 +1767,7 @@ Rectangle {
                             archive: {game_id: msg.game_id, archive_outcome: msg.archive_outcome,
                                       archive_opponent: msg.archive_opponent,
                                       archive_analysis: msg.archive_analysis,
+                                      opponent_analysis: msg.opponent_analysis,
                                       archive_details: msg.archive_details,
                                       archive_rated: msg.archive_rated, your_color: msg.your_color,
                                       rating_diff: msg.rating_diff}

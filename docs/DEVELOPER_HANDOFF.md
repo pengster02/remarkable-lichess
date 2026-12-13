@@ -704,6 +704,13 @@ Minimum emulator smoke test:
   on the colour panel. Only a board step pulses the overlay squares; a cloud
   reply or the Show arrows toggle redraws without one. Judged-move jumps count
   only the mover's own moves, read from each position's side to move.
+- A judged move's row gives Lichess's comment with its closing "Nxg6 was
+  best." replaced by Lichess's suggested line from that move (`best_line`,
+  at most 20 plies replayed legal by `review_best_line`), numbered as the
+  score sheet numbers it (`ChessDisplay.judgmentText`); the row stays one
+  line and elides the tail. Review options lists the opponent's accuracy
+  and counts under your own (`opponent_analysis`, a caption), as Lichess's
+  summary lists both players; a seat correction drops it with yours.
 
 ## Build and deploy to a tablet
 

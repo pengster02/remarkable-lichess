@@ -30,6 +30,39 @@ TestCase {
         compare(display.judgmentComment(undefined), "")
     }
 
+    // Lichess's suggested line takes the place of the comment's "… was
+    // best.", numbered as the score sheet numbers it.
+    function test_aJudgedMoveNamesLichessSuggestedLine() {
+        var start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        var blunder = {judgment: "Blunder", judgment_comment: "Blunder. Nxg6 was best.", best_line: ["Nxg6", "hxg6", "Qf3"]}
+        // Black's 17th move: ply 34, position 34.
+        compare(display.judgmentText(blunder, 34, start), "Blunder. Best: 17\u2026 Nxg6 18. hxg6 Qf3")
+        // White's 18th move.
+        compare(display.judgmentText(blunder, 35, start), "Blunder. Best: 18. Nxg6 hxg6 19. Qf3")
+        // A set position keeps its own numbers: Black to move at move 30.
+        var later = "4k3/8/8/8/8/8/8/4K3 b - - 0 30"
+        compare(display.judgmentText(blunder, 1, later), "Blunder. Best: 30\u2026 Nxg6 31. hxg6 Qf3")
+        // A mate comment is shortened first.
+        var mate = {judgment: "Blunder", judgment_comment: "Checkmate is now unavoidable. g6 was best.", best_line: ["g6"]}
+        compare(display.judgmentText(mate, 6, start), "Allows mate. Best: 3\u2026 g6")
+        // Without a line, or a comment, as before.
+        compare(display.judgmentText({judgment: "Mistake", judgment_comment: "Mistake. d4 was best."}, 17, start),
+                "Mistake. d4 was best.")
+        compare(display.judgmentText({judgment: "Mistake", best_line: ["d4", "exd4"]}, 17, start),
+                "Mistake. Best: 9. d4 exd4")
+        compare(display.judgmentText({judgment: "Mistake"}, 17, start), "Mistake")
+        compare(display.judgmentText({judgment: "Mistake", best_line: []}, 17, start), "Mistake")
+        compare(display.judgmentText(null, 17, start), "")
+    }
+
+    function test_theOpponentsSummaryNamesItsOwner() {
+        var summary = {accuracy: 72, inaccuracies: 1, mistakes: 0, blunders: 2, acpl: 63}
+        compare(display.playerAnalysisLabel(summary, true, false, "Opponent's"),
+                "Opponent's accuracy: 72% \u00b7 1 inaccuracy, 0 mistakes, 2 blunders \u00b7 Average centipawn loss 63")
+        compare(display.playerAnalysisLabel(summary, true, true),
+                "Your accuracy: 72% \u00b7 Average centipawn loss 63")
+    }
+
     function test_speedAndVariantIdentifiersAreReadable() {
         compare(display.speedLabel("ultraBullet"), "UltraBullet")
         compare(display.speedLabel("kingOfTheHill"), "King of the Hill")

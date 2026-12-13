@@ -252,7 +252,8 @@ QtObject {
 
     // `countsShownApart`: Review lists the counts as rows of their own, so
     // its caption keeps accuracy and average centipawn loss only.
-    function playerAnalysisLabel(analysis, detailed, countsShownApart) {
+    // `owner` names whose summary it is in the detailed form ("Your" unless given).
+    function playerAnalysisLabel(analysis, detailed, countsShownApart, owner) {
         if (!analysis) return ""
         var accuracy = playerAnalysisValue(analysis, "accuracy")
         var fields = countsShownApart ? []
@@ -265,7 +266,7 @@ QtObject {
         })
         var parts = []
         if (accuracy !== null || counts.length > 0)
-            parts.push((detailed ? "Your accuracy: " : "Accuracy ") + (accuracy === null ? "n/a" : accuracy + "%"))
+            parts.push((detailed ? (owner || "Your") + " accuracy: " : "Accuracy ") + (accuracy === null ? "n/a" : accuracy + "%"))
         if (counts.length) parts.push(counts.join(", "))
         var acpl = detailed ? playerAnalysisValue(analysis, "acpl") : null
         if (acpl !== null) parts.push("Average centipawn loss " + acpl)
@@ -302,6 +303,27 @@ QtObject {
             if (text.indexOf(lead) === 0) return mateCommentLeads[i][1] + text.slice(lead.length)
         }
         return text
+    }
+
+    // A judged move's row: Lichess's comment, whose closing "Nxg6 was best."
+    // gives way to Lichess's suggested line from that move when there is
+    // one, numbered as the score sheet numbers it ("Blunder. Best: 17… Nxg6
+    // 18. hxg6 Qf3"). fenIndex is the judged move's, where the line starts.
+    function judgmentText(entry, fenIndex, initialFen) {
+        if (!entry) return ""
+        var text = judgmentComment(entry.judgment_comment) || entry.judgment || ""
+        var line = Array.isArray(entry.best_line) ? entry.best_line : []
+        if (line.length === 0) return text
+        var start = moveListStart(initialFen)
+        var moves = line.map(function(san, i) {
+            var ply = fenIndex - 1 + i + start.blackOffset
+            var number = start.number + Math.floor(ply / 2)
+            if (ply % 2 === 0) return number + ". " + san
+            return i === 0 ? number + "… " + san : String(san)
+        })
+        var lead = text.replace(/\s*\S+ was best\.$/, "")
+        if (lead && !/[.!?]$/.test(lead)) lead += "."
+        return (lead ? lead + " " : "") + "Best: " + moves.join(" ")
     }
 
     function judgmentSuffix(judgment) {
