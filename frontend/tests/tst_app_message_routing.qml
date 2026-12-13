@@ -10551,11 +10551,49 @@ TestCase {
         endpoint.reply({type: "PendingChallenges", challenges: []})
         compare(readState.challengeSweepLinger.running, data.fails)
         compare(sweep.running, data.fails)
-        // The failure counts once: a later failure for it starts nothing new.
-        readState.challengeSweepLinger.retryAt = 0
-        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "blitz001", request_id: request.request_id,
-                        message: "Couldn't reach Lichess."})
-        verify(!readState.challengeSweepLinger.running)
+        // The answer's end settles it: a later answer that fails lingers
+        // only if a read leaves the invitation out again during it.
+        compare(readState.leftWhileAnsweringId, "")
+    }
+
+    // The answer can end, or Home open again, on another screen: the
+    // invitation waits on its answer in the state Home keeps between
+    // visits, and a failure on any screen starts the reads. A read that
+    // lists it again during the answer settles it.
+    function test_aFailedAnswerAwayFromHomeStillLingers_data() {
+        return [{tag: "Home opened again before the failure", failsAway: false, relisted: false},
+                {tag: "the failure on another screen", failsAway: true, relisted: false},
+                {tag: "listed again before the failure", failsAway: false, relisted: true}]
+    }
+
+    function test_aFailedAnswerAwayFromHomeStillLingers(data) {
+        app.navigateTo("HomeScreen.qml")
+        var blitz = {id: "blitz001", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        endpoint.reply({type: "PendingChallenges", challenges: [blitz]})
+        verify(app.respondToChallenge("decline", "blitz001"))
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(!screen.item.readState.challengeSweepLinger.running)
+        app.navigateTo("SettingsScreen.qml")
+        var failure = {type: "ChallengeActionFailed", challenge_id: "blitz001", request_id: request.request_id,
+                       message: "Couldn't reach Lichess."}
+        if (data.failsAway) endpoint.reply(failure)
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "PendingChallenges", challenges: data.relisted ? [blitz] : [], cached: !data.relisted})
+        if (!data.failsAway) endpoint.reply(failure)
+        var linger = screen.item.readState.challengeSweepLinger
+        var sweep = findChild(screen.item, "challengeSweepTimer")
+        if (data.relisted) {
+            // Listed again, it is swept as listed, and its leaving later
+            // starts the linger as any listed invitation's does.
+            verify(!linger.running)
+            verify(sweep.running)
+            return
+        }
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        verify(linger.running)
+        verify(sweep.running)
     }
 
     // A correspondence board after 1.e4 (Black to move) and after 1...e5.
