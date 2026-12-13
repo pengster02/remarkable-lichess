@@ -155,6 +155,15 @@ TestCase {
         state.applyBoardTurn("deadline", false)
         compare(row("deadline").correspondence_seconds_left, undefined)
         compare(state.gamesWait.clocks.deadline, undefined)
+        // The board's position reaches the row's thumbnail.
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        state.applyBoardTurn("deadline", true, state.boardThumbnail({fen: afterE4, last_move: ["e2", "e4"]}))
+        compare(row("deadline").fen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")
+        compare(row("deadline").last_move, "e2e4")
+        state.applyBoardTurn("deadline", false, state.boardThumbnail({fen: afterE4}))
+        compare(row("deadline").last_move, undefined)
+        compare(state.boardThumbnail({fen: "startpos"}), null)
+        compare(state.boardThumbnail({}), null)
         // A turn that stands keeps its row as it was.
         var before = row("theirs01")
         state.applyBoardTurn("theirs01", false)

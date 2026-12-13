@@ -404,6 +404,11 @@ Minimum emulator smoke test:
   seen after that read was sent, and a cached list only if seen after the
   newest read the backend answered was sent (`accountGamesCachedThrough`),
   since the backend caches a read's list even when Home had replaced it.
+  When such a turn differs from the cached row, or changed between events
+  even if it came back (`changed`), the cached row also loses its time left
+  and takes the newest position seen as its thumbnail
+  (`HomeReadState.rowAfterTurn`), as Home's list saved for a games wait does
+  on a board turn.
 - The live board's recent-moves strip under Actions/Moves takes no part in
   board sizing: it hides when the canvas leaves no room, and docked prompts
   (confirmation, promotion, result) cover it.
