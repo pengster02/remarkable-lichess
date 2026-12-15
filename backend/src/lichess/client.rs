@@ -943,13 +943,13 @@ impl LichessClient {
     }
 
     pub async fn get_opening_explorer(
-        &self, database: OpeningDatabase, root_fen: &str, play: &[String],
+        &self, database: OpeningDatabase, root_fen: &str, play: &[String], chess960: bool,
     ) -> Result<OpeningExplorerData<OpeningExplorerSourceMove>> {
-        self.get_opening_explorer_at(&self.explorer_url, database, root_fen, play).await
+        self.get_opening_explorer_at(&self.explorer_url, database, root_fen, play, chess960).await
     }
 
     async fn get_opening_explorer_at(
-        &self, base_url: &str, database: OpeningDatabase, root_fen: &str, play: &[String],
+        &self, base_url: &str, database: OpeningDatabase, root_fen: &str, play: &[String], chess960: bool,
     ) -> Result<OpeningExplorerData<OpeningExplorerSourceMove>> {
         let route = match database {
             OpeningDatabase::Masters => "masters",
@@ -965,6 +965,10 @@ impl LichessClient {
         }
         if database == OpeningDatabase::Lichess {
             request = request.query(&[("recentGames", "0")]);
+            // Its Chess960 games are kept apart from Standard (lila explorerXhr).
+            if chess960 {
+                request = request.query(&[("variant", "chess960")]);
+            }
         }
         let response = self.send_logged("opening explorer", request).await?;
         if !response.status().is_success() {
@@ -1414,8 +1418,8 @@ mod tests {
                     "/api/account/playing" => client.get_playing().await.unwrap_err(),
                     "/api/account" => client.get_account().await.unwrap_err(),
                     "/api/cloud-eval" => client.get_cloud_evaluation("test").await.unwrap_err(),
-                    "/masters" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Masters, "test", &[]).await.unwrap_err(),
-                    "/lichess" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Lichess, "test", &[]).await.unwrap_err(),
+                    "/masters" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Masters, "test", &[], false).await.unwrap_err(),
+                    "/lichess" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Lichess, "test", &[], false).await.unwrap_err(),
                     "/api/board/seek" => client.create_seek(10, 0, false, "random", None).await.err().unwrap(),
                     "/api/challenge/opponent" => client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random", None).await.err().unwrap(),
                     "/api/challenge/ai" => client.challenge_ai(3, GameClock::RealTime { minutes: 10, increment: 0 }, "random", None).await.unwrap_err(),
@@ -2975,15 +2979,34 @@ mod tests {
             .expect(1).mount(&server).await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let data = client.get_opening_explorer_at(&server.uri(), OpeningDatabase::Masters, fen,
-                                                &["e2e4".into(), "e7e5".into()]).await.unwrap();
+                                                &["e2e4".into(), "e7e5".into()], false).await.unwrap();
         assert_eq!(data.opening.unwrap().eco.as_deref(), Some("C20"));
         let row = &data.moves[0];
         assert_eq!(row.uci, "g1f3");
         assert_eq!((row.white, row.draws, row.black), (3, 2, 2));
-        assert!(client.get_opening_explorer_at(&server.uri(), OpeningDatabase::Lichess, fen, &[]).await.is_err());
+        assert!(client.get_opening_explorer_at(&server.uri(), OpeningDatabase::Lichess, fen, &[], false).await.is_err());
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1].url.path(), "/lichess");
+        assert!(requests.iter().all(|request| request.url.query_pairs().all(|(key, _)| key != "variant")));
+    }
+
+    // Lichess keeps Chess960 games apart from Standard (lila explorerXhr).
+    #[tokio::test]
+    async fn opening_explorer_reads_chess960_games_as_their_own() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        let fen = "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1";
+        Mock::given(method("GET")).and(path("/lichess")).and(query_param("variant", "chess960"))
+            .and(query_param("fen", fen)).and(query_param("play", "e2e4"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "white": 1, "draws": 0, "black": 0, "moves": [{"uci": "e7e5", "white": 1, "draws": 0, "black": 0}],
+            }))).expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let data = client.get_opening_explorer_at(&server.uri(), OpeningDatabase::Lichess, fen, &["e2e4".into()], true)
+            .await.unwrap();
+        assert_eq!(data.moves[0].uci, "e7e5");
     }
 
     #[tokio::test]

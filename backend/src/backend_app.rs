@@ -23,7 +23,7 @@ use crate::protocol::{
     BackendMessage, CachedHomeGames, ChallengeInfo, CreationRoutes, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
     MoveAnalysis, OngoingGameSummary,
-    OpeningExplorerRequest, RatingRange, RatingSummary, ReadWaitReason, ReviewGameDetails,
+    OpeningDatabase, OpeningExplorerRequest, RatingRange, RatingSummary, ReadWaitReason, ReviewGameDetails,
     MoveRequest, OfferRequest, OpenChallengeQrCodes, OpponentDeparture, PairedEvent, PlayerStatusSummary,
     APP_VERSION, MSG_TYPE_BACKEND_TO_FRONTEND,
 };
@@ -956,11 +956,18 @@ struct ReviewScope {
     game_id: String,
     // A boolean cannot verify a branch root. A second export can drift from
     // the replay already on screen, so publish that replay's positions once.
-    archive_fens: Arc<OnceLock<Vec<String>>>,
+    archive_line: Arc<OnceLock<ReviewedLine>>,
     // A process-wide cache could cross sign-ins. Re-reading can exhaust the
     // export quota before Review can verify the exact response it already has.
     retained_archive: Arc<OnceLock<GameExport>>,
     loaded_variations: bool,
+}
+
+/// The replay a review shows: its positions, and whether it is a Chess960
+/// game, which the opening explorer keeps apart and spells castles for.
+struct ReviewedLine {
+    fens: Vec<String>,
+    chess960: bool,
 }
 
 // Keeping a closed ReviewScope would still authorize analysis or variation writes.
@@ -979,7 +986,7 @@ struct GameReviewRequest {
     proof: ReviewReplayProof,
     player_id: String,
     credential_rejected: Arc<AtomicBool>,
-    archive_fens: Option<Arc<OnceLock<Vec<String>>>>,
+    archive_line: Option<Arc<OnceLock<ReviewedLine>>>,
     retain_for_retry: Option<Arc<OnceLock<GameExport>>>,
     retained_archive: Option<GameExport>,
     local_archive_only: bool,
@@ -2694,7 +2701,7 @@ impl LichessBackend {
         // Scope writes to the backend's reviewed game. A front-end game ID can
         // outlive an account change, while a token-derived key breaks on re-login.
         self.review_scope = request_id.map(|review_id| ReviewScope {
-            review_id, game_id: game_id.clone(), archive_fens: Arc::new(OnceLock::new()),
+            review_id, game_id: game_id.clone(), archive_line: Arc::new(OnceLock::new()),
             retained_archive: Arc::new(OnceLock::new()), loaded_variations: false,
         });
         let retain_for_retry = self.review_scope.as_ref().filter(|_| {
@@ -2703,7 +2710,7 @@ impl LichessBackend {
         }).map(|scope| scope.retained_archive.clone());
         let request = GameReviewRequest {
             game_id, request_id, proof, player_id, credential_rejected, retain_for_retry, retained_archive, local_archive_only,
-            archive_fens: self.review_scope.as_ref().map(|scope| scope.archive_fens.clone()),
+            archive_line: self.review_scope.as_ref().map(|scope| scope.archive_line.clone()),
         };
         let task = tokio::spawn(Self::fetch_game_review(
             client, request, replier.clone(), self.write_lock.clone(), self.game_export_retry_after.clone(),
@@ -2719,7 +2726,7 @@ impl LichessBackend {
         retry_after: Arc<Mutex<Option<RetryWait>>>,
     ) {
         let GameReviewRequest {
-            game_id, request_id, proof, player_id, credential_rejected, archive_fens,
+            game_id, request_id, proof, player_id, credential_rejected, archive_line,
             retain_for_retry, retained_archive, local_archive_only,
         } = request;
         // Raw errors can overflow History, and truncating them can hide the recovery action.
@@ -2806,6 +2813,7 @@ impl LichessBackend {
             (export, verified)
         };
         let VerifiedArchiveReplay { replay, line_hash, initial_fen_inferred, variant } = verified;
+        let chess960 = variant.as_deref() == Some("chess960");
         let your_color = export.participant_color(&player_id).map(|color| color.fold_wb("white", "black"));
         let archive_in_progress = export.is_in_progress();
         let archive_opponent = export.review_opponent(&player_id);
@@ -2849,8 +2857,8 @@ impl LichessBackend {
         if let Some(cache) = retain_for_retry.filter(|_| initial_fen_inferred) {
             let _ = cache.set(export);
         }
-        if let (Some(archive_fens), BackendMessage::GameMoves { fens, .. }) = (archive_fens, reply) {
-            archive_fens.get_or_init(|| fens);
+        if let (Some(archive_line), BackendMessage::GameMoves { fens, .. }) = (archive_line, reply) {
+            archive_line.get_or_init(|| ReviewedLine { fens, chess960 });
         }
         send_json_locked(&replier, &write_lock, &json);
     }
@@ -2871,12 +2879,12 @@ impl LichessBackend {
         if scope.review_id != review_id {
             return None;
         }
-        let Some(archive_fens) = scope.archive_fens.get() else {
+        let Some(archive_line) = scope.archive_line.get() else {
             return Some(BackendMessage::ReviewVariationsLoadFailed {
                 review_id, message: "Open this game in Review before loading saved variations.".into(),
             });
         };
-        Some(match variations::load(config_dir, account_id, &scope.game_id, archive_fens) {
+        Some(match variations::load(config_dir, account_id, &scope.game_id, &archive_line.fens) {
             Ok(variations) => {
                 scope.loaded_variations = true;
                 BackendMessage::ReviewVariations { review_id, variations }
@@ -2910,8 +2918,8 @@ impl LichessBackend {
         if scope.review_id != review_id {
             return None;
         }
-        Some(match scope.archive_fens.get().filter(|_| scope.loaded_variations) {
-            Some(archive_fens) => match variations::save(config_dir, account_id, &scope.game_id, archive_fens, variations) {
+        Some(match scope.archive_line.get().filter(|_| scope.loaded_variations) {
+            Some(archive_line) => match variations::save(config_dir, account_id, &scope.game_id, &archive_line.fens, variations) {
                 Ok(()) => BackendMessage::ReviewVariationsSaved { review_id, request_id },
                 Err(error) => {
                     log::warn!("could not save review variations: {error}");
@@ -2934,7 +2942,7 @@ impl LichessBackend {
 
     fn has_ready_review(&self, review_id: u32) -> bool {
         self.review_scope.as_ref().is_some_and(|scope| {
-            scope.review_id == review_id && scope.archive_fens.get().is_some()
+            scope.review_id == review_id && scope.archive_line.get().is_some()
         })
     }
 
@@ -2942,7 +2950,7 @@ impl LichessBackend {
         cancel_game_request(&mut self.review_export, review_id).await;
         if self.review_scope.as_ref().is_some_and(|scope| scope.review_id == review_id) {
             self.retained_review_archive = self.review_scope.take().filter(|scope| {
-                retain_archive && scope.archive_fens.get().is_some()
+                retain_archive && scope.archive_line.get().is_some()
             }).and_then(|scope| Some(RetainedReviewArchive {
                 review_id, game_id: scope.game_id,
                 export: Arc::into_inner(scope.retained_archive)?.into_inner()?,
@@ -2965,6 +2973,8 @@ impl LichessBackend {
             return;
         }
         let Some(client) = self.client.clone() else { return };
+        let chess960 = self.review_scope.as_ref()
+            .and_then(|scope| scope.archive_line.get()).is_some_and(|line| line.chess960);
         // One visible lookup owns the slot. A queue can outlast source switches,
         // and parallel calls compete for the same explorer rate limit.
         stop_task(&mut self.opening_explorer).await;
@@ -2972,7 +2982,7 @@ impl LichessBackend {
         let write_lock = self.write_lock.clone();
         let cooldown = self.opening_cooldown.clone();
         self.opening_explorer = Some(tokio::spawn(async move {
-            let reply = fetch_opening_explorer(&client, request, &cooldown).await;
+            let reply = fetch_opening_explorer(&client, request, chess960, &cooldown).await;
             send_locked(&replier, &write_lock, &reply);
         }));
     }
@@ -3991,6 +4001,7 @@ fn challenge_board_support(terms: &ChallengeTerms) -> BoardSupport {
     }
 }
 
+const MASTERS_HAS_NO_CHESS960: &str = "The Masters database has no Chess960 games. Choose Lichess games.";
 const GIVE_TIME_NEEDS_SCOPE: &str = "Giving time needs a Lichess token with challenge:write permission.";
 // A 404 from an export: the game is gone (deleted, or never there), so no retry.
 const GAME_NOT_FOUND: &str = "Lichess couldn't find this game.";
@@ -5451,6 +5462,7 @@ async fn export_pgn(
 async fn fetch_opening_explorer(
     client: &LichessClient,
     request: OpeningExplorerRequest,
+    chess960: bool,
     cooldown: &HeaderRetryCooldown,
 ) -> BackendMessage {
     let OpeningExplorerRequest { request_id, review_id, database, fen, root_fen, played_san } = request;
@@ -5458,17 +5470,22 @@ async fn fetch_opening_explorer(
         review_id, request_id, database, fen: fen.clone(), message: message.into(),
         retry_after_ms: delay.map(retry_wait_ms),
     };
+    // Lichess's explorer keeps Chess960 to its own games (lila explorerConfig
+    // offers Masters for Standard only); a standard query finds none.
+    if chess960 && database == OpeningDatabase::Masters {
+        return failed(MASTERS_HAS_NO_CHESS960, None);
+    }
     if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
         return failed(reason.opening_message(), Some(remaining));
     }
-    let position = match OpeningExplorerPosition::from_replay(&root_fen, &played_san, &fen) {
+    let position = match OpeningExplorerPosition::from_replay(&root_fen, &played_san, &fen, chess960) {
         Ok(position) => position,
         Err(error) => {
             log::warn!("could not reconstruct opening explorer position: {error}");
             return failed("Could not reconstruct this position.", None);
         }
     };
-    match client.get_opening_explorer(database, &position.root_fen, &position.play).await {
+    match client.get_opening_explorer(database, &position.root_fen, &position.play, chess960).await {
         Ok(data) => match position.normalize_moves(data) {
             Ok(data) => BackendMessage::OpeningExplorer { review_id, request_id, database, fen, data },
             Err(error) => {
@@ -8836,10 +8853,10 @@ mod review_variation_reply_tests {
     fn backend_with_review(dir: &Path, loaded: bool) -> LichessBackend {
         let mut backend = LichessBackend::new(dir.join("token"));
         backend.my_id = Some("alice".into());
-        let archive_fens = Arc::new(OnceLock::new());
-        archive_fens.set(vec![START.to_string()]).unwrap();
+        let archive_line = Arc::new(OnceLock::new());
+        assert!(archive_line.set(ReviewedLine { fens: vec![START.to_string()], chess960: false }).is_ok());
         backend.review_scope = Some(ReviewScope {
-            review_id: 7, game_id: "example".into(), archive_fens,
+            review_id: 7, game_id: "example".into(), archive_line,
             retained_archive: Arc::new(OnceLock::new()), loaded_variations: loaded,
         });
         backend
@@ -8902,7 +8919,7 @@ mod review_variation_reply_tests {
         let mut backend = backend_with_review(&dir, false);
         assert!(backend.load_variations_reply(8).is_none(), "another review's request is not answered");
         if let Some(scope) = backend.review_scope.as_mut() {
-            scope.archive_fens = Arc::new(OnceLock::new());
+            scope.archive_line = Arc::new(OnceLock::new());
         }
         let reply = backend.load_variations_reply(7).unwrap();
         assert!(matches!(&reply, BackendMessage::ReviewVariationsLoadFailed { review_id: 7, message }
