@@ -83,6 +83,41 @@ TestCase {
         compare(sentMoves()[0].to, row.to)
     }
 
+    // A Chess960 castle is listed as king onto rook, even from e1 with rooks
+    // on a and h; a tap or drag there sends that move, and the king's
+    // two-square squares are no destination. A backend that names no
+    // variant still lists it so, and the board reads the list.
+    function test_chess960KingOntoItsRookCastles_data() {
+        return [
+            {tag: "tap kingside", drag: false, rook: "h1", variant: "chess960"},
+            {tag: "tap queenside", drag: false, rook: "a1", variant: "chess960"},
+            {tag: "drag kingside", drag: true, rook: "h1", variant: "chess960"},
+            {tag: "drag queenside, no variant named", drag: true, rook: "a1", variant: undefined}
+        ]
+    }
+
+    function test_chess960KingOntoItsRookCastles(row) {
+        var snapshot = castlingState(["e1h1", "e1a1", "e1f1", "e1d1"])
+        if (row.variant) snapshot.variant = row.variant
+        endpoint.reply(snapshot)
+        board.minimalHighlights = false
+        if (row.drag) {
+            board.onBoardGesture("e1", row.rook)
+        } else {
+            board.onSquareTapped("e1")
+            verify(findChild(board, "boardSquare-h1").isLegalDestination)
+            verify(findChild(board, "boardSquare-a1").isLegalDestination)
+            verify(!findChild(board, "boardSquare-g1").isLegalDestination)
+            verify(!findChild(board, "boardSquare-c1").isLegalDestination)
+            board.onSquareTapped("g1")
+            compare(sentMoves().length, 0)
+            board.onSquareTapped("e1")
+            board.onSquareTapped(row.rook)
+        }
+        compare(sentMoves().length, 1)
+        compare([sentMoves()[0].from, sentMoves()[0].to], ["e1", row.rook])
+    }
+
     function test_kingOntoItsRookUsesMoveConfirmation() {
         endpoint.reply(castlingState(["e1g1", "e1f1"]))
         board.moveConfirmation = true

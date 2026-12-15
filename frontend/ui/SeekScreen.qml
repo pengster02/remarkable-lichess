@@ -211,7 +211,50 @@ Rectangle {
     property string startFen: ""
     readonly property bool startFenApplies: startFen.length > 0 && (mode === "challenge" || mode === "computer")
 
+    // Landscape (a Type Folio, or a turned canvas) is wide and short: the
+    // mode picker runs four across, and the form splits into two columns
+    // under it, the time control tiles on the left and the rest on the
+    // right, so each mode fits one page on the Paper Pro Move. The two
+    // columns need about sixteen touch targets across, four tiles and the
+    // portrait form's rows; the Move's 1696 px is the narrowest reMarkable
+    // that turns, and a narrower wide area keeps one column and pages.
+    readonly property bool sideBySide: width > height && width >= theme.touchTarget * 16
+    onSideBySideChanged: placeFormSections()
+    // The portrait order of the form, taken once it exists. Moving an item
+    // back appends it to its parent, so turning back to portrait puts every
+    // child back in this order rather than at the end.
+    property var portraitFormOrder: []
+    property var portraitTimeOrder: []
+
+    function placeFormSections() {
+        if (portraitFormOrder.length === 0) return
+        var right = [playerChallengeSection, computerLevelSection, customClockEditor, correspondenceEditor,
+                     timeKeyboardDoneButton, ratingRangeRow, preferencesRow, seekChosenColorNote,
+                     seekStartPositionNote]
+        if (seekScreen.sideBySide) {
+            timeControlSection.parent = formLeftPane
+            for (var i = 0; i < right.length; i++) right[i].parent = formRightPane
+        } else if (timeControlSection.parent !== seekColumn) {
+            seekScreen.reappend(seekColumn, portraitFormOrder)
+            seekScreen.reappend(timeControlSection, portraitTimeOrder)
+        }
+    }
+
+    // Through a holder rather than null, whose missing width the
+    // children's own bindings would read.
+    function reappend(container, order) {
+        for (var i = 0; i < order.length; i++) {
+            order[i].parent = reorderHolder
+            order[i].parent = container
+        }
+    }
+
+    Item { id: reorderHolder; visible: false }
+
     Component.onCompleted: {
+        portraitFormOrder = Array.prototype.slice.call(seekColumn.children)
+        portraitTimeOrder = Array.prototype.slice.call(timeControlSection.children)
+        placeFormSections()
         restoreChoices()
         queuedGame = SeekMemory.takeQueuedGame()
         // main.qml connects the backend just after the screen is created.
@@ -945,8 +988,36 @@ Rectangle {
             darkMode: seekScreen.darkMode
             visible: seekScreen.showingSetup
             options: seekScreen.modeOptions
+            columns: seekScreen.sideBySide ? 4 : 2
             value: seekScreen.mode
             onSelected: (value) => seekScreen.selectMode(value)
+        }
+
+        // Landscape's two columns (placeFormSections); empty, and so left
+        // out, in portrait.
+        Row {
+            id: formColumns
+            objectName: "seekFormColumns"
+            width: parent.width
+            spacing: theme.spacingMedium
+            visible: seekScreen.sideBySide
+
+            // The right column keeps about the portrait form's width on the
+            // Move, so its rows read as they do there; the time tiles take
+            // the rest, four across where portrait has five.
+            Column {
+                id: formLeftPane
+                objectName: "seekFormLeft"
+                width: parent.width - parent.spacing - formRightPane.width
+                spacing: theme.spacingSmall
+            }
+
+            Column {
+                id: formRightPane
+                objectName: "seekFormRight"
+                width: Math.round((parent.width - parent.spacing) * 0.55)
+                spacing: theme.spacingSmall
+            }
         }
 
         Column {
@@ -1023,7 +1094,8 @@ Rectangle {
                 width: parent.width
                 darkMode: seekScreen.darkMode
                 presets: seekScreen.mode === "seek" ? seekScreen.seekPresets : seekScreen.playerPresets
-                columns: seekScreen.mode === "seek" ? 3 : 5
+                columns: seekScreen.mode === "seek" ? 3 : seekScreen.sideBySide ? 4 : 5
+                daysInline: seekScreen.sideBySide && seekScreen.mode !== "seek"
                 minutes: seekScreen.clockMinutes
                 increment: seekScreen.clockIncrement
                 customSelected: seekScreen.customClock
@@ -1094,6 +1166,7 @@ Rectangle {
             }
 
             KeyboardDismissButton {
+                id: timeKeyboardDoneButton
                 objectName: "timeKeyboardDoneButton"
                 width: parent.width
                 editing: minutesField.activeFocus || incrementField.activeFocus
@@ -1255,6 +1328,7 @@ Rectangle {
         // picks it from its lobby list (Biter.canJoin ignores the side), and
         // keeps it out of the quick pools (Hook.seemsCompatibleWithPools).
         Text {
+            id: seekChosenColorNote
             objectName: "seekChosenColorNote"
             width: parent.width
             visible: seekScreen.showingSetup && seekScreen.mode === "seek" && !seekScreen.correspondenceActive
@@ -1270,6 +1344,7 @@ Rectangle {
         // A Rematch's position stays with the form after a decline, so a
         // retry says it starts there too.
         Text {
+            id: seekStartPositionNote
             objectName: "seekStartPositionNote"
             width: parent.width
             visible: seekScreen.showingSetup && seekScreen.startFenApplies

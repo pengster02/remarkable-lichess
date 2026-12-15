@@ -84,8 +84,24 @@ TestCase {
                 castling: "KQ", from: "e1", targets: "d1 d2 e2 f2 f1 g1 h1"},
             {tag: "an opponent piece between can still leave", fen: "4k3/8/8/8/8/8/8/R3K1nR",
                 castling: "KQ", from: "e1", targets: "a1 c1 d1 d2 e2 f2 f1 g1 h1"},
-            {tag: "no castling for a king off the e-file", fen: "8/8/8/8/8/8/8/R2K4", castling: "Q", from: "d1",
-                targets: "c1 c2 d2 e1 e2"},
+            // A From Position king off e1 still castles, onto its rook, as
+            // scalachess genCastling and the backend's legal list allow.
+            {tag: "a king off the e-file castles onto its rook", fen: "8/8/8/8/8/8/8/R2K4", castling: "Q",
+                from: "d1", targets: "a1 c1 c2 d2 e1 e2"},
+            {tag: "no castling for a king off its back rank", fen: "8/8/8/8/8/8/3K4/R7", castling: "Q",
+                from: "d2", targets: "c1 c2 c3 d1 d3 e1 e2 e3"},
+            {tag: "Chess960 castles only onto the rooks", fen: "r3k2r/8/8/8/8/8/8/R3K2R", castling: "KQkq",
+                from: "e1", chess960: true, targets: "a1 d1 d2 e2 f2 f1 h1"},
+            {tag: "Chess960 king beside its rook", fen: "4k3/8/8/8/8/8/8/5KR1", castling: "K", from: "f1",
+                chess960: true, targets: "e1 e2 f2 g2 g1"},
+            {tag: "an inner rook castles by its file letter", fen: "4k3/8/8/8/8/8/8/R1R1K3", castling: "C",
+                from: "e1", chess960: true, targets: "c1 d1 d2 e2 f2 f1"},
+            {tag: "Q names the outermost rook, here blocked", fen: "4k3/8/8/8/8/8/8/R1R1K3", castling: "Q",
+                from: "e1", chess960: true, targets: "d1 d2 e2 f2 f1"},
+            {tag: "an own piece on the king's landing square blocks", fen: "4k3/8/8/8/8/8/8/RKB5",
+                castling: "Q", from: "b1", chess960: true, targets: "a2 b2 c2"},
+            {tag: "black Chess960 king castles onto its rook", fen: "rk6/8/8/8/8/8/8/4K3", castling: "q",
+                from: "b8", chess960: true, targets: "a8 a7 b7 c7 c8"},
             {tag: "king beside its own pieces after e4", fen: afterE4.split(" ")[0], castling: "KQkq",
                 from: "e1", targets: "e2"},
             {tag: "pawn recaptures on an attacked own knight", fen: pinned.split(" ")[0], castling: "KQkq",
@@ -104,10 +120,11 @@ TestCase {
     }
 
     function test_premoveTargets(row) {
-        var targets = Premove.premoveTargets(pieces(row.fen), row.castling, row.from)
+        var chess960 = row.chess960 === true
+        var targets = Premove.premoveTargets(pieces(row.fen), row.castling, row.from, chess960)
         compare(sorted(targets), sorted(row.targets.split(" ")))
         for (var i = 0; i < targets.length; i++)
-            verify(Premove.canPremove(pieces(row.fen), row.castling, row.from, targets[i]), targets[i])
+            verify(Premove.canPremove(pieces(row.fen), row.castling, row.from, targets[i], chess960), targets[i])
     }
 
     function test_canPremoveNeedsAPieceAndAMove() {
@@ -128,6 +145,9 @@ TestCase {
         compare(Premove.castlingDestination(map, "e1", "h8"), "h8")
         compare(Premove.castlingDestination(map, "a1", "e1"), "e1")
         compare(Premove.castlingDestination(pieces("r3k2r/8/8/8/8/8/8/R2K3R"), "d1", "h1"), "h1")
+        // Chess960 posts every castle as king onto rook.
+        compare(Premove.castlingDestination(map, "e1", "h1", true), "h1")
+        compare(Premove.castlingDestination(map, "e8", "a8", true), "a8")
     }
 
     function test_impossiblePremoveIsRefused() {
@@ -219,6 +239,59 @@ TestCase {
             compare(board.pendingPremove, null)
         }
         compare(board.selectedSquare, row.selected)
+    }
+
+    // Lichess takes a Chess960 castle only as king onto rook, even from e1
+    // with rooks on a and h, so the premove keeps that form and fires as the
+    // move the backend lists; king two squares is no castle there.
+    function test_chess960CastlingPremove_data() {
+        return [
+            {tag: "drag onto the h-rook", gesture: true, to: "h1"},
+            {tag: "tap onto the a-rook", gesture: false, to: "a1"}
+        ]
+    }
+
+    function test_chess960CastlingPremove(row) {
+        var fen = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1"
+        var snapshot = state([fen], [], "black")
+        snapshot.variant = "chess960"
+        endpoint.reply(snapshot)
+        board.premovesEnabled = true
+        compare(board.chess960, true)
+        board.onSquareTapped("e1")
+        compare(sorted(board.targetsFrom("e1")), ["a1", "d1", "f1", "h1"])
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e1")
+        board.onSquareTapped("g1")
+        compare(board.pendingPremove, null)
+        if (row.gesture) {
+            board.onBoardGesture("e1", row.to)
+        } else {
+            board.onSquareTapped("e1")
+            board.onSquareTapped(row.to)
+        }
+        compare([board.pendingPremove.from, board.pendingPremove.to], ["e1", row.to])
+        var after = state([fen, "r3k2r/1ppppppp/p7/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 2"], ["a6"], "white")
+        after.variant = "chess960"
+        after.legal_moves = [{from: "e1", to: "h1", promotion: null}, {from: "e1", to: "a1", promotion: null}]
+        endpoint.reply(after)
+        compare(sentMoves().length, 1)
+        compare([sentMoves()[0].from, sentMoves()[0].to], ["e1", row.to])
+    }
+
+    // Every BoardState names the variant: one that names none is a
+    // Standard or From Position game, whose castles premove as before.
+    function test_theVariantFollowsEachBoardState() {
+        var fen = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1"
+        var snapshot = state([fen], [], "black")
+        snapshot.variant = "chess960"
+        endpoint.reply(snapshot)
+        compare(board.chess960, true)
+        endpoint.reply(state([fen], [], "black"))
+        compare(board.chess960, false)
+        board.premovesEnabled = true
+        board.onBoardGesture("e1", "h1")
+        compare(board.pendingPremove.to, "g1")
     }
 
     function test_castlingPremoveFiresAsTheLegalKingMove() {

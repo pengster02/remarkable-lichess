@@ -340,6 +340,11 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
     once at all three sizes, the code beside its steps
     (`test_landscapeScanCodeSitsBesideItsSteps`,
     `test_landscapeTokenEntryShowsAtOnce`).
+  - New game also reported 0 findings while it took 3 pages on the Move,
+    4 with a custom clock or days, page 1 holding only the mode picker. It
+    is now one page in every mode at all three sizes: the mode picker runs
+    four across, with the time tiles in a left column and the rest of the
+    form in a right one (`test_landscapeFitsEachModeOnOnePage`).
 
 ## 3. Screen-by-screen critique
 

@@ -222,6 +222,12 @@ TestCase {
                 taps: ["e1", "h1"], from: "e1", to: "g1", promotion: null, title: "Confirm O-O",
                 after: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 b kq - 1 1", san: "O-O",
                 pieces: {e1: "", f1: "wR", g1: "wK", h1: ""}, trays: [[], []]},
+            // Chess960 lists and posts the castle as king onto rook.
+            {tag: "Chess960 castling onto the rook", fen: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1",
+                legal: [{from: "e1", to: "h1", promotion: null, san: "O-O"}], variant: "chess960",
+                taps: ["e1", "h1"], from: "e1", to: "h1", promotion: null, title: "Confirm O-O",
+                after: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 b kq - 1 1", san: "O-O",
+                pieces: {e1: "", f1: "wR", g1: "wK", h1: ""}, trays: [[], []]},
             {tag: "promotion to the chosen piece", fen: "3r3k/4P3/8/8/8/8/8/K7 w - - 0 1",
                 legal: [{from: "e7", to: "d8", promotion: "q", san: "exd8=Q+"},
                         {from: "e7", to: "d8", promotion: "n", san: "exd8=N"}],
@@ -239,7 +245,7 @@ TestCase {
     function test_previewShowsCastlingPromotionAndCheck(data) {
         app.setConfirmMoves("always")
         open(realtime({fen: data.fen, legal_moves: data.legal, position_history: [data.fen], last_move: null,
-                       captured_by_white: [], captured_by_black: []}))
+                       captured_by_white: [], captured_by_black: [], variant: data.variant}))
         board.onSquareTapped(data.taps[0])
         board.onSquareTapped(data.taps[1])
         if (data.choose) findChild(board, "promotionLoader").item.chosen(data.choose)

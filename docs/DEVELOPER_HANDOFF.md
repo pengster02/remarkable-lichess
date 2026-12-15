@@ -602,6 +602,26 @@ Minimum emulator smoke test:
   a form that followed the code's laid-out width fed back into itself
   (binding loops on `tokenQrRoom` and the form's width). Portrait sign-in
   captures are pixel-identical.
+- New game in landscape (`SeekScreen.sideBySide`: width over height, and at
+  least sixteen touch targets across, so a narrower wide area keeps one column
+  and pages). Stacked, the Move at 1696×954 showed only the mode picker on
+  page 1 of 3, or of 4 with a custom clock. Now each mode is one page:
+  - the mode picker runs four across (`SeekModePicker.columns`);
+  - under it, `seekFormColumns` holds two panes. The time control tiles go on
+    the left, four across with Days filling the rest of the last row
+    (`TimeControlGrid.daysInline`, `daysWidth`), as tall as five across with
+    Days on a row of its own. Everything else goes on the right: the
+    opponent or strength, the custom or days steppers, Opponents, Casual or
+    Rated and color, and the notes. The right pane takes 55% of the width,
+    about the portrait form's width on the Move, so its rows keep their
+    portrait proportions and no label is cut short ("Random" was at half
+    width).
+  `placeFormSections` moves the sections in landscape. Moving an item back
+  appends it to its old parent, so turning back to portrait re-appends every
+  child of the form and of the time section in the order recorded at
+  completion, through a holder item rather than null, whose missing width
+  the children's bindings would read (`test_turningPutsTheFormBack`).
+  Portrait New game captures are pixel-identical.
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+"). A game a
   start event adds before the next read goes where lila's `Pov.priority`
@@ -947,9 +967,22 @@ Minimum emulator smoke test:
 - Cached `GameSession::board_state` advances the active clock from the last
   stream snapshot. As on Lichess, main clocks start with the second ply. Keep that correction when changing Resume behavior; stream
   clocks update on game events, not once per second.
-- Live rules currently support the Standard and From Position variant keys.
-  Adding another variant requires matching `shakmaty` rules and castling/UCI
-  handling before loosening the explicit guard.
+- Live rules currently support the Standard, From Position and Chess960
+  variant keys. Adding another variant requires matching `shakmaty` rules and
+  castling/UCI handling before loosening the explicit guard.
+- Castles reach the board in two forms. Outside Chess960, a castle from e1/e8
+  with an a/h rook is listed as the king's two-square move (Lichess's
+  UciDump), and any other castle as king onto rook. In Chess960 every castle
+  is king onto rook, even from e1. A tap or drag of the king onto its own rook
+  (`BoardScreen.moveDestination`) sends the rook square when the legal list
+  holds it, and otherwise translates to the two-square move. Explore's list,
+  which the backend builds from the FEN alone, is read the same way. A
+  premove has no list for your next turn, so it reads the BoardState's
+  `variant` (`BoardScreen.chess960`) and keeps king onto rook only in
+  Chess960. Its castling right comes from the FEN's castling field: a file
+  letter, or K/Q for the outermost rook on that side (X-FEN, as shakmaty
+  writes it). An own piece on any square the king or rook crosses or lands
+  on rules the premove out.
 - Keep cosmetic animation out. Explicitly trigger network-heavy analysis panels.
 - Use `DisplayMethodArea.Fast` only for frequently changing regions such as
   clocks; the PC emulator does not reproduce real e-ink waveform behavior.

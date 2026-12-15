@@ -26,6 +26,9 @@ Item {
     // Days per move instead of a clock, for actions that accept it.
     property bool correspondenceAvailable: false
     property bool correspondenceSelected: false
+    // Days in the rest of the last row of tiles rather than a row of its
+    // own, where a narrow grid of four keeps the height of five across.
+    property bool daysInline: false
     signal presetChosen(int minutes, int increment)
     signal customChosen()
     signal correspondenceChosen()
@@ -39,12 +42,16 @@ Item {
         return -1
     }
     readonly property bool customActive: !correspondenceActive && selectedIndex < 0
-    readonly property int rows: Math.ceil((presets.length + 1) / Math.max(1, columns)) + (correspondenceAvailable ? 1 : 0)
+    readonly property int lastRowTiles: (presets.length + 1) % Math.max(1, columns)
+    readonly property bool daysTile: correspondenceAvailable && daysInline && lastRowTiles > 0
+    readonly property int rows: Math.ceil((presets.length + 1) / Math.max(1, columns)) +
+        (correspondenceAvailable && !daysTile ? 1 : 0)
     // Whole pixels: fractional tiles blur their borders and can clip the last column.
     readonly property int tileWidth: Math.floor((width - (columns - 1) * tiles.spacing) / Math.max(1, columns))
     readonly property int tileHeight: theme.touchTarget + theme.spacingXs
     // The Days tile spans a whole row, edge to edge with the clock tiles.
     readonly property int rowWidth: columns * tileWidth + (columns - 1) * tiles.spacing
+    readonly property int daysWidth: daysTile ? rowWidth - lastRowTiles * (tileWidth + tiles.spacing) : rowWidth
     // Narrow tiles step the clock down a size; fitting below that keeps a
     // wider device font from clipping "Custom" or "30+20".
     readonly property int clockFontSize: tileWidth >= theme.touchTarget * 2.2 ? theme.fontLarge : theme.fontBody
@@ -98,7 +105,7 @@ Item {
 
             objectName: days ? "timeControlDays" : custom ? "timeControlCustom" : "timeControl_" + clock
             visible: !days || grid.correspondenceAvailable
-            width: days ? grid.rowWidth : grid.tileWidth
+            width: days ? grid.daysWidth : grid.tileWidth
             height: grid.tileHeight
             focusPolicy: Qt.NoFocus
             checkable: false
