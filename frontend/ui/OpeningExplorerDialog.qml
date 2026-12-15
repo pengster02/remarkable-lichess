@@ -6,6 +6,8 @@ AppDialog {
     title: "Opening explorer"
     pageByRow: true
     property string database: "masters"
+    // False for a Chess960 game: only Lichess's own games are offered.
+    property bool mastersOffered: true
     property var lookup: null
     property bool coolingDown: false
     property string cooldownMessage: ""
@@ -64,10 +66,22 @@ AppDialog {
     SegmentedControl {
         objectName: "openingDatabaseSelector"
         width: parent.width
+        visible: dialog.mastersOffered
         darkMode: dialog.darkMode
         value: dialog.database
         options: [{id: "masters", label: "Masters"}, {id: "lichess", label: "Lichess rated"}]
         onSelected: (database) => dialog.databaseSelected(database)
+    }
+
+    Text {
+        objectName: "openingDatabaseNote"
+        width: parent.width
+        visible: !dialog.mastersOffered
+        text: "Lichess rated Chess960 games"
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSmall
+        color: theme.textMuted
+        wrapMode: Text.Wrap
     }
 
     Text {

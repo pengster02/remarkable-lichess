@@ -202,13 +202,18 @@ Rectangle {
     onCloudFenChanged: showCloudLine = false
     property bool showOpeningExplorer: false
     property string openingDatabase: "masters"
+    // Lichess's opening explorer keeps Chess960 games apart, and Masters
+    // holds none (lila offers it for Standard only), so a Chess960 review
+    // reads Lichess's own Chess960 games whatever was chosen for others.
+    readonly property bool chess960Review: !!game && game.variant === "chess960"
+    readonly property string explorerDatabase: chess960Review ? "lichess" : openingDatabase
     property var openingLookups: ({})
     property var pendingOpeningLookup: null
     property bool openingExplorerCoolingDown: false
     property string openingExplorerCooldownMessage: ""
     readonly property string openingPositionKey: JSON.stringify(
         [currentIndex, currentFen(), exploreMode ? variationMoves : []])
-    readonly property string openingLookupKey: openingDatabase + openingPositionKey
+    readonly property string openingLookupKey: explorerDatabase + openingPositionKey
     readonly property var currentOpeningLookup: openingLookups[openingLookupKey] || null
     readonly property bool canTryOpeningMove: pendingAnalysisRequestId === 0 && variationStoreState !== "loading"
     onOpeningPositionKeyChanged: showOpeningExplorer = false
@@ -1098,7 +1103,7 @@ Rectangle {
         var cache = Object.assign({}, openingLookups)
         if (pendingOpeningLookup) delete cache[pendingOpeningLookup.key]
         var requestId = nextRequestId()
-        pendingOpeningLookup = {key: openingLookupKey, requestId: requestId, database: openingDatabase, fen: fen}
+        pendingOpeningLookup = {key: openingLookupKey, requestId: requestId, database: explorerDatabase, fen: fen}
         cache[openingLookupKey] = {phase: "pending"}
         openingLookups = cache
         // The path identifies transposed openings. FEN alone can omit their name,
@@ -1106,7 +1111,7 @@ Rectangle {
         var played = moves.slice(0, currentIndex)
         if (exploreMode) played = played.concat(variationMoves)
         backendSender({type: "RequestOpeningExplorer", request_id: requestId, review_id: reviewRequestId,
-                       database: openingDatabase, fen: fen, root_fen: fens[0], played_san: played})
+                       database: explorerDatabase, fen: fen, root_fen: fens[0], played_san: played})
     }
 
     function handleOpeningReply(msg) {
@@ -2065,7 +2070,8 @@ Rectangle {
         anchors.fill: parent
         visible: gameReviewScreen.showOpeningExplorer
         darkMode: gameReviewScreen.darkMode
-        database: gameReviewScreen.openingDatabase
+        database: gameReviewScreen.explorerDatabase
+        mastersOffered: !gameReviewScreen.chess960Review
         lookup: gameReviewScreen.currentOpeningLookup
         coolingDown: gameReviewScreen.openingExplorerCoolingDown
         cooldownMessage: gameReviewScreen.openingExplorerCooldownMessage
