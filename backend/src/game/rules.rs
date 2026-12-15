@@ -10,8 +10,14 @@ use shakmaty::{
 /// any other castle is king-takes-rook, because king-two-squares would read as
 /// an ordinary king step (scalachess Position.castle, isChess960).
 pub(crate) fn lichess_uci(m: Move) -> UciMove {
+    variant_uci(m, false)
+}
+
+/// `lichess_uci` for a game's variant: Chess960 takes every castle as
+/// king-takes-rook, even with the king on e1 and its rooks on a and h.
+pub(crate) fn variant_uci(m: Move, chess960: bool) -> UciMove {
     match m {
-        Move::Castle { king, rook } if king.file() != File::E || !matches!(rook.file(), File::A | File::H) => {
+        Move::Castle { king, rook } if chess960 || king.file() != File::E || !matches!(rook.file(), File::A | File::H) => {
             UciMove::from_chess960(m)
         }
         _ => UciMove::from_standard(m),
@@ -37,6 +43,11 @@ pub struct GameAdvance {
 }
 
 pub fn legal_moves(pos: &Chess) -> Vec<LegalMove> {
+    variant_legal_moves(pos, false)
+}
+
+/// `legal_moves` with castles spelled for the game's variant (`variant_uci`).
+pub(crate) fn variant_legal_moves(pos: &Chess, chess960: bool) -> Vec<LegalMove> {
     pos.legal_moves()
         .iter()
         .map(|&m| {
@@ -51,7 +62,7 @@ pub fn legal_moves(pos: &Chess) -> Vec<LegalMove> {
             // raw Move carries. Reading the squares straight off the UciMove::Normal
             // fields skips the old to_string()-then-slice, which allocated a UCI
             // String plus three more for from/to/promotion on every legal move.
-            match lichess_uci(m) {
+            match variant_uci(m, chess960) {
                 UciMove::Normal { from, to, promotion } => LegalMove {
                     from: from.to_string(),
                     to: to.to_string(),
@@ -74,8 +85,16 @@ pub fn legal_moves(pos: &Chess) -> Vec<LegalMove> {
         .collect()
 }
 
+// Chess960 plays by standard rules from a shuffled back rank, with the
+// king-takes-rook castling a From Position start can also have.
 pub(crate) fn supports_variant(key: &str) -> bool {
-    matches!(key, "standard" | "fromPosition")
+    matches!(key, "standard" | "fromPosition" | "chess960")
+}
+
+/// A variant whose games start from their own position, which a replay
+/// needs from Lichess rather than assume the standard start.
+pub(crate) fn starts_from_own_position(key: &str) -> bool {
+    matches!(key, "fromPosition" | "chess960")
 }
 
 pub fn starting_position(initial_fen: &str) -> Result<Chess> {

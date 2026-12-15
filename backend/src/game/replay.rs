@@ -1,4 +1,4 @@
-use super::rules::{lichess_uci, resolve_uci_move, starting_position, supports_variant};
+use super::rules::{lichess_uci, resolve_uci_move, starting_position, starts_from_own_position, supports_variant};
 use crate::lichess::models::OpeningExplorerSourceMove;
 use crate::protocol::{OpeningExplorerData, OpeningExplorerMove};
 use anyhow::{Context, Result};
@@ -64,7 +64,7 @@ pub fn replay_export(
     // but wrong line, and parsing a separate PGN duplicates the JSON export.
     let initial = match initial_fen {
         Some(fen) => starting_position(fen)?,
-        None if variant == Some("fromPosition") => anyhow::bail!("The game export is missing its starting position"),
+        None if variant.is_some_and(starts_from_own_position) => anyhow::bail!("The game export is missing its starting position"),
         None => Chess::default(),
     };
     replay_from_position(initial, moves)
@@ -456,7 +456,11 @@ mod tests {
     #[test]
     fn an_unknown_variant_or_missing_custom_start_cannot_create_a_wrong_board() {
         assert!(fens_for_export(Some("fromPosition"), None, &[]).is_err());
-        assert!(fens_for_export(Some("chess960"), Some("startpos"), &[]).is_err());
+        assert!(fens_for_export(Some("chess960"), None, &[]).is_err());
+        assert!(fens_for_export(Some("atomic"), Some("startpos"), &[]).is_err());
+        let shuffled = "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1";
+        let castled = fens_for_export(Some("chess960"), Some(shuffled), &["O-O".to_owned()]);
+        assert!(castled.is_err(), "the king's own rook is in the way at the start");
         assert_eq!(fens_for_export(Some("standard"), None, &[]).unwrap(), fens_for_moves(&[]).unwrap());
     }
 }

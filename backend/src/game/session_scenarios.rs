@@ -13,7 +13,7 @@
 //! agree with an independent replay of the moves Lichess sent.
 
 use super::*;
-use crate::game::rules::{lichess_uci, replay_uci_game};
+use crate::game::rules::{lichess_uci, replay_uci_game, variant_legal_moves, variant_uci};
 use crate::lichess::models::GameWinner;
 use shakmaty::fen::Fen;
 use shakmaty::{CastlingMode, EnPassantMode};
@@ -48,6 +48,11 @@ const START_POSITIONS: &[(&str, &str)] = &[
     ("fromPosition", "1r3kr1/pppppppp/8/8/8/8/PPPPPPPP/1R3KR1 w GBgb - 0 1"),
     // Chess960 setup with the king next to its rook.
     ("fromPosition", "rk4r1/pppppppp/8/8/8/8/PPPPPPPP/RK4R1 w GAga - 0 1"),
+    // Chess960 itself, which castles only king-takes-rook: from the f-file,
+    // from a full back rank, and from e1 with the rooks on a and h.
+    ("chess960", "1r3kr1/pppppppp/8/8/8/8/PPPPPPPP/1R3KR1 w GBgb - 0 1"),
+    ("chess960", "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1"),
+    ("chess960", "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1"),
     // An en passant capture is available at once.
     ("fromPosition", "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"),
     // Pawns one step from promotion on both sides.
@@ -110,7 +115,11 @@ fn full_json_against(variant: &str, fen: &str, moves: &[String], my_color: Color
         Color::White => (me, them),
         Color::Black => (them, me),
     };
-    let name = if variant == "standard" { "Standard" } else { "From Position" };
+    let name = match variant {
+        "standard" => "Standard",
+        "chess960" => "Chess960",
+        _ => "From Position",
+    };
     serde_json::from_value(serde_json::json!({
         "type": "gameFull",
         "id": "scenario",
@@ -194,7 +203,8 @@ impl ClientModel {
 
 /// Every view of the game agrees with an independent replay of `moves`.
 fn check(session: &GameSession, client: &ClientModel, message: &BackendMessage,
-         fen: &str, moves: &[String], context: &str) {
+         variant: &str, fen: &str, moves: &[String], context: &str) {
+    let chess960 = variant == "chess960";
     let replay = replay_uci_game(fen, &moves.join(" ")).unwrap();
     let replay_fen = Fen::from_position(&replay.position, EnPassantMode::Legal).to_string();
     assert_eq!(Fen::from_position(&session.position, EnPassantMode::Legal).to_string(), replay_fen,
@@ -218,7 +228,7 @@ fn check(session: &GameSession, client: &ClientModel, message: &BackendMessage,
     assert_eq!(captured_by_white.as_ref(), replay.captured_by_white.as_slice(), "{context}: white totals");
     assert_eq!(captured_by_black.as_ref(), replay.captured_by_black.as_slice(), "{context}: black totals");
     if session.state.status == "started" && !session.awaiting_final_position {
-        let expected = crate::game::rules::legal_moves(&replay.position);
+        let expected = variant_legal_moves(&replay.position, chess960);
         assert_eq!(legal.as_ref(), expected.as_slice(), "{context}: legal moves");
         assert!(outcome.is_none(), "{context}: an active game has no outcome");
     } else {
@@ -234,7 +244,7 @@ fn check(session: &GameSession, client: &ClientModel, message: &BackendMessage,
     let mut expected_last = None;
     for uci in moves {
         let m = resolve_uci_move(&position, uci).unwrap();
-        let highlighted = session_uci(m).to_string();
+        let highlighted = session_uci(m, chess960).to_string();
         expected_last = Some((highlighted[0..2].to_owned(), highlighted[2..4].to_owned()));
         position.play_unchecked(m);
     }
@@ -323,7 +333,7 @@ fn run_case(seed: u64) {
     let mut client = ClientModel::default();
     let context = format!("seed {seed} ({variant} {fen}) join {join_ply}");
     client.apply(&message, &context);
-    check(&session, &client, &message, fen, &line[..join_ply], &context);
+    check(&session, &client, &message, variant, fen, &line[..join_ply], &context);
 
     let mut ply = join_ply;
     let mut tick = 0;
@@ -366,7 +376,7 @@ fn run_case(seed: u64) {
             // succeeds, then the stream echoes it (sometimes after a stale frame).
             let position = session.position.clone();
             let chosen = resolve_uci_move(&position, &line[ply]).unwrap();
-            let sent = lichess_uci(chosen).to_string();
+            let sent = variant_uci(chosen, variant == "chess960").to_string();
             let (from, to, promotion) = (&sent[0..2], &sent[2..4], sent.get(4..5));
             let uci = session.try_move(from, to, promotion)
                 .unwrap_or_else(|error| panic!("{context}: legal move {sent} refused: {error}"));
@@ -402,7 +412,7 @@ fn run_case(seed: u64) {
             client.apply(message, &context);
         }
         if let Some(message) = delivered.last() {
-            check(&session, &client, message, fen, &line[..ply], &context);
+            check(&session, &client, message, variant, fen, &line[..ply], &context);
         }
     }
 
@@ -413,7 +423,7 @@ fn run_case(seed: u64) {
     let state = state_for(&line, status, winner, tick + 1);
     let message = session.apply_stream_update(state).unwrap().expect("the final frame is delivered");
     client.apply(&message, &context);
-    check(&session, &client, &message, fen, &line, &context);
+    check(&session, &client, &message, variant, fen, &line, &context);
     let BackendMessage::BoardState { outcome: Some(result), .. } = &message else {
         panic!("{context}: the final board carries an outcome")
     };
@@ -428,7 +438,7 @@ fn run_case(seed: u64) {
     let BackendMessage::BoardState { terminal_line_hash: Some(board_hash), .. } = &message else {
         panic!("{context}: the final board carries a line hash")
     };
-    let archive_fen = (fen != "startpos" || variant == "fromPosition").then_some(fen);
+    let archive_fen = (fen != "startpos" || starts_from_own_position(variant)).then_some(fen);
     for spelling in archive_fen.into_iter().flat_map(alternate_spellings).map(Some).chain(
         archive_fen.is_none().then_some(None))
     {
@@ -570,7 +580,7 @@ fn real_games_replay_as_lichess_streamed_them() {
         let variant = game["variant"].as_str().unwrap_or("").to_owned();
         let days = game["daysPerTurn"].as_u64().filter(|_| game["clock"].is_null());
         let clocked = !game["clock"].is_null();
-        if !matches!(variant.as_str(), "standard" | "fromPosition") {
+        if !supports_variant(&variant) {
             continue;
         }
         let fen = game["initialFen"].as_str().unwrap_or("startpos").to_owned();
@@ -653,13 +663,13 @@ fn real_games_replay_as_lichess_streamed_them() {
             let BackendMessage::BoardState { white_time_ms, black_time_ms, .. } = &message else { unreachable!() };
             assert_eq!((*white_time_ms, *black_time_ms), (wtime, btime), "{context}: the clocks Lichess sent");
             client.apply(&message, &context);
-            check(&session, &client, &message, &fen, &uci[..ply], &context);
+            check(&session, &client, &message, &variant, &fen, &uci[..ply], &context);
         }
         let context = format!("{id} final {status}");
         let message = session.apply_stream_update(frame(uci.len(), &status, winner)).unwrap()
             .unwrap_or_else(|| panic!("{context}: the final frame is delivered"));
         client.apply(&message, &context);
-        check(&session, &client, &message, &fen, &uci, &context);
+        check(&session, &client, &message, &variant, &fen, &uci, &context);
         let BackendMessage::BoardState { outcome: Some(result), terminal_line_hash, .. } = &message else {
             panic!("{context}: the final board carries an outcome")
         };
@@ -692,7 +702,7 @@ fn real_games_replay_as_lichess_streamed_them() {
         let agreed = result.reason == "Draw by agreement";
         assert_eq!(termination, if agreed { "Draw" } else { result.reason.as_str() }, "{context}: History's row");
         // Review of the export reaches the line the finished board announced.
-        let archive_fen = (variant == "fromPosition").then_some(fen.as_str());
+        let archive_fen = starts_from_own_position(&variant).then_some(fen.as_str());
         let replay = crate::game::replay::replay_export(Some(&variant), archive_fen, &client.moves)
             .unwrap_or_else(|error| panic!("{context}: review rejects the line: {error:#}"));
         assert_eq!(replay.fens, session.position_history, "{context}");

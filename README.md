@@ -467,8 +467,10 @@ lichess.org and its opening explorer:
   (read from Lichess's game stream for a board no challenge list named, once,
   or again at its next start when refused), a refused draw claim, chat and a
   claimed win (and a claim refused once the opponent is back), leaving a board
-  (a rested draw offer stays rested on return), switching between two games,
-  the Chess960 refusal and a starting position the board cannot replay.
+  (a rested draw offer stays rested on return), switching between two games, a
+  Chess960 game that offers and posts castling as king-takes-rook, even from
+  e1, the refusal of a variant with other rules (Crazyhouse) and a starting
+  position the board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for Lichess to show the board),

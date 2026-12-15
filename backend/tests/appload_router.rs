@@ -60,7 +60,7 @@ fn main() {
             chat_presets_opponent_lines_and_a_claimed_win,
             draw_offers_are_declined_and_accepted_with_a_human,
             abort_add_time_takeback_and_resign_with_a_human,
-            castling_posts_the_kings_move_and_chess960_is_refused,
+            castling_posts_the_kings_move_and_chess960_takes_the_rook,
             a_correspondence_promotion_from_a_set_position,
             garbled_stream_lines_leave_the_game_playable,
             challenges_to_a_friend_by_link_and_declined,
@@ -1804,9 +1804,11 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
 
 /// Castling through the router: the board offers the king's two-square move,
 /// which is what is posted, and Lichess's echo shows the rook moved too. A
-/// live Chess960 game is refused with a reason rather than half-supported.
+/// Chess960 game offers and posts king-takes-rook, the only castle Lichess
+/// takes there, even from the standard squares. A variant with other rules
+/// is refused with a reason rather than half-supported.
 #[cfg(feature = "test-endpoint")]
-fn castling_posts_the_kings_move_and_chess960_is_refused() {
+fn castling_posts_the_kings_move_and_chess960_takes_the_rook() {
     let moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6"];
     let (lichess, mut frontend, mut board) = signed_in_board("castling", &moves, human());
     let castle = board.last["legal_moves"].as_array().unwrap().iter()
@@ -1829,12 +1831,36 @@ fn castling_posts_the_kings_move_and_chess960_is_refused() {
     let (lichess, mut frontend) = signed_in("chess960");
     let mut full = game_full(&[], human());
     full["variant"] = json!({"key": "chess960", "name": "Chess960"});
-    full["initialFen"] = json!("1r3kr1/pppppppp/8/8/8/8/PPPPPPPP/1R3KR1 w GBgb - 0 1");
+    full["initialFen"] = json!("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1");
     frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
     lichess.push(GAME, full);
-    let replies = frontend.read_until("the refused Chess960 game", |replies| has_type(replies, "GameStreamFailed"));
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the Chess960 board", 0);
+    let castles: Vec<(&str, &str)> = board.last["legal_moves"].as_array().unwrap().iter()
+        .filter(|m| m["san"].as_str().is_some_and(|san| san.starts_with("O-O")))
+        .map(|m| (m["from"].as_str().unwrap(), m["to"].as_str().unwrap())).collect();
+    assert_eq!(castles, [("e1", "h1"), ("e1", "a1")], "king-takes-rook only");
+    lichess.route("POST /api/board/game/g1/move/e1h1", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e1", "to": "h1", "request_id": 171,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request("POST /api/board/game/g1/move/e1h1");
+    lichess.push(GAME, game_state(&["e1h1"], "started", None));
+    board.read(&mut frontend, "the castled Chess960 board", 1);
+    assert_eq!(board.sans.last().map(String::as_str), Some("O-O"));
+    assert_eq!(board.last["fen"], "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 b kq - 1 1", "the rook moved too");
+    assert_eq!(board.last["last_move"], json!(["e1", "h1"]));
+    drop((frontend, lichess));
+
+    let (lichess, mut frontend) = signed_in("crazyhouse");
+    let mut full = game_full(&[], human());
+    full["variant"] = json!({"key": "crazyhouse", "name": "Crazyhouse"});
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let replies = frontend.read_until("the refused Crazyhouse game", |replies| has_type(replies, "GameStreamFailed"));
     let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
-    assert_eq!(failed["message"], "Couldn't load this game: Chess960 games are not supported yet", "{failed}");
+    assert_eq!(failed["message"], "Couldn't load this game: Crazyhouse games are not supported yet", "{failed}");
     assert!(!has_type(&replies, "BoardState"), "no half-supported board: {replies:#?}");
     drop((frontend, lichess));
 

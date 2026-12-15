@@ -5,7 +5,7 @@ use crate::game::replay::{
     cloud_first_move, replay_export, review_best_move, review_line_hash, ExportReplay, OpeningExplorerPosition,
 };
 use crate::game::session::{ChallengeRules, GameMemory, GameSession};
-use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, supports_variant};
+use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, starts_from_own_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_give_time_denial, lichess_not_found,
     is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
@@ -1022,7 +1022,7 @@ impl ReviewReplayProof {
             ExportText::Invalid => return Err(ReviewReplayError::InvalidVariant),
         };
         let initial_fen = match &export.initial_fen {
-            ExportText::Missing if self.requires_initial_fen || variant == Some("fromPosition") => {
+            ExportText::Missing if self.requires_initial_fen || variant.is_some_and(starts_from_own_position) => {
                 // The starting position alone can replay a shorter legal line. The
                 // terminal digest verifies it without asking the export to repeat it.
                 Some(self.terminal_initial_fen().ok_or(ReviewReplayError::MissingInitialFen)?)
@@ -3981,7 +3981,7 @@ fn challenge_board_support(terms: &ChallengeTerms) -> BoardSupport {
     };
     // Lichess checks a setup with scalachess's own limits; the board refuses
     // what it cannot replay, rather than accept a game it then cannot open.
-    let from_position = terms.variant.as_ref().is_some_and(|variant| variant.key == "fromPosition");
+    let from_position = terms.variant.as_ref().is_some_and(|variant| starts_from_own_position(&variant.key));
     let unplayable_start = from_position && terms.initial_fen.as_deref()
         .is_some_and(|fen| crate::game::rules::starting_position(fen).is_err());
     match board_support(terms.variant.as_ref(), clock) {
@@ -4024,6 +4024,7 @@ mod challenge_board_support_tests {
         let standard = json!({"key": "standard", "name": "Standard"});
         let atomic = json!({"key": "atomic", "name": "Atomic"});
         let from_position = json!({"key": "fromPosition", "name": "From Position"});
+        let chess960 = json!({"key": "chess960", "name": "Chess960"});
         let unplayable = Unavailable(UNPLAYABLE_START.into());
         let too_fast = Unavailable("Lichess allows Blitz or slower for challenges played on the tablet.".into());
         for (terms, expected) in [
@@ -4042,8 +4043,11 @@ mod challenge_board_support_tests {
             (json!({"variant": from_position, "speed": "rapid", "initialFen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1"}), Playable),
             (json!({"variant": from_position, "speed": "rapid", "initialFen": "4k3/8/8/8/8/8/8/8 w - - 0 1"}), unplayable.clone()),
             (json!({"variant": from_position, "speed": "rapid", "initialFen": "not a fen"}), unplayable.clone()),
-            (json!({"variant": from_position, "initialFen": "4k3/8/8/8/8/8/8/8 w - - 0 1"}), unplayable),
-            // The position matters only to a From Position game.
+            (json!({"variant": from_position, "initialFen": "4k3/8/8/8/8/8/8/8 w - - 0 1"}), unplayable.clone()),
+            (json!({"variant": chess960, "speed": "rapid", "initialFen": "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1"}), Playable),
+            (json!({"variant": chess960, "speed": "rapid", "initialFen": "4k3/8/8/8/8/8/8/8 w - - 0 1"}), unplayable),
+            (json!({"variant": chess960, "speed": "bullet"}), Unavailable("Lichess allows Blitz or slower for challenges played on the tablet.".into())),
+            // The position matters only to a game that starts from its own.
             (json!({"variant": standard, "speed": "rapid", "initialFen": "4k3/8/8/8/8/8/8/8 w - - 0 1"}), Playable),
         ] {
             let actual = challenge_board_support(&serde_json::from_value(terms.clone()).unwrap());
@@ -5974,6 +5978,7 @@ mod game_board_support_tests {
             (json!({"compat": {"board": false}, "speed": "rapid", "variant": standard}), Some(false)),
             (json!({"compat": {"board": true}, "speed": "rapid", "variant": atomic}), Some(false)),
             (json!({"compat": {"board": true}, "speed": "rapid", "variant": standard}), Some(true)),
+            (json!({"compat": {"board": true}, "speed": "rapid", "variant": {"key": "chess960", "name": "Chess960"}}), Some(true)),
             (json!({"compat": {"bot": false}, "source": "pool", "speed": "blitz"}), Some(false)),
             (json!({"source": "position", "opponent": {"ai": 4}, "speed": "blitz", "variant": standard}), Some(true)),
             (json!({"source": "pool", "speed": "rapid"}), None),
@@ -8177,6 +8182,27 @@ mod review_packet_tests {
     use serde_json::json;
     use crate::protocol::{GameAnalysisSummary, MoveAnalysis, ReviewGameDetails, ReviewOpponent, ReviewOutcome};
 
+    // An export may leave out the start of a game that has its own, Chess960
+    // or From Position: the start the finished board named, proven by its
+    // line hash, stands in, whether or not the front end asked for one.
+    #[test]
+    fn an_export_without_its_own_start_replays_from_the_proven_one() {
+        let start = "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1";
+        let proven = replay_export(Some("chess960"), Some(start), &["e4", "e5", "Ne3"]).unwrap();
+        let line_hash = crate::game::replay::review_line_hash(&proven.fens[0], &proven.moves);
+        for variant in ["chess960", "fromPosition"] {
+            let proof = super::ReviewReplayProof {
+                requires_initial_fen: false, expected_initial_fen: Some(proven.fens[0].clone()),
+                expected_line_hash: Some(line_hash.clone()),
+            };
+            let export: GameExport = serde_json::from_value(json!({
+                "id": "own00001", "variant": variant, "moves": "e4 e5 Ne3",
+            })).unwrap();
+            let Ok(verified) = proof.verify(&export) else { panic!("{variant}: the proven start replays") };
+            assert_eq!((verified.replay.fens, verified.initial_fen_inferred), (proven.fens.clone(), false), "{variant}");
+        }
+    }
+
     #[test]
     fn review_packet_checks_the_encoded_byte_boundary() {
         let mut reply = BackendMessage::GameMoves {
@@ -8631,6 +8657,7 @@ mod history_summary_tests {
         for (variant, supported) in [
             (Some("standard"), Some(true)),
             (Some("fromPosition"), Some(true)),
+            (Some("chess960"), Some(true)),
             (Some("crazyhouse"), Some(false)),
             (Some("futureVariant"), Some(false)),
             (None, None),
@@ -9244,7 +9271,7 @@ mod real_review_backtest {
         let (mut reviewed, mut judged, mut lines) = (0, 0, 0);
         for line in std::fs::read_to_string(&path).unwrap().lines().filter(|line| !line.trim().is_empty()) {
             let raw: serde_json::Value = serde_json::from_str(line).unwrap();
-            if !matches!(raw["variant"].as_str(), Some("standard" | "fromPosition")) || raw["analysis"].is_null() {
+            if !raw["variant"].as_str().is_some_and(crate::game::rules::supports_variant) || raw["analysis"].is_null() {
                 continue;
             }
             let id = raw["id"].as_str().unwrap().to_owned();

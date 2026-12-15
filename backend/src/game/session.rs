@@ -1,8 +1,8 @@
 use crate::boot_clock;
 use crate::game::outcome::{final_position_reason, is_threefold, outcome};
 use crate::game::rules::{
-    advance_uci_game, apply_uci_move, captured_piece_code, legal_moves, replay_uci_game_from_position,
-    resolve_uci_move, starting_position, supports_variant,
+    advance_uci_game, apply_uci_move, captured_piece_code, replay_uci_game_from_position, resolve_uci_move,
+    starting_position, starts_from_own_position, supports_variant, variant_legal_moves,
 };
 use crate::lichess::client::CORRESPONDENCE_DAYS;
 use crate::lichess::models::{GameFull, GameState, ParticipantPerspective};
@@ -108,6 +108,9 @@ pub struct GameSession {
     // comparing the rewritten list would rebuild the board on every later frame.
     wire_moves: String,
     king_takes_rook_echo: bool,
+    // Chess960 castles only king-takes-rook, from any squares (scalachess
+    // Position.castle), so its board offers and keeps no king-two-squares form.
+    chess960: bool,
     // scalachess starts the clock with the second ply and Rewind keeps it running.
     // `expiration` covers only lobby, arena, pool and Swiss games.
     clock_started: bool,
@@ -182,9 +185,9 @@ fn next_position_id() -> PositionId {
 /// King-two-squares for a castle from the standard squares, as Lichess accepts
 /// and highlights it outside Chess960. Any other castle only exists as
 /// king-takes-rook; rewriting it would read as an ordinary king step.
-fn session_uci(m: Move) -> UciMove {
+fn session_uci(m: Move, chess960: bool) -> UciMove {
     match m {
-        Move::Castle { king, rook } if matches!((king, rook),
+        Move::Castle { king, rook } if !chess960 && matches!((king, rook),
             (Square::E1, Square::A1 | Square::H1) | (Square::E8, Square::A8 | Square::H8)) =>
             UciMove::from_standard(m),
         _ => UciMove::from_chess960(m),
@@ -192,11 +195,11 @@ fn session_uci(m: Move) -> UciMove {
 }
 
 /// Rewrites a Board API move list into `session_uci` form.
-fn session_uci_moves(mut position: Chess, moves: &str) -> anyhow::Result<String> {
+fn session_uci_moves(mut position: Chess, moves: &str, chess960: bool) -> anyhow::Result<String> {
     let mut normalized = Vec::new();
     for uci in moves.split_whitespace() {
         let m = resolve_uci_move(&position, uci)?;
-        normalized.push(session_uci(m).to_string());
+        normalized.push(session_uci(m, chess960).to_string());
         position.play_unchecked(m);
     }
     Ok(normalized.join(" "))
@@ -249,7 +252,8 @@ fn start_ply(initial_fen: &str) -> usize {
 
 fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<RematchTerms> {
     let your_color = known_color?;
-    if full.tournament_id.is_some() {
+    // New game's form, which a rematch fills, offers no Chess960.
+    if full.tournament_id.is_some() || full.variant.key == "chess960" {
         return None;
     }
     let (minutes, increment, days) = match (&full.clock, full.days_per_turn) {
@@ -637,10 +641,11 @@ impl GameSession {
         // to a player; a challenge from such a position is refused alike.
         let start = starting_position(&full.initial_fen)
             .map_err(|_| anyhow::anyhow!("its starting position can't be played on the tablet"))?;
-        let moves = session_uci_moves(start.clone(), &full.state.moves)?;
+        let chess960 = full.variant.key == "chess960";
+        let moves = session_uci_moves(start.clone(), &full.state.moves, chess960)?;
         let replay = replay_uci_game_from_position(start, &moves)?;
         let position = replay.position;
-        let legal = legal_moves(&position);
+        let legal = variant_legal_moves(&position, chess960);
         let last_move = last_move_from_uci_list(&moves);
         let clock_started = replay.move_history.len() >= 2;
         let known_color = known_player_color(full, my_id);
@@ -659,7 +664,7 @@ impl GameSession {
             takeback_sent: None,
             move_unseen: None,
             initial_fen: full.initial_fen.clone(),
-            review_requires_initial_fen: full.variant.key == "fromPosition",
+            review_requires_initial_fen: starts_from_own_position(&full.variant.key),
             initial_in_check: replay.initial_in_check,
             position,
             legal,
@@ -689,6 +694,7 @@ impl GameSession {
             state_received_at: boot_clock::now(),
             wire_moves: full.state.moves.clone(),
             king_takes_rook_echo: full.variant.key != "standard",
+            chess960,
             clock_started,
             lapsed_draw_offer: None,
             own_draw_offer_plies: Vec::new(),
@@ -739,7 +745,7 @@ impl GameSession {
             rated: Some(full.rated),
             outcome: Box::new(result),
             review_supported: supports_variant(&full.variant.key),
-            review_requires_initial_fen: (full.variant.key == "fromPosition").then_some(true),
+            review_requires_initial_fen: starts_from_own_position(&full.variant.key).then_some(true),
             your_color,
             opponent: your_color.map(|color| Box::new(player_identity(opponent(full, color)))),
         }
@@ -1134,7 +1140,7 @@ impl GameSession {
             // A frame can spell the predicted line differently. Rebuilding it
             // would issue a new position ID and drop a queued premove.
             let start = starting_position(&self.initial_fen)?;
-            let moves = session_uci_moves(start.clone(), &wire_moves)?;
+            let moves = session_uci_moves(start.clone(), &wire_moves, self.chess960)?;
             if moves == self.state.moves {
                 Change::Unchanged
             } else if let Some(uci) = single_appended_move(&self.state.moves, &moves) {
@@ -1162,7 +1168,7 @@ impl GameSession {
                     }
                 }
                 self.position = advance.position;
-                (Some(appended(&self.state.moves, &session_uci(chess_move).to_string())), Delivery::Append(san))
+                (Some(appended(&self.state.moves, &session_uci(chess_move, self.chess960).to_string())), Delivery::Append(san))
             }
             Change::Rebuilt(moves, start) => {
                 let replay = replay_uci_game_from_position(start, &moves)?;
@@ -1196,7 +1202,7 @@ impl GameSession {
             self.own_draw_offer_plies.retain(|&ply| ply < plies);
             self.clock_started |= self.move_history.len() >= 2;
             self.position_id = next_position_id();
-            self.legal = legal_moves(&self.position);
+            self.legal = variant_legal_moves(&self.position, self.chess960);
             self.last_move = last_move_from_uci_list(moves);
         }
         // A takeback that removes plies was accepted, which resets Lichess's
@@ -1234,7 +1240,7 @@ impl GameSession {
         }
         let chess_move = resolve_uci_move(&self.position, uci)?;
         // Predict the frame Lichess will send: UciDump writes e1g1 only for Standard.
-        let echoed = if self.king_takes_rook_echo { UciMove::from_chess960(chess_move) } else { session_uci(chess_move) };
+        let echoed = if self.king_takes_rook_echo { UciMove::from_chess960(chess_move) } else { session_uci(chess_move, false) };
         let mut state = self.state.clone();
         (state.wtime, state.btime) = self.predicted_move_clocks();
         // The clock already runs (lila sends no deadline for a running clock).
@@ -3762,13 +3768,42 @@ mod lichess_round_tests {
 
     #[test]
     fn only_castles_from_the_standard_squares_take_the_two_square_form() {
-        let uci = |king, rook| session_uci(Move::Castle { king, rook }).to_string();
+        let uci = |king, rook| session_uci(Move::Castle { king, rook }, false).to_string();
         assert_eq!(uci(Square::E1, Square::H1), "e1g1");
         assert_eq!(uci(Square::E8, Square::A8), "e8c8");
         // Lichess knows only king-takes-rook for these; f1g1 would be a king step.
         assert_eq!(uci(Square::F1, Square::H1), "f1h1");
         assert_eq!(uci(Square::B1, Square::A1), "b1a1");
         assert_eq!(uci(Square::E1, Square::G1), "e1g1");
+        // Chess960 has no two-square form, even from the standard squares.
+        assert_eq!(session_uci(Move::Castle { king: Square::E1, rook: Square::H1 }, true).to_string(), "e1h1");
+    }
+
+    // A Chess960 start can put the king on e1 and its rooks on a and h; Lichess
+    // still takes only king-takes-rook there (scalachess Position.castle).
+    #[test]
+    fn a_chess960_castle_from_the_standard_squares_is_offered_and_kept_as_king_takes_rook() {
+        let (mut session, _) = GameSession::from_game_full(&full("chess960", CASTLE_START, ""), "my-id").unwrap();
+        let mut castles: Vec<(&str, &str)> = session.legal.iter()
+            .filter(|m| m.san.as_deref().is_some_and(|san| san.starts_with("O-O")))
+            .map(|m| (m.from.as_str(), m.to.as_str())).collect();
+        castles.sort_unstable();
+        assert_eq!(castles, [("e1", "a1"), ("e1", "h1")]);
+        assert_eq!(session.try_move("e1", "g1", None), Err("That move is not legal."));
+        assert_eq!(session.try_move("e1", "h1", None).as_deref(), Ok("e1h1"));
+        session.apply_accepted_move("", "e1h1").unwrap().unwrap();
+        let predicted = session.position_id;
+        assert!(session.apply_stream_update(state("e1h1")).unwrap().is_none_or(|reply| matches!(reply,
+            BackendMessage::BoardState { move_history: None, appended_move: None, .. })));
+        assert_eq!(session.position_id, predicted);
+        assert_eq!(session.state.moves, "e1h1");
+        assert_eq!(session.last_move, Some(("e1".into(), "h1".into())));
+        let reply = board(session.apply_stream_update(state("e1h1 e8a8")).unwrap().unwrap());
+        assert!(matches!(reply, BackendMessage::BoardState {
+            appended_move: Some(ref san), move_history: None, ..
+        } if &**san == "O-O-O"));
+        assert_eq!(session.state.moves, "e1h1 e8a8");
+        assert_eq!(session.position_history.last().unwrap(), "2kr3r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 w - - 2 2");
     }
 
     // scalachess starts the clock with the second ply; expiration only exists
@@ -4215,6 +4250,9 @@ mod rematch_tests {
             json!({"black": {"name": "Anonymous"}}),
             // The account's side is a guess.
             json!({"white": {"id": "someone"}}),
+            // The form has no Chess960, and a standard game is not its rematch.
+            json!({"variant": {"key": "chess960", "name": "Chess960"},
+                "initialFen": "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1"}),
         ] {
             assert!(rematch(&finished(changes.clone()), false).is_null(), "{changes}");
         }
