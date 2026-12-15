@@ -19,6 +19,8 @@ TestCase {
     readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
     readonly property string afterE5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
     readonly property string odds: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1"
+    // One of the 960 starts, as Lichess reports a Chess960 game's.
+    readonly property string start960: "nrbkqbrn/pppppppp/8/8/8/8/PPPPPPPP/NRBKQBRN w KQkq - 0 1"
     readonly property var friendTerms: ({username: "Rival", minutes: 5, increment: 3, rated: true, color: "black"})
 
     property var sentMessages: []
@@ -147,6 +149,32 @@ TestCase {
              mode: "seek", summary: "10+5 Rapid · Rated · Random color",
              expected: function(id) {
                  return {type: "CreateSeek", request_id: id, minutes: 10, increment: 5, rated: true, color: "random"}
+             }},
+            // A Chess960 rematch keeps its start, as lila's Rematcher does
+            // for a first rematch, and stays rated with a clock.
+            {tag: "friend, Chess960",
+             request: {kind: "challenge", username: "Rival", minutes: 5, increment: 3, rated: true, color: "black",
+                       fen: testCase.start960, variant: "chess960"},
+             mode: "challenge", summary: "Rival · 5+3 Blitz · Rated · Chess960 · Black",
+             expected: function(id) {
+                 return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 5, increment: 3,
+                         rated: true, color: "black", fen: testCase.start960, variant: "chess960"}
+             }},
+            {tag: "computer, Chess960",
+             request: {kind: "computer", level: 4, minutes: 10, increment: 0, color: "white", fen: testCase.start960,
+                       variant: "chess960"},
+             mode: "computer",
+             expected: function(id) {
+                 return {type: "ChallengeAi", request_id: id, level: 4, minutes: 10, increment: 0, color: "white",
+                         fen: testCase.start960, variant: "chess960"}
+             }},
+            // lila's New opponent seeks the game's variant again (hookLike).
+            {tag: "new opponent, Chess960",
+             request: {kind: "seek", minutes: 10, increment: 5, rated: true, variant: "chess960"},
+             mode: "seek", summary: "10+5 Rapid · Rated · Chess960 · Random color",
+             expected: function(id) {
+                 return {type: "CreateSeek", request_id: id, minutes: 10, increment: 5, rated: true, color: "random",
+                         variant: "chess960"}
              }}
         ]
     }
@@ -325,6 +353,40 @@ TestCase {
         verify(send.mapToItem(screen, 0, 0).y >= pager.y + pager.height)
     }
 
+    // The start note takes the variant's place and names the Chess960
+    // start; choosing Standard drops it, and a plain game follows.
+    function test_aChess960RematchKeepsItsStart() {
+        var screen = openWith({kind: "challenge", username: "Rival", minutes: 5, increment: 3, rated: true,
+                               color: "black", fen: start960, variant: "chess960"})
+        compare(screen.variant, "chess960")
+        verify(screen.rated)
+        verify(!findChild(screen, "variantControl").visible)
+        screen.handleMessage({type: "ChallengeCreateFailed", request_id: sentMessages[0].request_id,
+                              message: "Rival does not accept challenges right now."})
+        verify(waitForRendering(screen))
+        var note = findChild(screen, "seekStartPositionNote")
+        verify(note.visible)
+        compare(note.text, "Same Chess960 start as the last game.")
+        verify(!findChild(screen, "variantControl").visible)
+        // Rated keeps the start: Lichess rates a Chess960 one.
+        screen.rated = false
+        screen.rated = true
+        verify(screen.startFenApplies)
+        // Another mode drops it, and the variant shows again.
+        screen.selectMode("computer")
+        screen.selectMode("challenge")
+        verify(!screen.startFenApplies)
+        var control = findChild(screen, "variantControl")
+        verify(control.visible)
+        compare(control.value, "chess960")
+        // A Standard rematch from a position stays From Position.
+        var other = openWith({kind: "challenge", username: "Rival", minutes: 10, increment: 0, rated: false,
+                              color: "white", fen: odds})
+        compare(other.variant, "standard")
+        compare(findChild(other, "seekStartPositionNote").text, "Starts from the last game's position.")
+        other.cancelWaiting()
+    }
+
     function test_anotherModeDropsThePosition() {
         var screen = openWith({kind: "computer", level: 2, minutes: 10, increment: 0, color: "white", fen: odds})
         compare(sentMessages[0].fen, odds)
@@ -471,6 +533,35 @@ TestCase {
         compare(JSON.stringify(sent), JSON.stringify(Object.assign({type: data.type, request_id: sent.request_id},
                                                                    expected)))
         verify(!SeekMemory.hasQueuedGame())
+        findChild(app, "screenLoader").item.cancelWaiting()
+    }
+
+    // A Chess960 game's result card replays Chess960: Rematch from its
+    // start, New opponent as a fresh Chess960 seek.
+    function test_aChess960GameIsReplayedAsChess960_data() {
+        return [
+            {tag: "rematch", button: "rematchButton", type: "CreateChallenge",
+             expected: {username: "Rival", minutes: 10, increment: 5, rated: true, color: "black",
+                        fen: testCase.start960, variant: "chess960"}},
+            {tag: "new opponent", button: "newOpponentButton", type: "CreateSeek",
+             expected: {minutes: 10, increment: 5, rated: true, color: "random", variant: "chess960"}}
+        ]
+    }
+
+    function test_aChess960GameIsReplayedAsChess960(data) {
+        openApp()
+        endpoint.reply(finished({username: "Rival", minutes: 10, increment: 5, rated: true, color: "black",
+                                 fen: start960, variant: "chess960", new_opponent: true}))
+        var button = resultButton(data.button)
+        verify(button.visible && waitForRendering(button))
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(button, button.width / 2, button.height / 2)
+        tryVerify(function() { return screenSource().indexOf("SeekScreen.qml") >= 0 })
+        tryVerify(function() { return sentOfType(data.type).length === 1 })
+        var sent = Object.assign({}, sentOfType(data.type)[0])
+        delete sent.type
+        delete sent.request_id
+        compare(sent, data.expected)
         findChild(app, "screenLoader").item.cancelWaiting()
     }
 
