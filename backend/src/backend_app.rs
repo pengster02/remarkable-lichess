@@ -371,6 +371,7 @@ struct BoardStreamAccount {
     home_games: Arc<AccountGames>,
     credential_rejected: Arc<AtomicBool>,
     game_memory: GameMemories,
+    chat_presets: SentPresets,
 }
 
 // What Lichess keeps for each recent game but never streams (see
@@ -1894,11 +1895,13 @@ async fn settle_chat(
     presets: &SentPresets,
 ) -> Option<BackendMessage> {
     let result = client.write_player_chat(&game_id, preset).await;
-    presets.settle(&game_id, preset, result.is_ok());
+    let sent = presets.settle(&game_id, preset, result.is_ok());
     let text = preset.text().to_owned();
     match result {
         Ok(()) => Some(BackendMessage::ChatSent { game_id, text }),
         Err(error) if is_unauthorized(&error) => None,
+        // The game stream showed it posted before the lost answer failed.
+        Err(_) if sent => Some(BackendMessage::ChatSent { game_id, text }),
         // Shown on the board after "Not sent ·", so in words, not as a URL and status.
         Err(error) => Some(BackendMessage::ChatFailed { game_id, text, message: user_facing_reason(&error) }),
     }
@@ -2567,6 +2570,7 @@ impl LichessBackend {
             home_games: account.home_games.clone(),
             credential_rejected: account.credential_rejected.clone(),
             game_memory: self.game_memory.clone(),
+            chat_presets: self.chat_presets.clone(),
         };
         if self.send_cached_board(replier, &game_id).await { return; }
         if self.game_stream.as_ref().is_some_and(|stream| {
@@ -7172,7 +7176,13 @@ fn spawn_game_stream(
                                             }
                                         })
                                 }
-                                GameStreamMessage::Chat(line) => chat_line_reply(&game_id, &line, guard.as_ref()),
+                                GameStreamMessage::Chat(line) => match chat::own_preset(&line, &account.player_id) {
+                                    // Reported once, for a preset whose answer was lost.
+                                    Some(preset) => account.chat_presets.confirm(&game_id, preset).then(|| {
+                                        BackendMessage::ChatSent { game_id: game_id.clone(), text: preset.text().to_owned() }
+                                    }),
+                                    None => chat_line_reply(&game_id, &line, guard.as_ref()),
+                                },
                             };
                             if let Some(mut m) = board_msg {
                                 let terminal = matches!(&m, BackendMessage::BoardState { outcome: Some(_), .. });
@@ -9284,7 +9294,7 @@ mod chat_tests {
             .expect(1).mount(&server).await;
         Mock::given(method("POST")).and(path("/api/board/game/g2/chat"))
             .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({"error": "Not your game"})))
-            .expect(1).mount(&server).await;
+            .expect(2).mount(&server).await;
         Mock::given(method("POST")).and(path("/api/board/game/g3/chat"))
             .respond_with(ResponseTemplate::new(401))
             .expect(1).mount(&server).await;
@@ -9311,6 +9321,11 @@ mod chat_tests {
             other => panic!("expected ChatFailed, got {other:?}"),
         }
         assert_eq!(presets.claim("g2", wp), PresetClaim::Post, "a failed preset can be tried again");
+        // Unless the game stream showed it posted while the answer was lost.
+        assert!(!presets.confirm("g2", wp));
+        assert_eq!(settle_chat(&client, "g2".into(), wp, &presets).await,
+            Some(BackendMessage::ChatSent { game_id: "g2".into(), text: "Well played".into() }));
+        assert_eq!(presets.claim("g2", wp), PresetClaim::Sent);
 
         // A refused credential signs the account out instead of answering.
         assert_eq!(admit_chat("g3", "Well played", true, Some(("g3", true)), &presets), Ok(wp));
@@ -9321,7 +9336,7 @@ mod chat_tests {
         assert_eq!(settle_chat(&client, "g4".into(), wp, &presets).await,
             Some(BackendMessage::ChatFailed { game_id: "g4".into(), text: "Well played".into(),
                 message: "Lichess is limiting requests. Wait before trying again.".into() }));
-        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+        assert_eq!(server.received_requests().await.unwrap().len(), 5);
     }
 }
 

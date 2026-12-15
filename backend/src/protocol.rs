@@ -1249,6 +1249,10 @@ pub enum BackendMessage {
         // A typed mode can clear buffered deltas. Parsing the description is locale-sensitive,
         // and a finish-only flag can miss the first snapshot or arrive out of order.
         rated: bool,
+        // "chess960" or "fromPosition", left out for Standard: a premoved
+        // castle is king-takes-rook only in Chess960.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        variant: Option<&'static str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         review_requires_initial_fen: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2811,6 +2815,7 @@ mod tests {
         let msg = BackendMessage::BoardState {
             game_id: "g1".into(),
             rated: false,
+            variant: None,
             review_requires_initial_fen: None,
             terminal_line_hash: None,
             terminal_snapshot_available: false,

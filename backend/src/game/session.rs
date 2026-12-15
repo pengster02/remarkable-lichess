@@ -54,6 +54,10 @@ pub struct GameSession {
     // Lichess answers before its round goes back (BotPlayer.setTakeback tells
     // the round and returns), so moves wait until a board shows it.
     takeback_sent: Option<(usize, Instant)>,
+    // A takeback offer or acceptance in flight, at this many plies, and
+    // whether a board has shown it since: the opponent's next move can clear
+    // the offer before the answer arrives, as the tablet's board also counts.
+    takeback_ask: Option<(usize, bool)>,
     // When a move whose answer was lost (it may have been played) was rolled
     // back: moves wait until Lichess shows the board.
     move_unseen: Option<Instant>,
@@ -536,6 +540,11 @@ fn to_board_state(
     BackendMessage::BoardState {
         game_id: session.game_id.clone(),
         rated: session.rated,
+        variant: if session.chess960 {
+            Some("chess960")
+        } else {
+            session.review_requires_initial_fen.then_some("fromPosition")
+        },
         review_requires_initial_fen: session.review_requires_initial_fen.then_some(true),
         terminal_line_hash: state.is_terminal().then(|| {
             super::replay::review_line_hash(&session.position_history[0], &session.move_history).into_boxed_str()
@@ -669,6 +678,7 @@ impl GameSession {
             pending_move: None,
             pending_game_action: None,
             takeback_sent: None,
+            takeback_ask: None,
             move_unseen: None,
             initial_fen: full.initial_fen.clone(),
             review_requires_initial_fen: starts_from_own_position(&full.variant.key),
@@ -1222,6 +1232,7 @@ impl GameSession {
         state.moves = moves.unwrap_or_else(|| std::mem::take(&mut self.state.moves));
         self.wire_moves = wire_moves;
         self.state = state;
+        self.note_takeback_shown();
         self.release_seen_takeback();
         self.move_unseen = None;
         self.note_own_draw_offer();
@@ -1287,6 +1298,8 @@ impl GameSession {
     pub fn inherit_pending_requests(&mut self, previous: &mut Self, board: &mut BackendMessage) {
         if self.position_history.first() == previous.position_history.first() {
             self.takeback_sent = previous.takeback_sent.take();
+            self.takeback_ask = previous.takeback_ask.take();
+            self.note_takeback_shown();
             self.release_seen_takeback();
         }
         if self.position_history.first() == previous.position_history.first() {
@@ -1333,6 +1346,8 @@ impl GameSession {
             return None;
         }
         let (cancel_on_drop, canceled) = oneshot::channel();
+        let takeback_yes = request.action == GameAction::Takeback && accept == Some(true);
+        self.takeback_ask = takeback_yes.then_some((self.move_history.len(), false));
         self.pending_game_action = Some(PendingGameAction { request, accept, _cancel_on_drop: cancel_on_drop });
         Some(canceled)
     }
@@ -1382,6 +1397,10 @@ impl GameSession {
     /// TAKEBACK_ECHO_WAIT passes. `plies` is the count when it was asked for:
     /// Lichess may stream the takeback before the answer is seen here.
     pub fn mark_takeback_sent(&mut self, plies: usize) {
+        // Only this ask's own answer marks it: one action is in flight at a time.
+        if self.takeback_ask.take().is_some_and(|(_, shown)| shown) {
+            return;
+        }
         self.takeback_sent = Some((plies, boot_clock::now()));
         self.release_seen_takeback();
     }
@@ -1390,9 +1409,19 @@ impl GameSession {
         self.move_history.len()
     }
 
-    fn release_seen_takeback(&mut self) {
+    fn takeback_shows(&self, plies: usize) -> bool {
         let proposing = if self.your_color == "black" { self.state.btakeback } else { self.state.wtakeback };
-        if self.takeback_sent.is_some_and(|(plies, _)| self.move_history.len() < plies || proposing) {
+        self.move_history.len() < plies || proposing
+    }
+
+    fn note_takeback_shown(&mut self) {
+        if let Some((plies, shown)) = self.takeback_ask {
+            self.takeback_ask = Some((plies, shown || self.takeback_shows(plies)));
+        }
+    }
+
+    fn release_seen_takeback(&mut self) {
+        if self.takeback_sent.is_some_and(|(plies, _)| self.takeback_shows(plies)) {
             self.takeback_sent = None;
         }
     }
@@ -3345,6 +3374,48 @@ mod tests {
         session.apply_state_update(frame("e2e4 e7e5", true)).unwrap();
         session.mark_takeback_sent(session.ply_count());
         assert!(session.try_move("g1", "f3", None).is_ok(), "the offer already shows");
+        // It can show while the answer is on its way, and the opponent's move
+        // clear it before the answer lands; a board shows it either way.
+        let offer = || GameActionRequest::new(GameAction::Takeback, Some(7));
+        let mut full = sample_full("e2e4");
+        full.rated = false;
+        for shown in ["e2e4", ""] {
+            let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+            let asked_at = session.ply_count();
+            let _canceled = session.begin_game_action(offer(), Some(true)).unwrap();
+            session.apply_state_update(frame(shown, shown == "e2e4")).unwrap();
+            session.apply_state_update(frame("e2e4 e7e5", false)).unwrap();
+            session.cancel_game_action();
+            session.mark_takeback_sent(asked_at);
+            assert_eq!(session.try_move("g1", "f3", None), Ok("g1f3".into()), "{shown:?}");
+        }
+        // Only a board since this ask counts, and across a reconnect too.
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.apply_state_update(frame("e2e4", true)).unwrap();
+        session.apply_state_update(frame("e2e4 e7e5", false)).unwrap();
+        let asked_at = session.ply_count();
+        let _canceled = session.begin_game_action(offer(), Some(true)).unwrap();
+        session.cancel_game_action();
+        session.mark_takeback_sent(asked_at);
+        assert_eq!(session.try_move("g1", "f3", None), wait);
+        let (mut asking, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let asked_at = asking.ply_count();
+        let _canceled = asking.begin_game_action(offer(), Some(true)).unwrap();
+        asking.apply_state_update(frame("e2e4", true)).unwrap();
+        let (mut reconnected, mut board) = GameSession::from_game_full(&sample_full("e2e4 e7e5"), "my-id").unwrap();
+        reconnected.inherit_pending_requests(&mut asking, &mut board);
+        reconnected.cancel_game_action();
+        reconnected.mark_takeback_sent(asked_at);
+        assert!(reconnected.try_move("g1", "f3", None).is_ok());
+        let (mut asking, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let _canceled = asking.begin_game_action(offer(), Some(true)).unwrap();
+        let (mut reconnected, mut board) = GameSession::from_game_full(&sample_full(""), "my-id").unwrap();
+        reconnected.inherit_pending_requests(&mut asking, &mut board);
+        reconnected.apply_state_update(frame("d2d4 d7d5", false)).unwrap();
+        reconnected.cancel_game_action();
+        reconnected.mark_takeback_sent(asked_at);
+        assert!(reconnected.try_move("g1", "f3", None).is_ok(), "the snapshot went back");
+        let full = sample_full("e2e4 e7e5");
 
         // A reconnect's snapshot before the takeback keeps the wait.
         let (mut sent, _) = GameSession::from_game_full(&full, "my-id").unwrap();
@@ -3749,6 +3820,7 @@ mod lichess_round_tests {
     fn from_position_castle_highlights_the_king_destination() {
         let (session, _) = GameSession::from_game_full(&full("fromPosition", CASTLE_START, "e1h1"), "my-id").unwrap();
         assert_eq!(session.last_move, Some(("e1".into(), "g1".into())));
+        assert!(matches!(session.board_state(), BackendMessage::BoardState { variant: Some("fromPosition"), .. }));
 
         let (mut session, _) = GameSession::from_game_full(&full("fromPosition", CASTLE_START, "a2a3"), "my-id").unwrap();
         let reply = board(session.apply_stream_update(state("a2a3 e8a8")).unwrap().unwrap());
@@ -3810,6 +3882,7 @@ mod lichess_round_tests {
         } if &**san == "O-O-O"));
         assert_eq!(session.state.moves, "e1h1 e8a8");
         assert_eq!(session.position_history.last().unwrap(), "2kr3r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 w - - 2 2");
+        assert!(matches!(reply, BackendMessage::BoardState { variant: Some("chess960"), .. }));
     }
 
     // scalachess starts the clock with the second ply; expiration only exists

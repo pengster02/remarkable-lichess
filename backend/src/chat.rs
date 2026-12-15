@@ -72,6 +72,14 @@ pub fn opponent_line(game_id: &str, line: &ChatLine, opponent_id: Option<&str>) 
 /// those is empty. Combining marks stacked on one character, which would
 /// paint above and below the line's slot, keep the first three: pointed
 /// Hebrew's dagesh, shin dot and vowel, the most a common script stacks.
+/// A preset this player posted, as the game stream echoes it back: proof
+/// Lichess took it, even when the POST's answer was lost.
+pub fn own_preset(line: &ChatLine, player_id: &str) -> Option<ChatPreset> {
+    (line.room == ChatRoom::Player && line.username.eq_ignore_ascii_case(player_id))
+        .then(|| ChatPreset::parse(&line.text))
+        .flatten()
+}
+
 fn one_line(text: &str) -> Option<String> {
     let mut stacked = 0;
     let visible = text.chars()
@@ -147,17 +155,36 @@ impl SentPresets {
         }
     }
 
-    /// Settles a claimed preset: kept as sent, or released so it can be retried.
-    pub fn settle(&self, game_id: &str, preset: ChatPreset, sent: bool) {
+    /// Settles a claimed preset: kept as sent, or released so it can be
+    /// retried unless the game stream showed it meanwhile. Whether it was sent.
+    pub fn settle(&self, game_id: &str, preset: ChatPreset, sent: bool) -> bool {
         let mut logs = self.0.lock().expect("chat preset log poisoned");
         let Some(log) = logs.iter_mut().find(|log| log.game_id == game_id) else {
-            return;
+            return sent;
         };
         if sent {
             log.presets.insert(preset, true);
-        } else {
+        } else if log.presets.get(&preset) == Some(&false) {
             log.presets.remove(&preset);
         }
+        log.presets.get(&preset) == Some(&true)
+    }
+
+    /// A preset the game stream showed as posted. True when nothing here
+    /// was waiting to report it: one lost, or sent from elsewhere.
+    pub fn confirm(&self, game_id: &str, preset: ChatPreset) -> bool {
+        let mut logs = self.0.lock().expect("chat preset log poisoned");
+        let index = match logs.iter().position(|log| log.game_id == game_id) {
+            Some(index) => index,
+            None => {
+                if logs.len() >= SENT_LOG_GAMES {
+                    logs.remove(0);
+                }
+                logs.push(SentLog { game_id: game_id.to_owned(), presets: BTreeMap::new() });
+                logs.len() - 1
+            }
+        };
+        logs[index].presets.insert(preset, true).is_none()
     }
 }
 
@@ -244,6 +271,30 @@ mod tests {
         assert_eq!(sent.claim("g2", hello), PresetClaim::Post);
         sent.settle("g1", gg, true);
         assert_eq!(sent.claim("g2", gg), PresetClaim::Post);
+    }
+
+    // Lichess can post a line whose answer is lost; the game stream echoes
+    // this player's own lines, which settles it as sent.
+    #[test]
+    fn the_streams_echo_of_a_preset_marks_it_sent() {
+        let gg = ChatPreset::parse("Good game").unwrap();
+        assert_eq!(own_preset(&line(ChatRoom::Player, "Alice", "Good game"), "alice"), Some(gg));
+        assert_eq!(own_preset(&line(ChatRoom::Player, "Bob", "Good game"), "alice"), None);
+        assert_eq!(own_preset(&line(ChatRoom::Spectator, "alice", "Good game"), "alice"), None);
+        assert_eq!(own_preset(&line(ChatRoom::Player, "alice", "good game!"), "alice"), None);
+        let sent = SentPresets::default();
+        // Echoed while in flight: the post's own answer reports it.
+        assert_eq!(sent.claim("g1", gg), PresetClaim::Post);
+        assert!(!sent.confirm("g1", gg));
+        assert!(sent.settle("g1", gg, false), "a lost answer cannot free it");
+        assert_eq!(sent.claim("g1", gg), PresetClaim::Sent);
+        assert!(!sent.confirm("g1", gg), "reported once");
+        // Echoed after its post failed, or sent from elsewhere: reported now.
+        assert_eq!(sent.claim("g2", gg), PresetClaim::Post);
+        assert!(!sent.settle("g2", gg, false));
+        assert!(sent.confirm("g2", gg));
+        assert!(sent.confirm("g3", gg));
+        assert_eq!(sent.claim("g3", gg), PresetClaim::Sent);
     }
 
     // Next game, or Back then Resume, opens a fresh board: going to another

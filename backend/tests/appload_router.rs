@@ -1549,6 +1549,7 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     for (room, username, text) in [
         ("spectator", "someone", "spectator line"),
         ("player", "Me", "my own echo"),
+        ("player", "Me", "Have fun!"),
         ("player", "lichess", "Takeback sent"),
         ("player", "Opp", "you too!\n\u{202e}gg\twp"),
     ] {
@@ -1559,6 +1560,13 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert_eq!(lines[0]["username"], "Opp");
     assert_eq!(lines[0]["text"], "you too! gg wp", "control and direction marks are gone");
+    // Our own preset in the stream, posted where no answer came back (or on
+    // the website), counts as sent: the board says so, and it goes no more.
+    assert!(sent(&replies, "Have fun!"), "{replies:#?}");
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Have fun!"}));
+    frontend.read_until("the echoed preset", |replies| sent(replies, "Have fun!"));
+    let chats = lichess.requests().iter().filter(|request| request.ends_with("/chat")).count();
+    assert_eq!(chats, 1, "the echoed preset is not posted: {:#?}", lichess.requests());
 
     // A Board-API opponent who leaves and comes back gets no "back" event
     // (RoundAsyncActor.setOnline serves web players only); their move ends
@@ -1825,6 +1833,7 @@ fn castling_posts_the_kings_move_and_chess960_takes_the_rook() {
     board.read(&mut frontend, "the castled board", played.len());
     assert_eq!(board.sans.last().map(String::as_str), Some("O-O"));
     assert_eq!(board.last["fen"], "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4", "the rook moved too");
+    assert!(board.last.get("variant").is_none(), "Standard is left out");
     // The backend goes before its mock Lichess, so no stream breaks mid-line.
     drop((frontend, lichess));
 
@@ -1840,6 +1849,7 @@ fn castling_posts_the_kings_move_and_chess960_takes_the_rook() {
         .filter(|m| m["san"].as_str().is_some_and(|san| san.starts_with("O-O")))
         .map(|m| (m["from"].as_str().unwrap(), m["to"].as_str().unwrap())).collect();
     assert_eq!(castles, [("e1", "h1"), ("e1", "a1")], "king-takes-rook only");
+    assert_eq!(board.last["variant"], "chess960", "a premoved castle takes the rook");
     lichess.route("POST /api/board/game/g1/move/e1h1", 200, json!({"ok": true}));
     frontend.send(json!({
         "type": "MakeMove", "from": "e1", "to": "h1", "request_id": 171,
