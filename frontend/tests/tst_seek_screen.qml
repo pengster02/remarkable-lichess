@@ -2226,7 +2226,10 @@ TestCase {
         verify(seek.showingSetup)
         verify(findChild(seek, "seekErrorText").visible)
 
-        seek.rated = false
+        // Casual settles it, and the refusal goes.
+        tap(findChild(seek, "gameTypeControl"), 0.25)
+        compare(seek.rated, false)
+        compare(seek.formError, "")
         send.clicked()
         compare(sentMessages.length, 1)
         compare(sentMessages[0].rated, false)

@@ -287,6 +287,10 @@ Rectangle {
         // A Chess960 start can be rated; any other position cannot.
         if (rated && !chess960) startFen = ""
     }
+    // The refusal goes once casual, a clock or Standard settles it.
+    onChess960RatedWithoutClockChanged: {
+        if (!chess960RatedWithoutClock && formError === chess960RatedMessage) formError = ""
+    }
     // A Rematch's start belongs to its variant.
     onVariantChanged: {
         rememberChoices()
