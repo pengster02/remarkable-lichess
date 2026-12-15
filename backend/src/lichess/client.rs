@@ -86,7 +86,9 @@ fn checked_correspondence_days(days: u32) -> Result<u32> {
 
 /// The ratings Lichess can hold: lila's Glicko floor and ceiling
 /// (`Glicko.minRating` 400, `Glicko.maxRating` 4000). A seek's opponent range
-/// stays inside them; beyond them it would only describe nobody.
+/// stays inside them; beyond them it would only describe nobody. lila pairs
+/// a range by `RatingRange.contains`, which takes a low end of 400 as no lower
+/// limit and a high end of 2900 or more as no upper one (the board says so).
 pub const SEEK_RATING_RANGE_BOUNDS: (u32, u32) = (400, 4000);
 
 /// Why a seek's opponent range cannot be sent, if it cannot. lila's form
