@@ -164,7 +164,8 @@ lichess.org and its opening explorer:
   claimed win (and a claim refused once the opponent is back), leaving a board
   (a rested draw offer stays rested on return), switching between two games, a
   Chess960 game that offers and posts castling as king-takes-rook, even from
-  e1, the refusal of a variant with other rules (Crazyhouse) and a starting
+  e1, and whose Rematch is a Chess960 challenge, the refusal of a variant with
+  other rules (Crazyhouse, and Atomic for a new challenge) and a starting
   position the board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a

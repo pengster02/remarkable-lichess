@@ -1851,6 +1851,40 @@ fn castling_posts_the_kings_move_and_chess960_takes_the_rook() {
     assert_eq!(board.sans.last().map(String::as_str), Some("O-O"));
     assert_eq!(board.last["fen"], "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R4RK1 b kq - 1 1", "the rook moved too");
     assert_eq!(board.last["last_move"], json!(["e1", "h1"]));
+    // Its Rematch is a Chess960 challenge; a start Lichess would not take as
+    // one of the 960 is left for Lichess to pick.
+    lichess.push(GAME, game_state(&["e1h1"], "resign", Some("white")));
+    let replies = frontend.read_until("the finished Chess960 board", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["rematch"].is_object())
+    });
+    let finished = replies.iter().rev().find(|reply| reply["type"] == "BoardState" && reply["rematch"].is_object()).unwrap();
+    let rematch = &finished["rematch"];
+    assert_eq!(rematch, &json!({
+        "username": "Opp", "minutes": 10, "increment": 0, "rated": false, "color": "black", "variant": "chess960",
+    }), "{finished}");
+    lichess.stream("POST /api/challenge/Opp");
+    let mut challenge = rematch.clone();
+    challenge["type"] = json!("CreateChallenge");
+    challenge["request_id"] = json!(172);
+    frontend.send(challenge);
+    lichess.push("POST /api/challenge/Opp", json!({"id": "re960", "url": "https://lichess.org/re960", "status": "created"}));
+    frontend.read_until("the Chess960 rematch", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["request_id"] == 172)
+    });
+    let body = lichess.body_of("POST /api/challenge/Opp").unwrap_or_default();
+    assert!(body.contains("variant=chess960") && !body.contains("fen="), "{body}");
+    // Another variant is refused before anything is posted.
+    let asked = lichess.requests().len();
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "Opp", "minutes": 10, "increment": 0, "rated": false,
+        "color": "white", "variant": "atomic", "request_id": 173,
+    }));
+    let replies = frontend.read_until("the refused variant", |replies| {
+        replies.iter().any(|reply| reply["request_id"] == 173 && reply["type"] == "ChallengeCreateFailed")
+    });
+    let refused = replies.iter().find(|reply| reply["request_id"] == 173).unwrap();
+    assert_eq!(refused["message"], "Choose Standard or Chess960 for tablet play.", "{refused}");
+    assert!(lichess.requests()[asked..].iter().all(|request| !request.contains("/api/challenge/")), "{:#?}", lichess.requests());
     drop((frontend, lichess));
 
     let (lichess, mut frontend) = signed_in("crazyhouse");

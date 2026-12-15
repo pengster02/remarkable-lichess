@@ -187,11 +187,15 @@ pub enum FrontendMessage {
         color: String,
         #[serde(default)]
         rating_range: Option<RatingRange>,
+        #[serde(default)]
+        variant: Option<String>,
         request_id: Option<u32>,
     },
     // `fen` restarts a game from a position (a Rematch of one). The challenge
     // specs take it for unrated games (FromPositionFEN.yaml), and Lichess makes
     // a non-initial position From Position itself (lila ApiConfig.autoVariant).
+    // `variant` is "standard" (the default) or "chess960", whose `fen`, if any,
+    // must be one of its starts; every creation message takes it.
     CreateChallenge {
         username: String,
         #[serde(default)]
@@ -204,6 +208,8 @@ pub enum FrontendMessage {
         color: String,
         #[serde(default)]
         fen: Option<String>,
+        #[serde(default)]
+        variant: Option<String>,
         request_id: Option<u32>,
     },
     ChallengeAi {
@@ -218,6 +224,8 @@ pub enum FrontendMessage {
         color: Option<String>,
         #[serde(default)]
         fen: Option<String>,
+        #[serde(default)]
+        variant: Option<String>,
         request_id: Option<u32>,
     },
     #[serde(alias = "CancelSeek")]
@@ -315,7 +323,14 @@ pub enum FrontendMessage {
     // the same minutes/increment/rated fields as CreateSeek/CreateChallenge; no
     // `color` field since the *joiner* picks color by which of urlWhite/urlBlack
     // they open, not the creator (see BackendMessage::OpenChallengeCreated).
-    CreateOpenChallenge { minutes: u32, increment: u32, rated: bool, request_id: Option<u32> },
+    CreateOpenChallenge {
+        minutes: u32,
+        increment: u32,
+        rated: bool,
+        #[serde(default)]
+        variant: Option<String>,
+        request_id: Option<u32>,
+    },
     // Sent when GameHistoryScreen's user taps a finished game's row -- backend
     // fetches its full move list and replays it once (see game::replay), so
     // GameReviewScreen can navigate purely by array indexing, no chess logic
@@ -725,9 +740,14 @@ pub struct RematchTerms {
     pub rated: bool,
     // The side the account takes in the rematch: the one it did not play.
     pub color: &'static str,
-    // A From Position game's start, which its rematch keeps.
+    // A From Position or Chess960 game's start, which its rematch keeps, as
+    // Lichess's own first Chess960 rematch does (lila Rematcher).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fen: Option<String>,
+    // "chess960" for a Chess960 game, to send back in the creation message;
+    // none for Standard and From Position.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<&'static str>,
     // The game came from an open seek (lobby or pool) at a speed this device
     // seeks (Rapid or slower), so a seek with the same clock and mode finds a
     // new opponent.
@@ -736,6 +756,15 @@ pub struct RematchTerms {
 }
 
 impl RematchTerms {
+    /// lila ApiConfig.validRated: no rated From Position challenge, and a
+    /// variant other than Standard (Chess960) is rated only with a clock.
+    pub fn may_be_rated(&self) -> bool {
+        match self.variant {
+            Some(_) => self.days.is_none(),
+            None => self.fen.is_none(),
+        }
+    }
+
     pub fn challenges_opponent(&self) -> bool {
         self.username.is_some() || self.level.is_some()
     }
@@ -2214,7 +2243,7 @@ mod tests {
                     days: None,
                     color: color.map(str::to_owned),
                     fen: None,
-                    request_id: Some(7),
+                    variant: None, request_id: Some(7),
                 },
             );
         }
@@ -2229,27 +2258,27 @@ mod tests {
             parse(r#"{"type":"CreateSeek","days":3,"rated":true,"request_id":4}"#),
             FrontendMessage::CreateSeek {
                 minutes: 0, increment: 0, days: Some(3), rated: true, color: "random".into(), rating_range: None,
-                request_id: Some(4),
+                variant: None, request_id: Some(4),
             },
         );
         assert_eq!(
             parse(r#"{"type":"CreateChallenge","username":"friend","days":7,"rated":false,"color":"white","request_id":5}"#),
             FrontendMessage::CreateChallenge {
                 username: "friend".into(), minutes: 0, increment: 0, days: Some(7), rated: false,
-                color: "white".into(), fen: None, request_id: Some(5),
+                color: "white".into(), fen: None, variant: None, request_id: Some(5),
             },
         );
         assert_eq!(
             parse(r#"{"type":"ChallengeAi","level":2,"days":14,"color":"black","request_id":6}"#),
             FrontendMessage::ChallengeAi {
-                level: 2, minutes: 0, increment: 0, days: Some(14), color: Some("black".into()), fen: None, request_id: Some(6),
+                level: 2, minutes: 0, increment: 0, days: Some(14), color: Some("black".into()), fen: None, variant: None, request_id: Some(6),
             },
         );
         assert_eq!(
             parse(r#"{"type":"CreateSeek","days":4,"rated":false}"#),
             FrontendMessage::CreateSeek {
                 minutes: 0, increment: 0, days: Some(4), rated: false, color: "random".into(), rating_range: None,
-                request_id: None,
+                variant: None, request_id: None,
             },
         );
         // Real-time requests are unchanged.
@@ -2257,7 +2286,7 @@ mod tests {
             parse(r#"{"type":"CreateSeek","minutes":10,"increment":5,"rated":false,"color":"black"}"#),
             FrontendMessage::CreateSeek {
                 minutes: 10, increment: 5, days: None, rated: false, color: "black".into(), rating_range: None,
-                request_id: None,
+                variant: None, request_id: None,
             },
         );
     }
@@ -2272,14 +2301,14 @@ mod tests {
                 "rated": false, "color": "black", "fen": ODDS, "request_id": 9})),
             FrontendMessage::CreateChallenge {
                 username: "Friend".into(), minutes: 10, increment: 5, days: None, rated: false,
-                color: "black".into(), fen: Some(ODDS.into()), request_id: Some(9),
+                color: "black".into(), fen: Some(ODDS.into()), variant: None, request_id: Some(9),
             },
         );
         assert_eq!(
             parse(serde_json::json!({"type": "ChallengeAi", "level": 4, "days": 3, "color": "white", "fen": ODDS})),
             FrontendMessage::ChallengeAi {
                 level: 4, minutes: 0, increment: 0, days: Some(3), color: Some("white".into()),
-                fen: Some(ODDS.into()), request_id: None,
+                fen: Some(ODDS.into()), variant: None, request_id: None,
             },
         );
     }
@@ -2295,14 +2324,14 @@ mod tests {
                 "rating_range":{"min":1320,"max":1720},"request_id":3}"#).unwrap(),
             FrontendMessage::CreateSeek {
                 minutes: 10, increment: 0, days: None, rated: true, color: "random".into(),
-                rating_range: Some(RatingRange { min: 1320, max: 1720 }), request_id: Some(3),
+                rating_range: Some(RatingRange { min: 1320, max: 1720 }), variant: None, request_id: Some(3),
             },
         );
         assert_eq!(
             parse(r#"{"type":"CreateSeek","days":3,"rated":false,"rating_range":{"min":1300,"max":2100}}"#).unwrap(),
             FrontendMessage::CreateSeek {
                 minutes: 0, increment: 0, days: Some(3), rated: false, color: "random".into(),
-                rating_range: Some(RatingRange { min: 1300, max: 2100 }), request_id: None,
+                rating_range: Some(RatingRange { min: 1300, max: 2100 }), variant: None, request_id: None,
             },
         );
         assert!(matches!(
@@ -2337,7 +2366,7 @@ mod tests {
                 r#"{"type":"CreateOpenChallenge","minutes":10,"increment":0,"rated":false}"#
             )
             .unwrap(),
-            FrontendMessage::CreateOpenChallenge { minutes: 10, increment: 0, rated: false, request_id: None }
+            FrontendMessage::CreateOpenChallenge { minutes: 10, increment: 0, rated: false, variant: None, request_id: None }
         );
         let json = serde_json::to_string(&BackendMessage::OpenChallengeCreated {
             game_id: "ovdODEHx".into(),

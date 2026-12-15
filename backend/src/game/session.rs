@@ -1,8 +1,8 @@
 use crate::boot_clock;
 use crate::game::outcome::{final_position_reason, is_threefold, outcome};
 use crate::game::rules::{
-    advance_uci_game, apply_uci_move, captured_piece_code, replay_uci_game_from_position, resolve_uci_move,
-    starting_position, starts_from_own_position, supports_variant, variant_legal_moves,
+    advance_uci_game, apply_uci_move, captured_piece_code, is_chess960_start, replay_uci_game_from_position,
+    resolve_uci_move, starting_position, starts_from_own_position, supports_variant, variant_legal_moves,
 };
 use crate::lichess::client::CORRESPONDENCE_DAYS;
 use crate::lichess::models::{GameFull, GameState, ParticipantPerspective};
@@ -252,8 +252,7 @@ fn start_ply(initial_fen: &str) -> usize {
 
 fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<RematchTerms> {
     let your_color = known_color?;
-    // New game's form, which a rematch fills, offers no Chess960.
-    if full.tournament_id.is_some() || full.variant.key == "chess960" {
+    if full.tournament_id.is_some() {
         return None;
     }
     let (minutes, increment, days) = match (&full.clock, full.days_per_turn) {
@@ -267,6 +266,11 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
     };
     let opponent = opponent(full, your_color);
     let fen = (full.variant.key == "fromPosition" && full.initial_fen != "startpos").then(|| full.initial_fen.clone());
+    // A Chess960 rematch repeats the start with the sides swapped, as
+    // Lichess's own first one does (lila Rematcher); one Lichess would not
+    // take as a Chess960 start is left for it to pick.
+    let chess960 = full.variant.key == "chess960";
+    let chess960_start = chess960.then(|| full.initial_fen.clone()).filter(|fen| is_chess960_start(fen));
     // lila's API challenge forms take increments up to 180 s, as its lobby
     // does (SetupForm.api.clockMapping, HookConfig.validateIncrement).
     let challengeable = increment.is_none_or(|seconds| seconds <= MAX_INCREMENT_SECONDS);
@@ -275,17 +279,20 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
     let username = opponent.id.as_ref()
         .filter(|_| challengeable && opponent.ai_level.is_none())
         .map(|id| opponent.name.clone().filter(|name| name.eq_ignore_ascii_case(id)).unwrap_or_else(|| id.clone()));
-    Some(RematchTerms {
+    let mut terms = RematchTerms {
         username,
         level: opponent.ai_level.filter(|_| challengeable),
         minutes,
         increment,
         days,
-        rated: full.rated && fen.is_none(),
+        rated: false,
         color: if your_color == "white" { "black" } else { "white" },
-        fen,
+        fen: fen.or(chess960_start),
+        variant: chess960.then_some("chess960"),
         new_opponent: false,
-    })
+    };
+    terms.rated = full.rated && terms.may_be_rated();
+    Some(terms)
 }
 
 struct OfferState {
@@ -730,8 +737,7 @@ impl GameSession {
             return None;
         }
         let mut terms = self.rematch.clone()?;
-        // lila ApiConfig.validRated refuses a rated From Position challenge.
-        terms.rated = self.rated && terms.fen.is_none();
+        terms.rated = self.rated && terms.may_be_rated();
         terms.new_opponent = self.from_seek;
         (terms.challenges_opponent() || terms.new_opponent).then_some(terms)
     }
@@ -4236,6 +4242,26 @@ mod rematch_tests {
         assert_eq!(rematch(&rated, false)["rated"], false);
     }
 
+    // As Lichess's own first Chess960 rematch: the same start, sides swapped.
+    #[test]
+    fn a_chess960_rematch_repeats_its_start_as_chess960() {
+        let start = "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1";
+        let chess960 = json!({"key": "chess960", "name": "Chess960"});
+        assert_eq!(rematch(&finished(json!({"variant": chess960, "initialFen": start})), false), json!({
+            "username": "Bob", "minutes": 10, "increment": 5, "rated": true, "color": "black",
+            "fen": start, "variant": "chess960",
+        }));
+        // Lichess rates a Chess960 challenge only with a clock.
+        let correspondence = finished(json!({
+            "variant": chess960, "initialFen": start, "speed": "correspondence", "clock": null, "daysPerTurn": 3,
+        }));
+        assert_eq!(rematch(&correspondence, false)["rated"], false);
+        // A start Lichess would not take as Chess960 is left for it to pick.
+        let unknown = finished(json!({"variant": chess960, "initialFen": "startpos"}));
+        let terms = rematch(&unknown, false);
+        assert_eq!((terms.get("fen"), &terms["variant"]), (None, &json!("chess960")), "{terms}");
+    }
+
     #[test]
     fn games_the_challenge_form_cannot_repeat_offer_nothing() {
         for changes in [
@@ -4250,9 +4276,6 @@ mod rematch_tests {
             json!({"black": {"name": "Anonymous"}}),
             // The account's side is a guess.
             json!({"white": {"id": "someone"}}),
-            // The form has no Chess960, and a standard game is not its rematch.
-            json!({"variant": {"key": "chess960", "name": "Chess960"},
-                "initialFen": "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1"}),
         ] {
             assert!(rematch(&finished(changes.clone()), false).is_null(), "{changes}");
         }

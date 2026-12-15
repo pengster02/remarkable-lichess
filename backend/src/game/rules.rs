@@ -91,6 +91,25 @@ pub(crate) fn supports_variant(key: &str) -> bool {
     matches!(key, "standard" | "fromPosition" | "chess960")
 }
 
+/// Lichess's test for a Chess960 start (scalachess Chess960.positionNumber):
+/// the FEN exactly as it writes one, Black's back rank mirroring White's, and
+/// that rank one of the 960, with the bishops on opposite colours and the
+/// king between its rooks.
+pub(crate) fn is_chess960_start(fen: &str) -> bool {
+    let fields: Vec<&str> = fen.split(' ').collect();
+    let [board, "w", "KQkq", "-", "0", "1"] = fields.as_slice() else { return false };
+    let ranks: Vec<&str> = board.split('/').collect();
+    let [rank8, "pppppppp", "8", "8", "8", "8", "PPPPPPPP", rank1] = ranks.as_slice() else { return false };
+    let mut pieces = rank8.as_bytes().to_vec();
+    pieces.sort_unstable();
+    let at = |piece: u8| rank8.bytes().enumerate().filter(move |&(_, b)| b == piece).map(|(file, _)| file);
+    let (bishops, rooks): (Vec<usize>, Vec<usize>) = (at(b'b').collect(), at(b'r').collect());
+    let king = at(b'k').next();
+    pieces == b"bbknnqrr" && rank1.bytes().all(|b| b.is_ascii_uppercase()) &&
+        rank1.to_ascii_lowercase() == *rank8 &&
+        bishops[0] % 2 != bishops[1] % 2 && king.is_some_and(|king| rooks[0] < king && king < rooks[1])
+}
+
 /// A variant whose games start from their own position, which a replay
 /// needs from Lichess rather than assume the standard start.
 pub(crate) fn starts_from_own_position(key: &str) -> bool {
@@ -299,6 +318,45 @@ mod tests {
         // Both at once, and still nothing beyond what Lichess accepts.
         assert!(starting_position("r3k2r/8/8/8/8/8/8/4K3 b KQkq e6 0 1").is_ok());
         assert!(starting_position("8/8/8/8/8/8/8/8 w - - 0 1").is_err());
+    }
+
+    // Of the 5040 back ranks the eight pieces can make, Lichess takes 960.
+    #[test]
+    fn chess960_starts_are_the_960_lichess_takes() {
+        fn arrangements(rest: &mut Vec<u8>, rank: &mut Vec<u8>, out: &mut std::collections::BTreeSet<Vec<u8>>) {
+            if rest.is_empty() {
+                out.insert(rank.clone());
+            }
+            for i in 0..rest.len() {
+                let piece = rest.remove(i);
+                rank.push(piece);
+                arrangements(rest, rank, out);
+                rank.pop();
+                rest.insert(i, piece);
+            }
+        }
+        let mut ranks = std::collections::BTreeSet::new();
+        arrangements(&mut b"rrnnbbqk".to_vec(), &mut Vec::new(), &mut ranks);
+        assert_eq!(ranks.len(), 5040);
+        let fen = |rank: &str| format!("{rank}/pppppppp/8/8/8/8/PPPPPPPP/{} w KQkq - 0 1", rank.to_uppercase());
+        let starts = ranks.iter().map(|rank| fen(std::str::from_utf8(rank).unwrap()))
+            .filter(|fen| is_chess960_start(fen)).collect::<Vec<_>>();
+        assert_eq!(starts.len(), 960);
+        assert!(starts.iter().all(|start| starting_position(start).is_ok()));
+        assert!(is_chess960_start(&fen("rnbqkbnr")) && is_chess960_start(&fen("bbqnnrkr")));
+        // Only Lichess's own spelling: no Shredder letters, no move played, the
+        // same rank for both sides, the king between its rooks.
+        for fen in [
+            "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w HFhf - 0 1",
+            "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR b KQkq - 0 1",
+            "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 2",
+            "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BQBNNRKR w KQkq - 0 1",
+            "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/bbqnnrkr w KQkq - 0 1",
+            "bbqnnkrr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNKRR w KQkq - 0 1",
+            "startpos", "",
+        ] {
+            assert!(!is_chess960_start(fen), "{fen}");
+        }
     }
 
     #[test]
