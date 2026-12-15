@@ -170,7 +170,17 @@ impl OpeningExplorerPosition {
 pub fn review_best_move(fen_before: &str, best: &UciMove) -> Option<String> {
     let position = starting_position(fen_before).ok()?;
     let chess_move = best.to_move(&position).ok()?;
-    Some(UciMove::from_standard(chess_move).to_string())
+    Some(arrow_uci(chess_move).to_string())
+}
+
+/// `review_best_move`'s form. A castle whose king stays put (a Chess960 king
+/// already on g1 or c1) has no move of its own to draw, so it points at the
+/// rook instead of from a square to itself.
+fn arrow_uci(chess_move: Move) -> UciMove {
+    match UciMove::from_standard(chess_move) {
+        UciMove::Normal { from, to, .. } if from == to => UciMove::from_chess960(chess_move),
+        uci => uci,
+    }
 }
 
 /// The most plies of Lichess's suggested line Review shows for a judged move.
@@ -185,7 +195,7 @@ pub fn review_best_line(fen_before: &str, variation: &str, best: Option<&str>) -
     let mut line = Vec::new();
     for san in variation.split_whitespace().take(REVIEW_BEST_LINE_PLIES) {
         let Ok(chess_move) = resolve_san(&position, san) else { break };
-        if line.is_empty() && best.is_some_and(|best| UciMove::from_standard(chess_move).to_string() != best) {
+        if line.is_empty() && best.is_some_and(|best| arrow_uci(chess_move).to_string() != best) {
             return None;
         }
         line.push(SanPlus::from_move_and_play_unchecked(&mut position, chess_move).to_string());
@@ -256,6 +266,12 @@ mod tests {
         let chess960 = "1r2k1r1/pppppppp/8/8/8/8/PPPPPPPP/1R2K1R1 w GBgb - 0 1";
         assert_eq!(review_best_move(chess960, &"e1g1".parse().unwrap()).as_deref(), Some("e1g1"));
         assert_eq!(review_best_move(chess960, &"e1b1".parse().unwrap()).as_deref(), Some("e1c1"));
+        // A king already on its castled square points at its rook, not at itself.
+        let king_g1 = "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNN1KR w Kkq - 0 1";
+        assert_eq!(review_best_move(king_g1, &"g1h1".parse().unwrap()).as_deref(), Some("g1h1"));
+        assert_eq!(cloud_first_move(king_g1, "g1h1 a7a6").as_deref(), Some("g1h1"));
+        let line = review_best_line(king_g1, "O-O a5", Some("g1h1")).unwrap();
+        assert_eq!(line, ["O-O", "a5"]);
     }
 
     #[test]
