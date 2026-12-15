@@ -3212,7 +3212,7 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
 /// to sign out; inconsistent counts, a line that does not reach the position
 /// and a plain failure read plainly; a slow lookup is cancelled;
 /// a rate limit is waited out on the tablet. A lookup for a review that is not
-/// open gets no answer.
+/// open gets no answer. A Chess960 review reads Lichess's Chess960 games.
 #[cfg(feature = "test-endpoint")]
 fn the_opening_explorer_answers_refuses_and_waits() {
     const MASTERS: &str = "/explorer/masters";
@@ -3312,6 +3312,38 @@ fn the_opening_explorer_answers_refuses_and_waits() {
     assert!(waiting["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "the wait covers both databases: {waiting}");
     assert_eq!(lichess.requests().iter().filter(|request| request.starts_with("GET /explorer/")).count(), sent,
         "the wait is kept on the tablet: {:#?}", lichess.requests());
+    drop((frontend, lichess));
+
+    // A Chess960 review reads Lichess's own Chess960 games, its castles
+    // spelled king-takes-rook as Lichess plays them; Masters has none.
+    let (lichess, mut frontend) = signed_in("explorer960");
+    lichess.route("GET /game/export/hist0960", 200, json!({
+        "id": "hist0960", "rated": false, "variant": "chess960", "speed": "rapid", "status": "resign", "winner": "white",
+        "createdAt": 1_700_000_000_000u64, "initialFen": "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1",
+        "players": {"white": {"user": {"id": "me", "name": "Me"}, "rating": 1500}, "black": {"user": {"id": "opp", "name": "Opp"}, "rating": 1500}},
+        "moves": "O-O O-O-O", "clock": {"initial": 600, "increment": 0, "totalTime": 600},
+    }));
+    frontend.send(json!({"type": "RequestGameMoves", "game_id": "hist0960", "request_id": 220}));
+    let replies = frontend.read_until("the Chess960 review", |replies| answered(replies, 220));
+    let review = replies.into_iter().find(|reply| reply["request_id"] == 220).unwrap();
+    let chess960_lookup = |request_id: u32, database: &str| json!({
+        "type": "RequestOpeningExplorer", "request_id": request_id, "review_id": 220, "database": database,
+        "fen": review["fens"][2], "root_fen": review["fens"][0], "played_san": ["O-O", "O-O-O"],
+    });
+    lichess.route(&format!("GET {RATED}"), 200, json!({
+        "white": 3, "draws": 0, "black": 1, "moves": [{"uci": "h2h3", "white": 2, "draws": 0, "black": 1}],
+    }));
+    frontend.send(chess960_lookup(221, "lichess"));
+    let stats = answer(&mut frontend, 221);
+    assert_eq!((&stats["type"], &stats["data"]["moves"][0]["san"]), (&json!("OpeningExplorer"), &json!("h3")), "{stats}");
+    let asked = lichess.requests().into_iter().filter(|request| request.starts_with(&format!("GET {RATED}"))).collect::<Vec<_>>();
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+    assert!(asked[0].contains("variant=chess960") && asked[0].contains("play=e1h1%2Ce8a8"), "{asked:#?}");
+    frontend.send(chess960_lookup(222, "masters"));
+    let masters = answer(&mut frontend, 222);
+    assert_eq!((&masters["type"], &masters["message"]), (&json!("OpeningExplorerFailed"),
+        &json!("The Masters database has no Chess960 games. Choose Lichess games.")), "{masters}");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with(&format!("GET {MASTERS}"))), "{:#?}", lichess.requests());
 }
 
 /// The tablet starts while Lichess is failing. The saved sign-in is kept, not

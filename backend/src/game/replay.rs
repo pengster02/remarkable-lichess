@@ -1,4 +1,6 @@
-use super::rules::{lichess_uci, resolve_uci_move, starting_position, starts_from_own_position, supports_variant};
+use super::rules::{
+    lichess_uci, resolve_uci_move, starting_position, starts_from_own_position, supports_variant, variant_uci,
+};
 use crate::lichess::models::OpeningExplorerSourceMove;
 use crate::protocol::{OpeningExplorerData, OpeningExplorerMove};
 use anyhow::{Context, Result};
@@ -107,13 +109,15 @@ pub struct OpeningExplorerPosition {
 }
 
 impl OpeningExplorerPosition {
-    pub fn from_replay(root_fen: &str, played_san: &[String], shown_fen: &str) -> Result<Self> {
+    /// `play` spells castles as the explorer reads them: Chess960 games take
+    /// only king-takes-rook, as Lichess plays them.
+    pub fn from_replay(root_fen: &str, played_san: &[String], shown_fen: &str, chess960: bool) -> Result<Self> {
         let mut position = starting_position(root_fen)?;
         let root_fen = fen_string(&position);
         let mut play = Vec::with_capacity(played_san.len());
         for san in played_san {
             let chess_move = resolve_san(&position, san)?;
-            play.push(lichess_uci(chess_move).to_string());
+            play.push(variant_uci(chess_move, chess960).to_string());
             position.play_unchecked(chess_move);
         }
         anyhow::ensure!(
@@ -304,7 +308,7 @@ mod tests {
     #[test]
     fn opening_explorer_preserves_the_played_path_and_normalizes_castling() {
         let root = "r1bqk2r/ppppbppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 1";
-        let explorer = OpeningExplorerPosition::from_replay(root, &[], root).unwrap();
+        let explorer = OpeningExplorerPosition::from_replay(root, &[], root, false).unwrap();
         let data = serde_json::from_value(serde_json::json!({
             "white": 4, "draws": 2, "black": 3,
             "moves": [
@@ -319,10 +323,10 @@ mod tests {
 
         let played = ["O-O".to_owned()];
         let fens = fens_for_export(Some("fromPosition"), Some(root), &played).unwrap();
-        let explorer = OpeningExplorerPosition::from_replay(root, &played, &fens[1]).unwrap();
+        let explorer = OpeningExplorerPosition::from_replay(root, &played, &fens[1], false).unwrap();
         assert_eq!(explorer.root_fen, root);
         assert_eq!(explorer.play, ["e1g1"]);
-        assert!(OpeningExplorerPosition::from_replay(root, &played, root).is_err());
+        assert!(OpeningExplorerPosition::from_replay(root, &played, root, false).is_err());
     }
 
     #[test]
@@ -330,7 +334,7 @@ mod tests {
         use serde_json::json;
 
         let root = "r3k2r/ppp1pppp/8/3pP3/8/8/PPPP1PPP/R3K2R w KQkq d6 0 3";
-        let explorer = OpeningExplorerPosition::from_replay(root, &[], root).unwrap();
+        let explorer = OpeningExplorerPosition::from_replay(root, &[], root, false).unwrap();
         let data = |moves| serde_json::from_value(json!({"white": 10, "draws": 4, "black": 6, "moves": moves})).unwrap();
         let row = |uci, white, draws, black| json!({"uci": uci, "san": "ignored", "white": white, "draws": draws, "black": black});
         let castle = row("e1h1", 8, 2, 3);
@@ -356,7 +360,7 @@ mod tests {
         use serde_json::json;
 
         let root = "r3k2r/ppp1pppp/8/3pP3/8/8/PPPP1PPP/R3K2R w KQkq d6 0 3";
-        let explorer = OpeningExplorerPosition::from_replay(root, &[], root).unwrap();
+        let explorer = OpeningExplorerPosition::from_replay(root, &[], root, false).unwrap();
         let row = json!({"uci": "e5d6", "white": 2, "draws": 1, "black": 3});
         let decode = |row| serde_json::from_value(json!({
             "white": 10, "draws": 4, "black": 6, "moves": [row]
@@ -418,7 +422,7 @@ mod tests {
             let replay = replay_export(Some("fromPosition"), Some(initial), &[given]).unwrap();
             assert_eq!(replay.moves, [expected]);
             assert_eq!(replay.fens[0], initial);
-            let explorer = OpeningExplorerPosition::from_replay(initial, &replay.moves, &replay.fens[1]).unwrap();
+            let explorer = OpeningExplorerPosition::from_replay(initial, &replay.moves, &replay.fens[1], false).unwrap();
             assert_eq!(explorer.play.len(), 1);
         }
     }
@@ -487,7 +491,7 @@ mod conformance_tests {
             let replay = replay_export(Some("standard"), None, &sans).unwrap();
             assert_eq!(replay.moves, sans);
             let last = replay.fens.last().unwrap();
-            let explorer = OpeningExplorerPosition::from_replay(&replay.fens[0], &replay.moves, last).unwrap();
+            let explorer = OpeningExplorerPosition::from_replay(&replay.fens[0], &replay.moves, last, false).unwrap();
             // Board API (standard) sends e1g1; fromPosition games, the explorer
             // and cloud evals send king-takes-rook.
             let rook_form: Vec<String> = explorer.play.iter().zip(&replay.moves).map(|(uci, san)| {
@@ -575,7 +579,20 @@ mod conformance_tests {
         ]);
         // The Board API sends both castles king-takes-rook in fromPosition games.
         assert_eq!(replay_uci_game(king_f1, "f1h1 e8a8").unwrap().position_history, replay.fens);
-        let explorer = OpeningExplorerPosition::from_replay(king_f1, &replay.moves, &replay.fens[2]).unwrap();
+        let explorer = OpeningExplorerPosition::from_replay(king_f1, &replay.moves, &replay.fens[2], false).unwrap();
         assert_eq!(explorer.play[0], "f1h1");
+    }
+
+    // A Chess960 line reaches the explorer as Lichess plays it: king-takes-rook
+    // even from e1, while its replies keep the board's own spelling.
+    #[test]
+    fn a_chess960_line_asks_the_explorer_in_king_takes_rook() {
+        let start = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1";
+        let replay = replay_export(Some("chess960"), Some(start), &["O-O", "O-O-O"]).unwrap();
+        let shown = &replay.fens[2];
+        let standard = OpeningExplorerPosition::from_replay(start, &replay.moves, shown, false).unwrap();
+        assert_eq!(standard.play, ["e1g1", "e8c8"]);
+        let chess960 = OpeningExplorerPosition::from_replay(start, &replay.moves, shown, true).unwrap();
+        assert_eq!(chess960.play, ["e1h1", "e8a8"]);
     }
 }
