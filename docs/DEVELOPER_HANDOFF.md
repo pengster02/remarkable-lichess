@@ -330,6 +330,35 @@ parallel and fails on any exception or warning other than the app's log of an
 injected backend error. A failing seed replays exactly with the same seed,
 `STEPS` and harvest; turn what it finds into a test in `frontend/tests`.
 
+Move and takeback races, also outside the suite:
+
+```bash
+./scripts/takeback-race.sh 1 60
+OFFER=0.55 BOOST=4 ./scripts/takeback-race.sh 61 120
+```
+
+`frontend/stress/tst_takeback_race.qml` plays the real board against a model
+of Lichess (plies, both players' offers, stream frames, a computer or a human
+opponent) and of the backend's hold rules: one move and one board action at a
+time, the takeback echo wait, the lost-move wait, and `position_id`, renewed
+only when the moves change. Random steps interleave your moves, premoves and
+takeback taps with Lichess's answers (some refused, some lost), the
+opponent's moves and offers, stream drops and time. Waits are a tenth of the
+app's on both sides. A seed fails when:
+- the app sends anything the backend would refuse by a hold rule;
+- it answers an offer Lichess already took;
+- it sends a move while holding moves;
+- once all is answered, the board is out of step, held, or cannot move or
+  offer.
+
+It found the backend holding a move after a takeback that the board had
+shown before its answer arrived (fixed in `takeback_ask`). An accept that
+crosses the opponent's withdrawal makes Lichess propose your own takeback
+(lila Takebacker has one "yes" endpoint). That is a protocol race, counted
+as `race_acceptCrossedWithdrawal` and not failed. The board then shows your
+offer with Cancel. When the backend's hold rules change, change the model
+with them.
+
 Always also run:
 
 ```bash
