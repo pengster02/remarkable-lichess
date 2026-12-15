@@ -5242,6 +5242,44 @@ TestCase {
         verify(!findChild(dialog, "openingExplorerRetry").visible)
     }
 
+    // Lichess's explorer keeps Chess960 games apart and Masters has none
+    // (lila offers it for Standard only): a Chess960 review asks Lichess's
+    // own games and offers no Masters, whether History or the archive named
+    // the variant. Other reviews keep the choice made for them.
+    function test_aChess960ReviewReadsLichessGames_data() {
+        return [
+            {tag: "named by History", summary: "chess960", lichess: true},
+            {tag: "named by the archive", details: "chess960", lichess: true},
+            {tag: "a standard game", summary: "standard"},
+            {tag: "a From Position game", details: "fromPosition"}
+        ]
+    }
+
+    function test_aChess960ReviewReadsLichessGames(row) {
+        var summary = {game_id: "variant-review", opponent_name: "Opponent"}
+        if (row.summary) summary.variant = row.summary
+        screen.item.selectGameForReview(summary)
+        var reviewId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        var moves = {type: "GameMoves", request_id: reviewId, game_id: "variant-review",
+                     moves: ["e4"], fens: [startFen, startFen]}
+        if (row.details) moves.archive_details = {variant: row.details}
+        endpoint.reply(moves)
+        var review = screen.item
+        findChild(review, "openOpeningExplorerButton").clicked()
+        var request = endpoint.sentMessages.slice(-1)[0]
+        compare(request.type, "RequestOpeningExplorer")
+        compare(request.database, row.lichess ? "lichess" : "masters")
+        var dialog = findChild(review, "openingExplorerDialog")
+        compare(findChild(dialog, "openingDatabaseSelector").visible, !row.lichess)
+        compare(findChild(dialog, "openingDatabaseNote").visible, row.lichess === true)
+        endpoint.reply({type: "OpeningExplorer", request_id: request.request_id, review_id: request.review_id,
+                        database: request.database, fen: request.fen,
+                        data: {white: 6, draws: 2, black: 2, moves: [
+                            {uci: "e7e5", san: "e5", white: 6, draws: 2, black: 2}]}})
+        compare(findChild(dialog, "openingExplorerStatus").text, "10 games")
+        compare(review.openingDatabase, "masters", "the choice for other reviews is kept")
+    }
+
     function test_openingExplorerCooldownSurvivesAnotherReview_data() {
         return [
             {tag: "rate limit", message: "Lichess limited opening statistics requests."},

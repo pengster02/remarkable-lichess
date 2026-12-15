@@ -167,7 +167,9 @@ the archived moves available for choosing a different starting position.
 Choose **Menu → Opening explorer** to look up the displayed position in the
 Masters or Lichess rated database. The panel shows the opening name when
 available and the results for common continuations. Tap a move to try it in
-Explore. Both databases use your Lichess sign-in.
+Explore. Both databases use your Lichess sign-in. A Chess960 game reads
+Lichess's rated Chess960 games, as Lichess keeps them apart and Masters has
+none.
 
 Choose **Menu → Export PGN** in Review to save the original Lichess game with
 its clocks and annotations when available. For variants without replay, tap

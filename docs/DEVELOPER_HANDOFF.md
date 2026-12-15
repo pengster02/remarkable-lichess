@@ -982,6 +982,12 @@ Minimum emulator smoke test:
   letter, or K/Q for the outermost rook on that side (X-FEN, as shakmaty
   writes it). An own piece on any square the king or rook crosses or lands
   on rules the premove out.
+- A Chess960 review's opening explorer asks the Lichess database and hides
+  the Masters choice (`GameReviewScreen.explorerDatabase`), from the game's
+  `variant` (History's summary or the archive's details). The backend
+  refuses Masters for a Chess960 replay as a fallback when neither names it.
+  An explorer castle comes back king onto rook and plays in Explore, as
+  `MakeAnalysisMove` resolves both castle forms.
 - Keep cosmetic animation out. Explicitly trigger network-heavy analysis panels.
 - Use `DisplayMethodArea.Fast` only for frequently changing regions such as
   clocks; the PC emulator does not reproduce real e-ink waveform behavior.
