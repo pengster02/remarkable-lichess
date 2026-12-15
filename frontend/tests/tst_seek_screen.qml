@@ -182,6 +182,150 @@ TestCase {
         if (rating.visible) verify(inPage(rating))
     }
 
+    // Every visible text in item that is cut short.
+    function truncatedTexts(item, out) {
+        for (var i = 0; i < item.children.length; i++) {
+            var child = item.children[i]
+            if (!child.visible) continue
+            if (child.truncated === true) out.push(child.text)
+            truncatedTexts(child, out)
+        }
+        return out
+    }
+
+    function test_landscapeFitsEachModeOnOnePage_data() {
+        var move = {w: 1696, h: 858}
+        return [
+            {tag: "Move, quick pairing with a chosen side", area: move, mode: "seek", color: "white", rating: true},
+            {tag: "Move, quick pairing with a custom clock", area: move, mode: "seek", custom: true, rating: true},
+            {tag: "Move, quick pairing by days", area: move, mode: "seek", days: true, rating: true},
+            {tag: "Move, challenge with a custom clock", area: move, mode: "challenge", custom: true, rating: true},
+            {tag: "Move, challenge by days", area: move, mode: "challenge", days: true},
+            {tag: "Move, link with a custom clock", area: move, mode: "open", custom: true},
+            {tag: "Move, computer with a custom clock", area: move, mode: "computer", custom: true},
+            {tag: "Move, rematch from a position", area: move, mode: "challenge", custom: true,
+                startFen: "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1"},
+            {tag: "Paper Pro, challenge with a custom clock", area: {w: 2160, h: 1524}, mode: "challenge",
+                custom: true, rating: true},
+            {tag: "reMarkable 2, quick pairing with a chosen side", area: {w: 1872, h: 1308}, mode: "seek",
+                color: "black", rating: true}
+        ]
+    }
+
+    // A turned canvas (a Type Folio, or the Move set to landscape) is wide
+    // and short. The mode picker runs four across and the form splits into
+    // two columns, the time control tiles on the left and the rest on the
+    // right, so each mode is still one page and no label is cut short.
+    function test_landscapeFitsEachModeOnOnePage(data) {
+        var pager = findChild(seek, "seekFlickable")
+        try {
+            screenArea.width = data.area.w
+            screenArea.height = data.area.h
+            seek.selectMode(data.mode)
+            if (data.rating) seek.speedRatings = sampleRatings
+            if (data.custom) findChild(seek, "timeControlCustom").clicked()
+            if (data.days) chooseDays()
+            if (data.color) seek.selectedColor = data.color
+            if (data.startFen) seek.startFen = data.startFen
+            verify(waitForRendering(seek))
+            compare(pager.pageCount, 1)
+            verify(!findChild(pager, "pageBar").visible)
+            verify(docked(primaryButton(data.mode)))
+            var picker = findChild(seek, "seekModePicker")
+            compare(picker.height, theme.touchTarget)
+            verify(seek.sideBySide)
+            compare(findChild(seek, "timeControlSection").parent, findChild(seek, "seekFormLeft"))
+            verify(inPage(findChild(seek, "timeControlGrid")))
+            var rightEdge = findChild(seek, "seekFormRight").mapToItem(seek, 0, 0).x
+            var right = ["gamePreferences"]
+            if (data.custom) right.push("customClockEditor")
+            if (data.days) right.push("correspondenceEditor")
+            if (data.mode === "challenge") right.push("playerChallengeSection")
+            if (data.mode === "computer") right.push("computerSection")
+            if (data.mode === "seek") right.push("seekRatingRange")
+            if (data.color) right.push("seekChosenColorNote")
+            if (data.startFen) right.push("seekStartPositionNote")
+            for (var i = 0; i < right.length; i++) {
+                var item = findChild(seek, right[i])
+                verify(inPage(item), right[i])
+                verify(item.mapToItem(seek, 0, 0).x >= rightEdge - 0.5, right[i])
+            }
+            if (data.rating && data.mode !== "computer") verify(inPage(findChild(seek, "seekSpeedRating")))
+            compare(truncatedTexts(pager, []), [])
+        } finally {
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
+
+    function formRects(names) {
+        var section = findChild(seek, "timeControlSection")
+        section.forceLayout()
+        section.parent.forceLayout()
+        var out = {}
+        for (var i = 0; i < names.length; i++) {
+            var item = findChild(seek, names[i])
+            var at = item.mapToItem(seek, 0, 0)
+            out[names[i]] = item.visible
+                ? [Math.round(at.x), Math.round(at.y), Math.round(item.width), Math.round(item.height)] : "hidden"
+        }
+        return out
+    }
+
+    function childNames(item) {
+        var out = []
+        for (var i = 0; i < item.children.length; i++) out.push(item.children[i].objectName || "")
+        return out
+    }
+
+    function test_turningPutsTheFormBack_data() {
+        return [
+            {tag: "quick pairing with a chosen side", mode: "seek", color: "white"},
+            {tag: "challenge with a custom clock", mode: "challenge", custom: true},
+            {tag: "computer by days", mode: "computer", days: true}
+        ]
+    }
+
+    // Moving the form back appends each part to its old parent; turning back
+    // to portrait puts every part where it was, in the file's order.
+    function test_turningPutsTheFormBack(data) {
+        failOnWarning(/Binding loop|TypeError/)
+        seek.speedRatings = sampleRatings
+        seek.selectMode(data.mode)
+        if (data.custom) findChild(seek, "timeControlCustom").clicked()
+        if (data.days) chooseDays()
+        if (data.color) seek.selectedColor = data.color
+        verify(waitForRendering(seek))
+        var names = ["seekModePicker", "playerChallengeSection", "computerSection", "timeControlSection",
+                     "timeControlGrid", "customClockEditor", "correspondenceEditor", "timeKeyboardDoneButton",
+                     "seekSpeedNote", "seekSpeedRatingSlot", "seekRatingRange", "gamePreferences",
+                     "seekChosenColorNote", "seekStartPositionNote", "matchStatusPanel"]
+        var section = findChild(seek, "timeControlSection")
+        var form = section.parent
+        var before = formRects(names)
+        var formOrder = childNames(form)
+        var timeOrder = childNames(section)
+        try {
+            screenArea.width = 1696
+            screenArea.height = 858
+            verify(waitForRendering(seek))
+            compare(section.parent, findChild(seek, "seekFormLeft"))
+            screenArea.width = 2160
+            screenArea.height = 1524
+            verify(waitForRendering(seek))
+            screenArea.width = 960
+            screenArea.height = 1600
+            verify(waitForRendering(seek))
+            compare(section.parent, form)
+            compare(childNames(form), formOrder)
+            compare(childNames(section), timeOrder)
+            compare(formRects(names), before)
+        } finally {
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
+
     function chooseClock(minutes, increment) {
         findChild(seek, "timeControlCustom").clicked()
         findChild(seek, "minutesField").text = String(minutes)
