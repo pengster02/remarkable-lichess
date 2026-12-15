@@ -579,6 +579,11 @@ Rectangle {
     // The game's speed from the BoardState: lichess's key, or "unlimited" for
     // a game with neither a clock nor days per move.
     property string gameSpeed: ""
+    // A Chess960 game, from the BoardState's variant key: Lichess takes its
+    // castles only as king onto rook, even from e1 with rooks on a and h. A
+    // premove needs it, as no legal list stands for your next turn; a board
+    // whose backend names no variant premoves castles as in standard chess.
+    property bool chess960: false
     // Whether this game gates every legal move behind an explicit Confirm/
     // Cancel step (see requestMove/pendingMoveConfirmation) instead of
     // sending MakeMove the instant a legal destination is tapped. As lila's
@@ -1659,13 +1664,24 @@ Rectangle {
         return boardScreen.fen.split(" ")[2] || "-"
     }
 
+    // The square a tap or drag of the king onto its own rook goes to: the
+    // rook's own square when the legal moves list it, as a Chess960 castle
+    // and any castle off e1/e8 or the a/h files are listed, else the king's
+    // two-square move a castle from e1/e8 is listed as. Explore's list is
+    // read the same way, whatever the game's variant.
+    function moveDestination(from, to) {
+        return boardScreen.destinationsFrom(from).indexOf(to) !== -1 ? to
+            : Premove.castlingDestination(boardScreen.pieceMap, from, to)
+    }
+
     // Hints for the selected piece: premove targets on the opponent's turn,
     // otherwise legal moves plus the rook square of each legal castle.
     function targetsFrom(square) {
         if (square === "") return []
         if (!boardScreen.exploring && boardScreen.turn !== boardScreen.yourColor) {
             return boardScreen.premovesEnabled && boardScreen.isOwnPiece(boardScreen.pieceAt(square))
-                ? Premove.premoveTargets(boardScreen.pieceMap, boardScreen.castlingRights(), square) : []
+                ? Premove.premoveTargets(boardScreen.pieceMap, boardScreen.castlingRights(), square,
+                                         boardScreen.chess960) : []
         }
         var out = boardScreen.destinationsFrom(square)
         for (var rook of ["a" + square.charAt(1), "h" + square.charAt(1)]) {
@@ -1690,7 +1706,7 @@ Rectangle {
 
     function beginMove(from, to) {
         if (!boardScreen.moveInputAvailable) return false
-        to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
+        to = boardScreen.moveDestination(from, to)
         if (boardScreen.destinationsFrom(from).indexOf(to) === -1) return false
         var promoOptions = boardScreen.promotionOptionsFor(from, to)
         if (promoOptions.length > 0 && boardScreen.autoQueen === "always" && promoOptions.indexOf("q") !== -1) {
@@ -1726,10 +1742,11 @@ Rectangle {
         // A move no piece could make by the next turn would only fail later as
         // "no longer legal"; refusing it lets the tap reselect instead.
         if (!boardScreen.moveInputAvailable || !boardScreen.isOwnPiece(boardScreen.pieceAt(from)) ||
-                !Premove.canPremove(boardScreen.pieceMap, boardScreen.castlingRights(), from, to)) {
+                !Premove.canPremove(boardScreen.pieceMap, boardScreen.castlingRights(), from, to,
+                                    boardScreen.chess960)) {
             return false
         }
-        to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
+        to = Premove.castlingDestination(boardScreen.pieceMap, from, to, boardScreen.chess960)
         if (boardScreen.isPromotionPremove(from, to)) {
             if (boardScreen.autoQueen === "premove" || boardScreen.autoQueen === "always") {
                 boardScreen.queuePremove(from, to, "q")
@@ -1858,7 +1875,7 @@ Rectangle {
 
     function beginExploreMove(from, to) {
         if (boardScreen.exploreRequest !== null) return false
-        to = Premove.castlingDestination(boardScreen.pieceMap, from, to)
+        to = boardScreen.moveDestination(from, to)
         if (boardScreen.destinationsFrom(from).indexOf(to) === -1) return false
         var options = boardScreen.promotionOptionsFor(from, to)
         if (options.length > 0 && boardScreen.autoQueen === "always" && options.indexOf("q") !== -1) {
@@ -3903,6 +3920,7 @@ Rectangle {
             boardScreen.opponentAiLevel = 0
             boardScreen.initialClockMs = null
             boardScreen.gameSpeed = ""
+            boardScreen.chess960 = false
             boardScreen.liveClock = ({whiteMs: 0, blackMs: 0, firstMoveMs: null, paused: false, receivedAt: 0})
             boardScreen.turn = "white"
             boardScreen.liveTurn = "white"
@@ -4285,6 +4303,7 @@ Rectangle {
             // correspondence, as it did before the key was sent.
             boardScreen.gameSpeed = typeof msg.speed === "string" && msg.speed.length > 0 ? msg.speed
                 : boardScreen.noRealtimeClock ? "correspondence" : ""
+            boardScreen.chess960 = msg.variant === "chess960"
             var side = chessDisplay.verifiedSide(msg.your_color)
             boardScreen.yourColor = side || "white"
             boardScreen.yourColorUnverified = msg.your_color_unverified === true || !side

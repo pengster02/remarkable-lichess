@@ -230,6 +230,8 @@ Settings already saved on the tablet are never replaced.
   and go to the next game awaiting your move
 - Games against Stockfish, levels 1–8
 - Tap or drag input, legal-target display, premoves, promotion picker
+- Standard, From Position and Chess960 games; castle by moving the king two
+  squares or onto its own rook (in Chess960 onto the rook only), as on Lichess
 - Move confirmation (never, correspondence, correspondence and unlimited,
   or always but bullet) with the move shown on the board before it is sent
 - Engine-free Explore of the position in a correspondence or untimed game
