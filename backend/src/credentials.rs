@@ -38,7 +38,9 @@ pub(crate) fn saved_minted(path: &Path) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
-pub(crate) fn mark_minted(path: &Path, minted: bool) {
+/// Logged as well as returned: a pasted token is saved only once the mark
+/// is gone, so a failure to remove it cannot leave that token marked.
+pub(crate) fn mark_minted(path: &Path, minted: bool) -> io::Result<()> {
     let marker = minted_marker(path);
     let result = if minted {
         crate::storage::replace(&marker, b"")
@@ -48,9 +50,10 @@ pub(crate) fn mark_minted(path: &Path, minted: bool) {
             _ => Err(error),
         })
     };
-    if let Err(error) = result {
+    if let Err(error) = &result {
         log::warn!("could not update the minted-token marker: {error}");
     }
+    result
 }
 
 #[cfg(test)]
@@ -66,14 +69,17 @@ mod tests {
         let path = dir.join("token");
         save(&path, "lio_minted\n").unwrap();
         assert_eq!(saved_minted(&path), None, "unmarked");
-        mark_minted(&path, true);
+        mark_minted(&path, true).unwrap();
         assert_eq!(saved_minted(&path).as_deref(), Some("lio_minted"));
-        mark_minted(&path, false);
-        mark_minted(&path, false);
+        mark_minted(&path, false).unwrap();
+        mark_minted(&path, false).unwrap();
         assert_eq!(saved_minted(&path), None);
-        mark_minted(&path, true);
+        mark_minted(&path, true).unwrap();
         fs::remove_file(&path).unwrap();
         assert_eq!(saved_minted(&path), None, "a marker without a token names none");
+        // A marker that cannot be removed says so.
+        let blocked = dir.join("token-minted").join("token");
+        assert!(mark_minted(&blocked, false).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

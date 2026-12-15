@@ -3064,8 +3064,14 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
         "rapid": {"games": 12, "rating": 1612, "rd": 60, "prog": 4},
         "blitz": {"games": 0, "rating": 1500, "rd": 500, "prog": 0, "prov": true},
         "classical": {"games": 3, "rating": 1480, "rd": 150, "prog": 0, "prov": true},
+        "chess960": {"games": 7, "rating": 1555, "rd": 90, "prog": 0},
+        "atomic": {"games": 9, "rating": 1700, "rd": 80, "prog": 0},
     }}));
-    let played = json!([{"speed": "rapid", "rating": 1612}, {"speed": "classical", "rating": 1480, "provisional": true}]);
+    // Chess960 has one rating for every speed; variants the tablet can't play stay out.
+    let played = json!([
+        {"speed": "rapid", "rating": 1612}, {"speed": "classical", "rating": 1480, "provisional": true},
+        {"speed": "chess960", "rating": 1555},
+    ]);
     frontend.send(json!({"type": "RequestHomeRatings", "request_id": 5}));
     let (ratings, cached) = ratings_reply(&mut frontend, "the ratings", 5);
     assert_eq!(ratings["ratings"], played, "an unplayed speed is left out: {ratings}");
