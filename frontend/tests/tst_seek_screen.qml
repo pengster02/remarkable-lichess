@@ -54,6 +54,7 @@ TestCase {
         seek.correspondence = false
         seek.computerLevel = 3
         seek.ratingRangeDelta = 0
+        seek.variant = "standard"
         findChild(seek, "minutesField").text = "10"
         findChild(seek, "incrementField").text = "0"
         findChild(seek, "daysField").text = "3"
@@ -2149,5 +2150,147 @@ TestCase {
             seek.dismissKeyboard()
             screenArea.width = 960
         }
+    }
+
+    // --- Chess960: a choice every route sends ---
+
+    function chooseVariant(variant, screen) {
+        screen = screen || seek
+        tap(findChild(screen, "variantControl"), variant === "chess960" ? 0.75 : 0.25)
+        compare(screen.variant, variant)
+    }
+
+    function test_aChess960GameNamesItsVariant_data() {
+        return [
+            {tag: "quick pairing", mode: "seek", button: "findOpponentButton",
+             expected: {type: "CreateSeek", minutes: 10, increment: 0, rated: false, color: "random",
+                        variant: "chess960"},
+             summary: "10+0 Rapid · Casual · Chess960 · Random color"},
+            {tag: "quick pairing by days", mode: "seek", days: true, button: "findOpponentButton",
+             expected: {type: "CreateSeek", days: 3, rated: false, variant: "chess960"}},
+            {tag: "challenge", mode: "challenge", username: "Friend_1", button: "challengePlayerButton",
+             expected: {type: "CreateChallenge", username: "Friend_1", minutes: 10, increment: 0, rated: false,
+                        color: "random", variant: "chess960"},
+             summary: "Friend_1 · 10+0 Rapid · Casual · Chess960 · Random color"},
+            {tag: "challenge by days", mode: "challenge", days: true, username: "Friend_1",
+             button: "challengePlayerButton",
+             expected: {type: "CreateChallenge", username: "Friend_1", days: 3, rated: false, color: "random",
+                        variant: "chess960"},
+             summary: "Friend_1 · 3 days per move · Casual · Chess960 · Random color"},
+            {tag: "link", mode: "open", button: "openChallengeButton",
+             expected: {type: "CreateOpenChallenge", minutes: 10, increment: 0, rated: false, variant: "chess960"},
+             summary: "10+0 Rapid · Casual · Chess960"},
+            {tag: "computer", mode: "computer", button: "computerGameButton",
+             expected: {type: "ChallengeAi", level: 3, minutes: 10, increment: 0, color: "random",
+                        variant: "chess960"}}
+        ]
+    }
+
+    // lila's seek, challenge, open-challenge and computer forms all take a
+    // variant; Standard is the default and goes unnamed (exact messages
+    // elsewhere check that).
+    function test_aChess960GameNamesItsVariant(data) {
+        seek.selectMode(data.mode)
+        if (data.username) findChild(seek, "usernameField").text = data.username
+        if (data.days) chooseDays()
+        seek.dismissKeyboard()
+        chooseVariant("chess960")
+        sentMessages = []
+        var button = findChild(seek, data.button)
+        verify(docked(button))
+        button.clicked()
+        compare(sentMessages.length, 1)
+        var sent = Object.assign({}, sentMessages[0])
+        verify(sent.request_id > 0)
+        delete sent.request_id
+        compare(sent, data.expected)
+        if (data.summary) compare(seek.matchSummary, data.summary)
+        seek.cancelWaiting()
+    }
+
+    // lila ApiConfig.validRated: a Chess960 challenge is rated only with a
+    // clock, so a rated one by days is refused before it is sent, in the
+    // backend's own words; casual, or a clock, sends.
+    function test_aRatedChess960ChallengeNeedsAClock() {
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "Friend_1"
+        seek.dismissKeyboard()
+        chooseVariant("chess960")
+        seek.rated = true
+        chooseDays()
+        sentMessages = []
+        var send = findChild(seek, "challengePlayerButton")
+        send.clicked()
+        compare(sentMessages.length, 0)
+        compare(seek.formError, "Lichess rates a Chess960 challenge only with a clock.")
+        verify(seek.showingSetup)
+        verify(findChild(seek, "seekErrorText").visible)
+
+        seek.rated = false
+        send.clicked()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].rated, false)
+        compare(sentMessages[0].days, 3)
+        compare(sentMessages[0].variant, "chess960")
+        seek.cancelWaiting()
+
+        seek.rated = true
+        tap(findChild(seek, "timeControl_10+5"))
+        sentMessages = []
+        send.clicked()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].rated, true)
+        compare(sentMessages[0].minutes, 10)
+        compare(sentMessages[0].variant, "chess960")
+        seek.cancelWaiting()
+
+        // Standard by days is rated as before.
+        chooseVariant("standard")
+        chooseDays()
+        sentMessages = []
+        send.clicked()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].rated, true)
+        verify(!sentMessages[0].hasOwnProperty("variant"))
+        seek.cancelWaiting()
+    }
+
+    // Kept with the rest of the setup for the app session.
+    function test_nextVisitRemembersTheVariant() {
+        chooseVariant("chess960")
+        compare(SeekMemory.recall().variant, "chess960")
+        var next = openAgain()
+        compare(next.variant, "chess960")
+        compare(findChild(next, "variantControl").value, "chess960")
+        chooseVariant("standard", next)
+        compare(openAgain().variant, "standard")
+        SeekMemory.reset()
+    }
+
+    // Lichess pairs a Chess960 seek by its Chess960 rating, one rating for
+    // every speed (lila PerfType), so the rating line and the Opponents
+    // range follow it.
+    function test_chess960ReadsItsOwnRating() {
+        seek.speedRatings = sampleRatings.concat([{speed: "chess960", rating: 1480}])
+        verify(waitForRendering(seek))
+        var line = findChild(seek, "seekSpeedRating")
+        compare(line.text, "Your Rapid rating: 1520")
+        chooseVariant("chess960")
+        compare(line.text, "Your Chess960 rating: 1480")
+        chooseRange(200)
+        sentMessages = []
+        findChild(seek, "findOpponentButton").clicked()
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].rating_range, {min: 1280, max: 1680})
+        compare(sentMessages[0].variant, "chess960")
+        seek.cancelWaiting()
+
+        chooseDays()
+        compare(line.text, "Your Chess960 rating: 1480")
+        // With none there is nothing to centre a range on.
+        seek.speedRatings = sampleRatings
+        verify(!seek.ratingRangeAvailable)
+        compare(seek.ratingRangeNote, "Any: no Chess960 rating yet.")
+        compare(line.text, "")
     }
 }

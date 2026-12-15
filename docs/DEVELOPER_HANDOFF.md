@@ -990,6 +990,21 @@ Minimum emulator smoke test:
   refuses Masters for a Chess960 replay as a fallback when neither names it.
   An explorer castle comes back king onto rook and plays in Explore, as
   `MakeAnalysisMove` resolves both castle forms.
+- New game's Standard/Chess960 choice (`SeekScreen.variant`) adds
+  `variant: "chess960"` to every creation message. Standard sends none, so
+  Standard messages keep their old shape. A rated Chess960 challenge by days
+  is refused before sending, in the backend's words (lila
+  ApiConfig.validRated). The rating line and the Opponents range read the
+  `chess960` entry of the account's ratings (`SeekScreen.ratingKey`); without
+  one the form says "no Chess960 rating yet". A Rematch passes the terms'
+  `variant` and `fen` through `playAgain`, and New opponent passes `variant`.
+  While a Rematch's start applies, its note ("Same Chess960 start as the
+  last game.") takes the variant control's place, since the game is either
+  From Position or keeps its Chess960 start. In landscape the right column's
+  rows sit `spacingXs` apart, so the fullest challenge or computer setup
+  still fits one page on the Move. Quick pairing with both a custom clock
+  and a chosen side is the one setup that pages there: the side's note does
+  not fit beside the variant row.
 - Keep cosmetic animation out. Explicitly trigger network-heavy analysis panels.
 - Use `DisplayMethodArea.Fast` only for frequently changing regions such as
   clocks; the PC emulator does not reproduce real e-ink waveform behavior.

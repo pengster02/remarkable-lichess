@@ -3840,7 +3840,8 @@ Rectangle {
             kind: terms.username ? "challenge" : "computer",
             username: terms.username || "", level: terms.level || 0,
             minutes: terms.minutes, increment: terms.increment, days: terms.days,
-            rated: terms.rated === true, color: terms.color, fen: terms.fen || ""
+            rated: terms.rated === true, color: terms.color, fen: terms.fen || "",
+            variant: terms.variant || ""
         })
     }
 
@@ -3883,7 +3884,7 @@ Rectangle {
         if (!boardScreen.newOpponentOffered) return
         boardScreen.playAgain({
             kind: "seek", minutes: terms.minutes, increment: terms.increment, days: terms.days,
-            rated: terms.rated === true
+            rated: terms.rated === true, variant: terms.variant || ""
         })
     }
 

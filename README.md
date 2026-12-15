@@ -75,6 +75,11 @@ rest of the session. Quick pairing can keep to **Opponents** within ±200 or
 ±400 of that rating, by clock or by days. Otherwise Lichess pairs a real-time
 seek near your rating ("Near") and a correspondence seek with anyone ("Any");
 the form says why when a provisional rating, or none yet, leaves no choice.
+Every kind of game can be **Standard** or **Chess960**, and Lichess deals one of
+the 960 starts. A Chess960 game shows your Chess960 rating, a single rating for
+every speed, and centres the Opponents range on it. Lichess rates a Chess960
+challenge only with a clock, so New game says so before sending a rated one by
+days.
 
 | Home | New game | Challenges and computer |
 | --- | --- | --- |
@@ -118,12 +123,13 @@ on one tap. Abort only appears through the first ply; after both players move it
 is replaced by resign, and draw and takeback become available.
 
 When a game ends, the result card under the board also offers **Rematch**: the
-same opponent, clock or days per move, rated or casual, and starting position,
-with the colors swapped (against Stockfish, the same level). Personal tokens
+same opponent, clock or days per move, rated or casual, and starting position
+(a Chess960 game keeps its start), with the colors swapped (against Stockfish,
+the same level). Personal tokens
 have no rematch offer, so it is sent as a fresh challenge and waits for the
 answer in New game like **Challenge a friend**. A game paired from an open seek
-adds **New opponent**, which seeks again with the same clock and mode (a
-correspondence seek goes back Home with its notice). Both are in **Actions**
+adds **New opponent**, which seeks again with the same clock, mode and variant
+(a correspondence seek goes back Home with its notice). Both are in **Actions**
 too while the game is over.
 
 Chat needs no keyboard. The opponent's newest line shows on the status line,

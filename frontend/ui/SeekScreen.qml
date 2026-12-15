@@ -146,12 +146,15 @@ Rectangle {
     // The account's ratings by speed, [{speed, rating, provisional}], as Home
     // last loaded them; main.qml keeps this current.
     property var speedRatings: []
-    // Lichess's own setup shows your rating at the chosen clock's speed.
+    // Lichess's own setup shows your rating at the chosen clock's speed, or
+    // in Chess960, whose one rating covers every speed (lila PerfType).
     // Computer games are unrated, so they show none.
     readonly property bool speedRatingApplies: mode !== "computer" && !!speedRatings && speedRatings.length > 0
+    readonly property string ratingKey: chess960 ? "chess960"
+        : correspondenceActive ? "correspondence" : speedKey(clockMinutes, clockIncrement)
     readonly property var selectedSpeedRating: {
         if (!speedRatingApplies) return null
-        var key = correspondenceActive ? "correspondence" : speedKey(clockMinutes, clockIncrement)
+        var key = ratingKey
         for (var i = 0; key && i < speedRatings.length; ++i) {
             var entry = speedRatings[i]
             if (entry && entry.speed === key && typeof entry.rating === "number") return entry
@@ -198,8 +201,7 @@ Rectangle {
         if (ratingRangeAvailable) return ""
         var lead = openRangeLabel + ": "
         if (selectedSpeedRating && selectedSpeedRating.provisional === true) return lead + "your rating is provisional."
-        var speed = correspondenceActive ? "correspondence" : speedKey(clockMinutes, clockIncrement)
-        return lead + (speed ? "no " + chessDisplay.speedLabel(speed) + " rating yet." : "no clock chosen yet.")
+        return lead + (ratingKey ? "no " + chessDisplay.speedLabel(ratingKey) + " rating yet." : "no clock chosen yet.")
     }
 
     // A result card's Rematch or New opponent: the finished game's terms
@@ -210,6 +212,14 @@ Rectangle {
     // refuses for a position) drops it, and a note says while it applies.
     property string startFen: ""
     readonly property bool startFenApplies: startFen.length > 0 && (mode === "challenge" || mode === "computer")
+    // Standard or Chess960, which every route takes (lila's seek, challenge,
+    // computer and open-challenge forms): Lichess picks one of the 960
+    // starts, or a Chess960 Rematch keeps its game's start (startFen).
+    property string variant: "standard"
+    readonly property bool chess960: variant === "chess960"
+    // lila ApiConfig.validRated: Lichess rates a Chess960 challenge only
+    // with a clock. (An open challenge always has one here.)
+    readonly property bool chess960RatedWithoutClock: chess960 && rated && correspondenceActive && mode === "challenge"
 
     // Landscape (a Type Folio, or a turned canvas) is wide and short: the
     // mode picker runs four across, and the form splits into two columns
@@ -229,8 +239,8 @@ Rectangle {
     function placeFormSections() {
         if (portraitFormOrder.length === 0) return
         var right = [playerChallengeSection, computerLevelSection, customClockEditor, correspondenceEditor,
-                     timeKeyboardDoneButton, ratingRangeRow, preferencesRow, seekChosenColorNote,
-                     seekStartPositionNote]
+                     timeKeyboardDoneButton, ratingRangeRow, variantControl, preferencesRow,
+                     seekChosenColorNote, seekStartPositionNote]
         if (seekScreen.sideBySide) {
             timeControlSection.parent = formLeftPane
             for (var i = 0; i < right.length; i++) right[i].parent = formRightPane
@@ -274,7 +284,13 @@ Rectangle {
     onModeChanged: rememberChoices()
     onRatedChanged: {
         rememberChoices()
-        if (rated) startFen = ""
+        // A Chess960 start can be rated; any other position cannot.
+        if (rated && !chess960) startFen = ""
+    }
+    // A Rematch's start belongs to its variant.
+    onVariantChanged: {
+        rememberChoices()
+        startFen = ""
     }
     onSelectedColorChanged: rememberChoices()
     onComputerLevelChanged: rememberChoices()
@@ -319,6 +335,7 @@ Rectangle {
             correspondence = saved.correspondence === true
             if (daySteps.indexOf(saved.days) !== -1) daysStepper.text = String(saved.days)
             if (typeof saved.rated === "boolean") rated = saved.rated
+            if (saved.variant === "standard" || saved.variant === "chess960") variant = saved.variant
             if (["white", "black", "random"].indexOf(saved.color) !== -1) selectedColor = saved.color
             if (saved.computerLevel >= 1 && saved.computerLevel <= 8 &&
                     saved.computerLevel === Math.floor(saved.computerLevel)) {
@@ -342,6 +359,7 @@ Rectangle {
             correspondence: correspondence,
             days: daySteps.indexOf(clockDays) !== -1 ? clockDays : previous.days,
             rated: rated,
+            variant: variant,
             color: selectedColor,
             computerLevel: computerLevel,
             username: usernameField.text,
@@ -515,19 +533,19 @@ Rectangle {
         seekMatchBeforeAckId = ""
         seekEnded = false
         matchSummary = clockDescription(minutes, increment) + " · " +
-            (seekPreferences.rated ? "Rated" : "Casual") + " · " + colorDescription(seekPreferences.color) +
-            (range ? " · " + ratingRangeDescription(range) : "")
+            (seekPreferences.rated ? "Rated" : "Casual") + variantSummary() + " · " +
+            colorDescription(seekPreferences.color) + (range ? " · " + ratingRangeDescription(range) : "")
         waitingLabel = "Connecting to matchmaking…"
         formError = ""
         pendingAction = "seek"
-        backendSender(withRatingRange({
+        backendSender(withRatingRange(Object.assign({
             type: "CreateSeek",
             request_id: matchRequestId,
             minutes: minutes,
             increment: increment,
             rated: seekPreferences.rated,
             color: seekPreferences.color
-        }, range))
+        }, variantFields()), range))
     }
 
     // No range leaves the field out, as the API advises.
@@ -550,8 +568,8 @@ Rectangle {
         formError = ""
         pendingAction = "seek"
         SeekMemory.rememberPostingSeek(matchRequestId, postingSeekDays)
-        backendSender(withRatingRange({type: "CreateSeek", request_id: matchRequestId, days: postingSeekDays,
-                                       rated: rated}, range))
+        backendSender(withRatingRange(Object.assign({type: "CreateSeek", request_id: matchRequestId,
+                                                     days: postingSeekDays, rated: rated}, variantFields()), range))
     }
 
     function clearWaiting() {
@@ -711,12 +729,16 @@ Rectangle {
                            playerChallengeSection, true)
             return
         }
+        if (chess960RatedWithoutClock) {
+            showSetupError(chess960RatedMessage, preferencesRow, true)
+            return
+        }
         if (postStillSending(playerChallengeSection)) return
         dismissKeyboard()
         matchRequestId = nextRequestId()
         matchSummary = username + " · " + timeControlDescription() + " · " +
-            (rated ? "Rated" : "Casual") + " · " + colorDescription(selectedColor) +
-            (startFenApplies ? " · From Position" : "")
+            (rated ? "Rated" : "Casual") + variantSummary() + " · " + colorDescription(selectedColor) +
+            (startFenApplies && !chess960 ? " · From Position" : "")
         waitingLabel = "Sending challenge…"
         formError = ""
         pendingAction = "challenge"
@@ -727,12 +749,24 @@ Rectangle {
         }, timeControlFields(), {
             rated: rated,
             color: selectedColor
-        }, startPositionFields()))
+        }, startPositionFields(), variantFields()))
     }
 
     function startPositionFields() {
         return startFenApplies ? {fen: startFen} : {}
     }
+
+    // Standard is Lichess's default and goes unnamed.
+    function variantFields() {
+        return chess960 ? {variant: "chess960"} : {}
+    }
+
+    // Named after the mode, as Lichess's game header does.
+    function variantSummary() {
+        return chess960 ? " · Chess960" : ""
+    }
+
+    readonly property string chess960RatedMessage: "Lichess rates a Chess960 challenge only with a clock."
 
     // Rematch and New opponent on a result card: the form takes the
     // finished game's terms and its own action sends them, so the status,
@@ -761,10 +795,12 @@ Rectangle {
             minutesStepper.text = String(request.minutes)
             incrementStepper.text = String(request.increment)
         }
+        // The variant first: changing it drops the start set below.
+        variant = request.variant === "chess960" ? "chess960" : "standard"
         if (kind === "computer") computerLevel = request.level
-        // Lichess plays a position casual only: rated would drop it. (The
-        // board sends "" for no position.)
-        else rated = request.rated === true && !request.fen
+        // Lichess plays a position casual only, but for a Chess960 start:
+        // rated would drop it. (The board sends "" for no position.)
+        else rated = request.rated === true && (!request.fen || variant === "chess960")
         if (kind === "challenge") usernameField.text = request.username
         // A new pairing takes either side, as Lichess's pools do; a rematch
         // takes the side not played.
@@ -797,15 +833,16 @@ Rectangle {
         if (postStillSending(openChallengeButton)) return
         dismissKeyboard()
         matchRequestId = nextRequestId()
-        matchSummary = clockDescription(clockMinutes, clockIncrement) + " · " + (rated ? "Rated" : "Casual")
+        matchSummary = clockDescription(clockMinutes, clockIncrement) + " · " + (rated ? "Rated" : "Casual") +
+            variantSummary()
         pendingAction = "open"
-        backendSender({
+        backendSender(Object.assign({
             type: "CreateOpenChallenge",
             request_id: matchRequestId,
             minutes: clockMinutes,
             increment: clockIncrement,
             rated: rated
-        })
+        }, variantFields()))
     }
 
     function submitComputerGame() {
@@ -827,7 +864,7 @@ Rectangle {
             level: level
         }, timeControlFields(), {
             color: selectedColor
-        }, startPositionFields()))
+        }, startPositionFields(), variantFields()))
     }
 
     // Small uppercase group headings. Card chrome around every group nested
@@ -1012,11 +1049,13 @@ Rectangle {
                 spacing: theme.spacingSmall
             }
 
+            // Rows here sit as close as the time tiles beside them, so the
+            // fullest challenge or computer setup still fits one page.
             Column {
                 id: formRightPane
                 objectName: "seekFormRight"
                 width: Math.round((parent.width - parent.spacing) * 0.55)
-                spacing: theme.spacingSmall
+                spacing: theme.spacingXs
             }
         }
 
@@ -1265,6 +1304,23 @@ Rectangle {
             }
         }
 
+        // Every kind of game can be Chess960 (lila's forms all take it). A
+        // Rematch's start note takes its place: that game is From Position
+        // or keeps its Chess960 start, which the note names.
+        SegmentedControl {
+            id: variantControl
+            objectName: "variantControl"
+            width: parent.width
+            visible: seekScreen.showingSetup && !seekScreen.showingShare && !seekScreen.startFenApplies
+            darkMode: seekScreen.darkMode
+            options: [
+                {id: "standard", label: "Standard"},
+                {id: "chess960", label: "Chess960"}
+            ]
+            value: seekScreen.variant
+            onSelected: (value) => seekScreen.variant = value
+        }
+
         // Rated applies to player games and color to games where you pick a
         // side, so each control appears only where Lichess uses it.
         Row {
@@ -1348,7 +1404,9 @@ Rectangle {
             objectName: "seekStartPositionNote"
             width: parent.width
             visible: seekScreen.showingSetup && seekScreen.startFenApplies
-            text: "Starts from the last game's position."
+            // A Chess960 Rematch keeps its game's start (lila's rematch).
+            text: seekScreen.chess960 ? "Same Chess960 start as the last game."
+                                      : "Starts from the last game's position."
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             font.family: theme.fontFamily
