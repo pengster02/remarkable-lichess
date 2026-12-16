@@ -1198,6 +1198,9 @@ Minimum emulator smoke test:
   carries the keys forward and the replay's own save clears its own. Being
   its own file, the record never takes a line's room, the ledger keeps the
   format an older build reads, and a damaged record costs only its notice.
+  The record is written after the ledger, so a failure between the two
+  costs a notice rather than showing one for lines still in the ledger, and
+  a save leaves a record it could not read untouched.
   A key belongs to its root position, as the lines do: any replay through
   that position shows those lines and is told, and its save answers the
   key for every such replay.

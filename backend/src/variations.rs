@@ -158,15 +158,16 @@ fn kept_aside_path(ledger: &Path) -> PathBuf {
 }
 
 /// The keys recorded beside a ledger. They only raise a notice, so a record
-/// that cannot be read counts as none, and an entry that does not read as a
-/// key is skipped.
-fn read_kept_aside(ledger: &Path) -> Vec<RootKey> {
+/// that does not read as one counts as none, and an entry that does not read
+/// as a key is skipped; an error the file system gives stays an error, so a
+/// save does not overwrite keys it could not see.
+fn read_kept_aside(ledger: &Path) -> io::Result<Vec<RootKey>> {
     let mut bytes = Vec::new();
     let read = File::open(kept_aside_path(ledger))
         .and_then(|file| file.take((MAX_KEPT_ASIDE_BYTES + 1) as u64).read_to_end(&mut bytes));
     let entries = match read {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => Err(error.to_string()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
         Ok(_) if bytes.len() > MAX_KEPT_ASIDE_BYTES => Err("past its size limit".into()),
         Ok(_) => serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).map_err(|error| error.to_string()),
     };
@@ -175,14 +176,14 @@ fn read_kept_aside(ledger: &Path) -> Vec<RootKey> {
         Vec::new()
     });
     let mut seen = HashSet::new();
-    entries.into_iter()
+    Ok(entries.into_iter()
         .filter_map(|entry| serde_json::from_value::<RootKey>(entry).ok())
         .filter_map(|mut key| {
             key.fen = fen_string(&starting_position(&key.fen).ok()?);
             Some(key)
         })
         .filter(|key| seen.insert(key.clone()))
-        .collect()
+        .collect())
 }
 
 /// Records the keys beside the ledger, the oldest dropped first past the
@@ -242,7 +243,10 @@ pub fn load(
 ) -> io::Result<Loaded> {
     let file = path(config_dir, account_id, game_id);
     let read = read_or_set_aside(&file)?;
-    let kept_aside = read_kept_aside(&file).iter().any(|key| key.matches_archive(archive_fens));
+    let kept_aside = read_kept_aside(&file).unwrap_or_else(|error| {
+        log::warn!("could not read the record of review variations kept aside: {error}");
+        Vec::new()
+    }).iter().any(|key| key.matches_archive(archive_fens));
     let Some(mut variations) = read else {
         return Ok(Loaded { variations: ReviewVariations::default(), set_aside: true, kept_aside });
     };
@@ -288,8 +292,14 @@ pub fn save(
     crate::storage::replace(&file, &bytes)?;
     // This replay's own save answers the record of its roots kept aside; the
     // other replays' roots that just went aside join it, newest last. The
-    // record only raises a notice, so failing to write it never fails the save.
-    let mut keys = read_kept_aside(&file);
+    // record only raises a notice, so failing to keep it never fails the save.
+    let mut keys = match read_kept_aside(&file) {
+        Ok(keys) => keys,
+        Err(error) => {
+            log::warn!("left the record of review variations kept aside unchanged: {error}");
+            return Ok(set_aside_previous);
+        }
+    };
     let recorded = keys.len();
     keys.retain(|key| !key.matches_archive(archive_fens));
     if keys.len() < recorded || !kept_aside_now.is_empty() {
@@ -588,12 +598,23 @@ mod tests {
         let file = path(&dir, account, game);
         let keys: Vec<RootKey> = (0..400).map(|ply| RootKey { ply, fen: E4.into() }).collect();
         write_kept_aside(&file, keys.clone()).unwrap();
-        let kept = read_kept_aside(&file);
+        let kept = read_kept_aside(&file).unwrap();
         assert!(!kept.is_empty() && kept.len() < keys.len());
         assert_eq!(kept, keys[keys.len() - kept.len()..]);
         let written = fs::read(kept_aside_path(&file)).unwrap().len();
         let next = serde_json::to_vec(&keys[keys.len() - kept.len() - 1]).unwrap().len();
         assert!(written <= MAX_KEPT_ASIDE_BYTES && written + 1 + next > MAX_KEPT_ASIDE_BYTES, "{written}");
+
+        // A record the file system cannot read is left as it is, and neither
+        // a load nor a save fails for it.
+        let record = kept_aside_path(&file);
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        fs::write(record.join("inside"), b"kept").unwrap();
+        assert!(!load(&dir, account, game, &original).unwrap().kept_aside);
+        assert!(save(&dir, account, game, &original, long(E4, 650)).unwrap(), "crowded by the corrected lines");
+        assert_eq!(load(&dir, account, game, &original).unwrap(), lines(&long(E4, 650)));
+        assert_eq!(fs::read(record.join("inside")).unwrap(), b"kept");
         fs::remove_dir_all(dir).unwrap();
     }
 
