@@ -111,7 +111,10 @@ pub fn claim_and_clean(config_dir: &Path) -> ConfigClaim {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let Ok(lock) = options.open(config_dir.join(".remarkable-lichess.lock")) else {
+        // A lock needs no more than reading: a lock file another user made
+        // (a container's, say) is still shared.
+        let path = config_dir.join(".remarkable-lichess.lock");
+        let Ok(lock) = options.open(&path).or_else(|_| fs::File::open(&path)) else {
             // No lock to be had (a read-only folder saves nothing either).
             remove_stray_temporaries(config_dir);
             return ConfigClaim(None);
@@ -127,7 +130,9 @@ pub fn claim_and_clean(config_dir: &Path) -> ConfigClaim {
             log::warn!("another backend holds the config folder: leaving its temporary files");
         }
         // SAFETY: as above. Waits at most for another start-up's clean-up.
-        unsafe { libc::flock(fd, libc::LOCK_SH) };
+        if unsafe { libc::flock(fd, libc::LOCK_SH) } != 0 {
+            log::warn!("could not hold the config folder: {}", io::Error::last_os_error());
+        }
         ConfigClaim(Some(lock))
     }
     #[cfg(not(unix))]
