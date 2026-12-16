@@ -1241,6 +1241,34 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     lichess.wait_for_request(CANCEL);
     let reads = lichess.requests().iter().filter(|request| request.as_str() == SHOW).count();
     assert_eq!(reads, 2, "{:#?}", lichess.requests());
+
+    // Lichess's account stream announces the challenger's own challenge, so
+    // Home has usually listed it, Created, by the time its connection drops:
+    // it is kept as Lichess listed it, and withdrawn all the same.
+    let mut live = sent("wd000013", 3);
+    live["speed"] = json!("blitz");
+    live["timeControl"] = json!({"type": "clock", "limit": 300, "increment": 3, "show": "5+3"});
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": [live.clone()]}));
+    lichess.route("GET /api/challenge/wd000013/show", 200, json!({"id": "wd000013", "status": "offline"}));
+    lichess.route("POST /api/challenge/wd000013/cancel", 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9280,
+    }));
+    lichess.push(FRIEND, json!({"id": "wd000013", "url": "https://lichess.org/wd000013", "status": "created"}));
+    lichess.push(EVENTS, json!({"type": "challenge", "challenge": live}));
+    let listed = |reply: &Value| reply["type"] == "PendingChallenges" && reply.get("cached").is_none()
+        && outgoing(reply).is_some_and(|ids| ids.contains(&json!("wd000013")));
+    frontend.read_until("the announced challenge listed", |replies| {
+        replies.iter().any(listed) && replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "wd000013")
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.close(FRIEND);
+    lichess.wait_for_request("POST /api/challenge/wd000013/cancel");
+    let settled = |reply: &Value| reply["type"] == "PendingChallenges"
+        && !outgoing(reply).is_some_and(|ids| ids.contains(&json!("wd000013")));
+    frontend.read_until("the listed lost challenge withdrawn", |replies| replies.iter().any(settled));
 }
 
 /// Lichess lists at most 50 games in progress, with a count of every game on

@@ -971,15 +971,22 @@ struct ChallengeList {
 const OFFLINE_CHALLENGE_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
 
 impl ChallengeList {
-    /// Keeps a sent challenge Lichess's list will not show, and lists it.
+    /// Keeps a sent challenge Lichess's list will not show, and lists it:
+    /// None for one already kept, answered or started. One a read listed
+    /// while it was Created (the account stream announces the challenger's
+    /// own challenge too, which starts a read) is kept as Lichess showed it.
     fn remember_sent(&mut self, row: OutgoingChallenge, now: Instant) -> Option<Vec<ChallengeInfo>> {
         if self.resolved.contains(&row.id) || self.announced_games.contains(&row.id)
-            || self.outgoing.iter().any(|sent| sent.id == row.id) {
+            || self.remembered.iter().any(|(kept, _)| kept.id == row.id) {
             return None;
         }
-        self.remembered.retain(|(kept, _)| kept.id != row.id);
-        self.remembered.push((row.clone(), now));
-        self.outgoing.push(row);
+        match self.outgoing.iter().find(|sent| sent.id == row.id) {
+            Some(listed) => self.remembered.push((listed.clone(), now)),
+            None => {
+                self.remembered.push((row.clone(), now));
+                self.outgoing.push(row);
+            }
+        }
         Some(self.snapshot.clone().unwrap_or_default())
     }
 
@@ -5590,6 +5597,14 @@ mod challenge_list_tests {
         assert!(list.remember_sent(row("lost0002"), now).is_some());
         assert!(list.remove("lost0002"));
         assert!(list.remembered.is_empty());
+        // One a read listed while Created is kept as listed, and listed once.
+        let mut listed = row("lost0003");
+        listed.opponent_rating = Some(1600);
+        list.outgoing.push(listed.clone());
+        assert!(list.remember_sent(row("lost0003"), now).is_some());
+        assert_eq!(list.outgoing, [listed.clone()]);
+        assert_eq!(list.remembered.iter().map(|(kept, _)| kept.clone()).collect::<Vec<_>>(), [listed]);
+        assert!(list.remember_sent(row("lost0003"), now).is_none(), "kept once");
     }
 
     #[test]
