@@ -400,7 +400,7 @@ TestCase {
 
     readonly property string botRefusal: "This is a Lichess BOT account, which cannot play on a board. " +
         "Sign in with a regular account."
-    readonly property string unrevokedNote: "Signed out. Lichess could not be reached to revoke the token " +
+    readonly property string unrevokedNote: "Signed out. Lichess did not confirm the token was revoked " +
         "— revoke it at lichess.org/account/oauth/token."
 
     function test_tokenStatesKeepSignInAboveTheKeyboard(data) {

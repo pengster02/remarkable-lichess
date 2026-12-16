@@ -1186,9 +1186,10 @@ Minimum emulator smoke test:
   becomes a queen unless the choice is `never`, a move on your turn or in
   Explore only under `always`. The old `auto_queen_promotion` switch loads as
   `always` or `never` and is dropped on the next save. A save keeps any key
-  this version does not know, so a later version's choices outlive a downgrade. Premoves are on by
-  default, as lila's `premove` preference is. Settings shows both choices as a
-  `ListRow` that opens a chooser (`SettingsScreen`'s `ChoiceDialog`).
+  this version does not know, so a later version's choices outlive a
+  downgrade. Premoves are on by default, as lila's `premove` preference is.
+  Settings shows both choices as a `ListRow` that opens a chooser
+  (`SettingsScreen`'s `ChoiceDialog`).
 - A QR or pasted-token sign-in with no `settings.json` yet reads
   `GET /api/account/preferences` and seeds the settings from it
   (`settings_from_account_preferences` in `backend_app.rs`): `autoQueen` 1/2/3,

@@ -212,9 +212,10 @@ Rectangle {
     onCloudFenChanged: showCloudLine = false
     property bool showOpeningExplorer: false
     property string openingDatabase: "masters"
-    // Lichess's opening explorer keeps Chess960 games apart, and Masters
-    // holds none (lila offers it for Standard only), so a Chess960 review
-    // reads Lichess's own Chess960 games whatever was chosen for others.
+    // Lichess's opening explorer looks a position up exactly (it files
+    // Chess960 under Standard), and Masters holds no Chess960 games (lila
+    // offers it for Standard only), so a Chess960 review reads the Lichess
+    // database whatever was chosen for others.
     readonly property bool chess960Review: !!game && game.variant === "chess960"
     readonly property string explorerDatabase: chess960Review ? "lichess" : openingDatabase
     property var openingLookups: ({})
