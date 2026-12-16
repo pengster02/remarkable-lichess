@@ -81,6 +81,7 @@ fn main() {
             a_lost_takeback_from_a_left_board_holds_moves_there,
             a_left_move_answered_before_the_snapshot_still_holds_the_next,
             a_playban_refuses_the_seek_and_keeps_the_sign_in,
+            a_saved_sign_in_of_a_bot_account_is_refused,
             closing_after_leaving_still_sends_a_resignation_on_its_way,
             signing_out_stops_a_resignation_left_on_its_way,
             a_screen_reload_still_sends_a_resignation_on_its_way,
@@ -4768,6 +4769,31 @@ fn a_revoked_token_signs_out_from_any_request() {
         assert_eq!(all.iter().filter(|reply| reply["type"] == "TokenInvalid").count(), 1, "{name}: signed out once: {all:#?}");
         drop((frontend, lichess));
     }
+}
+
+/// A saved sign-in whose account is a BOT now: the screen is told why as a
+/// TokenInvalid (no request to answer), nothing is read for the account, and
+/// the saved token is left for a new sign-in to replace.
+#[cfg(feature = "test-endpoint")]
+fn a_saved_sign_in_of_a_bot_account_is_refused() {
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "title": "BOT", "perfs": {}}));
+    lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,bot:play"}}));
+    lichess.stream("/api/stream/event");
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("saved-bot", |dir| {
+        std::fs::write(dir.join("token"), "saved-token").unwrap();
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the refused saved sign-in", |replies| has_type(replies, "TokenInvalid"));
+    assert!(!has_type(&replies, "TokenVerified"), "{replies:#?}");
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    assert_eq!(invalid["reason"],
+        "This is a Lichess BOT account, which cannot play on a board. Sign in with a regular account.", "{invalid}");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with("GET /api/stream/event")),
+        "no account stream for a refused sign-in: {:#?}", lichess.requests());
+    assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap(), "saved-token");
 }
 
 /// An account with a playban is refused seeks with 403 and lila's reason
