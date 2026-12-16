@@ -1061,6 +1061,10 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     assert_eq!(listed["outgoing"][0]["days_per_turn"], 3, "{listed}");
     assert!(listed["challenges"].as_array().is_some_and(Vec::is_empty), "{listed}");
 
+    // Each withdrawal reads first where the challenge stands.
+    for id in ["wd000001", "wd000002", "wd000003", "wd000005"] {
+        lichess.route(&format!("GET /api/challenge/{id}/show"), 200, json!({"id": id, "status": "created"}));
+    }
     // Withdrawn: answered, and the next read no longer lists it.
     lichess.route("POST /api/challenge/wd000001/cancel", 200, json!({"ok": true}));
     lichess.route("GET /api/challenge", 200, json!({"in": [], "out": [sent("wd000002", 5), sent("wd000003", 7)]}));
@@ -1081,6 +1085,26 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9263)).unwrap();
     assert_eq!((&answer["type"], &answer["message"], &answer["gone"]),
         (&json!("ChallengeActionFailed"), &json!("This challenge was accepted, and its game has started."), &json!(true)), "{answer}");
+    // Accepted before the account stream says so: Lichess would abort the new
+    // game on a cancel, so none is sent.
+    lichess.route("GET /api/challenge/wd000010/show", 200, json!({"id": "wd000010", "status": "accepted"}));
+    lichess.route("POST /api/challenge/wd000010/cancel", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "CancelChallenge", "id": "wd000010", "request_id": 9277}));
+    let replies = frontend.read_until("the withdrawal of a game started unseen", |replies| answered(replies, 9277));
+    let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9277)).unwrap();
+    assert_eq!((&answer["type"], &answer["gone"]), (&json!("ChallengeActionFailed"), &json!(true)), "{answer}");
+    // Declined or gone meanwhile: as good as withdrawn, with nothing to cancel.
+    lichess.route("GET /api/challenge/wd000011/show", 200, json!({"id": "wd000011", "status": "declined"}));
+    lichess.route("GET /api/challenge/wd000012/show", 404, json!({"error": "Not found"}));
+    for (id, request_id) in [("wd000011", 9278), ("wd000012", 9279)] {
+        lichess.route(&format!("POST /api/challenge/{id}/cancel"), 200, json!({"ok": true}));
+        frontend.send(json!({"type": "CancelChallenge", "id": id, "request_id": request_id}));
+        let replies = frontend.read_until("the withdrawal of a settled challenge", |replies| answered(replies, request_id));
+        let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), request_id)).unwrap();
+        assert_eq!(answer["type"], "ChallengeCancelled", "{answer}");
+    }
+    assert!(!lichess.requests().iter().any(|request| ["wd000010/cancel", "wd000011/cancel", "wd000012/cancel"]
+        .iter().any(|cancel| request.contains(cancel))), "{:#?}", lichess.requests());
 
     // A game the account stream announced is not withdrawn: the cancel would abort it.
     lichess.push(EVENTS, json!({"type": "gameStart", "game": {
@@ -1124,10 +1148,10 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     // A real-time challenge whose connection drops is left open, and Lichess
     // lists it no more once it goes Offline: Home keeps it, to withdraw.
     lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
-    // The tablet then reads where the challenge stands, to withdraw it: held
-    // here, so the player's own withdrawal on Home comes first.
+    // The tablet then reads where the challenge stands, to withdraw it: that
+    // read is held here, so the player's own withdrawal on Home comes first.
     lichess.route("GET /api/challenge/wd000006/show", 200, json!({"id": "wd000006", "status": "offline"}));
-    lichess.hold("GET /api/challenge/wd000006/show");
+    lichess.hold_next("GET /api/challenge/wd000006/show");
     lichess.stream(FRIEND);
     frontend.send(json!({
         "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
@@ -1156,6 +1180,7 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     let read = |reply: &Value| reply["type"] == "PendingChallenges" && reply.get("cached").is_none();
     let replies = frontend.read_until("a read without it", |replies| replies.iter().any(read));
     assert!(kept(replies.iter().rfind(|reply| read(reply)).unwrap()), "{replies:#?}");
+    lichess.wait_for_request("GET /api/challenge/wd000006/show");
     lichess.route("POST /api/challenge/wd000006/cancel", 200, json!({"ok": true}));
     frontend.send(json!({"type": "CancelChallenge", "id": "wd000006", "request_id": 9268}));
     let replies = frontend.read_until("the lost challenge withdrawn", |replies| answered(replies, 9268));
@@ -6342,7 +6367,7 @@ fn challenges_to_a_friend_by_link_and_declined() {
     lichess.close(FRIEND);
     let (_, lost) = resolved(&mut frontend, "the lost challenge", 112);
     assert_eq!(lost["connection_lost"], true, "{lost}");
-    assert_eq!(lost["error"], "Lost the challenge connection. Check Home if the game started.", "{lost}");
+    assert_eq!(lost["error"], "Lost the challenge connection. The challenge is withdrawn as soon as Lichess can be reached; if your friend accepted first, the game appears on Home.", "{lost}");
 
     // Lichess keeps a correspondence challenge open without its stream.
     lichess.stream(FRIEND);
@@ -6357,7 +6382,7 @@ fn challenges_to_a_friend_by_link_and_declined() {
     lichess.close(FRIEND);
     let (_, lost) = resolved(&mut frontend, "the lost correspondence challenge", 119);
     assert_eq!((&lost["connection_lost"], &lost["error"]), (&json!(true),
-        &json!("Lost the connection, but the challenge stays open on Lichess. If accepted, the game appears on Home.")), "{lost}");
+        &json!("Lost the connection, but the challenge stays open on Lichess: Home lists it, where you can withdraw it. If accepted, the game appears on Home.")), "{lost}");
 
     // lila keeps a real-time challenge whose wait stopped acceptable for
     // three hours: one the player stops waiting for is withdrawn.

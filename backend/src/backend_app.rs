@@ -435,13 +435,14 @@ fn declined_message(username: &str, reason: Option<String>) -> String {
     }
 }
 
-// Lichess keeps a correspondence challenge open without the stream; a
-// real-time one goes offline soon after its stream closes.
+// Lichess keeps a correspondence challenge open without the stream, and
+// lists it on Home; a real-time one goes offline soon after its stream
+// closes, still acceptable, so the tablet withdraws it (withdraw_lost_challenge).
 fn challenge_connection_lost_message(correspondence: bool) -> &'static str {
     if correspondence {
-        "Lost the connection, but the challenge stays open on Lichess. If accepted, the game appears on Home."
+        "Lost the connection, but the challenge stays open on Lichess: Home lists it, where you can withdraw it. If accepted, the game appears on Home."
     } else {
-        "Lost the challenge connection. Check Home if the game started."
+        "Lost the challenge connection. The challenge is withdrawn as soon as Lichess can be reached; if your friend accepted first, the game appears on Home."
     }
 }
 
@@ -4380,11 +4381,23 @@ impl LichessBackend {
                         Err(ChallengeResponseError::GameStarted)
                     } else {
                         declines.mark_withdrawn(&request.challenge_id, true);
-                        let result = match client.cancel_challenge(&request.challenge_id).await {
-                            // One Lichess no longer has is as good as withdrawn.
+                        // Lichess's cancel aborts the game of a challenge the friend
+                        // just accepted, before the account stream says so; reading
+                        // its status first leaves that game alone.
+                        let result = match client.get_challenge_status(&request.challenge_id).await {
+                            Ok(status) if matches!(status.as_str(), "created" | "offline") => {
+                                match client.cancel_challenge(&request.challenge_id).await {
+                                    // One Lichess no longer has is as good as withdrawn.
+                                    Err(error) if challenge_gone(&error) => Ok(()),
+                                    Err(error) if lichess_bad_request(&error) => Err(ChallengeResponseError::GameStarted),
+                                    result => result.map_err(ChallengeResponseError::Request),
+                                }
+                            }
+                            Ok(status) if status == "accepted" => Err(ChallengeResponseError::GameStarted),
+                            // Declined or canceled already: nothing left to withdraw.
+                            Ok(_) => Ok(()),
                             Err(error) if challenge_gone(&error) => Ok(()),
-                            Err(error) if lichess_bad_request(&error) => Err(ChallengeResponseError::GameStarted),
-                            result => result.map_err(ChallengeResponseError::Request),
+                            Err(error) => Err(ChallengeResponseError::Request(error)),
                         };
                         if result.is_err() {
                             declines.mark_withdrawn(&request.challenge_id, false);
