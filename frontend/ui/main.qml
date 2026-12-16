@@ -112,6 +112,14 @@ Rectangle {
     // Loader-created screen has no other way to receive this reply's payload.
     property var reviewMoves: []
     property var reviewFens: []
+    // The History visit Review's Back returns to, for onLoaded to hand over:
+    // set just before GameReviewScreen loads and cleared just after, so no
+    // later visit reads it. Functions in setSource's property map outlive the
+    // screen on newer Qt (6.8 on; not 6.4), with all their scope: made in the
+    // GameMoves handler, each opening kept that reply's moves and positions
+    // and the History screen, about 40 KB, without end. Assigned once loaded,
+    // they go with the screen.
+    property var reviewReturnVisit: null
     property bool reviewInitialInCheck: false
     // Aligned with reviewMoves (not reviewFens), and each may be shorter than
     // it or empty entirely -- Lichess only has clock data for timed games and
@@ -1863,6 +1871,7 @@ Rectangle {
                     if (keepBoard) root.reviewBoardGameId = request.gameId
                     // Scope the return data to this replay. A root cache can reach
                     // later visits, while saved settings would outlive sign-out.
+                    root.reviewReturnVisit = visit
                     screenLoader.setSource("GameReviewScreen.qml", {
                         pgnGameId: request.gameId,
                         boardOrigin: request.boardOrigin,
@@ -1887,20 +1896,9 @@ Rectangle {
                                       archive_rated: msg.archive_rated, your_color: msg.your_color,
                                       rating_diff: msg.rating_diff}
                         } : null,
-                        cloudEvaluationCoolingDown: Qt.binding(function() {
-                            return cloudCooldown.running
-                        }),
-                        cloudEvaluationCooldownMessage: Qt.binding(function() {
-                            return cloudCooldown.message
-                        }),
-                        openingExplorerCoolingDown: Qt.binding(function() {
-                            return openingCooldown.running
-                        }),
-                        openingExplorerCooldownMessage: Qt.binding(function() {
-                            return openingCooldown.message
-                        }),
-                        returnToGameHistory: function() { root.returnToGameHistory(visit) }
+                        // No functions here: onLoaded hands them over (see reviewReturnVisit).
                     })
+                    root.reviewReturnVisit = null
                     if (msg.variation_storage === true && screenLoader.item) {
                         screenLoader.item.loadSavedVariations()
                     }
@@ -2180,6 +2178,14 @@ Rectangle {
             }
         }
         onLoaded: {
+            if (item.hasOwnProperty("cloudEvaluationCoolingDown")) {
+                item.cloudEvaluationCoolingDown = Qt.binding(function() { return cloudCooldown.running })
+                item.cloudEvaluationCooldownMessage = Qt.binding(function() { return cloudCooldown.message })
+                item.openingExplorerCoolingDown = Qt.binding(function() { return openingCooldown.running })
+                item.openingExplorerCooldownMessage = Qt.binding(function() { return openingCooldown.message })
+                var visit = root.reviewReturnVisit
+                item.returnToGameHistory = function() { root.returnToGameHistory(visit) }
+            }
             if (item.hasOwnProperty("qrSignInAvailable")) {
                 item.qrSignInAvailable = root.qrSignInAvailable
             }
