@@ -997,7 +997,11 @@ Minimum emulator smoke test:
   The timed exceptions: after a declined takeback, `can_offer_takeback` is
   false for `takeback_available_in_ms` (lila `TakebackState`) and no board
   comes when that lapses, so `BoardScreen`'s `takebackWait` turns the action
-  back on then, unless a newer board or the game's end came first. The
+  back on then, unless a newer board or the game's end came first. A board
+  that drops our proposal and starts that wait is the opponent's decline, so
+  the status line says "Takeback declined" beside the live line until the
+  position changes, as lila tells the proposer (`Takebacker.no`); the
+  backend forwards no system chat lines, which is where Lichess says it. The
   correspondence gift waits on `give_time_available_in_ms` (the opponent's
   first hour, lila Moretimer) in `giveTimeWait`, but the board does not turn
   the action on itself: the hour runs through the tablet's sleep and the

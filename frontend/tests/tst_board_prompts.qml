@@ -723,6 +723,58 @@ TestCase {
         }
     }
 
+    // Lichess tells the proposer their takeback was declined (lila
+    // Takebacker.no). The board reads it from our proposal giving way to the
+    // wait Lichess starts only after a decline, and keeps the live line first.
+    function test_aDeclinedTakebackIsSaidOnTheStatusLine_data() {
+        return [{tag: "declined", said: true},
+                {tag: "declined, seen with the opponent's next move on a reconnect", said: true, moved: true},
+                {tag: "accepted", accepted: true},
+                {tag: "still standing", standing: true},
+                {tag: "withdrawn, with no wait", withdrawn: true},
+                {tag: "the game ends with it", ended: true}]
+    }
+
+    function test_aDeclinedTakebackIsSaidOnTheStatusLine(row) {
+        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        verify(board.takebackOfferedByYou)
+        var next = Object.assign({}, proposing, {takeback_offered_by_you: false})
+        if (row.moved) {
+            next = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+            next.position_id = 7
+        } else if (row.accepted) {
+            next = state([start, afterE4], ["e4"], "black")
+            next.position_id = 6
+        } else if (row.standing) {
+            next.takeback_offered_by_you = true
+        } else if (row.ended) {
+            next.outcome = {result: "0-1", reason: "Resignation"}
+        }
+        if (!row.accepted && !row.standing && !row.withdrawn) next.takeback_available_in_ms = 10000
+        endpoint.reply(next)
+        if (!row.said) {
+            verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+            return
+        }
+        compare(board.topStatusText(), "Your move · Takeback declined")
+        // A later board of the same position keeps it; the remaining wait
+        // alone does not say it again once the position moves on.
+        var later = Object.assign({}, next, {takeback_available_in_ms: 9000})
+        endpoint.reply(later)
+        compare(board.topStatusText(), "Your move · Takeback declined")
+        var moved = state([start, afterE4, afterE5, afterNf3, afterNc6, afterNc6.replace(" w ", " b ")],
+                          ["e4", "e5", "Nf3", "Nc6", "Bb5"], "black")
+        moved.fen = "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+        moved.position_history = [start, afterE4, afterE5, afterNf3, afterNc6, moved.fen]
+        moved.position_id = 9
+        moved.takeback_available_in_ms = 8000
+        endpoint.reply(moved)
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+    }
+
     // A move the opponent's reply does not continue closes the picker.
     function test_aPremovePromotionPickerClosesOnARewrite() {
         var promotion = "7k/P7/8/8/8/8/8/4K3 b - - 0 1"
