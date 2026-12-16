@@ -76,6 +76,8 @@ fn main() {
             a_move_sent_from_a_left_board_holds_the_next_there,
             a_takeback_sent_from_a_left_board_holds_moves_there,
             a_draw_declined_from_a_left_board_is_kept_where_it_is_reopened,
+            answers_landing_with_no_board_open_are_kept_for_the_board_reopened,
+            a_berserk_from_a_left_board_is_kept_where_it_is_reopened,
             a_lost_takeback_from_a_left_board_holds_moves_there,
             a_left_move_answered_before_the_snapshot_still_holds_the_next,
             a_playban_refuses_the_seek_and_keeps_the_sign_in,
@@ -5982,6 +5984,88 @@ fn a_draw_declined_from_a_left_board_is_kept_where_it_is_reopened() {
     let reply = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 902)).unwrap();
     let posted = lichess.requests().iter().any(|request| request == YES);
     assert!(!posted, "an Accept on a board left showing a declined offer posted our own offer: {reply}");
+}
+
+/// A gift of time and then a draw decline sent from a board, each answered
+/// once it is left and no board of that game is open: the answers are kept
+/// for the account, so the board opened again from a snapshot taken before
+/// them offers no gift Lichess refused for the token's scope, and shows no
+/// offer Lichess took the decline of (it streams no decline).
+#[cfg(feature = "test-endpoint")]
+fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    let (lichess, mut frontend, board) = signed_in_board("left-no-board", &moves, human());
+    assert_eq!(board.last["can_give_time"], true, "{}", board.last);
+    const GIFT: &str = "POST /api/round/g1/add-time/20";
+    const DECLINE: &str = "POST /api/board/game/g1/draw/false";
+    lichess.route(GIFT, 403, json!({"error": "Missing scope: challenge:write"}));
+    lichess.route(DECLINE, 200, json!({"ok": true}));
+    // Each answer lands with no board open, then the board opens again.
+    let left_answer = |frontend: &mut Frontend, key: &str, bdraw: bool| -> Value {
+        lichess.wait_for_request(key);
+        frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+        wait_for_the_board_stream_closed(&lichess);
+        lichess.release(key);
+        let until = Instant::now() + Duration::from_millis(600);
+        let replies = frontend.read_until("the answer with no board open", |_| Instant::now() >= until);
+        assert!(!replies.iter().any(|reply| reply["type"] == "BoardState"), "{replies:#?}");
+        frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+        let mut full = game_full(&moves, human());
+        full["state"]["bdraw"] = json!(bdraw);
+        lichess.push(GAME, full);
+        let back = last_board_where(frontend, "the reopened board", &|reply| reply["game_id"] == "g1");
+        let until = Instant::now() + Duration::from_millis(400);
+        let replies = frontend.read_until("the reopened board settled", |_| Instant::now() >= until);
+        replies.iter().rfind(|reply| reply["type"] == "BoardState").cloned().unwrap_or(back)
+    };
+    lichess.hold(GIFT);
+    frontend.send(json!({"type": "AddTime", "seconds": 20, "request_id": 905, "expected_game_id": "g1"}));
+    let reopened = left_answer(&mut frontend, GIFT, false);
+    assert_eq!(reopened["can_give_time"], false, "the refused gift was kept: {reopened}");
+
+    let mut offered = game_state(&moves, "started", None);
+    offered["bdraw"] = json!(true);
+    lichess.push(GAME, offered);
+    let shown = last_board_where(&mut frontend, "the opponent's offer", &|reply| reply["draw_offered_by_opponent"] == true);
+    lichess.hold(DECLINE);
+    frontend.send(json!({
+        "type": "DrawAction", "accept": false, "offer_intent": "decline", "request_id": 906,
+        "expected_game_id": "g1", "expected_position_id": shown["position_id"],
+    }));
+    let reopened = left_answer(&mut frontend, DECLINE, true);
+    assert_eq!(reopened["draw_offered_by_opponent"], false, "the decline was kept: {reopened}");
+}
+
+/// An arena berserk sent from a board since left, answered with no board of
+/// that game open: the board opened again from a snapshot taken before it
+/// landed offers berserk no more, as Lichess took it.
+#[cfg(feature = "test-endpoint")]
+fn a_berserk_from_a_left_board_is_kept_where_it_is_reopened() {
+    let (lichess, mut frontend) = signed_in("left-berserk");
+    let mut full = game_full(&[], human());
+    full["tournamentId"] = json!("arena1");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full.clone());
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the arena board", 0);
+    assert_eq!(board.last["can_berserk"], true, "{}", board.last);
+    const BERSERK: &str = "POST /api/board/game/g1/berserk";
+    lichess.route(BERSERK, 200, json!({"ok": true}));
+    lichess.hold(BERSERK);
+    frontend.send(json!({"type": "Berserk", "request_id": 907, "expected_game_id": "g1"}));
+    lichess.wait_for_request(BERSERK);
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    wait_for_the_board_stream_closed(&lichess);
+    lichess.release(BERSERK);
+    let until = Instant::now() + Duration::from_millis(600);
+    frontend.read_until("the berserk's answer with no board open", |_| Instant::now() >= until);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let back = last_board_where(&mut frontend, "the reopened board", &|reply| reply["game_id"] == "g1");
+    let until = Instant::now() + Duration::from_millis(400);
+    let replies = frontend.read_until("the reopened board settled", |_| Instant::now() >= until);
+    let latest = replies.iter().rfind(|reply| reply["type"] == "BoardState").cloned().unwrap_or(back);
+    assert_eq!(latest["can_berserk"], false, "the berserk was kept: {latest}");
 }
 
 /// A takeback offer from a board since left whose connection drops once

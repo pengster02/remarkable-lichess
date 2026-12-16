@@ -187,9 +187,10 @@ lichess.org and its opening explorer:
   still on its way when the board is left, the screen reloads or the app
   closes (it still reaches Lichess, stops at sign-out, holds the next move or
   takeback on that game until Lichess shows it, and a board opened again
-  learns its answer: a declined draw, a berserk), an unknown ending, Home and
-  game-stream outages that are waited out, an account-stream outage, a limit
-  on that stream that holds only its own account, and a token revoked while it
+  learns its answer, even one that landed with no board open: a declined draw,
+  a berserk, a gift Lichess refused), an unknown ending, Home and game-stream
+  outages that are waited out, an account-stream outage, a limit on that
+  stream that holds only its own account, and a token revoked while it
   reconnects or before a move or any other request, an aborted game Lichess
   has since removed, a game or challenge id Lichess could not have made
   (refused unsent), a game that ended while the board was away or that the
