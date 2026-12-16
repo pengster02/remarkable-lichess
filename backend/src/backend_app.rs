@@ -5690,7 +5690,7 @@ mod challenge_list_tests {
 
 #[cfg(test)]
 mod challenge_decline_tests {
-    use super::{challenge_connection_lost_message, declined_message, read_challenge_result, ChallengeDeclines, ChallengeResolution};
+    use super::{challenge_connection_lost_message, declined_message, read_challenge_lines, ChallengeDeclines, ChallengeResolution};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -5755,11 +5755,12 @@ mod challenge_decline_tests {
         };
         // Lichess's blank keep-alive at 50 s, then the friend's answer.
         let answered = timed(vec![(0, r#"{"id":"c1","status":"created"}"#), (50, ""), (5, r#"{"done":"accepted"}"#)]);
-        assert!(matches!(read_challenge_result(answered).await, Some(ChallengeResolution::Accepted)));
+        let mut answered = answered;
+        assert!(matches!(read_challenge_lines(&mut answered).await, Some(ChallengeResolution::Accepted)));
         // Longer silence than Lichess ever keeps is a lost connection.
         let start = tokio::time::Instant::now();
-        let silent: super::LineStream = Box::pin(futures_util::stream::pending());
-        assert!(read_challenge_result(silent).await.is_none());
+        let mut silent: super::LineStream = Box::pin(futures_util::stream::pending());
+        assert!(read_challenge_lines(&mut silent).await.is_none());
         assert_eq!(start.elapsed(), Duration::from_secs(75));
     }
 }
@@ -7294,9 +7295,11 @@ async fn run_match_request(
                         lines, hang_ups: cooldowns.seek_hang_ups.clone(), account_id: cooldowns.account_id.clone(),
                         ended_by_lichess: false,
                     })),
-                (MatchKind::Direct { username, rated, color, fen }, _) => client
+                (MatchKind::Direct { username, rated, color, fen }, days) => client
                     .create_challenge(username, clock, *rated, color, fen.as_deref(), chess960).await
-                    .map(|(game_id, opponent_name, lines)| Created::Challenge(game_id, opponent_name, lines)),
+                    .map(|(game_id, opponent_name, lines)| Created::Challenge(game_id.clone(), opponent_name, PendingChallenge {
+                        lines, id: game_id, withdraw_with: days.is_none().then(|| client.clone()),
+                    })),
                 (MatchKind::Computer { level, color, fen }, _) => client
                     .challenge_ai(*level, clock, color, fen.as_deref(), chess960).await.map(Created::Computer),
                 (MatchKind::Open { rated }, _) => client
@@ -7400,13 +7403,47 @@ async fn run_match_request(
 enum Created {
     CorrespondenceSeek(String, u32),
     Seek(OpenSeek),
-    Challenge(String, Option<String>, LineStream),
+    Challenge(String, Option<String>, PendingChallenge),
     Computer(String),
     Open(crate::lichess::models::ChallengeOpenJson),
 }
 
-async fn read_challenge_result(mut lines: LineStream) -> Option<ChallengeResolution> {
-    while let Ok(Some(line)) = next_stream_line(&mut lines, CHALLENGE_STREAM_IDLE_TIMEOUT).await {
+/// A direct challenge Lichess holds open while this app waits on it. lila
+/// keeps a real-time one whose wait stopped acceptable for three hours
+/// (ChallengeRepo.offline), so one dropped unresolved, by Stop waiting, a
+/// reload or a sign-out, is withdrawn; lila's cancel aborts a game the
+/// opponent accepted just before, while it can still be aborted. A
+/// correspondence challenge is left open, as Lichess holds one for two weeks
+/// to be answered in its own time.
+struct PendingChallenge {
+    lines: LineStream,
+    id: String,
+    withdraw_with: Option<LichessClient>,
+}
+
+impl Drop for PendingChallenge {
+    fn drop(&mut self) {
+        let Some(client) = self.withdraw_with.take() else { return };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let id = std::mem::take(&mut self.id);
+        runtime.spawn(async move {
+            if let Err(error) = client.cancel_challenge(&id).await {
+                log::warn!("could not withdraw challenge {id}: {error:#}");
+            }
+        });
+    }
+}
+
+/// Reads the challenge's outcome. Any end of the wait other than being
+/// dropped, a lost connection included, leaves the challenge to Lichess.
+async fn read_challenge_result(mut challenge: PendingChallenge) -> Option<ChallengeResolution> {
+    let resolution = read_challenge_lines(&mut challenge.lines).await;
+    challenge.withdraw_with = None;
+    resolution
+}
+
+async fn read_challenge_lines(lines: &mut LineStream) -> Option<ChallengeResolution> {
+    while let Ok(Some(line)) = next_stream_line(lines, CHALLENGE_STREAM_IDLE_TIMEOUT).await {
         if let Some(result) = parse_ndjson_line::<ChallengeResult>(&line) {
             return Some(result.done);
         }

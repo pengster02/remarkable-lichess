@@ -5816,7 +5816,9 @@ fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
 
 /// Challenges made from the tablet: one to a friend is declined, with the
 /// friend's reason when Lichess names it, the next is accepted, and a third
-/// loses its connection; a bad name, a rated game from
+/// loses its connection. One the player stops waiting for is withdrawn,
+/// unless it is a correspondence challenge, which Lichess keeps for two
+/// weeks to be answered in its own time; a bad name, a rated game from
 /// a position and a broken position are refused before anything is posted.
 /// An open challenge hands back its links, and an incoming challenge is
 /// declined.
@@ -5908,6 +5910,37 @@ fn challenges_to_a_friend_by_link_and_declined() {
     let (_, lost) = resolved(&mut frontend, "the lost correspondence challenge", 119);
     assert_eq!((&lost["connection_lost"], &lost["error"]), (&json!(true),
         &json!("Lost the connection, but the challenge stays open on Lichess. If accepted, the game appears on Home.")), "{lost}");
+
+    // lila keeps a real-time challenge whose wait stopped acceptable for
+    // three hours: one the player stops waiting for is withdrawn.
+    lichess.route("POST /api/challenge/fc8/cancel", 200, json!({"ok": true}));
+    for (request_id, id, days) in [(1191, "fc8", None), (1192, "fc9", Some(3))] {
+        lichess.stream(FRIEND);
+        let mut asked = challenge(request_id);
+        if let Some(days) = days {
+            asked["days"] = json!(days);
+            asked["minutes"] = json!(0);
+        }
+        frontend.send(asked);
+        lichess.push(FRIEND, json!({"id": id, "url": format!("https://lichess.org/{id}"), "status": "created"}));
+        frontend.read_until("the challenge to stop waiting for", |replies| {
+            replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == id)
+        });
+        let hang_ups = || lichess.requests().iter().filter(|request| *request == &format!("CLOSED {FRIEND}")).count();
+        let before = hang_ups();
+        frontend.send(json!({"type": "CancelMatch", "request_id": request_id}));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hang_ups() == before {
+            assert!(Instant::now() < deadline, "the wait never hung up: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let cancel = format!("POST /api/challenge/{id}/cancel");
+        assert_eq!(lichess.requests().contains(&cancel), days.is_none(), "{:#?}", lichess.requests());
+        lichess.end_stream(FRIEND, 404, json!({}));
+    }
+    let cancels: Vec<String> = lichess.requests().into_iter().filter(|request| request.ends_with("/cancel")).collect();
+    assert_eq!(cancels, ["POST /api/challenge/fc8/cancel"], "a challenge Lichess settled is not withdrawn");
 
     let posted = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
     frontend.send(json!({
