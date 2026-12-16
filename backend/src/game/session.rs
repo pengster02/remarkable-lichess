@@ -1497,8 +1497,6 @@ impl GameSession {
         })
     }
 
-    /// A move whose answer was lost, rolled back: the next waits for a board
-    /// from Lichess (a frame, or a reconnect's snapshot).
     /// A move whose answer was lost may have been played, until a board
     /// shows the game or, the stream up, Lichess's echo would have come.
     pub fn move_outcome_unseen(&self) -> bool {
@@ -1507,6 +1505,8 @@ impl GameSession {
         })
     }
 
+    /// A move whose answer was lost, rolled back: the next waits for a board
+    /// from Lichess (a frame, or a reconnect's snapshot).
     pub fn mark_move_unseen(&mut self) {
         self.move_unseen = Some(boot_clock::now());
     }
@@ -4189,6 +4189,36 @@ mod lichess_round_tests {
         proposed.moves.push_str(" b8c6");
         session.apply_stream_update(proposed).unwrap();
         assert!(theirs(&session));
+    }
+
+    // Only the opponent's proposal our move declined is hidden, and only on
+    // that move's moves: ours shows until Lichess's own decline frame, and a
+    // later move ends the lapse even with no decline frame between.
+    #[test]
+    fn a_lapsed_takeback_proposal_is_only_theirs_and_only_on_its_move() {
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        let flags = |session: &GameSession| match session.board_state() {
+            BackendMessage::BoardState { takeback_offered_by_you, takeback_offered_by_opponent, .. } =>
+                (takeback_offered_by_you, takeback_offered_by_opponent),
+            other => panic!("{other:?}"),
+        };
+        let mut ours = state("e2e4 e7e5 g1f3");
+        ours.wtakeback = true;
+        session.apply_stream_update(ours.clone()).unwrap();
+        ours.moves.push_str(" b8c6");
+        session.apply_stream_update(ours).unwrap();
+        assert_eq!(flags(&session), (true, false), "ours shows through their move");
+
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        let mut theirs = state("e2e4 e7e5");
+        theirs.btakeback = true;
+        session.apply_stream_update(theirs.clone()).unwrap();
+        theirs.moves.push_str(" g1f3");
+        session.apply_stream_update(theirs.clone()).unwrap();
+        assert_eq!(flags(&session), (false, false), "lapsed by our move");
+        theirs.moves.push_str(" b8c6");
+        session.apply_stream_update(theirs).unwrap();
+        assert_eq!(flags(&session), (false, true), "proposed again with their move");
     }
 
     #[test]
