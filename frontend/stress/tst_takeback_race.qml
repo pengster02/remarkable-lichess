@@ -108,8 +108,9 @@ TestCase {
     function takebackUnseen() {
         return bk.takebackSent !== null && (!bk.connected || Date.now() - bk.takebackSent.at < landing)
     }
+    // One the board never shows ends with its wait (session.rs release_seen_takeback).
     function releaseSeenTakeback() {
-        if (bk.takebackSent !== null && takebackShows(bk.takebackSent.plies)) bk.takebackSent = null
+        if (bk.takebackSent !== null && (takebackShows(bk.takebackSent.plies) || !takebackUnseen())) bk.takebackSent = null
     }
 
     // The app's requests, as the backend takes them.
@@ -259,6 +260,7 @@ TestCase {
                 bk.ourOffer = false
                 bk.oppOffer = false
                 bk.positionId += 1
+                releaseSeenTakeback()
                 endpoint.reply(boardMsg({resolved_move_request_id: a.rid}))
             }
         } else if (a.lost) {
@@ -297,7 +299,8 @@ TestCase {
         // The backend renews position_id when the moves change, not the offers.
         var changed = f.p !== bk.p
         var resolved = undefined
-        if (bk.pendingMove !== null && f.p > bk.pendingMove.fromPly) {
+        // Any change of moves settles the move, a takeback's rewind included (session.rs update_state).
+        if (bk.pendingMove !== null && changed) {
             resolved = bk.pendingMove.rid
             bk.pendingMove = null
             // The move's own answer, still on its way, is dropped.
