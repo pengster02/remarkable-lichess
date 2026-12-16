@@ -161,7 +161,9 @@ TestCase {
 
     function test_archiveSummaryKeepsTheHeaderToOneLine() {
         var date = 1795500619000
-        var shortDate = new Date(date).toLocaleDateString(Qt.locale(), "d MMM yyyy")
+        var shortDate = Qt.formatDate(new Date(date), "d MMM yyyy")
+        // English like the app's words, whatever the tablet's language.
+        verify(/^\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 2026$/.test(shortDate), shortDate)
         compare(display.archiveSummaryLabel({rated: true, speed: "blitz", result: "win", termination: "Checkmate",
                                              opening_name: "Ruy Lopez: Closed", created_at_ms: date}),
                 "Rated Blitz · Checkmate · " + shortDate)

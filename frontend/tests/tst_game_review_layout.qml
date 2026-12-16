@@ -459,7 +459,7 @@ TestCase {
                                  created_at_ms: 1795500619000}, {moves: [], fens: [startFen]})
         var details = findChild(review, "reviewGameDetails")
         compare(details.text, "Rated Classical · Stalemate · " +
-            new Date(1795500619000).toLocaleDateString(Qt.locale(), "d MMM yyyy"))
+            Qt.formatDate(new Date(1795500619000), "d MMM yyyy"))
         compare(details.lineCount, 1)
         verify(findChild(review, "reviewOpponentRating").visible)
         compare(findChild(review, "reviewRatingChange").text, "\u221212")
@@ -826,10 +826,11 @@ TestCase {
                         ]}})
         var dialog = findChild(review, "openingExplorerDialog")
         verify(waitForRendering(dialog))
-        var expected = {"e2e4": "419M", "d2d4": "1.8B", "g1f3": (9999999).toLocaleString(Qt.locale(), "f", 0), "c2c4": "12B"}
+        // English like the app's words, whatever the tablet's language.
+        var expected = {"e2e4": "419M", "d2d4": "1.8B", "g1f3": "9,999,999", "c2c4": "12B"}
         for (var uci in expected) {
             var games = findChild(findChild(dialog, "openingMove-" + uci), "openingMoveGames")
-            compare(games.text, expected[uci].replace(".", Qt.locale().decimalPoint))
+            compare(games.text, expected[uci])
             verify(games.fontInfo.pixelSize >= 30, uci + " count at " + games.fontInfo.pixelSize + " px")
         }
         var caption = findChild(dialog, "openingResultsCaption")
@@ -855,7 +856,7 @@ TestCase {
         compare(findChild(sicilian, "openingMoveGames").text, "3")
         var open = findChild(dialog, "openingMove-e7e5")
         compare(open.shares, [100, 0, 0])
-        compare(findChild(open, "openingMoveGames").text, (1234567).toLocaleString(Qt.locale(), "f", 0))
+        compare(findChild(open, "openingMoveGames").text, "1,234,567")
         verify(open.height >= 96)
         verify(findChild(dialog, "openingMovesHeader").visible)
     }

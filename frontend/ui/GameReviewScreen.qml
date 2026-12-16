@@ -1010,7 +1010,7 @@ Rectangle {
     function formatCloudNodes(knodes) {
         if (knodes >= 1000000) return (knodes / 1000000).toFixed(1) + "B nodes"
         if (knodes >= 1000) return (knodes / 1000).toFixed(1) + "M nodes"
-        return knodes.toLocaleString() + "k nodes"
+        return knodes + "k nodes"
     }
 
     function cloudEvaluationLabel() {

@@ -824,6 +824,13 @@ Minimum emulator smoke test:
   `font.family: theme.fontFamily`, with `font.bold` as the only weight switch.
   `tst_theme_contrast.qml` holds every text color to at least 4.5:1 on the
   surfaces it sits on.
+- The words are English, so dates and numbers are too, whatever language the
+  tablet runs in (Lichess formats numbers by the language of its words):
+  dates go through `Qt.formatDate` with a fixed pattern ("3 Dec 2026"), and
+  grouped counts through `Qt.locale("en_US")` ("1,234,567"), never
+  `Qt.locale()`, `toLocaleDateString()` or `toLocaleString()` without one.
+  `Qt.locale("C")` drops the group separators. Running the suite with
+  `LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8` checks this.
 - Overlays use `AppDialog`, promotion uses `PromotionDialog`, and live/review
   notation uses `MoveListRow`. Extend these components instead of creating
   screen-local popup or button styles.
