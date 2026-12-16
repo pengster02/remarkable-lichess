@@ -2,7 +2,17 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
+// Lets a test meet a full disk: the next writes on this thread fail as one.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_REPLACE.with(std::cell::Cell::get) {
+        return Err(io::Error::new(io::ErrorKind::StorageFull, "no space left on device"));
+    }
     // A private sibling keeps the old file intact until rename. In-place writes
     // expose partial data, and a shared temporary name races concurrent saves.
     let mut nonce = [0; 16];

@@ -2318,14 +2318,22 @@ impl LichessBackend {
         // other tools too. One this app minted only the tablet holds, so it is
         // revoked once the new one is saved rather than left live unseen.
         let replacing = std::fs::read_to_string(&self.token_path).ok().is_none_or(|saved| saved.trim() != token);
-        let unmarked = replacing && minted.is_none() && credentials::is_marked_minted(&self.token_path);
         let replaced = credentials::saved_minted(&self.token_path).filter(|_| replacing);
-        let unmarking = if unmarked { credentials::mark_minted(&self.token_path, false) } else { Ok(()) };
-        let saved = unmarking.and_then(|()| credentials::save(&self.token_path, &token));
+        // The mark names its token, so it goes first: a minted token whose
+        // mark cannot be written is not saved (and is revoked as it drops),
+        // rather than saved unmarked and left live once a sign-in replaces it.
+        let mark = credentials::read_mark(&self.token_path);
+        let marking = match &minted {
+            Some(_) => Some(Some(token.as_str())),
+            None if replacing && mark.is_some() => Some(None),
+            None => None,
+        };
+        let marked = marking.map_or(Ok(()), |token| credentials::mark_minted(&self.token_path, token));
+        let saved = marked.and_then(|()| credentials::save(&self.token_path, &token));
         if let Err(error) = &saved {
             log::warn!("could not persist verified sign-in: {error}");
-            if unmarked {
-                let _ = credentials::mark_minted(&self.token_path, true);
+            if marking.is_some() {
+                credentials::restore_mark(&self.token_path, mark);
             }
             if request.request_id.is_some() {
                 self.send(replier, &BackendMessage::LoginFailed {
@@ -2338,9 +2346,6 @@ impl LichessBackend {
         }
         if let Some(minted) = minted {
             minted.keep();
-            if saved.is_ok() {
-                let _ = credentials::mark_minted(&self.token_path, true);
-            }
         }
         drop(MintedToken::new(replaced.filter(|_| saved.is_ok())));
         self.stop_account_activity().await;
@@ -3526,7 +3531,7 @@ impl LichessBackend {
             return Err(sign_in_removal_failure(error.kind()).into());
         }
         // A marker left behind is removed by the next pasted sign-in.
-        let _ = credentials::mark_minted(&self.token_path, false);
+        let _ = credentials::mark_minted(&self.token_path, None);
         self.clear_authenticated_account().await;
         Ok(revocation)
     }

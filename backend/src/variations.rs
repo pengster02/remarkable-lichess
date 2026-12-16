@@ -216,11 +216,31 @@ fn write_kept_aside(ledger: &Path, mut keys: Vec<RootKey>) -> io::Result<()> {
 // another replay's roots to take this one's) is kept beside it under a new
 // name rather than deleted or left to block every save.
 fn set_aside(file: &Path) -> io::Result<()> {
+    fs::rename(file, aside_name(file))
+}
+
+fn aside_name(file: &Path) -> PathBuf {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     let mut aside = file.as_os_str().to_owned();
     aside.push(format!(".{stamp}.set-aside"));
-    fs::rename(file, aside)
+    PathBuf::from(aside)
+}
+
+// A save that sets the ledger aside keeps it in place until the new one is
+// written: moved first, a full disk would leave neither, and every replay's
+// lines would vanish with no notice. A link costs no room; a copy serves where
+// the file system has none.
+fn copy_aside(file: &Path) -> io::Result<PathBuf> {
+    let aside = aside_name(file);
+    if let Err(error) = fs::hard_link(file, &aside) {
+        log::warn!("copying the review variations to set aside, as linking failed: {error}");
+        if let Err(error) = fs::copy(file, &aside) {
+            let _ = fs::remove_file(&aside);
+            return Err(error);
+        }
+    }
+    Ok(aside)
 }
 
 /// The ledger's content, or None (set aside first) when it cannot be read as
@@ -285,11 +305,18 @@ pub fn save(
         Err(error) => return Err(error),
     };
     fs::create_dir_all(file.parent().expect("variation file has a parent"))?;
-    if set_aside_previous {
+    let aside = if set_aside_previous {
         log::warn!("setting aside saved review variations this replay cannot keep beside its own");
-        set_aside(&file)?;
+        Some(copy_aside(&file)?)
+    } else {
+        None
+    };
+    if let Err(error) = crate::storage::replace(&file, &bytes) {
+        if let Some(aside) = aside {
+            let _ = fs::remove_file(aside);
+        }
+        return Err(error);
     }
-    crate::storage::replace(&file, &bytes)?;
     // This replay's own save answers the record of its roots kept aside; the
     // other replays' roots that just went aside join it, newest last. The
     // record only raises a notice, so failing to keep it never fails the save.
@@ -507,6 +534,36 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         assert_eq!(fs::read(&file).unwrap(), saved);
         assert_eq!(set_aside_files(&file).len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_cannot_be_written_keeps_the_ledger_it_would_set_aside() {
+        let dir = test_directory();
+        let account = "alice";
+        let game = "example";
+        let original = [START.into(), E4.into()];
+        let corrected = [START.into(), D4.into()];
+        let moves = ["Nf6", "Nf3", "Ng8", "Ng1"];
+        let dormant = ReviewVariations { positions: vec![branch(1, E4, moves.into_iter().cycle().take(650))] };
+        let active = ReviewVariations { positions: vec![branch(1, D4, moves.into_iter().cycle().take(650))] };
+        assert!(!save(&dir, account, game, &original, dormant.clone()).unwrap());
+        let file = path(&dir, account, game);
+        let bytes = fs::read(&file).unwrap();
+        // The disk is full: the save fails, and nothing it would set aside moves.
+        crate::storage::FAIL_REPLACE.with(|fail| fail.set(true));
+        let error = save(&dir, account, game, &corrected, active.clone()).unwrap_err();
+        crate::storage::FAIL_REPLACE.with(|fail| fail.set(false));
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert!(set_aside_files(&file).is_empty());
+        assert_eq!(load(&dir, account, game, &original).unwrap(), lines(&dormant));
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), Loaded::default());
+        // Room again: the save sets the whole ledger aside, as before.
+        assert!(save(&dir, account, game, &corrected, active.clone()).unwrap());
+        assert_eq!(set_aside_files(&file), std::slice::from_ref(&bytes));
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&active));
+        assert_eq!(load(&dir, account, game, &original).unwrap(), Loaded { kept_aside: true, ..Loaded::default() });
         fs::remove_dir_all(dir).unwrap();
     }
 

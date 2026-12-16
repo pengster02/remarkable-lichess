@@ -2285,11 +2285,16 @@ fn a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out() {
 /// A QR sign-in's token lives a year at Lichess and only the tablet holds
 /// it. Starting up keeps it as the app's own; when its check fails and the
 /// player signs in again with another token, it is revoked. A pasted token
-/// replaced that way is left alone: it may serve the player's other tools.
+/// replaced that way is left alone: it may serve the player's other tools,
+/// and so is one saved over a marked token by a build that knew no marker.
 #[cfg(feature = "test-endpoint")]
 fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
     const REVOKE: &str = "DELETE /api/token";
-    let start = |name: &str, minted: bool, account: u16| {
+    let digest = |token: &str| -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(token.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let start = |name: &str, mark: Option<String>, account: u16| {
         let lichess = mock_lichess::MockLichess::start();
         lichess.route("GET /api/account", account, json!({"id": "me", "username": "Me", "perfs": {}}));
         lichess.route("POST /api/token/test", 200, json!({
@@ -2302,8 +2307,8 @@ fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
         let url = lichess.url();
         let frontend = Frontend::start_with(name, |dir| {
             std::fs::write(dir.join("token"), "lio_old").unwrap();
-            if minted {
-                std::fs::write(dir.join("token-minted"), "").unwrap();
+            if let Some(mark) = mark {
+                std::fs::write(dir.join("token-minted"), mark).unwrap();
             }
             vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
         });
@@ -2322,24 +2327,30 @@ fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
     };
     let revokes = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| *request == REVOKE).count();
 
-    let (lichess, mut frontend) = start("minted-kept", true, 200);
+    let (lichess, mut frontend) = start("minted-kept", Some(digest("lio_old")), 200);
     frontend.read_until("the saved sign-in", |replies| has_type(replies, "TokenVerified"));
     assert!(frontend.config_dir().join("token-minted").exists(), "starting up keeps the token the app's own");
     drop((frontend, lichess));
 
-    let (lichess, mut frontend) = start("minted-replaced", true, 500);
-    sign_in_again(&lichess, &mut frontend);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while revokes(&lichess) == 0 {
-        assert!(Instant::now() < deadline, "the replaced QR token is revoked: {:#?}", lichess.requests());
-        std::thread::sleep(Duration::from_millis(20));
+    // Marked as this build marks, and as an earlier build did (empty).
+    for (name, mark) in [("minted-replaced", digest("lio_old")), ("minted-replaced-earlier", String::new())] {
+        let (lichess, mut frontend) = start(name, Some(mark), 500);
+        sign_in_again(&lichess, &mut frontend);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while revokes(&lichess) == 0 {
+            assert!(Instant::now() < deadline, "the replaced QR token is revoked: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop((frontend, lichess));
     }
-    drop((frontend, lichess));
 
-    let (lichess, mut frontend) = start("pasted-replaced", false, 500);
-    sign_in_again(&lichess, &mut frontend);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(revokes(&lichess), 0, "a pasted token is left alone: {:#?}", lichess.requests());
+    for (name, mark) in [("pasted-replaced", None), ("pasted-over-a-mark", Some(digest("lio_gone")))] {
+        let (lichess, mut frontend) = start(name, mark, 500);
+        sign_in_again(&lichess, &mut frontend);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(revokes(&lichess), 0, "a pasted token is left alone: {:#?}", lichess.requests());
+        drop((frontend, lichess));
+    }
 }
 
 /// The player signs out and closes the app at once, while Lichess is still
@@ -3213,6 +3224,21 @@ fn a_qr_sign_in_from_the_phone() {
     wait_for_revokes(3);
     assert!(!frontend.config_dir().join("token").exists());
 
+    // A mark that cannot be written keeps the token from being saved: left
+    // unmarked, no later sign-in would revoke it.
+    let marker = frontend.config_dir().join("token-minted");
+    std::fs::create_dir(&marker).unwrap();
+    let (redirect, state) = start(&mut frontend, 408);
+    assert!(phone_visits(&redirect, &format!("code=abc&state={state}")).starts_with("HTTP/1.1 200"));
+    frontend.read_until("the verified code", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 408}));
+    let unsaved = |reply: &Value| reply["type"] == "LoginFailed" && reply["request_id"] == 408;
+    let replies = frontend.read_until("the unsaved sign-in", |replies| replies.iter().any(unsaved));
+    assert_eq!(replies.iter().find(|reply| unsaved(reply)).unwrap()["reason"], "Could not save the verified sign-in on this device.");
+    wait_for_revokes(4);
+    assert!(!frontend.config_dir().join("token").exists());
+    std::fs::remove_dir(&marker).unwrap();
+
     let (redirect, state) = start(&mut frontend, 403);
     let before = exchanges();
     assert!(phone_visits(&redirect, "code=abc&state=forged").starts_with("HTTP/1.1 404"), "a forged visit is turned away");
@@ -3228,9 +3254,10 @@ fn a_qr_sign_in_from_the_phone() {
     let replies = frontend.read_until("the sign-in", |replies| has_type(replies, "TokenVerified"));
     assert_eq!(replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap()["username"], "Me");
     assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap().trim(), "lio_qr");
-    assert!(frontend.config_dir().join("token-minted").exists(), "the token is marked as the app's own");
+    let mark = std::fs::read_to_string(frontend.config_dir().join("token-minted")).unwrap();
+    assert!(mark.len() == 64 && mark.bytes().all(|byte| byte.is_ascii_hexdigit()), "the token is marked as the app's own, by digest: {mark}");
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(revokes(), 3, "the installed token is kept: {:#?}", lichess.requests());
+    assert_eq!(revokes(), 4, "the installed token is kept: {:#?}", lichess.requests());
     // Signing out forgets the mark with the token.
     frontend.send(json!({"type": "LogOut"}));
     frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
