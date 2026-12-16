@@ -534,17 +534,18 @@ lichess.org and its opening explorer:
   (accepting fails, declining succeeds), invitations checked before accepting
   (terms gone, unreadable or too vague included, and a limit on reading them
   that leaves declining open), declines that say why in both directions, a
-  token without challenge permission (rematch offers still listed from the
-  stream, after a reload too, and dropped after Lichess forgets them),
-  real-time and correspondence seeks, and game creation that waits out
-  maintenance and rate limits (counting the time the tablet slept), even
-  across a reload or answered after a sign-out (a challenge's limit is its
-  account's own, and a correspondence seek is outside the real-time seek
-  limit), and a seek refused for a playban or a game on, shown in Lichess's
-  words with the sign-in kept, or for a seek still open from another app, or
-  the tablet's own just cancelled one Lichess is still closing (lila's one
-  seek per account, a 429 that holds neither the next seek nor a computer
-  game).
+  real-time challenge the player stops waiting for withdrawn (a correspondence
+  one is left open for Lichess's two weeks), a token without challenge
+  permission (rematch offers still listed from the stream, after a reload too,
+  and dropped after Lichess forgets them), real-time and correspondence seeks,
+  and game creation that waits out maintenance and rate limits (counting the
+  time the tablet slept), even across a reload or answered after a sign-out (a
+  challenge's limit is its account's own, and a correspondence seek is outside
+  the real-time seek limit), and a seek refused for a playban or a game on,
+  shown in Lichess's words with the sign-in kept, or for a seek still open
+  from another app, or the tablet's own just cancelled one Lichess is still
+  closing (lila's one seek per account, a 429 that holds neither the next seek
+  nor a computer game).
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent
