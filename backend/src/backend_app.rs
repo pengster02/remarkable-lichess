@@ -418,7 +418,9 @@ enum LeftOutcome {
     MaybePlayed { expected_moves: String },
     /// A takeback offered or accepted at `asked_at_ply`, answered or lost.
     TakebackSent { asked_at_ply: usize },
-    DrawDeclined,
+    /// The opponent's offer declined at `moves`: one they make later is
+    /// another offer (Lichess clears an offer with the next move).
+    DrawDeclined { moves: String },
     Berserked,
 }
 
@@ -436,7 +438,13 @@ fn learn_left_outcome(game: &mut GameSession, outcome: &LeftOutcome) -> bool {
             false
         }
         LeftOutcome::TakebackSent { asked_at_ply } => { game.mark_takeback_sent(*asked_at_ply); false }
-        LeftOutcome::DrawDeclined => { game.mark_draw_declined(); true }
+        LeftOutcome::DrawDeclined { moves } => {
+            let answered = game.state.moves == *moves;
+            if answered {
+                game.mark_draw_declined();
+            }
+            answered
+        }
         LeftOutcome::Berserked => { game.mark_berserked(); true }
     }
 }
@@ -3679,7 +3687,7 @@ impl LichessBackend {
         let declines = offer.is_some_and(|offer| !offer.accept);
         let offer = offer.filter(|offer| offer.offer_intent.is_some() || offer.expected_position_id.is_some());
         let scoped = expected_game_id.is_some() || request.request_id.is_some();
-        let (game_id, mut canceled, asked_at_ply) = {
+        let (game_id, mut canceled, asked_at_ply, asked_at_moves) = {
             let mut guard = self.session.lock().await;
             match game_for_request(guard.as_ref(), expected_game_id) {
                 Ok(_) => {}
@@ -3723,7 +3731,7 @@ impl LichessBackend {
                 fail("A board action is already in progress.");
                 return;
             };
-            (game.game_id.clone(), canceled, game.ply_count())
+            (game.game_id.clone(), canceled, game.ply_count(), game.state.moves.clone())
         };
         stop_task(&mut self.game_action).await;
         let replier = replier.clone();
@@ -3773,7 +3781,8 @@ impl LichessBackend {
                     (Ok(()), GameAction::Takeback) if takeback_yes => Some(LeftOutcome::TakebackSent { asked_at_ply }),
                     (Err(GameActionFailure::Rejected(error)), GameAction::Takeback) if takeback_yes && outcome_unknown(error) =>
                         Some(LeftOutcome::TakebackSent { asked_at_ply }),
-                    (Ok(()), GameAction::Draw) if draw_answer == Some(false) => Some(LeftOutcome::DrawDeclined),
+                    (Ok(()), GameAction::Draw) if draw_answer == Some(false) =>
+                        Some(LeftOutcome::DrawDeclined { moves: asked_at_moves }),
                     (Ok(()), GameAction::Berserk) => Some(LeftOutcome::Berserked),
                     (Err(GameActionFailure::Rejected(error)), GameAction::AddTime) if is_give_time_denial(error) => {
                         home_games.give_time_denied.store(true, Ordering::Relaxed);
