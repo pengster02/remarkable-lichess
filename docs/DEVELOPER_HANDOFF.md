@@ -197,9 +197,11 @@ lichess.org and its opening explorer:
   fails, declining succeeds), invitations checked before accepting (terms
   gone, unreadable or too vague included, and a limit on reading them that
   leaves declining open), declines that say why in both directions, a token
-  without challenge permission, real-time and correspondence seeks, and game
-  creation that waits out maintenance and rate limits, even across a reload or
-  answered after a sign-out (a challenge's limit is its account's own).
+  without challenge permission (rematch offers still listed from the stream,
+  after a reload too, and dropped after Lichess forgets them), real-time and
+  correspondence seeks, and game creation that waits out maintenance and rate
+  limits, even across a reload or answered after a sign-out (a challenge's
+  limit is its account's own).
 - History and review: history paging and filters, a game drawn on time named
   from its final position and one drawn by repetition from its moves, a
   provisional opponent rating, a game Lichess no longer has, a page or a game

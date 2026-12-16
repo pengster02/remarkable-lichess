@@ -4315,6 +4315,26 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     lichess.route(LIST, 200, json!({"in": [], "out": []}));
     assert_eq!(list_failure(&mut frontend)["message"], denial);
     assert_eq!(lists(), before, "the denial is not asked again");
+    // A rematch offer still reaches the board by the stream, and a reloaded
+    // screen sees it after the denial, which empties the list.
+    lichess.push("/api/stream/event", json!({"type": "challenge", "challenge": {
+        "id": "offer001", "url": "https://lichess.org/offer001", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "perf": {"icon": "#", "name": "Rapid"}, "rematchOf": "g1",
+    }, "compat": {"bot": false, "board": true}}));
+    let offered = |replies: &[Value]| replies.iter().any(|reply| {
+        reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "offer001"
+    });
+    frontend.read_until("the rematch offer", offered);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.send(json!({"type": "RequestChallenges", "replay_cached": true}));
+    let replies = frontend.read_until("the reloaded offer", offered);
+    let denied_at = replies.iter().position(|reply| reply["type"] == "ChallengesLoadFailed").expect("the denial is said again");
+    let offered_at = replies.iter().rposition(|reply| reply["type"] == "PendingChallenges").unwrap();
+    assert!(denied_at < offered_at, "the offer follows the denial: {replies:#?}");
+    assert_eq!(lists(), before, "still not asked again");
 
     let terms = |id: &str, speed: &str, limit: u32| json!({
         "id": id, "status": "created", "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": speed,
