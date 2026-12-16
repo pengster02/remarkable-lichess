@@ -2354,6 +2354,17 @@ fn a_move_whose_answer_is_lost_holds_the_next() {
     assert_eq!(held["reason"], "Wait for the board to show whether your move was played.", "{held}");
     assert!(held.get("outcome_unknown").is_none(), "{held}");
     assert!(!lichess.requests().iter().any(|request| request.contains("/move/d2d4")), "{:#?}", lichess.requests());
+    // A takeback asked now could go to a board Lichess has moved past: there
+    // an accept would propose one of ours, the move having declined theirs.
+    frontend.send(json!({
+        "type": "TakebackAction", "accept": true, "request_id": 4,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the takeback after the lost move", |replies| answered(replies, 4));
+    let refusal = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 4)).unwrap();
+    assert_eq!((&refusal["type"], &refusal["message"]),
+        (&json!("GameActionFailed"), &json!("Wait for the board to show whether your move was played.")), "{refusal}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/takeback/")), "{:#?}", lichess.requests());
 
     // Lichess played it, and the opponent answered: the board shows both.
     lichess.push(GAME, game_state(&["e2e4"], "started", None));

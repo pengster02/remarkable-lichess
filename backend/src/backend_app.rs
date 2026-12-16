@@ -3560,6 +3560,14 @@ impl LichessBackend {
                 fail("Wait for your move to be sent.");
                 return;
             }
+            // A move whose answer was lost may have been played, declining the
+            // opponent's proposal (MovePlayer.postHumanOrBotPlay): an accept
+            // would then propose a takeback of ours, and an offer would take
+            // back from a board not yet shown.
+            if request.action == GameAction::Takeback && !declines && game.move_outcome_unseen() {
+                fail("Wait for the board to show whether your move was played.");
+                return;
+            }
             let accept = matches!(request.action, GameAction::Takeback | GameAction::Draw).then_some(!declines);
             let Some(canceled) = game.begin_game_action(request, accept) else {
                 fail("A board action is already in progress.");

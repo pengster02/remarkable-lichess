@@ -895,7 +895,11 @@ Minimum emulator smoke test:
   reconnect); a board with a later ply showed the move, and one without it,
   or the silent wait's end, tells "e4 wasn't played." with the reason. A
   lost answer after a board already showed the move (the turn passed) holds
-  nothing. A plain refusal still reads "Move rejected: …".
+  nothing. A plain refusal still reads "Move rejected: …". A takeback offer
+  or accept waits with your moves (`takebackAsksHeld`), and the backend
+  refuses one too: if the move was played it declined the opponent's
+  proposal, and an accept with none standing proposes a takeback of yours
+  (lila `Takebacker.yes`). A decline or a cancel goes.
   Either wait can end with the stream up and no board since. The backend's
   ends then too, but only a board shows the stream was up after it, so a
   stream drop before one comes holds moves there again until the
@@ -1022,7 +1026,11 @@ Minimum emulator smoke test:
   backend forwards no system chat lines, which is where Lichess says it.
   The opponent's move declines it too (lila `MovePlayer.postHumanOrBotPlay`
   says no to the mover's opponent's proposal and draw offer); our own move
-  leaves it standing. Lichess starts the same wait when we cancel it
+  leaves it standing. The move's frame still carries the declined proposal
+  and Lichess streams the decline in a frame of its own, so after our move
+  the backend hides the opponent's proposal until then
+  (`lapsed_takeback_offer`, as `lapsed_draw_offer` for a draw, whose decline
+  Lichess never streams): an Accept on it would propose ours. Lichess starts the same wait when we cancel it
   (`takebackWithdrawnByYou`, also set by a decline while ours stands, which
   Lichess applies to ours first), so that board says nothing. The
   correspondence gift waits on `give_time_available_in_ms` (the opponent's

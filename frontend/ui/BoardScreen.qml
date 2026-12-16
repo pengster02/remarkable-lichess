@@ -389,6 +389,11 @@ Rectangle {
     // What your own moves wait on: a takeback request or a lost move's answer.
     readonly property bool ownMovesHeld: boardScreen.takebackPosting || boardScreen.lostMoveWatch !== null ||
         boardScreen.unconfirmedWaitHeld
+    // A takeback offered or accepted meanwhile could reach a board Lichess has
+    // moved past: the lost move, if played, declined the opponent's proposal
+    // (lila MovePlayer), and an accept with none standing proposes one of
+    // ours. The backend refuses these too; a decline or a cancel goes.
+    readonly property bool takebackAsksHeld: boardScreen.lostMoveWatch !== null
     Timer {
         id: moveOutcomeWait
         objectName: "moveOutcomeWait"
@@ -1476,7 +1481,7 @@ Rectangle {
         if (!boardScreen.offerActionsAvailable) return
         if (action === "Takeback" && boardScreen.takebackAnswersHeld) return
         var asks = boardScreen.asksTakeback(action, intent)
-        if (asks && boardScreen.moveSending) return
+        if (asks && (boardScreen.moveSending || boardScreen.takebackAsksHeld)) return
         var sent = boardScreen.requestGameAction({
             type: action + "Action",
             accept: intent === "offer" || intent === "accept",
@@ -2219,7 +2224,8 @@ Rectangle {
                         highlighted: true
                         enabled: boardScreen.offerResponseEnabled &&
                             !(boardScreen.incomingOffer === "takeback" &&
-                                (boardScreen.moveSending || boardScreen.takebackAnswersHeld))
+                                (boardScreen.moveSending || boardScreen.takebackAnswersHeld ||
+                                    boardScreen.takebackAsksHeld))
                         onClicked: boardScreen.respondToOffer("accept")
                     }
                     BoardToolButton {
@@ -3011,7 +3017,7 @@ Rectangle {
             text: "Accept takeback"
             highlighted: true
             enabled: !boardScreen.gameActionCoolingDown && !boardScreen.moveSending &&
-                !boardScreen.takebackAnswersHeld
+                !boardScreen.takebackAnswersHeld && !boardScreen.takebackAsksHeld
             visible: boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByOpponent
             onClicked: boardScreen.requestOfferAction("Takeback", "accept")
         }
@@ -3029,7 +3035,7 @@ Rectangle {
             width: parent.width
             text: boardScreen.opponentAiLevel > 0 ? "Take back move" : "Offer takeback"
             enabled: !boardScreen.gameActionCoolingDown && !boardScreen.moveSending &&
-                !boardScreen.takebackAwaitingBoard
+                !boardScreen.takebackAwaitingBoard && !boardScreen.takebackAsksHeld
             visible: boardScreen.offerActionsAvailable && boardScreen.canOfferTakeback &&
                 !boardScreen.takebackOfferedByOpponent
             onClicked: boardScreen.requestOfferAction("Takeback", "offer")

@@ -122,6 +122,12 @@ pub struct GameSession {
     // before declining and never streams the decline, so the flag would otherwise
     // outlive the offer until the next move.
     lapsed_draw_offer: Option<(String, Color)>,
+    // The opponent's takeback proposal our move declined (lila
+    // MovePlayer.postHumanOrBotPlay). The move's frame still carries it, and
+    // an accept meanwhile would propose a takeback of ours (Takebacker.yes
+    // with none standing); Lichess streams the decline in a frame of its own,
+    // which ends this.
+    lapsed_takeback_offer: Option<(String, Color)>,
     // The plies of your accepted offers, oldest first (lila GameDrawOffers):
     // Lichess ignores a new offer until 20 plies after your last one, and a
     // takeback forgets only the offers it removes.
@@ -717,6 +723,7 @@ impl GameSession {
             chess960,
             clock_started,
             lapsed_draw_offer: None,
+            lapsed_takeback_offer: None,
             own_draw_offer_plies: Vec::new(),
             takeback_declines: TakebackDeclines::default(),
             takeback_preference: None,
@@ -898,6 +905,14 @@ impl GameSession {
         }
     }
 
+    fn takeback_flags(&self) -> (bool, bool) {
+        let (wtakeback, btakeback) = (self.state.wtakeback, self.state.btakeback);
+        match &self.lapsed_takeback_offer {
+            Some((moves, side)) if *moves == self.state.moves => side.fold_wb((false, btakeback), (wtakeback, false)),
+            _ => (wtakeback, btakeback),
+        }
+    }
+
     fn clock_waits_for_first_moves(&self) -> bool {
         // A Swiss game still waiting always names its deadline (Game.expirable),
         // so one without it has had its clock started at the deadline.
@@ -1036,11 +1051,12 @@ impl GameSession {
     fn game_offers(&self, now: Instant) -> GameOffers {
         let state = &self.state;
         let (wdraw, bdraw) = self.draw_flags();
+        let (wtakeback, btakeback) = self.takeback_flags();
         let (draw_yours, draw_theirs, takeback_yours, takeback_theirs) =
             if self.your_color == "black" {
-                (bdraw, wdraw, state.btakeback, state.wtakeback)
+                (bdraw, wdraw, btakeback, wtakeback)
             } else {
-                (wdraw, bdraw, state.wtakeback, state.btakeback)
+                (wdraw, bdraw, wtakeback, btakeback)
             };
         let plies = self.move_history.len();
         let started = state.status == "started" && !self.awaiting_final_position;
@@ -1225,6 +1241,9 @@ impl GameSession {
             }
             let declined = to_move.fold_wb(previous.wdraw && state.wdraw, previous.bdraw && state.bdraw);
             self.lapsed_draw_offer = (extends && declined).then(|| (moves.clone(), to_move));
+            let opponent_to_move = to_move.fold_wb("white", "black") != self.your_color;
+            let proposing = to_move.fold_wb(previous.wtakeback && state.wtakeback, previous.btakeback && state.btakeback);
+            self.lapsed_takeback_offer = (extends && opponent_to_move && proposing).then(|| (moves.clone(), to_move));
             // A takeback forgets offers from the plies it removes (lila Rewind).
             let plies = self.move_history.len();
             self.own_draw_offer_plies.retain(|&ply| ply < plies);
@@ -1232,6 +1251,9 @@ impl GameSession {
             self.position_id = next_position_id();
             self.legal = variant_legal_moves(&self.position, self.chess960);
             self.last_move = last_move_from_uci_list(moves);
+        }
+        if self.lapsed_takeback_offer.as_ref().is_some_and(|(_, side)| !side.fold_wb(state.wtakeback, state.btakeback)) {
+            self.lapsed_takeback_offer = None;
         }
         // A takeback that removes plies was accepted, which resets Lichess's
         // count; a proposal of ours that goes without one was declined.
@@ -1477,6 +1499,14 @@ impl GameSession {
 
     /// A move whose answer was lost, rolled back: the next waits for a board
     /// from Lichess (a frame, or a reconnect's snapshot).
+    /// A move whose answer was lost may have been played, until a board
+    /// shows the game or, the stream up, Lichess's echo would have come.
+    pub fn move_outcome_unseen(&self) -> bool {
+        self.move_unseen.is_some_and(|at| {
+            !self.game_stream_connected || boot_clock::now().saturating_duration_since(at) < MOVE_ECHO_WAIT
+        })
+    }
+
     pub fn mark_move_unseen(&mut self) {
         self.move_unseen = Some(boot_clock::now());
     }
@@ -1557,9 +1587,7 @@ impl GameSession {
         }
         // A move may have been played though its answer was lost: the next
         // one, which names no ply, could land on a board not yet shown.
-        if self.move_unseen.is_some_and(|at| {
-            !self.game_stream_connected || boot_clock::now().saturating_duration_since(at) < MOVE_ECHO_WAIT
-        }) {
+        if self.move_outcome_unseen() {
             return Err("Wait for the board to show whether your move was played.");
         }
         // Lichess has answered a takeback its round may not have made yet.
@@ -4123,6 +4151,44 @@ mod lichess_round_tests {
         offered.moves.push_str(" b8c6");
         session.apply_stream_update(offered).unwrap();
         assert!(matches!(session.board_state(), BackendMessage::BoardState { draw_offered_by_opponent: true, .. }));
+    }
+
+    // Lichess keeps the opponent's takeback proposal in our move's frame and
+    // declines it in a frame of its own (MovePlayer, Takebacker.no); a
+    // mover's own proposal stands through the move.
+    #[test]
+    fn our_move_lapses_the_opponents_takeback_proposal_until_its_decline_frame() {
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        let theirs = |session: &GameSession| match session.board_state() {
+            BackendMessage::BoardState { takeback_offered_by_opponent, .. } => takeback_offered_by_opponent,
+            other => panic!("{other:?}"),
+        };
+        let mut proposed = state("e2e4 e7e5");
+        proposed.btakeback = true;
+        session.apply_stream_update(proposed.clone()).unwrap();
+        assert!(theirs(&session));
+
+        let predicted = session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
+        assert!(matches!(predicted, BackendMessage::BoardState { takeback_offered_by_opponent: false, .. }));
+        proposed.moves.push_str(" g1f3");
+        session.apply_stream_update(proposed.clone()).unwrap();
+        assert!(!theirs(&session));
+        // Accepting would now propose a takeback of our own.
+        assert_eq!(session.validate_offer(GameAction::Takeback, offer(&session, OfferIntent::Accept)),
+            Err("Offer changed."));
+
+        // Lichess's decline frame, then a new proposal on the same moves.
+        let mut declined = proposed.clone();
+        declined.btakeback = false;
+        session.apply_stream_update(declined).unwrap();
+        session.apply_stream_update(proposed.clone()).unwrap();
+        assert!(theirs(&session));
+        assert_eq!(session.validate_offer(GameAction::Takeback, offer(&session, OfferIntent::Accept)), Ok(()));
+
+        // Their own move leaves their proposal standing.
+        proposed.moves.push_str(" b8c6");
+        session.apply_stream_update(proposed).unwrap();
+        assert!(theirs(&session));
     }
 
     #[test]

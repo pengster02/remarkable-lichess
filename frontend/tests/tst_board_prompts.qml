@@ -1980,6 +1980,67 @@ TestCase {
         }
     }
 
+    // A move whose answer was lost may have been played, and if it was it
+    // declined the opponent's proposal (lila MovePlayer): an accept would
+    // then propose a takeback of ours, and an offer would take back from a
+    // board not yet shown. Both wait for the board, as moves do; a decline
+    // still goes.
+    function test_aLostMoveHoldsTakebackAsksUntilTheBoardShows_data() {
+        return [
+            {tag: "an accept, until a stream board", accept: true},
+            {tag: "an accept, until the wait passes", accept: true, waited: true},
+            {tag: "an offer, until a stream board"},
+            {tag: "a decline goes meanwhile", accept: true, decline: true}
+        ]
+    }
+
+    function test_aLostMoveHoldsTakebackAsksUntilTheBoardShows(row) {
+        var before = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        before.position_id = 95
+        before.game_stream_connected = true
+        before.takeback_offered_by_opponent = row.accept === true
+        before.can_offer_takeback = row.accept !== true
+        before.legal_moves = [{from: "g1", to: "f3", promotion: null, san: "Nf3"}]
+        endpoint.reply(before)
+        board.onBoardGesture("g1", "f3")
+        compare(sentMoves().length, 1)
+        endpoint.reply({type: "MoveRejected", game_id: "selected", request_id: sentMoves()[0].request_id,
+                        reason: "Lichess didn't answer in time. Try again.", outcome_unknown: true})
+        verify(board.takebackAsksHeld)
+        if (row.decline) {
+            board.respondToOffer("decline")
+            compare(sentTakebacks().length, 1)
+            compare(sentTakebacks()[0].offer_intent, "decline")
+            return
+        }
+        var intent = row.accept ? "accept" : "offer"
+        if (row.accept) verify(!findChild(board, "offerAcceptButton").enabled)
+        board.showGameActions = true
+        var listed = findChild(board, row.accept ? "acceptTakebackButton" : "offerTakebackButton")
+        tryVerify(function() { return listed !== null && listed.visible })
+        verify(!listed.enabled)
+        board.requestOfferAction("Takeback", intent)
+        board.respondToOffer("accept")
+        compare(sentTakebacks().length, 0, "nothing asked while the move may have been played")
+
+        if (row.waited) {
+            findChild(board, "moveOutcomeWait").triggered()
+        } else {
+            var same = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+            same.position_id = 95
+            same.game_stream_connected = true
+            same.from_game_stream = true
+            same.takeback_offered_by_opponent = row.accept === true
+            same.can_offer_takeback = row.accept !== true
+            same.legal_moves = before.legal_moves
+            endpoint.reply(same)
+        }
+        verify(!board.takebackAsksHeld)
+        verify(listed.enabled)
+        board.requestOfferAction("Takeback", intent)
+        compare(sentTakebacks().length, 1, "the board shows the move unplayed: the " + intent + " goes")
+    }
+
     // A takeback's wait or a lost move's can end with the stream up and no
     // board since. The backend's wait ends too, but only a board shows the
     // stream was up after it, so at a stream drop before one comes it holds
