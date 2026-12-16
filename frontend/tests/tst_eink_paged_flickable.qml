@@ -461,6 +461,30 @@ TestCase {
         rowPager.firstPage()
     }
 
+    // A row-kept plan that loses the page being shown (History's "Load older
+    // games" alone on the last page, gone once the archive ends) shows the
+    // new last page. The page count still held the old length when the plan
+    // changed, so the move indexed past the new plan and fell to page 1.
+    function test_aPlanThatLosesTheShownPageShowsTheNewLastPage() {
+        keptPager.contentHeight = 1200
+        keptPager.pageStops = [300, 700]
+        keptPager.lastPage()
+        verify(keptPager.pageCount >= 3)
+        compare(keptPager.currentPage, keptPager.pageCount)
+        // Each step drops the last page while it is shown.
+        keptPager.pageStops = [300]
+        compare(keptPager.pageCount, 3)
+        compare(keptPager.currentPage, 3)
+        keptPager.contentHeight = 650
+        compare(keptPager.pageCount, 2)
+        compare(keptPager.currentPage, 2)
+        compare(keptPager.contentY, 300)
+        keptPager.pageStops = [300, 700]
+        keptPager.contentHeight = 1200
+        keptPager.firstPage()
+        compare(keptPager.contentY, 0)
+    }
+
     function test_autoPageBreaksCanBeDisabled() {
         blockPager.autoPageBreaks = false
         compare(blockPager.pageBoundaries.indexOf(false) > 0, true)

@@ -104,7 +104,10 @@ Item {
     onEffectivePageStopsChanged: {
         if (keepRowsTogether && viewport) {
             if (pager.replanAnchor) moveTo(pager.replanAnchor(viewport.contentY))
-            else moveTo(effectivePageStops[Math.min(pageViewport.rowPageIndex, pageCount - 1)])
+            // The new plan's own length: pageCount can still hold the old
+            // count here, and a plan that lost the page being shown would
+            // index past its end and fall back to the first page.
+            else moveTo(effectivePageStops[Math.min(pageViewport.rowPageIndex, effectivePageStops.length - 1)])
         } else if (pager.pageTarget !== null && viewport) {
             turnToTarget()
         }

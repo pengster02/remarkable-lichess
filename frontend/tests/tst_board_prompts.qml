@@ -910,6 +910,51 @@ TestCase {
         verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
     }
 
+    // Our cancel's answer comes first (completed, or lost), then Lichess's
+    // board for it: ours gone, with the wait it starts. A later Takeback
+    // request at that position, refused for its own reason, says no decline.
+    function test_aLaterTakebackRefusalSaysNoDecline_data() {
+        return [{tag: "cancel completed; a later decline of theirs refused", first: "completed", later: "decline"},
+                {tag: "cancel lost; a later decline of theirs refused", first: "lost", later: "decline"},
+                {tag: "cancel completed; a later offer held by a wait", first: "completed", later: "offer"}]
+    }
+
+    function test_aLaterTakebackRefusalSaysNoDecline(row) {
+        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, 1)
+        endpoint.reply({type: row.first === "completed" ? "GameActionCompleted" : "GameActionFailed",
+                        game_id: "selected", action: "Takeback", request_id: sentTakebacks()[0].request_id,
+                        message: "Lichess didn't answer in time.", outcome_unknown: row.first === "lost"})
+        compare(board.pendingActionRequest, null)
+        endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false, takeback_available_in_ms: 10000}))
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+        compare(board.takebackGoneBeforeCancel, null)
+        if (row.later === "decline") {
+            endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false,
+                                                         takeback_offered_by_opponent: true,
+                                                         takeback_available_in_ms: 9000}))
+            verify(board.takebackOfferedByOpponent)
+            board.requestOfferAction("Takeback", "decline")
+        } else {
+            endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false, can_offer_takeback: true}))
+            board.requestOfferAction("Takeback", "offer")
+        }
+        compare(sentTakebacks().length, 2)
+        var failure = {type: "GameActionFailed", game_id: "selected", action: "Takeback",
+                       request_id: sentTakebacks()[1].request_id, message: "Offer changed."}
+        if (row.later === "offer") {
+            failure.message = "Lichess is limiting game actions."
+            failure.retry_after_ms = 30000
+            failure.wait_reason = "rate_limited"
+        }
+        endpoint.reply(failure)
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+    }
+
     // A cancel refused once the position has moved on, or one whose answer
     // was lost, says no decline: the refusal's own words stand.
     function test_aLateCancelRefusalSaysNoDecline_data() {

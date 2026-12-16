@@ -519,6 +519,11 @@ Minimum emulator smoke test:
   room after the first layout), and Moves used to stay at a page start of the
   first plan: between pages, with the shown move cut by the bottom edge and
   the rows before it skipped (landscape, and portrait screens near 1100 px).
+  With `keepRowsTogether` a changed plan keeps the page number, clamped by the
+  new plan's own length: `pageCount` can still hold the old count when the
+  plan changes, and a plan that lost the shown page (History's "Load older
+  games" alone on the last page, gone once the archive ends) used to fall
+  back to page 1, away from "No older games.".
 - Live play keeps a fixed two-control strip below the board: Actions and Moves.
   Draw/takeback offers and disconnect claims change and highlight the Actions
   label. A correspondence or untimed game adds a third equal slot, Next game

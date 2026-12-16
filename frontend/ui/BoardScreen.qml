@@ -329,7 +329,9 @@ Rectangle {
     // Takebacker.no), so the board does not call it declined.
     property bool takebackWithdrawnByYou: false
     // The live position at which a board showed our proposal gone, with a
-    // decline's wait, while our cancel was out; null otherwise. A refusal
+    // decline's wait, while our cancel was still waiting for its answer (not
+    // once its answer came: the board then is the cancel's own); null
+    // otherwise. A refusal
     // of that cancel shows Lichess never had it, so the opponent's no
     // came first (the backend refuses a cancel with nothing to cancel).
     property var takebackGoneBeforeCancel: null
@@ -1481,6 +1483,14 @@ Rectangle {
     // what the backend refuses while a move is sent.
     function asksTakeback(action, intent) {
         return action === "Takeback" && (intent === "offer" || intent === "accept")
+    }
+
+    // A cancel of ours (or a decline that withdraws ours) still waiting for
+    // its answer.
+    function withdrawalOut() {
+        var pending = boardScreen.pendingActionRequest
+        return pending !== null && pending.action === "Takeback" && pending.intent !== undefined &&
+            !boardScreen.asksTakeback("Takeback", pending.intent)
     }
 
     function requestOfferAction(action, intent) {
@@ -4387,7 +4397,7 @@ Rectangle {
                 msg.takeback_offered_by_you !== true && msg.can_offer_takeback !== true &&
                 typeof msg.takeback_available_in_ms === "number" && msg.takeback_available_in_ms > 0
             var takebackDeclined = takebackGone && !boardScreen.takebackWithdrawnByYou
-            if (takebackGone && boardScreen.takebackWithdrawnByYou)
+            if (takebackGone && boardScreen.takebackWithdrawnByYou && boardScreen.withdrawalOut())
                 boardScreen.takebackGoneBeforeCancel = boardScreen.livePositionId
             if (msg.takeback_offered_by_you !== true) boardScreen.takebackWithdrawnByYou = false
             boardScreen.drawOfferedByYou = msg.draw_offered_by_you || false
