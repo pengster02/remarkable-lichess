@@ -4612,7 +4612,9 @@ TestCase {
             opening_name: data.opening, created_at_ms: data.date})
         var labels = ["Rated", data.speed === "rapid" ? "Rapid" : "Blitz"]
         if (data.variant === "fromPosition") labels.push("From Position")
-        labels.push(data.opening, new Date(data.date).toLocaleDateString())
+        var longDate = Qt.formatDate(new Date(data.date), "dddd, d MMMM yyyy")
+        verify(/^[A-Z][a-z]+day, \d{1,2} [A-Z][a-z]+ \d{4}$/.test(longDate), longDate)
+        labels.push(data.opening, longDate)
         compare(review.game, expected)
         compare(review.gameDetailsLabel(), labels.join(" · "))
 

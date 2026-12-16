@@ -176,7 +176,7 @@ QtObject {
         var finishReason = archiveTerminationLabel(game.result, game.termination)
         if (finishReason) parts.push(finishReason)
         if (game.opening_name) parts.push(game.opening_name)
-        if (typeof game.created_at_ms === "number") parts.push(new Date(game.created_at_ms).toLocaleDateString())
+        if (typeof game.created_at_ms === "number") parts.push(Qt.formatDate(new Date(game.created_at_ms), "dddd, d MMMM yyyy"))
         return parts.join(" · ")
     }
 
@@ -395,7 +395,7 @@ QtObject {
         var finishReason = archiveTerminationLabel(game.result, game.termination)
         if (finishReason) parts.push(finishReason)
         if (typeof game.created_at_ms === "number")
-            parts.push(new Date(game.created_at_ms).toLocaleDateString(Qt.locale(), "d MMM yyyy"))
+            parts.push(Qt.formatDate(new Date(game.created_at_ms), "d MMM yyyy"))
         return parts.join(" · ")
     }
 

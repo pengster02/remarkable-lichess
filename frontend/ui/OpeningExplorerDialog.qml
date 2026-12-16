@@ -25,8 +25,13 @@ AppDialog {
         return stats.white + stats.draws + stats.black
     }
 
+    // The app's words are English, and Lichess formats numbers by the
+    // language of its words, so counts group as English does ("1,234,567")
+    // whatever the tablet's language. Qt.formatDate dates are English too.
+    readonly property var countLocale: Qt.locale("en_US")
+
     function gamesLabel(count) {
-        return count === 1 ? "1 game" : count.toLocaleString(Qt.locale(), "f", 0) + " games"
+        return count === 1 ? "1 game" : count.toLocaleString(dialog.countLocale, "f", 0) + " games"
     }
 
     // The Games column fits seven digits at the body size. Early moves in
@@ -34,10 +39,10 @@ AppDialog {
     // smallest font: from ten million on, counts read as Lichess abbreviates
     // them ("420M", "1.2B"), never rounded up.
     function gamesCount(count) {
-        if (count >= 1e10) return Math.floor(count / 1e9).toLocaleString(Qt.locale(), "f", 0) + "B"
-        if (count >= 1e9) return (Math.floor(count / 1e8) / 10).toLocaleString(Qt.locale(), "f", 1) + "B"
-        if (count >= 1e7) return Math.floor(count / 1e6).toLocaleString(Qt.locale(), "f", 0) + "M"
-        return count.toLocaleString(Qt.locale(), "f", 0)
+        if (count >= 1e10) return Math.floor(count / 1e9).toLocaleString(dialog.countLocale, "f", 0) + "B"
+        if (count >= 1e9) return (Math.floor(count / 1e8) / 10).toLocaleString(dialog.countLocale, "f", 1) + "B"
+        if (count >= 1e7) return Math.floor(count / 1e6).toLocaleString(dialog.countLocale, "f", 0) + "M"
+        return count.toLocaleString(dialog.countLocale, "f", 0)
     }
 
     function percentages(move) {
