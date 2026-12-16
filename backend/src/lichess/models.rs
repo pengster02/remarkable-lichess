@@ -37,6 +37,9 @@ pub struct Account {
     pub username: String,
     #[serde(default)]
     pub perfs: Option<Perfs>,
+    /// "BOT" for a bot account (lila `user.JsonView` adds the title).
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub title: Option<String>,
 }
 
 /// `GET /api/account/preferences`: the account's site preferences under

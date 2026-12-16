@@ -1691,6 +1691,8 @@ enum SignInError {
     Verification(Option<String>),
     Rejected,
     MissingBoardScope,
+    // lila refuses every Board API call from a bot account (NoBot).
+    BotAccount,
     CredentialCoolingDown(RetryWait),
     // The wait, and whether it holds only the account that met it.
     ProfileCoolingDown(RetryWait, bool),
@@ -1752,6 +1754,13 @@ impl SignInRequest {
             }
             SignInError::MissingBoardScope => {
                 let reason = "Create a Lichess token with Board play (board:play) permission.".into();
+                if self.request_id.is_none() {
+                    return BackendMessage::TokenInvalid { reason };
+                }
+                reason
+            }
+            SignInError::BotAccount => {
+                let reason = "This is a Lichess BOT account, which cannot play on a board. Sign in with a regular account.".into();
                 if self.request_id.is_none() {
                     return BackendMessage::TokenInvalid { reason };
                 }
@@ -4435,6 +4444,9 @@ async fn verify_sign_in(
     }
     if !grant.scopes.split(',').any(|scope| scope.trim() == "board:play") {
         return Err(SignInError::MissingBoardScope);
+    }
+    if account.title.as_deref() == Some("BOT") {
+        return Err(SignInError::BotAccount);
     }
     Ok(VerifiedSignIn {
         token, client, my_id: account.id, username: account.username, ratings: ratings_from_perfs(account.perfs),

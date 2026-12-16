@@ -5285,6 +5285,21 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
     lichess.route("GET /api/account", 403, json!({"error": "Forbidden"}));
     let blocked = refused(&mut frontend, "lip_blocked", 126);
     assert_ne!(blocked["reason"], rejected, "{blocked}");
+    // lila answers every Board API call from a bot account with 403
+    // (NoBot), so a BOT account is refused here, not after the first move.
+    lichess.route("POST /api/token/test", 200, json!({"lip_bot": {"userId": "me", "scopes": "board:play,bot:play"}}));
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "title": "BOT", "perfs": {}}));
+    let bot = refused(&mut frontend, "lip_bot", 127);
+    assert_eq!(bot["reason"],
+        "This is a Lichess BOT account, which cannot play on a board. Sign in with a regular account.", "{bot}");
+    assert!(!token_file.exists(), "a bot account's token is not saved");
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "title": "GM", "perfs": {}}));
+    lichess.route("POST /api/token/test", 200, json!({"lip_titled": {"userId": "me", "scopes": "board:play"}}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_titled", "request_id": 128}));
+    frontend.read_until("a titled player's token", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SignInReady" && reply["request_id"] == 128)
+    });
+    frontend.send(json!({"type": "CancelLogin", "request_id": 128}));
     lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
     // A screen from before request IDs is told plainly, with no request to match.
     lichess.route("POST /api/token/test", 200, json!({"lip_revoked": null}));
