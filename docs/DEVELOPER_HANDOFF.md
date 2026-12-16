@@ -364,7 +364,9 @@ app's on both sides. A seed fails when:
   offer.
 
 It found the backend holding a move after a takeback that the board had
-shown before its answer arrived (fixed in `takeback_ask`). An accept that
+shown before its answer arrived (fixed in `takeback_ask`), and a takeback the
+board never showed holding moves again at every later stream drop (now its
+record goes once its wait has passed with the stream up). An accept that
 crosses the opponent's withdrawal makes Lichess propose your own takeback
 (lila Takebacker has one "yes" endpoint). That is a protocol race, counted
 as `race_acceptCrossedWithdrawal` and not failed. The board then shows your

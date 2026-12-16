@@ -1453,8 +1453,13 @@ impl GameSession {
         }
     }
 
+    // A takeback the board never shows (Lichess dropped it, or it landed back
+    // at the asked-for count after moves came between) ends with its wait:
+    // a later stream drop does not bring the wait back.
     fn release_seen_takeback(&mut self) {
-        if self.takeback_sent.is_some_and(|(plies, _)| self.takeback_shows(plies)) {
+        if self.takeback_sent.is_some_and(|(plies, _)| self.takeback_shows(plies)) ||
+            !self.takeback_unseen(boot_clock::now())
+        {
             self.takeback_sent = None;
         }
     }
@@ -3564,6 +3569,22 @@ mod tests {
         assert_eq!(session.try_move("g1", "f3", None), wait);
         session.takeback_sent = session.takeback_sent.map(|(plies, at)| (plies, at - TAKEBACK_ECHO_WAIT));
         assert!(session.try_move("g1", "f3", None).is_ok());
+        // Once a board has come in after the wait, a later stream drop does
+        // not bring the wait back, though no board ever showed the takeback.
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", false)).unwrap();
+        session.mark_stream_disconnected();
+        assert_eq!(session.try_move("d2", "d4", None), Ok("d2d4".into()));
+        // Nor does one taken back to the count it was asked at, after moves
+        // came between the ask and the takeback.
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.mark_takeback_sent(session.ply_count());
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", false)).unwrap();
+        session.apply_state_update(frame("e2e4 e7e5", false)).unwrap();
+        session.takeback_sent = session.takeback_sent.map(|(plies, at)| (plies, at - TAKEBACK_ECHO_WAIT));
+        assert!(session.try_move("g1", "f3", None).is_ok());
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", false)).unwrap();
+        session.mark_stream_disconnected();
+        assert_eq!(session.try_move("f1", "b5", None), Ok("f1b5".into()));
 
         // While the stream reconnects only its snapshot ends the wait, even
         // one that shows no takeback once the wait has passed.
