@@ -391,6 +391,14 @@ TestCase {
                     missedAndLeft(step, "shown but not drawn: " + name)
                     return
                 }
+                // The text may have moved or resized in that frame: refit.
+                var again = partInsideAncestors(item)
+                if (!again || again.width <= 4 || again.height <= 4) {
+                    probe.destroy()
+                    continue
+                }
+                probe.x = again.x; probe.y = again.y
+                probe.width = again.width; probe.height = again.height
                 if (!takesTap(probe, probe)) {
                     console.warn("MONKEY " + step + " shown but not drawn: " + name + " on " + host.width + "x" + host.height)
                     diagnose(probe)
