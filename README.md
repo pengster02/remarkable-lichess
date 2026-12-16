@@ -507,8 +507,9 @@ lichess.org and its opening explorer:
   move whose answer is lost (the next waits for Lichess to show the board),
   replies that overtake a slow move or resignation, garbled stream lines, a
   move in a board frame not read (the stream is opened again), a move or offer
-  still on its way when the board is left, the screen reloads or the app
-  closes (it still reaches Lichess, stops at sign-out, holds the next move or
+  still on its way when the board is left, the screen reloads, the app closes,
+  or the account signs out or switches (it still reaches Lichess, with the
+  token revoked at sign-out only once it is answered, holds the next move or
   takeback on that game until Lichess shows it, and a board opened again
   learns its answer, even one that landed with no board open: a declined draw
   (only while the board shows the offer it answered, so a later offer still

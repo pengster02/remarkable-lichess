@@ -2217,6 +2217,9 @@ pub struct LichessBackend {
     game_action: Option<tokio::task::JoinHandle<()>>,
     /// Moves and takebacks sent from boards since left, still on their way.
     left_requests: Vec<LeftRequest>,
+    // What the board had sent when its account was signed out, for the
+    // sign-out to see answered before it revokes the token.
+    sent_at_sign_out: Vec<tokio::task::JoinHandle<()>>,
     // Switching actions or games can repeat a wait scoped to one operation.
     // Sharing the wait with moves would interfere with play during the pause.
     game_action_cooldown: HeaderRetryCooldown,
@@ -2287,6 +2290,7 @@ impl LichessBackend {
             move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
             left_requests: Vec::new(),
+            sent_at_sign_out: Vec::new(),
             game_action_cooldown: HeaderRetryCooldown::default(),
             game_stream: None,
             chat_presets: SentPresets::default(),
@@ -2385,7 +2389,14 @@ impl LichessBackend {
         if let Some(minted) = minted {
             minted.keep();
         }
-        drop(MintedToken::new(replaced.filter(|_| saved.is_ok())));
+        // What the old account's board had sent still goes, with its token:
+        // a replaced token is revoked once that is answered.
+        let replaced = MintedToken::new(replaced.filter(|_| saved.is_ok()));
+        let sent = self.take_sent_board_requests().await;
+        tokio::spawn(async move {
+            finish_sent_board_requests(sent).await;
+            drop(replaced);
+        });
         self.stop_account_activity().await;
         // The account's own log: a reply still on its way for another
         // account settles that account's log, not this one.
@@ -3538,7 +3549,11 @@ impl LichessBackend {
         let unreported = std::mem::take(&mut self.revocation_unreported);
         let replier = replier.clone();
         let out = revocation.as_ref().and_then(|_| revocation_out());
+        let sent = std::mem::take(&mut self.sent_at_sign_out);
         self.sign_out = Some(tokio::spawn(async move {
+            // A move, resignation or claim already handed over goes first,
+            // with the token it was sent under.
+            finish_sent_board_requests(sent).await;
             let mut token_revoked = revoke_signed_out_token(revocation).await && !unreported;
             drop(out);
             if let Some(earlier) = earlier {
@@ -3577,6 +3592,7 @@ impl LichessBackend {
         }
         // A marker left behind is removed by the next pasted sign-in.
         let _ = credentials::mark(&self.token_path, &[]);
+        self.sent_at_sign_out = self.take_sent_board_requests().await;
         self.clear_authenticated_account().await;
         Ok(revocation)
     }
@@ -3645,6 +3661,15 @@ impl LichessBackend {
         self.drop_game_stream().await;
     }
 
+    /// Leaves the board as Back does and takes what it had sent, from this
+    /// board and boards left before, out of the account's activity: an abort
+    /// at sign-out or a switch would drop a move, resignation or claim not
+    /// yet on its way, while the board's own Back lets it go.
+    async fn take_sent_board_requests(&mut self) -> Vec<tokio::task::JoinHandle<()>> {
+        self.leave_game_stream().await;
+        std::mem::take(&mut self.left_requests).into_iter().map(|left| left.task).collect()
+    }
+
     /// Why a move or takeback of this game waits for one sent from a board
     /// left: each names no ply, and could land beside it on a board not
     /// shown. A takeback waits behind a takeback too, so each answer marks
@@ -3693,7 +3718,16 @@ impl LichessBackend {
         // goes, within the one-shot request deadline.
         tokio::spawn(async move {
             match settle_chat(&client, game_id, preset, &presets).await {
-                Some(reply) => send_locked(&replier, &write_lock, &reply),
+                Some(reply) => {
+                    // The answer settles the account's own log either way;
+                    // on screen it would be filed under an account signed in since.
+                    let backend = replier.backend.lock().await;
+                    if backend.account_stream.as_ref()
+                        .is_some_and(|account| Arc::ptr_eq(&account.credential_rejected, &credential_rejected))
+                    {
+                        send_locked(&replier, &write_lock, &reply);
+                    }
+                }
                 None => report_account_rejection(&replier, &credential_rejected),
             }
         });
@@ -4594,6 +4628,22 @@ async fn verify_sign_in(
 /// Revokes the signed-out token at Lichess. Without a token there is nothing
 /// left to revoke. A failure is only a note for the sign-in screen: the saved
 /// sign-in is already gone, and retrying would need the credential kept.
+/// A move or action's request times out within this; a claim waits up to a
+/// second before it posts.
+const SENT_BOARD_REQUEST_WAIT: Duration = Duration::from_secs(22);
+
+async fn finish_sent_board_requests(mut sent: Vec<tokio::task::JoinHandle<()>>) {
+    let answered = async {
+        for task in &mut sent {
+            let _ = task.await;
+        }
+    };
+    if crate::wake_timer::timeout(SENT_BOARD_REQUEST_WAIT, answered).await.is_err() {
+        log::warn!("a move or board action sent before a sign-out was not answered in time");
+        sent.iter().for_each(tokio::task::JoinHandle::abort);
+    }
+}
+
 async fn revoke_signed_out_token(revocation: Option<LichessClient>) -> bool {
     match revocation {
         None => true,
