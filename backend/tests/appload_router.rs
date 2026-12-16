@@ -63,8 +63,11 @@ fn main() {
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
+            signing_out_withdraws_a_challenge_before_revoking,
+            signing_out_withdraws_a_challenge_lichess_creates_meanwhile,
             a_full_playing_list_says_more_games_are_on_lichess,
             switching_accounts_lets_a_move_on_its_way_be_answered,
+            switching_accounts_keeps_a_left_action_s_limit_to_its_account,
             a_computer_game_takes_back_but_offers_no_draw,
             an_incoming_challenge_is_accepted_and_starts_a_game,
             a_late_swiss_announcement_reaches_the_open_board,
@@ -897,6 +900,76 @@ fn a_sign_out_lets_a_move_on_its_way_be_answered_first() {
     assert!(requests.iter().any(|request| request == REVOKE), "{requests:#?}");
 }
 
+/// Signing out while a real-time challenge waits: the challenge is withdrawn
+/// with the account's token before that token is revoked, so the withdrawal
+/// is not refused and the challenge left open for lila's three hours.
+#[cfg(feature = "test-endpoint")]
+fn signing_out_withdraws_a_challenge_before_revoking() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const CANCEL: &str = "POST /api/challenge/so1/cancel";
+    const REVOKE: &str = "DELETE /api/token";
+    let (lichess, mut frontend) = signed_in("sign-out-challenge");
+    lichess.stream(FRIEND);
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    lichess.hold(CANCEL);
+    lichess.route(REVOKE, 204, json!({}));
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 0,
+        "rated": false, "color": "random", "request_id": 9231,
+    }));
+    lichess.push(FRIEND, json!({"id": "so1", "url": "https://lichess.org/so1", "status": "created"}));
+    frontend.read_until("the challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "so1")
+    });
+    frontend.send(json!({"type": "LogOut"}));
+    lichess.wait_for_request(CANCEL);
+    let settle = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the withdrawal still out", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
+    assert!(!lichess.requests().iter().any(|request| request == REVOKE), "revoked before the withdrawal: {:#?}", lichess.requests());
+    lichess.release(CANCEL);
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+    let signed_out = replies.iter().find(|reply| reply["type"] == "SignedOut").unwrap();
+    assert_eq!(signed_out["token_revoked"], true, "{signed_out}");
+    let requests = lichess.requests();
+    let at = |wanted: &str| requests.iter().position(|request| request == wanted).unwrap();
+    assert!(at(CANCEL) < at(REVOKE), "{requests:#?}");
+}
+
+/// A sign-out while Lichess is still creating a challenge: the challenge it
+/// then creates is withdrawn, and the token revoked only once that is
+/// answered, though the sign-out began waiting before the challenge existed.
+#[cfg(feature = "test-endpoint")]
+fn signing_out_withdraws_a_challenge_lichess_creates_meanwhile() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const CANCEL: &str = "POST /api/challenge/so2/cancel";
+    const REVOKE: &str = "DELETE /api/token";
+    let (lichess, mut frontend) = signed_in("sign-out-creating");
+    lichess.stream(FRIEND);
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    lichess.hold(CANCEL);
+    lichess.route(REVOKE, 204, json!({}));
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 0,
+        "rated": false, "color": "random", "request_id": 9241,
+    }));
+    lichess.wait_for_request(FRIEND);
+    frontend.send(json!({"type": "LogOut"}));
+    std::thread::sleep(Duration::from_millis(300));
+    lichess.push(FRIEND, json!({"id": "so2", "url": "https://lichess.org/so2", "status": "created"}));
+    lichess.wait_for_request(CANCEL);
+    let settle = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the withdrawal still out", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
+    assert!(!lichess.requests().iter().any(|request| request == REVOKE), "revoked before the withdrawal: {:#?}", lichess.requests());
+    lichess.release(CANCEL);
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+    assert!(!has_type(&replies, "ChallengeCreated"), "{replies:#?}");
+    let requests = lichess.requests();
+    let at = |wanted: &str| requests.iter().position(|request| request == wanted).unwrap();
+    assert!(at(CANCEL) < at(REVOKE), "{requests:#?}");
+}
+
 /// Lichess lists at most 50 games in progress, with a count of every game on
 /// the player's move: a full list says more may be on Lichess, and how many
 /// on the player's move it left out.
@@ -923,7 +996,8 @@ fn a_full_playing_list_says_more_games_are_on_lichess() {
 
 /// Another account signs in while a move and a chat preset are on their way:
 /// the move still goes with the first account's token rather than being cut
-/// off, and neither answer reaches the other account's screen.
+/// off, and neither answer reaches the other account's screen, nor does the
+/// rate limit Lichess answered the move with hold the other account's moves.
 #[cfg(feature = "test-endpoint")]
 fn switching_accounts_lets_a_move_on_its_way_be_answered() {
     const MOVE: &str = "POST /api/board/game/g1/move/g1f3";
@@ -933,29 +1007,98 @@ fn switching_accounts_lets_a_move_on_its_way_be_answered() {
     lichess.hold(CHAT);
     frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
     lichess.wait_for_request(CHAT);
-    lichess.route(MOVE, 200, json!({"ok": true}));
+    lichess.route(MOVE, 429, json!({"error": "Too many requests"}));
     lichess.hold(MOVE);
     frontend.send(json!({
         "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 9211,
         "expected_game_id": "g1", "expected_position_id": board.position_id,
     }));
     lichess.wait_for_request(MOVE);
-    lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "other", "scopes": "board:play"}}));
-    lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
-    frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": 9212}));
-    frontend.read_until("the pasted token", |replies| has_type(replies, "SignInReady"));
-    frontend.send(json!({"type": "CompleteSignIn", "request_id": 9212}));
-    frontend.read_until("the switch", |replies| has_type(replies, "TokenVerified"));
+    switch_to_other_account(&lichess, &mut frontend, 9212);
     std::thread::sleep(Duration::from_millis(300));
     lichess.release(MOVE);
     lichess.release(CHAT);
     let settle = Instant::now() + Duration::from_millis(500);
     let replies = frontend.read_until("the move answered", |_| Instant::now() >= settle);
     assert!(!has_type(&replies, "ChatSent") && !has_type(&replies, "ChatFailed"), "{replies:#?}");
+    assert!(!has_type(&replies, "MoveSubmissionCooldown"), "the first account's limit: {replies:#?}");
     let requests = lichess.requests();
     assert!(!requests.iter().any(|request| *request == format!("CLOSED {MOVE}")), "the move is cut off: {requests:#?}");
     assert!(!replies.iter().any(|reply| reply["type"] == "MoveSubmitted" || reply["type"] == "MoveRejected"),
         "no answer for a board the other account never opened: {replies:#?}");
+
+    lichess.route(MOVE, 200, json!({"ok": true}));
+    let board = resume_as_other_account(&lichess, &mut frontend, &["e2e4", "e7e5"]);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 9213,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let is_answer = |reply: &Value| reply["type"] == "MoveSubmitted" || (reply["request_id"] == 9213 && reply["type"] != "MovePreview");
+    let replies = frontend.read_until("the other account's move", |replies| replies.iter().any(is_answer));
+    let answer = replies.iter().find(|reply| is_answer(reply)).unwrap();
+    assert_eq!(answer["type"], "MoveSubmitted", "the first account's limit holds this one: {answer}");
+}
+
+/// A draw offer on its way when another account signs in: the rate limit
+/// Lichess answers it with is the first account's, and the other account's
+/// own offer goes at once.
+#[cfg(feature = "test-endpoint")]
+fn switching_accounts_keeps_a_left_action_s_limit_to_its_account() {
+    const DRAW: &str = "POST /api/board/game/g1/draw/true";
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    let (lichess, mut frontend, board) = signed_in_board("switch-action", &moves, human());
+    lichess.route(DRAW, 429, json!({"error": "Too many requests"}));
+    lichess.hold(DRAW);
+    frontend.send(json!({
+        "type": "DrawAction", "accept": true, "offer_intent": "offer", "request_id": 9251,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(DRAW);
+    switch_to_other_account(&lichess, &mut frontend, 9252);
+    lichess.release(DRAW);
+    let settle = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the offer answered", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "GameActionCooldown"), "the first account's limit: {replies:#?}");
+    lichess.route(DRAW, 200, json!({"ok": true}));
+    let board = resume_as_other_account(&lichess, &mut frontend, &moves);
+    frontend.send(json!({
+        "type": "DrawAction", "accept": true, "offer_intent": "offer", "request_id": 9253,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the other account's offer", |replies| answered(replies, 9253));
+    let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9253)).unwrap();
+    assert_eq!(answer["type"], "GameActionCompleted", "the first account's limit holds this one: {answer}");
+}
+
+/// Pastes another account's token and completes the sign-in over the one open.
+#[cfg(feature = "test-endpoint")]
+fn switch_to_other_account(lichess: &mock_lichess::MockLichess, frontend: &mut Frontend, request_id: u64) {
+    lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "other", "scopes": "board:play"}}));
+    lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": request_id}));
+    frontend.read_until("the pasted token", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": request_id}));
+    frontend.read_until("the switch", |replies| has_type(replies, "TokenVerified"));
+}
+
+/// Opens game g1 again, now played by the account [`switch_to_other_account`]
+/// signed in, as white.
+#[cfg(feature = "test-endpoint")]
+fn resume_as_other_account(lichess: &mock_lichess::MockLichess, frontend: &mut Frontend, moves: &[&str]) -> BoardModel {
+    let stream_opens = || lichess.requests().iter().filter(|request| **request == format!("GET {GAME}")).count();
+    let opened = stream_opens();
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while stream_opens() == opened {
+        assert!(Instant::now() < deadline, "the other account's board never opened: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut full = game_full(moves, human());
+    full["white"] = json!({"id": "other", "name": "Other", "rating": 1500});
+    lichess.push(GAME, full);
+    let mut board = BoardModel::default();
+    board.read(frontend, "the other account's board", moves.len());
+    board
 }
 
 /// A game against Stockfish: created from New game, then a takeback goes
@@ -5247,7 +5390,8 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     assert_eq!(posted(&lichess, FRIEND), 2, "{:#?}", lichess.requests());
     drop(frontend);
 
-    // A sign-out while the creation is out still keeps the limit Lichess
+    // A sign-out while the creation is out waits for its answer, as what it
+    // created is withdrawn with the token, and still keeps the limit Lichess
     // answers it with.
     let (lichess, mut frontend) = signed_in("creation-sign-out");
     lichess.route(AI, 429, json!({"error": "Too many requests"}));
@@ -5256,9 +5400,11 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     lichess.wait_for_request(AI);
     lichess.route("DELETE /api/token", 204, json!({}));
     frontend.send(json!({"type": "LogOut"}));
-    frontend.read_until("the sign-out mid-creation", |replies| has_type(replies, "SignedOut"));
+    let settle = Instant::now() + Duration::from_millis(400);
+    let replies = frontend.read_until("the creation still out", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
     lichess.release(AI);
-    std::thread::sleep(Duration::from_millis(300));
+    frontend.read_until("the sign-out mid-creation", |replies| has_type(replies, "SignedOut"));
     frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 133}));
     reply_to(&mut frontend, "SignInReady", 133);
     frontend.send(json!({"type": "CompleteSignIn", "request_id": 133}));
