@@ -1066,6 +1066,9 @@ Minimum emulator smoke test:
   game, seek, and challenge streams use the separate unbounded stream path.
   Event and game consumers reconnect after 30 seconds without a line or
   keepalive so a half-open TCP connection cannot freeze authoritative updates.
+  Those 30 seconds and the reconnect backoff count the tablet's sleep
+  (`wake_timer`, a CLOCK_BOOTTIME timer beside tokio's): a stream Lichess
+  dropped overnight reconnects on waking, not 30 seconds awake later.
 - Move notation is directly tappable and automatically reveals the current move.
 - Clock chips use a fixed shared width so both player bars remain aligned when
   a clock changes from two-digit to one-digit minutes; a clock of an hour or
