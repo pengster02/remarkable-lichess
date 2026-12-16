@@ -730,28 +730,36 @@ Rectangle {
         else root.stagedSeekPosting = {requestId: msg.request_id, days: msg.days}
     }
 
+    // What each answer to a challenge sends, and the reply that confirms it.
+    // Withdraw takes back a challenge the account sent (Home's sent list).
+    readonly property var challengeActionRequests: ({
+        accept: {send: "AcceptChallenge", reply: "ChallengeAccepted"},
+        decline: {send: "DeclineChallenge", reply: "ChallengeDeclined"},
+        withdraw: {send: "CancelChallenge", reply: "ChallengeCancelled"}
+    })
+
     // Whether it sent the reply.
     function respondToChallenge(action, challengeId) {
-        if (!root.hasToken || root.pendingInvitation || challengeActionCooldown.running || !challengeId) return false
+        var kind = root.challengeActionRequests[action]
+        if (!kind || !root.hasToken || root.pendingInvitation || challengeActionCooldown.running || !challengeId) return false
         var requestId = root.nextRequestId()
         root.pendingInvitation = {action: action, challengeId: challengeId,
                                   requestId: requestId, openOnSuccess: true}
-        root.sendToBackend({type: action === "accept" ? "AcceptChallenge" : "DeclineChallenge",
-                            id: challengeId, request_id: requestId})
+        root.sendToBackend({type: kind.send, id: challengeId, request_id: requestId})
         return true
     }
 
     function handleChallengeResponse(msg) {
         var request = root.pendingInvitation
         var accepted = msg.type === "ChallengeAccepted"
-        var succeeded = accepted || msg.type === "ChallengeDeclined"
+        var succeeded = msg.type !== "ChallengeActionFailed"
         var id = accepted ? msg.game_id : msg.challenge_id
         // An invitation Lichess no longer has goes now, as an answered one
         // does: no later read brings it back.
         var resolved = succeeded || (msg.type === "ChallengeActionFailed" && msg.gone === true)
         if (!root.hasToken || !request || request.challengeId !== id ||
                 request.requestId !== msg.request_id ||
-                (succeeded && accepted !== (request.action === "accept"))) return
+                (succeeded && msg.type !== root.challengeActionRequests[request.action].reply)) return
 
         root.pendingInvitation = null
         if (resolved && root.resolvedChallengeIds.indexOf(id) === -1) {
@@ -1195,7 +1203,9 @@ Rectangle {
                 ? "Lichess is limiting challenge details. Try again shortly."
                 : "Lichess challenge details are temporarily unavailable. Try again shortly."
         }
-        if (root.pendingInvitation) return "Lichess is still answering another invitation. Try again shortly."
+        if (root.pendingInvitation) return root.pendingInvitation.action === "withdraw"
+            ? "Lichess is still withdrawing a challenge. Try again shortly."
+            : "Lichess is still answering another invitation. Try again shortly."
         return ""
     }
 
@@ -1645,7 +1655,7 @@ Rectangle {
             } else if (msg.type === "ChallengeDetailsCooldown") {
                 challengeDetailsCooldown.record(msg.retry_after_ms, msg.wait_reason)
             } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined" ||
-                       msg.type === "ChallengeActionFailed") {
+                       msg.type === "ChallengeCancelled" || msg.type === "ChallengeActionFailed") {
                 if (msg.type === "ChallengeActionFailed") {
                     challengeActionCooldown.record(msg)
                     challengeDetailsCooldown.record(msg.details_retry_after_ms, msg.wait_reason)
@@ -1777,13 +1787,16 @@ Rectangle {
                 }
                 if (root.hasToken && msg.type === "PendingChallenges" && root.resolvedChallengeIds.length > 0) {
                     var pending = msg.challenges || []
-                    var ids = pending.map(function(challenge) { return challenge.id })
+                    var sent = Array.isArray(msg.outgoing) ? msg.outgoing : []
+                    var ids = pending.concat(sent).map(function(challenge) { return challenge.id })
                     root.resolvedChallengeIds = root.resolvedChallengeIds.filter(function(id) {
                         return ids.indexOf(id) !== -1
                     })
-                    msg.challenges = pending.filter(function(challenge) {
+                    var unresolved = function(challenge) {
                         return root.resolvedChallengeIds.indexOf(challenge.id) === -1
-                    })
+                    }
+                    msg.challenges = pending.filter(unresolved)
+                    if (Array.isArray(msg.outgoing)) msg.outgoing = sent.filter(unresolved)
                 }
                 if (root.hasToken && msg.type === "PendingChallenges") {
                     var listedOffers = (msg.challenges || []).filter(function(challenge) {

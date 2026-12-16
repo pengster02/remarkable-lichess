@@ -24,6 +24,7 @@ Item {
 
         Text {
             id: titleText
+            objectName: "homeSectionTitle"
             width: Math.min(implicitWidth, titleRow.width - (countText.visible ? countText.width + titleRow.spacing : 0))
             text: sectionHeader.title
             elide: Text.ElideRight

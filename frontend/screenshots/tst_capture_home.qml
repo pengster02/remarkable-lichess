@@ -207,6 +207,22 @@ TestCase {
         height = 1696
     }
 
+    // Challenges the account sent, under one it was sent, and a withdrawal.
+    function test_11_sent() {
+        both("11-sent", function(home) {
+            homeState(home, games().slice(0, 1))
+            homeRatings(home)
+            endpoint.reply({type: "PendingChallenges", challenges: challenges().slice(0, 1), outgoing: [
+                {id: "s1", opponent: "EndgameStudy", opponent_rating: 1950, your_color: "white",
+                 time_control: "correspondence", days_per_turn: 3, variant: "standard", rated: true},
+                {id: "s2", opponent: "AnExceptionallyLongUsername", opponent_title: "GM", opponent_rating: 2650,
+                 opponent_provisional: true, your_color: "random", time_control: "correspondence",
+                 days_per_turn: 14, variant: "fromPosition", rated: false,
+                 initial_placement: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"}]})
+            home.submitChallengeAction("withdraw", "s1")
+        })
+    }
+
     function test_09_accepting() {
         both("09-accepting", function(home) {
             homeState(home, games().slice(0, 1))

@@ -188,6 +188,11 @@ TestCase {
                  days_per_turn: 3, variant: "standard", rated: true, board_supported: true},
                 {id: "c2", challenger: "AnExceptionallyLongUsername", challenger_title: "IM", time_control: "clock",
                  limit_seconds: 600, increment_seconds: 5, variant: "chess960", rated: false, board_supported: true}]}) },
+        "Home, sent challenges": function() { home()
+            endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: [
+                {id: "s1", opponent: "AnExceptionallyLongUsername", opponent_title: "GM", opponent_rating: 2650,
+                 your_color: "random", time_control: "correspondence", days_per_turn: 14, variant: "fromPosition",
+                 initial_placement: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR", rated: false}]}) },
         "History": function() { signIn(); app.navigateTo("GameHistoryScreen.qml")
             endpoint.reply({type: "GameHistory", request_id: screen.item.pendingHistoryRequest, games: historyGames()}) },
         "New game": function() { newGame() },
@@ -220,6 +225,7 @@ TestCase {
         "sign-in token entry": ["LoginScreen.qml", "saveTokenButton"],
         "Home": ["HomeScreen.qml", "homeResumeButton"],
         "Home, invitations": ["HomeScreen.qml", "homeAcceptChallenge"],
+        "Home, sent challenges": ["HomeScreen.qml", "homeWithdrawChallenge"],
         "History": ["GameHistoryScreen.qml", "historyGameRow"],
         "New game": ["SeekScreen.qml", "findOpponentButton"],
         "New game, custom clock": ["SeekScreen.qml", "minutesField"],
