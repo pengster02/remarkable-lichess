@@ -1351,6 +1351,30 @@ TestCase {
         ]
     }
 
+    // Shown, enabled touch areas under `root` that reach past one of their
+    // ancestors (up to `root`), as "name < parent" paths. Qt 6.11+ skips an
+    // item's children for a touch outside it once it has seen them all
+    // inside, and does not look again when the item shrinks or a grandchild
+    // moves out, so a touch on the part that hangs out can go nowhere.
+    function touchAreasHangingOut(root) {
+        var found = []
+        var walk = function(item) {
+            if (!item.visible) return
+            if (item.acceptedButtons !== undefined && item.enabled && item.width > 0 && item.height > 0) {
+                for (var a = item.parent; a && a !== root; a = a.parent) {
+                    var r = item.mapToItem(a, 0, 0)
+                    if (r.x < -0.5 || r.y < -0.5 || r.x + item.width > a.width + 0.5 || r.y + item.height > a.height + 0.5) {
+                        found.push((item.objectName || String(item).split("(")[0]) + " < " + (a.objectName || String(a).split("(")[0]))
+                        break
+                    }
+                }
+            }
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+        }
+        walk(root)
+        return found
+    }
+
     // Visible text cut short (elided) under `item`, as the UI audit flags it.
     function truncatedTexts(item) {
         return visibleTexts(item).filter(function(text) { return text.truncated === true })
@@ -1392,7 +1416,10 @@ TestCase {
         var toolbar = rectIn(findChild(board, "boardToolbar"), board)
         compare(toolbar.x, top.x)
         compare(toolbar.w, top.w)
-        verify(toolbar.y >= bottom.y + bottom.h)
+        fuzzyCompare(toolbar.y, bottom.y + bottom.h + theme.spacingXs, 0.5)
+        // The board runs below the cards but not out of its column: Qt 6.11+
+        // can drop touches on whatever hangs out of its parent.
+        compare(touchAreasHangingOut(board), [])
         var moves = findChild(board, "boardMovesButton")
         var movesRect = rectIn(moves, board)
         verify(moves.visible && movesRect.x >= top.x - 0.5 && movesRect.x + movesRect.w <= top.x + top.w + 0.5)

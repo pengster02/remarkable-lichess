@@ -413,8 +413,13 @@ it, after the layouts a frame would run first; one that does not names the
 row a positioner left culled and ends the run. After each turn it also lays a
 throwaway touch area over up to six shown, uncovered texts and QR codes, since
 a culled row is drawn nowhere and passes touches by; one the tap misses ends
-the run the same way. Only Qt 6.9 and later cull, so run a few seeds with a
-newer Qt as the next section describes. A failing seed replays exactly with the same seed,
+the run the same way. The touch area covers only the part of the text inside
+every ancestor, where Qt 6.11 and later deliver touches (see Newer Qt below).
+After each step, once their layouts have run, no shown, enabled touch area
+may reach past an ancestor where it shows; one that does ends the run with
+the ancestor and the overhang. Only Qt 6.9 and later cull, and only 6.11 and
+later drop touches past an ancestor, so run a few seeds with a newer Qt as the
+next section describes. A failing seed replays exactly with the same seed,
 `STEPS` and harvest; turn what it finds into a test in `frontend/tests`.
 
 Move and takeback races, also outside the suite:
@@ -585,6 +590,20 @@ qmltestrunner against it. Arguments after the version go to the runner, such as
   bindings and way back to History that way from the GameMoves handler and
   kept about 40 KB an opening without end (the screen soak section has the
   figures). Give screens functions in `onLoaded` only.
+- From 6.11 (6.11.0 and 6.12.1; 6.10.1 and earlier deliver), a touch outside
+  an item skips the item's children once Qt has seen them all inside it. Qt
+  looks again only when a child itself moves or resizes, not when the item
+  shrinks or a grandchild moves out. A touch area that reaches past any
+  ancestor can then miss touches on that part, though it is drawn. Beside the
+  cards the live board used to hang below its column, which was only as
+  tall as the cards; it took every tap only because the board itself
+  resized in each turn. The column now takes the board's height too, and
+  the toolbar and the prompts docked under the cards start at the cards'
+  end (`cardsBottom`). `test_aLandscapeSurfacePutsTheBoardBesideTheCards`
+  checks that no touch area there reaches past an ancestor, and the monkey
+  checks it on every screen. Settings' board preview reaches past its card's
+  column by design, but takes no touches. Keep touch areas inside every
+  ancestor, padding included.
 
 Always also run:
 

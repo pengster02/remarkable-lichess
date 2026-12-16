@@ -2196,7 +2196,7 @@ Rectangle {
     readonly property real panelRoomBelowToolbar: boardScreen.height - theme.pageBottomMargin -
         (waitingReviewAction.visible ? waitingReviewAction.height + theme.spacingXs : 0) -
         (boardColumn.anchors.topMargin + topPlayerBar.height + boardColumn.spacing + bottomPlayerBar.height +
-         boardToolbar.anchors.topMargin + boardToolbar.height + streamFailureNotice.anchors.topMargin)
+         theme.spacingXs + boardToolbar.height + streamFailureNotice.anchors.topMargin)
 
     Item {
         // Fixed (non-scrolling) chess frame: opponent card with the game status
@@ -2204,7 +2204,10 @@ Rectangle {
         // reference client uses. The board takes the whole exit-safe width;
         // BoardSquare draws coordinates inside the edge squares, not a gutter.
         // Beside the board (sideLayout) the two cards stack in the panel and
-        // the column is as tall as they are; the board hangs below that.
+        // the board runs below them. The column still takes the board's
+        // height: Qt 6.11+ can drop touches on the part of a child that hangs
+        // out of its parent (see DEVELOPER_HANDOFF.md, newer Qt), and the
+        // monkey checks that no touch area does.
         id: boardColumn
         objectName: "boardColumn"
         anchors.top: parent.top
@@ -2213,7 +2216,10 @@ Rectangle {
         anchors.margins: theme.pageSideMargin
         anchors.topMargin: theme.pageTopMargin
         readonly property int spacing: theme.spacingXs
-        height: bottomPlayerBar.y + bottomPlayerBar.height
+        // Where the cards end, under the board or beside it: the toolbar and
+        // the prompts docked under the cards start here.
+        readonly property real cardsBottom: bottomPlayerBar.y + bottomPlayerBar.height
+        height: Math.max(cardsBottom, boardFrame.y + boardFrame.height)
         visible: !boardScreen.awaitingBoard
 
         PlayerBar {
@@ -2369,7 +2375,7 @@ Rectangle {
                         theme.pageBottomMargin - boardColumn.anchors.topMargin -
                         (waitingReviewAction.visible ? waitingReviewAction.height + theme.spacingXs : 0) -
                         topPlayerBar.height - boardColumn.spacing - bottomPlayerBar.height -
-                        boardToolbar.height - boardToolbar.anchors.topMargin - theme.spacingXs
+                        boardToolbar.height - theme.spacingXs - theme.spacingXs
                     // From the screen's width, not boardColumn.width: the
                     // column follows a turn through its anchors, and the
                     // notice's wrapped height is laid out when first read, so
@@ -2515,13 +2521,11 @@ Rectangle {
     Row {
         id: boardToolbar
         objectName: "boardToolbar"
-        anchors.top: boardColumn.bottom
+        y: boardColumn.y + boardColumn.cardsBottom + theme.spacingXs
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.margins: theme.pageSideMargin
         anchors.leftMargin: boardScreen.panelX
         anchors.rightMargin: theme.pageSideMargin
-        anchors.topMargin: theme.spacingXs
         spacing: theme.spacingXs
         visible: !boardScreen.awaitingBoard
         // Reserve more width for longer labels. Equal thirds squeeze connection
@@ -2719,7 +2723,7 @@ Rectangle {
         boardScreen.height - theme.liveDockedPromptMinHeight))
     // Move confirmation keeps your clock in view: it docks under your card.
     readonly property real confirmDockTop: Math.max(0, Math.min(
-        boardColumn.y + boardColumn.height + boardColumn.spacing,
+        boardColumn.y + boardColumn.cardsBottom + boardColumn.spacing,
         boardScreen.height - theme.liveDockedPromptMinHeight * 2 / 3))
     // A docked prompt whose card needs more room than its dock (a long notice,
     // a narrow canvas) grows upward over the board instead of paging, because
@@ -2736,7 +2740,7 @@ Rectangle {
     function sideDockTop(minHeight, loader) {
         var item = loader.item
         var needed = Math.max(minHeight, item && item.fitHeight !== undefined ? item.fitHeight : 0)
-        var underCards = boardColumn.y + boardColumn.height + boardColumn.spacing
+        var underCards = boardColumn.y + boardColumn.cardsBottom + boardColumn.spacing
         var yourCard = boardColumn.y + bottomPlayerBar.y
         var topCard = boardColumn.y + topPlayerBar.y
         if (boardScreen.height - underCards >= needed) return underCards
