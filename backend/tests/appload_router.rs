@@ -2189,6 +2189,13 @@ fn a_sign_out_during_a_slow_revocation_still_signs_out() {
     lichess.hold(REVOKE);
     frontend.send(json!({"type": "LogOut"}));
     lichess.wait_for_request(REVOKE);
+    // A second tap while the revocation is on its way: nothing more is
+    // revoked, and no clean sign-out is reported before the first ends.
+    frontend.send(json!({"type": "LogOut"}));
+    let settle = Instant::now() + Duration::from_millis(300);
+    let tapped = frontend.read_until("the second tap", |_| Instant::now() >= settle);
+    assert!(!has_type(&tapped, "SignedOut"), "{tapped:#?}");
+    assert_eq!(revokes(), 1, "{:#?}", lichess.requests());
     frontend.send_raw(NEW_COORDINATOR, "");
     frontend.read_until("the reloaded sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
     lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "other", "scopes": "board:play"}}));
