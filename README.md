@@ -523,7 +523,8 @@ lichess.org and its opening explorer:
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload or answered after a sign-out (a challenge's
   limit is its account's own, and a correspondence seek is outside the
-  real-time seek limit).
+  real-time seek limit), and a seek refused for a playban or a game on, shown
+  in Lichess's words with the sign-in kept.
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent

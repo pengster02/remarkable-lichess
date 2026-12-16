@@ -78,6 +78,7 @@ fn main() {
             a_draw_declined_from_a_left_board_is_kept_where_it_is_reopened,
             a_lost_takeback_from_a_left_board_holds_moves_there,
             a_left_move_answered_before_the_snapshot_still_holds_the_next,
+            a_playban_refuses_the_seek_and_keeps_the_sign_in,
             closing_after_leaving_still_sends_a_resignation_on_its_way,
             signing_out_stops_a_resignation_left_on_its_way,
             a_screen_reload_still_sends_a_resignation_on_its_way,
@@ -4740,6 +4741,35 @@ fn a_revoked_token_signs_out_from_any_request() {
         assert_eq!(all.iter().filter(|reply| reply["type"] == "TokenInvalid").count(), 1, "{name}: signed out once: {all:#?}");
         drop((frontend, lichess));
     }
+}
+
+/// An account with a playban is refused seeks with 403 and lila's reason
+/// (CtrlFilters.NoPlayban), as is one with a game on (NoCurrentGame). Only a
+/// 401 is about the credential: the refusal is shown in Lichess's words, the
+/// sign-in stays, and nothing holds the next request.
+#[cfg(feature = "test-endpoint")]
+fn a_playban_refuses_the_seek_and_keeps_the_sign_in() {
+    const SEEK: &str = "POST /api/board/seek";
+    let (lichess, mut frontend) = signed_in("playban");
+    let seek = |frontend: &mut Frontend, request_id: u32| {
+        frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": true, "color": "random", "request_id": request_id}));
+        let matches = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == request_id;
+        let replies = frontend.read_until("the refused seek", |replies| replies.iter().any(matches));
+        assert!(!has_type(&replies, "TokenInvalid") && !has_type(&replies, "AuthenticationRequired"), "{replies:#?}");
+        replies.into_iter().find(|reply| matches(reply)).unwrap()
+    };
+    let banned = "Banned from playing for 12 minutes. Reason: Too many aborts, unplayed games, or rage quits.";
+    lichess.route(SEEK, 403, json!({"error": banned}));
+    let refused = seek(&mut frontend, 140);
+    assert_eq!(refused["message"], banned, "{refused}");
+    assert!(refused.get("wait_reason").is_none() && refused.get("retry_after_ms").is_none(), "{refused}");
+    lichess.route(SEEK, 403, json!({"error": "You are already playing someone"}));
+    let playing = seek(&mut frontend, 141);
+    assert_eq!(playing["message"], "You are already playing someone", "not held by the ban before: {playing}");
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count(), 2, "{:#?}", lichess.requests());
+    frontend.send(json!({"type": "RequestSettings"}));
+    let replies = frontend.read_until("the account still signed in", |replies| has_type(replies, "SettingsState"));
+    assert!(!has_type(&replies, "TokenInvalid"), "{replies:#?}");
 }
 
 /// Lichess turns away a seek while it is down for maintenance and names a
