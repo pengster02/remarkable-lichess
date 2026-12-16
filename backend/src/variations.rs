@@ -15,15 +15,11 @@ pub struct ReviewVariations {
     pub positions: Vec<VariationPosition>,
 }
 
-// The file beside a game: every replay's roots, and the keys of other
-// replays' roots that a save had to keep aside, so each replay can say so
-// when it next opens. It reads as a plain `ReviewVariations` too.
-#[derive(Debug, Default, Deserialize, Serialize)]
-struct Ledger {
-    positions: Vec<VariationPosition>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    kept_aside: Vec<RootKey>,
-}
+// Keys (ply and FEN, no lines) of other replays' roots that a save had to
+// keep aside for want of room. They live in their own small file beside the
+// ledger, so they never take a line's room, the ledger keeps the format an
+// older build reads, and a damaged record costs only its notice.
+const MAX_KEPT_ASIDE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
 struct RootKey {
@@ -130,10 +126,10 @@ fn path(config_dir: &Path, account_id: &str, game_id: &str) -> PathBuf {
     config_dir.join("review-variations-v1").join(format!("{:x}.json", key.finalize()))
 }
 
-fn read_ledger(path: &Path) -> io::Result<Ledger> {
+fn read_ledger(path: &Path) -> io::Result<ReviewVariations> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Ledger::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ReviewVariations::default()),
         Err(error) => return Err(error),
     };
     let mut bytes = Vec::new();
@@ -141,46 +137,78 @@ fn read_ledger(path: &Path) -> io::Result<Ledger> {
     if bytes.len() > MAX_SNAPSHOT_BYTES {
         return Err(invalid("saved variations exceed the supported size"));
     }
-    let mut ledger: Ledger = serde_json::from_slice(&bytes)
+    let mut variations: ReviewVariations = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("saved variations are not a variation ledger"))?;
-    for position in &mut ledger.positions {
+    for position in &mut variations.positions {
         let root = position.parse_root()?;
         position.fen = fen_string(&root);
         position.normalize_nodes(&root)?;
     }
     let mut roots = HashSet::new();
-    for position in &ledger.positions {
+    for position in &variations.positions {
         if !roots.insert((position.ply, &position.fen)) {
             return Err(invalid("duplicate saved variation root"));
         }
     }
-    // A key only raises a notice, so one that no longer reads is dropped
-    // rather than costing the lines beside it.
-    let mut keys = HashSet::new();
-    ledger.kept_aside.retain_mut(|key| match starting_position(&key.fen) {
-        Ok(root) => {
-            key.fen = fen_string(&root);
-            keys.insert(key.clone())
-        }
-        Err(_) => false,
-    });
-    Ok(ledger)
+    Ok(variations)
 }
 
-/// The ledger's bytes within the limit, dropping its keys before any line;
-/// None when its lines alone do not fit.
-fn ledger_bytes(mut ledger: Ledger) -> io::Result<Option<Vec<u8>>> {
-    let bytes = serde_json::to_vec(&ledger)?;
-    if bytes.len() <= MAX_SNAPSHOT_BYTES {
-        return Ok(Some(bytes));
+fn kept_aside_path(ledger: &Path) -> PathBuf {
+    ledger.with_extension("kept-aside")
+}
+
+/// The keys recorded beside a ledger. They only raise a notice, so a record
+/// that cannot be read counts as none, and an entry that does not read as a
+/// key is skipped.
+fn read_kept_aside(ledger: &Path) -> Vec<RootKey> {
+    let mut bytes = Vec::new();
+    let read = File::open(kept_aside_path(ledger))
+        .and_then(|file| file.take((MAX_KEPT_ASIDE_BYTES + 1) as u64).read_to_end(&mut bytes));
+    let entries = match read {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => Err(error.to_string()),
+        Ok(_) if bytes.len() > MAX_KEPT_ASIDE_BYTES => Err("past its size limit".into()),
+        Ok(_) => serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).map_err(|error| error.to_string()),
+    };
+    let entries = entries.unwrap_or_else(|error| {
+        log::warn!("ignoring the record of review variations kept aside: {error}");
+        Vec::new()
+    });
+    let mut seen = HashSet::new();
+    entries.into_iter()
+        .filter_map(|entry| serde_json::from_value::<RootKey>(entry).ok())
+        .filter_map(|mut key| {
+            key.fen = fen_string(&starting_position(&key.fen).ok()?);
+            Some(key)
+        })
+        .filter(|key| seen.insert(key.clone()))
+        .collect()
+}
+
+/// Records the keys beside the ledger, the oldest dropped first past the
+/// record's limit; none removes the record.
+fn write_kept_aside(ledger: &Path, mut keys: Vec<RootKey>) -> io::Result<()> {
+    let file = kept_aside_path(ledger);
+    let lengths = keys.iter().map(|key| serde_json::to_vec(key).map(|bytes| bytes.len()))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Brackets, each key, and a comma between each two.
+    let mut total = 2 + lengths.iter().sum::<usize>() + keys.len().saturating_sub(1);
+    let mut oldest_kept = 0;
+    while total > MAX_KEPT_ASIDE_BYTES && oldest_kept < keys.len() {
+        total -= lengths[oldest_kept] + usize::from(oldest_kept + 1 < keys.len());
+        oldest_kept += 1;
     }
-    if ledger.kept_aside.is_empty() {
-        return Ok(None);
+    if oldest_kept > 0 {
+        log::warn!("dropping the oldest {oldest_kept} records of review variations kept aside");
+        keys.drain(..oldest_kept);
     }
-    log::warn!("dropping the record of review variations kept aside to make room");
-    ledger.kept_aside.clear();
-    let bytes = serde_json::to_vec(&ledger)?;
-    Ok((bytes.len() <= MAX_SNAPSHOT_BYTES).then_some(bytes))
+    if keys.is_empty() {
+        return match fs::remove_file(&file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+    }
+    crate::storage::replace(&file, &serde_json::to_vec(&keys)?)
 }
 
 // A ledger this game can no longer use whole (unreadable, or too full of
@@ -196,9 +224,9 @@ fn set_aside(file: &Path) -> io::Result<()> {
 
 /// The ledger's content, or None (set aside first) when it cannot be read as
 /// one; an error the file system gives stays an error.
-fn read_or_set_aside(file: &Path) -> io::Result<Option<Ledger>> {
+fn read_or_set_aside(file: &Path) -> io::Result<Option<ReviewVariations>> {
     match read_ledger(file) {
-        Ok(ledger) => Ok(Some(ledger)),
+        Ok(variations) => Ok(Some(variations)),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             log::warn!("setting aside saved review variations: {error}");
             set_aside(file)?;
@@ -212,13 +240,14 @@ fn read_or_set_aside(file: &Path) -> io::Result<Option<Ledger>> {
 pub fn load(
     config_dir: &Path, account_id: &str, game_id: &str, archive_fens: &[String],
 ) -> io::Result<Loaded> {
-    let Some(ledger) = read_or_set_aside(&path(config_dir, account_id, game_id))? else {
-        return Ok(Loaded { set_aside: true, ..Loaded::default() });
+    let file = path(config_dir, account_id, game_id);
+    let read = read_or_set_aside(&file)?;
+    let kept_aside = read_kept_aside(&file).iter().any(|key| key.matches_archive(archive_fens));
+    let Some(mut variations) = read else {
+        return Ok(Loaded { variations: ReviewVariations::default(), set_aside: true, kept_aside });
     };
-    let kept_aside = ledger.kept_aside.iter().any(|key| key.matches_archive(archive_fens));
-    let mut positions = ledger.positions;
-    positions.retain(|position| position.matches_archive(archive_fens));
-    Ok(Loaded { variations: ReviewVariations { positions }, set_aside: false, kept_aside })
+    variations.positions.retain(|position| position.matches_archive(archive_fens));
+    Ok(Loaded { variations, set_aside: false, kept_aside })
 }
 
 /// Saves this replay's variations; true when the previous ledger was set
@@ -233,34 +262,22 @@ pub fn save(
         return Err(full());
     }
     let file = path(config_dir, account_id, game_id);
-    let (bytes, set_aside_previous) = match read_ledger(&file) {
+    let (bytes, set_aside_previous, kept_aside_now) = match read_ledger(&file) {
         Ok(previous) => {
             // Preserve roots if an export changes again. Replay-hash files hide shared
             // roots, and read-only projection blocks saves on the corrected replay.
-            // This replay's own save answers any record of its lines kept aside.
-            let mut kept_aside: Vec<RootKey> = previous.kept_aside.into_iter()
-                .filter(|key| !key.matches_archive(archive_fens)).collect();
             let others: Vec<VariationPosition> = previous.positions.into_iter()
                 .filter(|position| !position.matches_archive(archive_fens)).collect();
-            let mut positions = variations.positions.clone();
-            positions.extend(others.iter().cloned());
-            match ledger_bytes(Ledger { positions, kept_aside: kept_aside.clone() })? {
-                Some(bytes) => (bytes, false),
-                None => {
-                    // The other replays' roots go aside with the whole file;
-                    // their keys stay so those replays can say so.
-                    for position in others {
-                        let key = RootKey { ply: position.ply, fen: position.fen };
-                        if !kept_aside.contains(&key) {
-                            kept_aside.push(key);
-                        }
-                    }
-                    let ledger = Ledger { positions: variations.positions, kept_aside };
-                    (ledger_bytes(ledger)?.ok_or_else(full)?, true)
-                }
+            let mut combined = variations.clone();
+            combined.positions.extend(others.iter().cloned());
+            let bytes = serde_json::to_vec(&combined)?;
+            if bytes.len() <= MAX_SNAPSHOT_BYTES {
+                (bytes, false, Vec::new())
+            } else {
+                (own, true, others)
             }
         }
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => (own, true),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => (own, true, Vec::new()),
         Err(error) => return Err(error),
     };
     fs::create_dir_all(file.parent().expect("variation file has a parent"))?;
@@ -269,6 +286,23 @@ pub fn save(
         set_aside(&file)?;
     }
     crate::storage::replace(&file, &bytes)?;
+    // This replay's own save answers the record of its roots kept aside; the
+    // other replays' roots that just went aside join it, newest last. The
+    // record only raises a notice, so failing to write it never fails the save.
+    let mut keys = read_kept_aside(&file);
+    let recorded = keys.len();
+    keys.retain(|key| !key.matches_archive(archive_fens));
+    if keys.len() < recorded || !kept_aside_now.is_empty() {
+        for position in kept_aside_now {
+            let key = RootKey { ply: position.ply, fen: position.fen };
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if let Err(error) = write_kept_aside(&file, keys) {
+            log::warn!("could not record review variations kept aside: {error}");
+        }
+    }
     Ok(set_aside_previous)
 }
 
@@ -498,53 +532,68 @@ mod tests {
         assert_eq!(asides.len(), 1);
         assert_eq!(serde_json::from_slice::<ReviewVariations>(&asides[0]).unwrap(), long(E4));
 
-        // A key that no longer reads is dropped, not the lines beside it, and
-        // one written with a needless en passant square still matches.
-        let shared = ReviewVariations { positions: vec![branch(0, START, ["e4"])] };
-        let ledger = serde_json::json!({"positions": shared.positions, "kept_aside": [
-            {"ply": 1, "fen": "invalid"}, {"ply": 1, "fen": E4.replace(" - 0 1", " e3 0 1")},
-        ]});
-        fs::write(&file, ledger.to_string()).unwrap();
-        assert_eq!(load(&dir, account, game, &original).unwrap(),
-            Loaded { variations: shared.clone(), set_aside: false, kept_aside: true });
-        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&shared));
+        // The ledger keeps the format an older build reads, and the record
+        // is gone once no key is left in it.
+        let ledger: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(ledger.as_object().unwrap().keys().collect::<Vec<_>>(), ["positions"]);
+        assert!(!kept_aside_path(&file).exists());
+
+        // An entry that does not read as a key is skipped, a record that does
+        // not read at all counts as none, and neither costs any line; a key
+        // written with a needless en passant square still matches.
+        let record = kept_aside_path(&file);
+        let e4_with_square = E4.replace(" - 0 1", " e3 0 1");
+        for (written, kept_aside) in [
+            (serde_json::json!([{"ply": 1, "fen": "invalid"}, "junk", null, {"fen": E4}, {"ply": -1, "fen": E4},
+                {"ply": 4_294_967_296_u64, "fen": E4}, {"ply": 1, "fen": e4_with_square}]).to_string(), true),
+            (serde_json::json!({"ply": 1, "fen": E4}).to_string(), false),
+            ("[{\"ply\": 1, \"fen\":".to_string(), false),
+            (" ".repeat(MAX_KEPT_ASIDE_BYTES + 1), false),
+        ] {
+            fs::write(&record, written).unwrap();
+            assert_eq!(load(&dir, account, game, &original).unwrap(),
+                Loaded { variations: short(E4), set_aside: false, kept_aside });
+            assert_eq!(load(&dir, account, game, &third).unwrap(), lines(&short(C4)));
+        }
         assert_eq!(set_aside_files(&file).len(), 1, "the ledger itself is not set aside");
         fs::remove_dir_all(dir).unwrap();
     }
 
-    // Keys are notices: one that no longer reads or repeats another is not
-    // written again, and all of them go before any line when room runs out.
     #[test]
-    fn kept_aside_keys_give_way_to_lines() {
+    fn the_record_of_lines_kept_aside_never_takes_a_lines_room() {
         let dir = test_directory();
         let account = "alice";
         let game = "example";
         let original = [START.into(), E4.into()];
         let corrected = [START.into(), D4.into()];
-        let file = path(&dir, account, game);
-        let dormant = ReviewVariations { positions: vec![branch(1, E4, ["Nf6"])] };
-        let key = |ply: u32| serde_json::json!({"ply": ply, "fen": START});
-        let ledger = serde_json::json!({"positions": dormant.positions, "kept_aside": [
-            {"ply": 1, "fen": "invalid"}, key(5), key(5),
-        ]});
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, ledger.to_string()).unwrap();
-        assert!(!save(&dir, account, game, &corrected, ReviewVariations::default()).unwrap());
-        let written: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        assert_eq!(written["kept_aside"], serde_json::json!([key(5)]), "{written}");
-
         let moves = ["Nf6", "Nf3", "Ng8", "Ng1"];
-        let active = ReviewVariations { positions: vec![branch(1, D4, moves.into_iter().cycle().take(650))] };
-        let keys: Vec<_> = (2..1200).map(key).collect();
-        let ledger = serde_json::json!({"positions": dormant.positions, "kept_aside": keys}).to_string();
-        let own = serde_json::to_vec(&active).unwrap().len();
-        assert!(ledger.len() <= MAX_SNAPSHOT_BYTES && ledger.len() + own > MAX_SNAPSHOT_BYTES);
-        fs::write(&file, &ledger).unwrap();
-        assert!(!save(&dir, account, game, &corrected, active.clone()).unwrap(), "no line goes aside");
-        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&active));
-        assert_eq!(load(&dir, account, game, &original).unwrap(), lines(&dormant));
-        assert!(!String::from_utf8(fs::read(&file).unwrap()).unwrap().contains("kept_aside"));
-        assert!(set_aside_files(&file).is_empty());
+        let long = |fen, count| ReviewVariations { positions: vec![branch(1, fen, moves.into_iter().cycle().take(count))] };
+        assert!(!save(&dir, account, game, &original, long(E4, 650)).unwrap());
+        assert!(save(&dir, account, game, &corrected, long(D4, 650)).unwrap());
+        // The corrected replay fills its lines to the last move that fits.
+        let (mut fits, mut too_many) = (650, 1400);
+        while too_many - fits > 1 {
+            let count = (fits + too_many) / 2;
+            if serde_json::to_vec(&long(D4, count)).unwrap().len() <= MAX_SNAPSHOT_BYTES {
+                fits = count;
+            } else {
+                too_many = count;
+            }
+        }
+        assert!(!save(&dir, account, game, &corrected, long(D4, fits)).unwrap());
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&long(D4, fits)));
+        assert!(load(&dir, account, game, &original).unwrap().kept_aside);
+
+        // Past the record's own limit the oldest keys go first.
+        let file = path(&dir, account, game);
+        let keys: Vec<RootKey> = (0..400).map(|ply| RootKey { ply, fen: E4.into() }).collect();
+        write_kept_aside(&file, keys.clone()).unwrap();
+        let kept = read_kept_aside(&file);
+        assert!(!kept.is_empty() && kept.len() < keys.len());
+        assert_eq!(kept, keys[keys.len() - kept.len()..]);
+        let written = fs::read(kept_aside_path(&file)).unwrap().len();
+        let next = serde_json::to_vec(&keys[keys.len() - kept.len() - 1]).unwrap().len();
+        assert!(written <= MAX_KEPT_ASIDE_BYTES && written + 1 + next > MAX_KEPT_ASIDE_BYTES, "{written}");
         fs::remove_dir_all(dir).unwrap();
     }
 
