@@ -493,15 +493,21 @@ pub struct ChallengeDetails {
     pub terms: ChallengeTerms,
 }
 
-// GET /api/challenge's real response shape: {"in": [...], "out": [...]} -- only
-// modeling "in" (challenges targeted at you), matching what this app surfaces.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+// GET /api/challenge: {"in": [...], "out": [...]}, the challenges sent to the
+// account and those it sent, each as lila's challenge JSON.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct ChallengeListResponse {
     // A row this app cannot read drops alone; failing the list would hide
     // every other invitation until that one expires (two weeks for an
     // unlimited one).
     #[serde(rename = "in", deserialize_with = "deserialize_readable_rows")]
     pub incoming: Vec<IncomingChallenge>,
+    // What the account sent and Lichess still holds open: a correspondence
+    // challenge for two weeks, a real-time one whose sender left for three
+    // hours (lila ChallengeRepo.offline). Missing or unreadable, it reads
+    // empty rather than hide the invitations beside it.
+    #[serde(default, rename = "out", deserialize_with = "deserialize_any_readable_rows")]
+    pub outgoing: Vec<IncomingChallenge>,
 }
 
 // A full challenge would reject partial events. A unit variant cannot remove the matching row.
@@ -1224,6 +1230,18 @@ where
     Ok(rows.into_iter().filter_map(|row| serde_json::from_value(row).ok()).collect())
 }
 
+// As deserialize_readable_rows, with anything but a list read as none.
+fn deserialize_any_readable_rows<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(rows) => rows.into_iter().filter_map(|row| serde_json::from_value(row).ok()).collect(),
+        _ => Vec::new(),
+    })
+}
+
 fn deserialize_optional_metadata<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1911,7 +1929,11 @@ mod tests {
             {"challenger":{"id":"noid","name":"No id"}},
             {"id":"nouser01"},
             {"id":"badchall","challenger":"someone"}
-        ],"out":[]}"#;
+        ],"out":[
+            {"id":"sent0001","challenger":{"id":"me","name":"Me"},"destUser":{"id":"owl","name":"Owl","rating":1500},
+             "timeControl":{"type":"correspondence","daysPerTurn":3}},
+            {"challenger":{"id":"me","name":"Me"}}
+        ]}"#;
         let parsed: ChallengeListResponse = serde_json::from_str(json).unwrap();
         let ids = parsed.incoming.iter().map(|c| c.id.as_str()).collect::<Vec<_>>();
         assert_eq!(ids, ["anon0001", "named001", "nouser01", "badchall"]);
@@ -1919,6 +1941,13 @@ mod tests {
         assert_eq!(parsed.incoming[1].challenger.as_ref().map(|user| user.name.as_str()), Some("Owl"));
         assert_eq!(parsed.incoming[2].challenger, None);
         assert_eq!(parsed.incoming[3].challenger, None);
+        let sent = parsed.outgoing.iter().map(|c| c.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(sent, ["sent0001"]);
+        assert_eq!(parsed.outgoing[0].dest_user.as_ref().map(|user| user.name.as_str()), Some("Owl"));
+        // An answer without "out" lists nothing sent.
+        for list in [r#"{"in":[]}"#, r#"{"in":[],"out":null}"#, r#"{"in":[],"out":{}}"#] {
+            assert!(serde_json::from_str::<ChallengeListResponse>(list).unwrap().outgoing.is_empty(), "{list}");
+        }
         // Not a list at all is still an error.
         assert!(serde_json::from_str::<ChallengeListResponse>(r#"{"in":{}}"#).is_err());
     }

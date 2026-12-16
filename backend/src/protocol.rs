@@ -252,6 +252,8 @@ pub enum FrontendMessage {
     },
     AcceptChallenge { id: String, request_id: Option<u32> },
     DeclineChallenge { id: String, request_id: Option<u32> },
+    // Withdraws a challenge the account sent (PendingChallenges.outgoing).
+    CancelChallenge { id: String, request_id: Option<u32> },
     RequestSettings,
     SaveSettings {
         // Match each whole-settings write. Untagged echoes can undo newer edits, while waiting for each reply can strand edits on exit.
@@ -470,6 +472,39 @@ pub struct ChallengeInfo {
     // the opponent's Rematch; a new challenge would not answer it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rematch_of: Option<String>,
+}
+
+// A challenge the account sent that Lichess still holds open.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OutgoingChallenge {
+    pub id: String,
+    // Who it was sent to; absent for an open challenge (a link anyone can
+    // take), which is then marked `open`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opponent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opponent_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opponent_rating: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opponent_provisional: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    // The side the account asked for: "white", "black" or "random"; from a
+    // position, the side drawn for a random choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub your_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_placement: Option<String>,
+    pub limit_seconds: Option<u32>,
+    pub increment_seconds: Option<u32>,
+    pub time_control: ChallengeTimeControlKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days_per_turn: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rated: Option<bool>,
 }
 
 // A standard speed rating from a category the account has played.
@@ -1140,6 +1175,12 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<u32>,
     },
+    // A CancelChallenge Lichess carried out, or found already ended.
+    ChallengeCancelled {
+        challenge_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<u32>,
+    },
     ChallengeActionFailed {
         challenge_id: String,
         request_id: u32,
@@ -1539,6 +1580,10 @@ pub enum BackendMessage {
     PlayerStatuses { game_id: String, players: Box<[PlayerStatusSummary]> },
     PendingChallenges {
         challenges: Vec<ChallengeInfo>,
+        // Challenges the account sent, kept current as `challenges` is.
+        // Omitted when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        outgoing: Vec<OutgoingChallenge>,
         // Set on every list that is not a read's own reply: the kept list
         // replayed before a read or a failure, and the kept list trimmed by
         // an event or a gone invitation. It proves no read succeeded, so a
