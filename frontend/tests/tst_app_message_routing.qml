@@ -7429,6 +7429,46 @@ TestCase {
         compare(board.topStatusText(), "Move rejected: try again")
     }
 
+    // A refusal the backend made itself (`held`) never reached Lichess, so it
+    // reads "not sent"; Lichess's own still reads "rejected". A held wait
+    // already running says why where waits are shown.
+    function test_aHeldMoveSaysItWasNotSent_data() {
+        return [
+            {tag: "held before the preview", held: true, preview: false,
+                reason: "Wait for your move to be sent.", status: "Move not sent: Wait for your move to be sent."},
+            {tag: "held after the preview", held: true, preview: true,
+                reason: "Board changed.", status: "Move not sent: Board changed."},
+            {tag: "refused by Lichess", held: false, preview: true,
+                reason: "Not your turn, or game already over",
+                status: "Move rejected: Not your turn, or game already over"},
+            {tag: "a held wait", held: true, preview: false, retry: 5000,
+                reason: "Too many moves. Wait before trying again.", status: ""}
+        ]
+    }
+
+    function test_aHeldMoveSaysItWasNotSent(data) {
+        app.openGame("active")
+        var snapshot = boardState("active")
+        endpoint.reply(snapshot)
+        var board = screen.item
+        var requestId
+        if (data.preview) {
+            requestId = showPendingMovePreview().request_id
+        } else {
+            verify(board.submitMove("e2", "e4", null))
+            requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        }
+        var rejection = {type: "MoveRejected", game_id: "active", request_id: requestId, reason: data.reason}
+        if (data.held) rejection.held = true
+        if (data.retry) rejection.retry_after_ms = data.retry
+        endpoint.reply(rejection)
+        compare(board.fen, startFen)
+        compare(board.boardNotice === null ? "" : board.boardNotice.text, data.status)
+        if (data.status.length > 0) compare(board.statusText, data.status)
+        // A wait holds the next move until it ends; anything else lets it go.
+        compare(board.submitMove("e2", "e4", null), !data.retry)
+    }
+
     function test_correspondenceDeadlineTracksTheConfirmedTurn() {
         app.openGame("corresp1")
         var snapshot = boardState("corresp1")

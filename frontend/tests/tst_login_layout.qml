@@ -256,7 +256,8 @@ TestCase {
                  saved: "Lichess no longer accepts the saved sign-in. Sign in again."},
                 {tag: "the Move while signing in", width: 1696, height: 954, verifying: true},
                 {tag: "the Move after a failure", width: 1696, height: 954,
-                 failure: "Could not verify your sign-in. Check your connection and try again."}]
+                 failure: "Could not verify your sign-in. Check your connection and try again."},
+                {tag: "the Move after a bot account's refusal", width: 1696, height: 954, failure: botRefusal}]
     }
 
     function test_landscapeScanCodeSitsBesideItsSteps(data) {
@@ -345,8 +346,11 @@ TestCase {
             {tag: "missing permission", error: "Create a Lichess token with Board play (board:play) permission."},
             {tag: "rejected", error: "Lichess rejected this sign-in. Check the token and its permissions."},
             {tag: "network", error: "Could not verify your sign-in. Check your connection and try again."},
+            // The backend refuses a BOT account: lila keeps the Board API from it.
+            {tag: "a bot account", error: botRefusal},
             {tag: "rate limited", wait: true},
             {tag: "saved sign-in rejected", saved: "Lichess rejected the current sign-in. Sign in again."},
+            {tag: "saved sign-in of a bot account", saved: botRefusal},
             // A sign-out Lichess could not confirm leaves a three-line note,
             // which an attempt keeps: it sits under the form.
             {tag: "unrevoked sign-out", note: unrevokedNote},
@@ -356,6 +360,8 @@ TestCase {
         ]
     }
 
+    readonly property string botRefusal: "This is a Lichess BOT account, which cannot play on a board. " +
+        "Sign in with a regular account."
     readonly property string unrevokedNote: "Signed out. Lichess could not be reached to revoke the token " +
         "— revoke it at lichess.org/account/oauth/token."
 

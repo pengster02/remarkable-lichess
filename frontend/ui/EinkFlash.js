@@ -13,7 +13,6 @@
 // stay forever. Library-created objects live in the engine's root context.
 
 var areaComponent = null
-var requestCount = 0
 
 function flash(host, rect, lifetime) {
     if (!host || !rect || rect.width <= 0 || rect.height <= 0) return null
@@ -32,7 +31,6 @@ function flash(host, rect, lifetime) {
         z: 1000000
     })
     if (!area) return null
-    requestCount++
     var timer = Qt.createQmlObject("import QtQml 2.0; Timer { running: true; interval: " +
         Math.max(1, Math.round(lifetime)) + " }", area, "EinkFlash.js")
     timer.triggered.connect(function() { area.destroy() })

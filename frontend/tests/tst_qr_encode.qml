@@ -52,6 +52,23 @@ TestCase {
     }
 
     // The shape QrCode.qml draws, same as the backend's qr::QrMatrix.
+    function test_theTablesMatchTheReference() {
+        var levels = ["L", "M", "Q", "H"]
+        for (var i = 0; i < levels.length; ++i) {
+            var level = levels[i]
+            compare(QrEncode.eccCodewordsPerBlock[level], Reference.tables.eccCodewordsPerBlock[level], level)
+            compare(QrEncode.errorCorrectionBlocks[level], Reference.tables.errorCorrectionBlocks[level], level)
+        }
+    }
+
+    function test_theEdgesMatchTheReference() {
+        for (var i = 0; i < Reference.edges.length; ++i) {
+            var expected = Reference.edges[i]
+            var label = expected.level + " version " + expected.version
+            compareSymbol(QrEncode.encode(expected.text, expected.level), expected, label)
+        }
+    }
+
     function test_rowsAreSquareStringsOfModules() {
         var matrix = QrEncode.encode("https://lichess.org")
         compare(matrix.rows.length, matrix.size)

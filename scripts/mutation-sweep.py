@@ -11,17 +11,21 @@ shortcut) or a gap in the tests: read each one before adding a test.
 Usage:  scripts/mutation-sweep.py TARGET TEST [TEST ...]
         TEST may be path@Case::test_a Case::test_b to run only those functions.
         JOBS=4 (parallel copies)  WORK=dir (default under ${TMPDIR:-/tmp})
+        MEMORY_MB=3072 (address space per test run)
 
 Example:
   scripts/mutation-sweep.py frontend/ui/HistoryFormat.qml \\
       frontend/tests/tst_history_format.qml frontend/tests/tst_game_history_screen.qml
 
 Text inside string literals and comments is left alone. Each changed copy
-gets 180 s per test file; one that hangs, crashes or fails counts as caught.
+gets 180 s per test file and MEMORY_MB of address space (a change that makes
+a loop allocate without end stops there instead of starving the machine); one
+that hangs, crashes or fails counts as caught.
 Exits non-zero if the unchanged file already fails its tests.
 """
 import os
 import re
+import resource
 import shutil
 import subprocess
 import sys
@@ -32,6 +36,7 @@ from queue import Queue
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 QMLTESTRUNNER = os.environ.get("QMLTESTRUNNER", "/usr/lib/qt6/bin/qmltestrunner")
 JOBS = int(os.environ.get("JOBS", "4"))
+MEMORY_BYTES = int(os.environ.get("MEMORY_MB", "3072")) * 1024 * 1024
 
 OPERATORS = [
     (r"===", "!=="), (r"!==", "==="), (r"(?<![=!<>])==(?!=)", "!="),
@@ -94,6 +99,10 @@ def mutants(lines):
     return found
 
 
+def limit_memory():
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+
+
 def run_tests(copy, tests, env):
     for spec in tests:
         path, _, functions = spec.partition("@")
@@ -101,7 +110,7 @@ def run_tests(copy, tests, env):
             result = subprocess.run([QMLTESTRUNNER, "-input", path, "-import", "frontend/ui",
                                      "-import", "frontend/tests/imports"] + functions.split(),
                                     cwd=copy, env=env, capture_output=True, text=True,
-                                    errors="replace", timeout=180)
+                                    errors="replace", timeout=180, preexec_fn=limit_memory)
         except subprocess.TimeoutExpired:
             return False
         if result.returncode != 0 or "Totals: 0 passed" in result.stdout:
