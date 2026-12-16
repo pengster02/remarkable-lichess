@@ -639,10 +639,16 @@ mod conformance_tests {
                 };
                 let fen = header(game, "FEN");
                 let movetext = game.split("\n\n").nth(1).unwrap_or_default();
-                let mut comment = false;
+                let (mut comment, mut variation) = (false, 0usize);
                 let sans: Vec<&str> = movetext.split_whitespace().filter(|token| {
                     if comment { comment = !token.ends_with('}'); return false; }
                     if token.starts_with('{') { comment = !token.ends_with('}'); return false; }
+                    // An analysed game's suggested lines, in parentheses.
+                    let (opens, closes) = (token.matches('(').count(), token.matches(')').count());
+                    if variation > 0 || opens > 0 {
+                        variation = (variation + opens).saturating_sub(closes);
+                        return false;
+                    }
                     !(token.ends_with('.') || ["1-0", "0-1", "1/2-1/2", "*"].contains(token))
                 // An analysed game's PGN marks moves (?!, ??); the JSON export
                 // Review reads has none.
