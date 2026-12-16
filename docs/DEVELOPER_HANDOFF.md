@@ -1045,6 +1045,9 @@ Minimum emulator smoke test:
   the status line says "Takeback declined" beside the live line until the
   position changes, as lila tells the proposer (`Takebacker.no`); the
   backend forwards no system chat lines, which is where Lichess says it.
+  A premove that fires on the declining move's board would take it away
+  before it is drawn, so it stays through that premove's own board until
+  the opponent's next move (`throughOwnMove`); a move made by hand ends it.
   The opponent's move declines it too (lila `MovePlayer.postHumanOrBotPlay`
   says no to the mover's opponent's proposal and draw offer); our own move
   leaves it standing. The move's frame still carries the declined proposal
