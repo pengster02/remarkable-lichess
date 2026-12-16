@@ -45,6 +45,8 @@ TestCase {
         home.actionError = ""
         home.pendingInvitation = null
         home.pendingChallenges = []
+        home.sentChallenges = []
+        home.challengeActionCoolingDown = false
         home.ongoingGames = []
         home.ratings = []
         home.ratingsNotice = ""
@@ -490,6 +492,122 @@ TestCase {
         mouseClick(refreshAll, refreshAll.width / 2, refreshAll.height / 2)
         compare(sentMessages.map(function(message) { return message.type }), ["RequestHome", "RequestChallenges"])
         verify(!sentMessages[0].games_only)
+    }
+
+    function sentRows() {
+        var section = findChild(home, "homeSentChallengesSection")
+        return Array.prototype.filter.call(section.children, function(row) {
+            return row.objectName === "homeSentChallengeRow" && row.visible
+        })
+    }
+
+    // A challenge the account sent stays on Lichess until someone answers it;
+    // Home lists it under the invitations, with the opponent and the terms as
+    // an invitation's, and Withdraw in place of Accept and Decline.
+    function test_sentChallengesFollowInvitationsAndOfferWithdraw() {
+        loadGames([{game_id: "mine", opponent_name: "MagnusFan", is_my_turn: true}])
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "c1", challenger: "EndgameStudy", time_control: "clock", limit_seconds: 300, increment_seconds: 3}
+        ], outgoing: [
+            {id: "s1", opponent: "Owl", opponent_title: "IM", opponent_rating: 1500, opponent_provisional: true,
+             your_color: "black", time_control: "correspondence", days_per_turn: 3, rated: false, variant: "standard"}
+        ]})
+        verify(waitForRendering(home))
+        var incoming = findChild(home, "homeChallengesSection")
+        var section = findChild(home, "homeSentChallengesSection")
+        verify(incoming.visible && section.visible)
+        compare(findChild(section, "homeSectionTitle").text, "Sent challenges")
+        compare(findChild(section, "homeSectionCount").text, "1")
+        compare(sentRows().length, 1)
+        var row = sentRows()[0]
+        compare(findChild(row, "homeChallengeName").text, "IM Owl")
+        compare(findChild(row, "homeChallengeRating").text, "1500?")
+        compare(findChild(row, "homeChallengeDetails").text, "You play Black · 3 days per move · Casual · Standard")
+        verify(!findChild(row, "homeAcceptChallenge").visible && !findChild(row, "homeDeclineChallenge").visible)
+        var withdraw = findChild(row, "homeWithdrawChallenge")
+        verify(withdraw.visible && withdraw.enabled && !withdraw.highlighted)
+        compare(withdraw.text, "Withdraw")
+        verify(withdraw.height >= theme.touchTarget && !withdraw.contentItem.truncated)
+        // Beside the text, inside the card, and shorter than an invitation's
+        // row, whose actions take a line of their own.
+        var details = findChild(row, "homeChallengeDetails")
+        var withdrawLeft = withdraw.mapToItem(row, 0, 0).x
+        verify(details.mapToItem(row, 0, 0).x + details.width <= withdrawLeft)
+        verify(withdrawLeft + withdraw.width <= row.width)
+        verify(topOf(withdraw) >= topOf(row) && bottomOf(withdraw) <= bottomOf(row))
+        verify(row.height < findChild(incoming, "homeAcceptChallenge").parent.parent.height)
+        var width = withdraw.width
+        verify(bottomOf(incoming) <= topOf(section))
+        verify(bottomOf(section) <= topOf(gameRows()[0]))
+
+        mouseClick(withdraw, withdraw.width / 2, withdraw.height / 2)
+        compare(home.pendingChallengeAction, "withdraw")
+        compare(home.pendingChallengeId, "s1")
+        compare(withdraw.text, "Withdrawing…")
+        compare(withdraw.width, width)
+        verify(!withdraw.contentItem.truncated)
+        verify(!withdraw.enabled && !findChild(incoming, "homeAcceptChallenge").enabled)
+        // A withdrawal is not an answer to the invitations above it.
+        verify(!findChild(incoming, "pendingInvitationStatus").visible)
+        verify(!findChild(section, "pendingWithdrawalStatus").visible)
+
+        // A read that no longer lists it while Lichess answers names the wait.
+        home.handleMessage({type: "PendingChallenges", challenges: home.pendingChallenges, outgoing: []})
+        verify(section.visible && findChild(section, "pendingWithdrawalStatus").visible)
+        compare(findChild(section, "pendingWithdrawalStatus").text, "Withdrawing challenge…")
+        home.pendingInvitation = null
+        verify(!section.visible)
+
+        home.handleMessage({type: "PendingChallenges", challenges: [], outgoing: [
+            {id: "s1", opponent: "Owl", time_control: "clock", limit_seconds: 600, increment_seconds: 0}
+        ]})
+        verify(!incoming.visible && section.visible)
+        home.handleMessage({type: "ChallengeCancelled", challenge_id: "s1", request_id: 7})
+        compare(home.sentChallenges.length, 0)
+        verify(!section.visible)
+    }
+
+    function test_sentChallengeListReadsWhatTheBackendSent_data() {
+        return [
+            {tag: "no outgoing field", outgoing: undefined, ids: []},
+            {tag: "not a list", outgoing: {id: "s1"}, ids: []},
+            {tag: "a row without an id", outgoing: [{opponent: "Owl"}, {id: "", opponent: "Hawk"}, {id: "s2", opponent: "Kite"}], ids: ["s2"]},
+            {tag: "a row without a name", outgoing: [{id: "s3"}], ids: ["s3"], name: "Opponent"}
+        ]
+    }
+
+    function test_sentChallengeListReadsWhatTheBackendSent(data) {
+        home.sentChallenges = [{id: "old", opponent: "Stale"}]
+        var msg = {type: "PendingChallenges", challenges: []}
+        if (data.outgoing !== undefined) msg.outgoing = data.outgoing
+        home.handleMessage(msg)
+        compare(home.sentChallenges.map(function(challenge) { return challenge.id }), data.ids)
+        verify(waitForRendering(home))
+        compare(sentRows().length, data.ids.length)
+        if (data.name) compare(findChild(sentRows()[0], "homeChallengeName").text, data.name)
+    }
+
+    // Lichess no longer has it: it goes from either list, and a wait on
+    // challenge actions shows by the sent list when no invitation does.
+    function test_aGoneSentChallengeGoesAndAWaitIsNamed() {
+        home.handleMessage({type: "PendingChallenges", challenges: [], outgoing: [
+            {id: "s1", opponent: "Owl"}, {id: "s2", opponent: "Hawk"}
+        ]})
+        home.handleMessage({type: "ChallengeActionFailed", challenge_id: "s1", gone: true,
+                            message: "That challenge is no longer open on Lichess."})
+        compare(home.sentChallenges.map(function(challenge) { return challenge.id }), ["s2"])
+        compare(home.actionError, "That challenge is no longer open on Lichess.")
+        var section = findChild(home, "homeSentChallengesSection")
+        var notice = findChild(section, "sentChallengeCooldownNotice")
+        verify(!notice.visible)
+        home.challengeActionCoolingDown = true
+        verify(notice.visible)
+        compare(notice.text, "Lichess is limiting challenge actions. Try again shortly.")
+        verify(!findChild(sentRows()[0], "homeWithdrawChallenge").enabled)
+        // With invitations listed, their section names the wait once.
+        home.handleMessage({type: "PendingChallenges", challenges: [{id: "c1", challenger: "Kite"}],
+                            outgoing: home.sentChallenges})
+        verify(findChild(home, "challengeActionCooldownNotice").visible && !notice.visible)
     }
 
     function test_challengesLeadWithTheChallengerAndPrecedeGames() {

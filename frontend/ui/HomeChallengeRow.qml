@@ -4,6 +4,8 @@ import QtQuick 2.5
 // The challenger's name leads on its own line so a list of invitations scans
 // like the game list below it; the sentence-with-parentheses form buried the
 // time control mid-line. Lichess's mobile challenge tiles use the same order.
+// A challenge the account sent (`sent`) names the opponent instead and offers
+// Withdraw alone, beside the text, as Lichess's challenge menu offers Cancel.
 Rectangle {
     id: challengeRow
     // Keyed by challenge ID (see HomeScreen's CardIds) so a press stays with
@@ -19,24 +21,34 @@ Rectangle {
     property bool canAccept: true
     property bool accepting: false
     property bool declining: false
-    readonly property bool boardSupported: modelData.board_supported !== false
+    property bool sent: false
+    property bool withdrawing: false
+    readonly property bool boardSupported: sent || modelData.board_supported !== false
     // "IM Owl 1500?": the title, name and rating Lichess shows for a
-    // challenger, with the rating written as Home's game rows write theirs.
-    readonly property string nameLabel: (typeof modelData.challenger_title === "string" &&
-        modelData.challenger_title.length > 0 ? modelData.challenger_title + " " : "") +
-        (modelData.challenger || "Opponent")
-    readonly property string ratingLabel: typeof modelData.challenger_rating === "number" &&
-        modelData.challenger_rating > 0
-        ? modelData.challenger_rating + (modelData.challenger_provisional === true ? "?" : "") : ""
+    // challenger (or, sent, the opponent), with the rating written as Home's
+    // game rows write theirs.
+    readonly property string personKey: sent ? "opponent" : "challenger"
+    readonly property var personTitle: modelData[personKey + "_title"]
+    readonly property var personRating: modelData[personKey + "_rating"]
+    readonly property string nameLabel: (typeof personTitle === "string" &&
+        personTitle.length > 0 ? personTitle + " " : "") +
+        (typeof modelData[personKey] === "string" && modelData[personKey].length > 0 ? modelData[personKey] : "Opponent")
+    readonly property string ratingLabel: typeof personRating === "number" && personRating > 0
+        ? personRating + (modelData[personKey + "_provisional"] === true ? "?" : "") : ""
     readonly property real horizontalPadding: theme.spacingSmall
     readonly property real verticalPadding: theme.spacingSmall
+    // The text and any board, which a sent challenge's Withdraw sits beside.
+    readonly property real contentHeight: Math.max(textLines.height,
+        positionBoard.visible ? positionBoard.height : 0)
     signal acceptRequested(string challengeId)
     signal declineRequested(string challengeId)
+    signal withdrawRequested(string challengeId)
 
     Theme { id: theme; darkMode: challengeRow.darkMode }
 
     width: parent ? parent.width : implicitWidth
-    height: actions.y + actions.height + challengeRow.verticalPadding
+    height: (sent ? verticalPadding + Math.max(contentHeight, withdrawButton.height)
+                  : actions.y + actions.height) + verticalPadding
     radius: theme.cardRadius
     color: theme.cardBackground
     border.width: 1
@@ -56,10 +68,12 @@ Rectangle {
 
     // A From Position challenge's start, turned to the side you would play
     // (white when the side is random), as lila's challenge menu draws it.
+    // Not on a challenge you sent: Withdraw takes that room beside the text,
+    // and "From Position" in the terms names a start you chose.
     MiniBoard {
         id: positionBoard
         objectName: "homeChallengeBoard"
-        visible: valid
+        visible: valid && !challengeRow.sent
         anchors.left: parent.left
         anchors.leftMargin: challengeRow.horizontalPadding + theme.sectionRailWidth
         anchors.top: parent.top
@@ -84,7 +98,8 @@ Rectangle {
         anchors.leftMargin: positionBoard.visible ? theme.spacingSmall
             : challengeRow.horizontalPadding + theme.sectionRailWidth
         anchors.right: parent.right
-        anchors.rightMargin: challengeRow.horizontalPadding
+        anchors.rightMargin: challengeRow.horizontalPadding +
+            (challengeRow.sent ? withdrawButton.width + theme.spacingSmall : 0)
         anchors.top: parent.top
         anchors.topMargin: challengeRow.verticalPadding
 
@@ -152,10 +167,35 @@ Rectangle {
         }
     }
 
+    // A sent challenge's one action sits beside its text, which keeps the row
+    // short: one can wait on Home for days, above the games. It is as wide
+    // as "Withdrawing…", so the text beside it does not move on a press.
+    TextMetrics {
+        id: withdrawingLabel
+        font: withdrawButton.font
+        text: "Withdrawing…"
+    }
+    CardAction {
+        id: withdrawButton
+        objectName: "homeWithdrawChallenge"
+        visible: challengeRow.sent
+        anchors.right: parent.right
+        anchors.rightMargin: challengeRow.horizontalPadding
+        y: challengeRow.verticalPadding + Math.max(0, (challengeRow.contentHeight - height) / 2)
+        cardIndex: challengeRow.index
+        compact: true
+        width: Math.max(naturalWidth, Math.ceil(withdrawingLabel.advanceWidth) + leftPadding + rightPadding,
+                        theme.touchTarget * 2)
+        text: challengeRow.withdrawing ? "Withdrawing…" : "Withdraw"
+        enabled: !!challengeRow.modelData.id && challengeRow.canRespond
+        onActivated: challengeRow.withdrawRequested(challengeRow.cardId)
+    }
+
     // Two half-width targets filling the row, under the text and any board;
     // Accept is the primary action.
     Row {
         id: actions
+        visible: !challengeRow.sent
         anchors.left: parent.left
         anchors.leftMargin: challengeRow.horizontalPadding + theme.sectionRailWidth
         anchors.right: textLines.right

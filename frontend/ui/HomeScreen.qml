@@ -56,6 +56,11 @@ Rectangle {
     property var ratings: []
     property var pendingChallenges: []
     CardIds { id: challengeCardIds; rows: homeScreen.pendingChallenges; idField: "id" }
+    // Challenges the account sent that are still open on Lichess, which
+    // Withdraw takes back (lila's cancel, as its challenge menu's Cancel).
+    property var sentChallenges: []
+    CardIds { id: sentChallengeCardIds; rows: homeScreen.sentChallenges; idField: "id" }
+    readonly property bool withdrawingChallenge: pendingChallengeAction === "withdraw"
     readonly property real offscreenChallengeY: {
         if (pendingChallenges.length === 0) return -1
         var top = homePager.contentY
@@ -690,7 +695,8 @@ Rectangle {
                 readonly property bool pagedSection: true
                 width: parent.width
                 spacing: theme.spacingXs
-                visible: homeScreen.pendingChallenges.length > 0 || homeScreen.pendingInvitation !== null
+                visible: homeScreen.pendingChallenges.length > 0 ||
+                    (homeScreen.pendingInvitation !== null && !homeScreen.withdrawingChallenge)
 
                 HomeSectionHeader {
                     darkMode: homeScreen.darkMode
@@ -727,7 +733,7 @@ Rectangle {
                 Text {
                     objectName: "pendingInvitationStatus"
                     width: parent.width
-                    visible: homeScreen.pendingInvitation !== null &&
+                    visible: homeScreen.pendingInvitation !== null && !homeScreen.withdrawingChallenge &&
                         !homeScreen.pendingChallenges.some(function(challenge) {
                             return challenge.id === homeScreen.pendingChallengeId
                         })
@@ -757,6 +763,67 @@ Rectangle {
                         }
                         onDeclineRequested: function(challengeId) {
                             homeScreen.submitChallengeAction("decline", challengeId)
+                        }
+                    }
+                }
+            }
+
+            // Lichess's challenge list keeps what the account sent beside what
+            // it was sent: a correspondence challenge waits there for days, and
+            // New game's Stop waiting leaves one open.
+            Column {
+                id: sentChallengesSection
+                objectName: "homeSentChallengesSection"
+                readonly property bool pagedSection: true
+                width: parent.width
+                spacing: theme.spacingXs
+                visible: homeScreen.sentChallenges.length > 0 || homeScreen.withdrawingChallenge
+
+                HomeSectionHeader {
+                    darkMode: homeScreen.darkMode
+                    title: "Sent challenges"
+                    count: homeScreen.sentChallenges.length > 0 ? String(homeScreen.sentChallenges.length) : ""
+                }
+                // The invitations' section names a wait when it shows.
+                Text {
+                    objectName: "sentChallengeCooldownNotice"
+                    width: parent.width
+                    visible: homeScreen.challengeActionCoolingDown && !challengesSection.visible
+                    text: homeScreen.challengeActionUnavailable
+                        ? "Lichess challenge actions are temporarily unavailable. Try again shortly."
+                        : "Lichess is limiting challenge actions. Try again shortly."
+                    wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontLabel
+                    color: theme.text
+                }
+                Text {
+                    objectName: "pendingWithdrawalStatus"
+                    width: parent.width
+                    visible: homeScreen.withdrawingChallenge &&
+                        !homeScreen.sentChallenges.some(function(challenge) {
+                            return challenge.id === homeScreen.pendingChallengeId
+                        })
+                    text: "Withdrawing challenge…"
+                    wrapMode: Text.WordWrap
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontLabel
+                    color: theme.text
+                }
+                Repeater {
+                    model: sentChallengeCardIds
+                    HomeChallengeRow {
+                        objectName: "homeSentChallengeRow"
+                        sent: true
+                        modelData: sentChallengeCardIds.rowsById.get(cardId) || ({})
+                        darkMode: homeScreen.darkMode
+                        boardTheme: homeScreen.boardTheme
+                        pieceSet: homeScreen.pieceSet
+                        details: homeScreen.invitationDetails(modelData)
+                        canRespond: homeScreen.canRespondToChallenge
+                        withdrawing: homeScreen.withdrawingChallenge && homeScreen.pendingChallengeId === modelData.id
+                        onWithdrawRequested: function(challengeId) {
+                            homeScreen.submitChallengeAction("withdraw", challengeId)
                         }
                     }
                 }
@@ -1096,18 +1163,25 @@ Rectangle {
             homeScreen.applyingReadChallengeList = msg.cached !== true
             homeScreen.pendingChallenges = msg.challenges || []
             homeScreen.applyingReadChallengeList = false
+            homeScreen.sentChallenges = (Array.isArray(msg.outgoing) ? msg.outgoing : []).filter(function(challenge) {
+                return challenge && typeof challenge.id === "string" && challenge.id.length > 0
+            })
         } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined") {
             var id = msg.game_id || msg.challenge_id
             homeScreen.noteAnsweredInvitation(id)
             homeScreen.pendingChallenges = homeScreen.pendingChallenges.filter(function(challenge) {
                 return challenge.id !== id
             })
+        } else if (msg.type === "ChallengeCancelled") {
+            homeScreen.sentChallenges = homeScreen.sentChallenges.filter(function(challenge) {
+                return challenge.id !== msg.challenge_id
+            })
         } else if (msg.type === "ChallengeActionFailed") {
             // Lichess no longer has it: it goes now, and no read brings it back.
             if (msg.gone === true) {
-                homeScreen.pendingChallenges = homeScreen.pendingChallenges.filter(function(challenge) {
-                    return challenge.id !== msg.challenge_id
-                })
+                var keep = function(challenge) { return challenge.id !== msg.challenge_id }
+                homeScreen.pendingChallenges = homeScreen.pendingChallenges.filter(keep)
+                homeScreen.sentChallenges = homeScreen.sentChallenges.filter(keep)
             }
             homeScreen.actionError = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
                 ? ""

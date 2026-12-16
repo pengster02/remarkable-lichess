@@ -988,6 +988,19 @@ Minimum emulator smoke test:
   invitation (or rematch offer) is no longer Lichess's, so it leaves Home's
   list and the board's card at once, joins `resolvedChallengeIds` so that a
   read already on its way cannot bring it back, and starts no linger.
+- Home reads challenges the account sent from `PendingChallenges.outgoing`
+  (lila's `out`, proposed to the backend with rows that name no destination
+  user left out; until the backend sends the field the section stays
+  hidden). They show under the invitations as "Sent challenges": the
+  opponent, then the terms in an invitation's words (`HomeChallengeRow` with
+  `sent`), with Withdraw beside the text rather than under it and no
+  position board, so a correspondence challenge waiting for days keeps the
+  games on the first page. Withdraw goes through main.qml's `respondToChallenge("withdraw", id)`
+  (`CancelChallenge`, lila's cancel), one answer at a time with accepts and
+  declines and under the same response wait. Only `ChallengeCancelled` with
+  that request id ends it (`challengeActionRequests` pairs each action with
+  its reply). Cancelled, or failed `gone: true`, it joins
+  `resolvedChallengeIds`, which filters both lists until a read omits it.
 - Accepting an invitation whose board support is unknown first reads its
   details (`/api/challenge/{id}/show`). While that read waits
   (`challengeDetailsCooldown`, from `details_retry_after_ms` or a replayed

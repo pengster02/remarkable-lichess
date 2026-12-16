@@ -11499,6 +11499,94 @@ TestCase {
         compare(app.resolvedChallengeIds, [])
     }
 
+    // A challenge the account sent shows on Home with Withdraw, which sends
+    // CancelChallenge (lila's cancel). Only the matching ChallengeCancelled
+    // ends it; a list read before Lichess cancelled it brings it no more,
+    // until a list leaves it out. A failure Lichess calls gone drops it too.
+    function test_homeWithdrawsASentChallenge_data() {
+        return [{tag: "withdrawn", reply: "cancelled"},
+                {tag: "already gone", reply: "gone"},
+                {tag: "refused", reply: "refused"}]
+    }
+
+    function test_homeWithdrawsASentChallenge(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var sent = {id: "sent0001", opponent: "Owl", time_control: "correspondence", days_per_turn: 2}
+        endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: [sent]})
+        var withdraw = findChild(home, "homeWithdrawChallenge")
+        verify(withdraw && withdraw.visible && withdraw.enabled && waitForRendering(home))
+        mouseClick(withdraw, withdraw.width / 2, withdraw.height / 2)
+        var cancels = function() {
+            return endpoint.sentMessages.filter(function(message) { return message.type === "CancelChallenge" })
+        }
+        compare(cancels().length, 1)
+        var request = cancels()[0]
+        compare(request.id, "sent0001")
+        verify(request.request_id > 0)
+        compare(app.pendingInvitation.action, "withdraw")
+        compare(withdraw.text, "Withdrawing…")
+        mouseClick(withdraw, withdraw.width / 2, withdraw.height / 2)
+        compare(cancels().length, 1)
+        // Another answer's reply for this request is not this one's.
+        endpoint.reply({type: "ChallengeDeclined", challenge_id: "sent0001", request_id: request.request_id})
+        verify(app.pendingInvitation !== null)
+        compare(home.sentChallenges.length, 1)
+
+        var listed = function() { return home.sentChallenges.map(function(challenge) { return challenge.id }) }
+        if (data.reply === "cancelled") {
+            endpoint.reply({type: "ChallengeCancelled", challenge_id: "sent0001", request_id: request.request_id})
+        } else {
+            var failure = {type: "ChallengeActionFailed", challenge_id: "sent0001", request_id: request.request_id,
+                           message: data.reply === "gone" ? "That challenge is no longer open on Lichess."
+                                                          : "Lichess could not withdraw the challenge."}
+            if (data.reply === "gone") failure.gone = true
+            endpoint.reply(failure)
+            compare(home.actionError, failure.message)
+        }
+        compare(app.pendingInvitation, null)
+        var stays = data.reply === "refused"
+        compare(listed(), stays ? ["sent0001"] : [])
+        compare(app.resolvedChallengeIds, stays ? [] : ["sent0001"])
+        verify(findChild(home, "homeSentChallengesSection").visible === stays)
+        endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: [sent]})
+        compare(listed(), stays ? ["sent0001"] : [])
+        endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: []})
+        compare(app.resolvedChallengeIds, [])
+        endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: [sent]})
+        compare(listed(), ["sent0001"])
+        if (stays) verify(findChild(home, "homeWithdrawChallenge").enabled)
+    }
+
+    // A withdrawal holds invitation answers back as another answer does, and
+    // a list naming an incoming invitation with the sent id keeps both lists'
+    // filtering apart from the other's rows.
+    function test_aWithdrawalInFlightHoldsInvitationAnswers() {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "PendingChallenges", challenges: [{id: "invite01", challenger: "Kite", board_supported: true}],
+                        outgoing: [{id: "sent0001", opponent: "Owl"}]})
+        var before = endpoint.sentMessages.length
+        verify(!app.respondToChallenge("unknown", "sent0001"))
+        compare(endpoint.sentMessages.length, before)
+        compare(app.pendingInvitation, null)
+        verify(app.respondToChallenge("withdraw", "sent0001"))
+        verify(!app.respondToChallenge("accept", "invite01"))
+        verify(!findChild(home, "homeAcceptChallenge").enabled)
+        verify(!findChild(home, "pendingInvitationStatus").visible)
+        compare(app.challengeReplyWait(), "Lichess is still withdrawing a challenge. Try again shortly.")
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "CancelChallenge")
+        endpoint.reply({type: "ChallengeCancelled", challenge_id: "sent0001", request_id: request.request_id})
+        compare(home.pendingChallenges.map(function(challenge) { return challenge.id }), ["invite01"])
+        verify(findChild(home, "homeAcceptChallenge").enabled)
+        // A list read before the cancel still has it beside the invitation.
+        endpoint.reply({type: "PendingChallenges", challenges: [{id: "invite01", challenger: "Kite", board_supported: true}],
+                        outgoing: [{id: "sent0001", opponent: "Owl"}]})
+        compare(home.sentChallenges.length, 0)
+        compare(home.pendingChallenges.length, 1)
+    }
+
     // An answer from here whose event the backend's cached list brings
     // before the reply starts no challenge reads.
     function test_anAnswerFromHereWhoseEventComesFirstStartsNoReads_data() {
