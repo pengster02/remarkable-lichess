@@ -45,10 +45,7 @@ pub(crate) fn mark_minted(path: &Path, minted: bool) -> io::Result<()> {
     let result = if minted {
         crate::storage::replace(&marker, b"")
     } else {
-        std::fs::remove_file(&marker).or_else(|error| match error.kind() {
-            io::ErrorKind::NotFound => Ok(()),
-            _ => Err(error),
-        })
+        crate::storage::remove(&marker)
     };
     if let Err(error) = &result {
         log::warn!("could not update the minted-token marker: {error}");

@@ -3420,11 +3420,9 @@ impl LichessBackend {
             let token = saved.trim();
             (!token.is_empty()).then(|| LichessClient::for_router(token.to_owned()))
         });
-        if let Err(error) = std::fs::remove_file(&self.token_path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                log::warn!("could not remove the saved sign-in: {error}");
-                return Err(sign_in_removal_failure(error.kind()).into());
-            }
+        if let Err(error) = crate::storage::remove(&self.token_path) {
+            log::warn!("could not remove the saved sign-in: {error}");
+            return Err(sign_in_removal_failure(error.kind()).into());
         }
         // A marker left behind is removed by the next pasted sign-in.
         let _ = credentials::mark_minted(&self.token_path, false);

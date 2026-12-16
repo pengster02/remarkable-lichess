@@ -65,13 +65,6 @@ pub fn opponent_line(game_id: &str, line: &ChatLine, opponent_id: Option<&str>) 
     })
 }
 
-/// Untrusted text as one plain line: line breaks, tabs and other control
-/// characters become spaces, and invisible direction and width marks, which
-/// could reorder or hide what the name says, are dropped, as are fillers that
-/// draw nothing (variation selectors and tags among them), so a line of only
-/// those is empty. Combining marks stacked on one character, which would
-/// paint above and below the line's slot, keep the first three: pointed
-/// Hebrew's dagesh, shin dot and vowel, the most a common script stacks.
 /// A preset this player posted, as the game stream echoes it back: proof
 /// Lichess took it, even when the POST's answer was lost.
 pub fn own_preset(line: &ChatLine, player_id: &str) -> Option<ChatPreset> {
@@ -80,28 +73,56 @@ pub fn own_preset(line: &ChatLine, player_id: &str) -> Option<ChatPreset> {
         .flatten()
 }
 
+/// Untrusted text as one plain line: line breaks, tabs and other control
+/// characters become spaces, and invisible direction and width marks, which
+/// could reorder or hide what the name says, are dropped, as are fillers that
+/// draw nothing (variation selectors and tags among them), so a line of only
+/// those is empty. Combining marks stacked on one character, which would
+/// paint above and below the line's slot, keep the first three: pointed
+/// Hebrew's dagesh, shin dot and vowel, the most a common script stacks.
+/// The joiners words and emoji need (ZWNJ, ZWJ, text and emoji presentation)
+/// keep where they join something: right after a visible character that is
+/// not a mark, and not twice running. They neither count toward a stack nor
+/// end one.
 fn one_line(text: &str) -> Option<String> {
     let mut stacked = 0;
+    let mut last: Option<char> = None;
     let visible = text.chars()
-        .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+        .filter(|c| !matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
             | '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
-            | '\u{180B}'..='\u{180F}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0F}'
+            | '\u{180B}'..='\u{180F}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0D}'
             | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}'))
         .filter(|&c| {
-            let combining = matches!(c, '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}' | '\u{1AB0}'..='\u{1AFF}'
-                | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}'
-                // Hebrew points and accents, Arabic harakat and Quranic marks, Thai vowels and tones.
-                | '\u{0591}'..='\u{05BD}' | '\u{05BF}' | '\u{05C1}' | '\u{05C2}' | '\u{05C4}' | '\u{05C5}' | '\u{05C7}'
-                | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06DC}'
-                | '\u{06DF}'..='\u{06E4}' | '\u{06E7}' | '\u{06E8}' | '\u{06EA}'..='\u{06ED}'
-                | '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}');
+            if matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') {
+                let joins = last.is_some_and(|previous| previous != c && !previous.is_whitespace() &&
+                    !previous.is_control() && !is_combining(previous));
+                if joins {
+                    last = Some(c);
+                }
+                return joins;
+            }
+            let combining = is_combining(c);
             stacked = if combining { stacked + 1 } else { 0 };
-            stacked <= MAX_STACKED_MARKS
+            let kept = stacked <= MAX_STACKED_MARKS;
+            if kept {
+                last = Some(c);
+            }
+            kept
         })
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>();
     let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     (!line.is_empty()).then(|| line.chars().take(LINE_LIMIT).collect())
+}
+
+fn is_combining(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}' | '\u{1AB0}'..='\u{1AFF}'
+                | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}'
+                // Hebrew points and accents, Arabic harakat and Quranic marks, Thai vowels and tones.
+                | '\u{0591}'..='\u{05BD}' | '\u{05BF}' | '\u{05C1}' | '\u{05C2}' | '\u{05C4}' | '\u{05C5}' | '\u{05C7}'
+                | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06DC}'
+                | '\u{06DF}'..='\u{06E4}' | '\u{06E7}' | '\u{06E8}' | '\u{06EA}'..='\u{06ED}'
+                | '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')
 }
 
 /// Presets already sent, or on their way, in the games that sent one most
@@ -249,6 +270,15 @@ mod tests {
         assert_eq!(shown("e\u{0323}\u{0302} n"), "e\u{0323}\u{0302} n");
         // Fillers that draw nothing are dropped; a line of only those is no line.
         assert_eq!(shown("g\u{00AD}g\u{3164}"), "gg");
+        // Joiners keep where they join: Persian's ZWNJ, an emoji sequence and
+        // its presentation; not leading, doubled, after a mark or alone.
+        assert_eq!(shown("\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}"),
+            "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}");
+        assert_eq!(shown("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"), "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}");
+        assert_eq!(shown("\u{2764}\u{FE0F}\u{200D}\u{1F525} gg"), "\u{2764}\u{FE0F}\u{200D}\u{1F525} gg");
+        assert_eq!(shown("\u{200D}a\u{200D}\u{200D}b \u{FE0F}c"), "a\u{200D}b c");
+        assert_eq!(shown(&format!("a{}b", "\u{0301}\u{200D}".repeat(40))), "a\u{0301}\u{0301}\u{0301}b");
+        assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "rival", "\u{200D}\u{FE0F}\u{200C}"), Some("rival")), None);
         assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "rival", "\u{3164}\u{115F}\u{00AD}\u{061C}"), Some("rival")), None);
         let long = "é".repeat(500);
         assert_eq!(shown(&long).chars().count(), LINE_LIMIT);

@@ -126,7 +126,11 @@ pub fn starting_position(initial_fen: &str) -> Result<Chess> {
     let mode = CastlingMode::detect(fen.as_setup());
     // Extra material only within scalachess validSide(strict): at most 16 pieces
     // and 8 pawns per side. Beyond that a position can exceed the 270 moves that
-    // shakmaty 0.30's MoveList holds, and move generation would panic.
+    // shakmaty 0.30's MoveList holds, and move generation would panic:
+    // kBQQQQQB/BR5Q/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/BQQQQQQK w does. A search within the
+    // limits found nothing past 203. lila takes more in a friend or API
+    // challenge (strict only for the computer); the board says it cannot
+    // play such a start before it is accepted.
     let board = &fen.as_setup().board;
     let within_lichess_limits = Color::ALL.into_iter()
         .all(|color| board.by_color(color).count() <= 16 && (board.by_color(color) & board.pawns()).count() <= 8);
@@ -301,6 +305,20 @@ pub fn apply_analysis_move(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // shakmaty 0.30 holds at most 270 moves; this many queens make 271, and
+    // generating them would panic. The material limit refuses the start
+    // instead, while the busiest position a search found within it plays.
+    #[test]
+    fn a_start_past_the_move_list_is_refused_and_the_limits_play() {
+        let overflow = "kBQQQQQB/BR5Q/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/BQQQQQQK w - - 0 1";
+        let error = starting_position(overflow).unwrap_err();
+        assert!(format!("{error:#}").contains("too much material"), "{error:#}");
+        let busiest = starting_position("kB3Q1Q/4Q3/4Q1Q1/1Q5Q/3Q4/1Q6/4Q3/1QQ1QQ1K w - - 0 1").unwrap();
+        assert_eq!(busiest.legal_moves().len(), 200);
+        // Odds within the limits: a queen for a knight.
+        assert!(starting_position("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RQBQKBNR w KQkq - 0 1").is_ok());
+    }
 
     // Lichess plays a set position whose FEN claims impossible castling
     // rights or en passant square: scalachess drops them, and so does the board.
