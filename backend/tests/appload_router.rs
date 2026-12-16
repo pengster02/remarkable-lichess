@@ -67,6 +67,8 @@ fn main() {
             a_move_in_a_frame_not_read_is_fetched_again,
             leaving_the_board_still_sends_what_was_asked_on_it,
             closing_the_app_still_sends_a_resignation_on_its_way,
+            a_move_sent_from_a_left_board_holds_the_next_there,
+            a_takeback_sent_from_a_left_board_holds_moves_there,
             challenges_to_a_friend_by_link_and_declined,
             a_pasted_token_signs_in_and_settings_survive_a_restart,
             a_first_sign_in_starts_from_the_accounts_lichess_preferences,
@@ -5692,6 +5694,123 @@ fn leaving_the_board_still_sends_what_was_asked_on_it() {
     let given_up: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("CLOSED POST")).collect();
     assert!(given_up.is_empty(), "requests cut off: {given_up:#?}");
     frontend.assert_alive("after leaving with requests out");
+}
+
+/// A move is still on its way when the player leaves the board and comes
+/// back. The board opened again shows the game before it, but the next move
+/// or takeback, which names no ply, waits for it to be answered, and then
+/// for Lichess to show the board, rather than land beside it unseen.
+#[cfg(feature = "test-endpoint")]
+fn a_move_sent_from_a_left_board_holds_the_next_there() {
+    let moves = ["e2e4", "e7e5"];
+    let (lichess, mut frontend, board) = signed_in_board("left-move", &moves, human());
+    const MOVE: &str = "POST /api/board/game/g1/move/g1f3";
+    lichess.route(MOVE, 200, json!({"ok": true}));
+    lichess.route("POST /api/board/game/g1/move/d2d4", 200, json!({"ok": true}));
+    lichess.hold(MOVE);
+    let make_move = |frontend: &mut Frontend, request_id: u64, position_id: u64| {
+        frontend.send(json!({
+            "type": "MakeMove", "from": "d2", "to": "d4", "request_id": request_id,
+            "expected_game_id": "g1", "expected_position_id": position_id,
+        }));
+        // MoveSubmitted names the move, not the request.
+        let settled = |reply: &Value| reply["type"] == "MoveSubmitted"
+            || reply["type"] == "MoveRejected" && reply["request_id"] == request_id;
+        let replies = frontend.read_until(&format!("the answer to move {request_id}"), |replies| replies.iter().any(settled));
+        replies.into_iter().find(settled).unwrap()
+    };
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 321,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(MOVE);
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+        assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let back = resume(&lichess, &mut frontend, &moves, human());
+    let held = make_move(&mut frontend, 322, back.position_id);
+    assert_eq!((&held["type"], &held["reason"]), (&json!("MoveRejected"), &json!("Wait for your move to be sent.")), "{held}");
+    frontend.send(json!({
+        "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 323,
+        "expected_game_id": "g1", "expected_position_id": back.position_id,
+    }));
+    let replies = frontend.read_until("the takeback behind the move", |replies| answered(replies, 323));
+    let refusal = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 323)).unwrap();
+    assert_eq!((&refusal["type"], &refusal["message"]), (&json!("GameActionFailed"), &json!("Wait for your move to be sent.")), "{refusal}");
+    // Answered, but not yet shown by the stream: still held.
+    lichess.release(MOVE);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let reply = make_move(&mut frontend, 324, back.position_id);
+        if reply["reason"] == "Wait for the board to show whether your move was played." {
+            break;
+        }
+        assert_eq!(reply["reason"], "Wait for your move to be sent.", "{reply}");
+        assert!(Instant::now() < deadline, "the answer reaches the board: {reply}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut now = back;
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "started", None));
+    lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3", "b8c6"], "started", None));
+    now.read(&mut frontend, "the move and the reply", 4);
+    let sent = make_move(&mut frontend, 325, now.position_id);
+    assert_eq!(sent["type"], "MoveSubmitted", "{sent}");
+    let posted: Vec<String> = lichess.requests().into_iter().filter(|request| request.contains("/move/")).collect();
+    assert_eq!(posted, [MOVE, "POST /api/board/game/g1/move/d2d4"], "{posted:#?}");
+    frontend.assert_alive("after the held moves");
+}
+
+/// The same for a takeback offer on its way when the board is left: moves
+/// on the board opened again wait for it to be answered, then for the
+/// takeback to show.
+#[cfg(feature = "test-endpoint")]
+fn a_takeback_sent_from_a_left_board_holds_moves_there() {
+    let moves = ["e2e4", "e7e5"];
+    let (lichess, mut frontend, board) = signed_in_board("left-takeback", &moves, human());
+    const TAKEBACK: &str = "POST /api/board/game/g1/takeback/true";
+    lichess.route(TAKEBACK, 200, json!({"ok": true}));
+    lichess.hold(TAKEBACK);
+    let refusal = |frontend: &mut Frontend, request_id: u64, position_id: u64| {
+        frontend.send(json!({
+            "type": "MakeMove", "from": "d2", "to": "d4", "request_id": request_id,
+            "expected_game_id": "g1", "expected_position_id": position_id,
+        }));
+        let settled = |reply: &Value| reply["type"] == "MoveSubmitted"
+            || reply["type"] == "MoveRejected" && reply["request_id"] == request_id;
+        let replies = frontend.read_until(&format!("the answer to move {request_id}"), |replies| replies.iter().any(settled));
+        let reply = replies.into_iter().find(settled).unwrap();
+        assert_eq!(reply["type"], "MoveRejected", "{reply}");
+        reply["reason"].as_str().unwrap().to_owned()
+    };
+    frontend.send(json!({
+        "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 331,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(TAKEBACK);
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+        assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let back = resume(&lichess, &mut frontend, &moves, human());
+    assert_eq!(refusal(&mut frontend, 332, back.position_id), "Wait for the takeback to be sent.");
+    lichess.release(TAKEBACK);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let reason = refusal(&mut frontend, 333, back.position_id);
+        if reason == "Wait for the takeback to reach the board." {
+            break;
+        }
+        assert_eq!(reason, "Wait for the takeback to be sent.");
+        assert!(Instant::now() < deadline, "the answer reaches the board: {reason}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!lichess.requests().iter().any(|request| request.contains("/move/")), "{:#?}", lichess.requests());
+    frontend.assert_alive("after the held takeback");
 }
 
 /// The app is closed while Lichess is slow to take a resignation. The
