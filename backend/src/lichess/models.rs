@@ -502,10 +502,12 @@ pub struct ChallengeListResponse {
     // unlimited one).
     #[serde(rename = "in", deserialize_with = "deserialize_readable_rows")]
     pub incoming: Vec<IncomingChallenge>,
-    // What the account sent and Lichess still holds open: a correspondence
-    // challenge for two weeks, a real-time one whose sender left for three
-    // hours (lila ChallengeRepo.offline). Missing or unreadable, it reads
-    // empty rather than hide the invitations beside it.
+    // What the account sent that Lichess still holds as Created (lila
+    // ChallengeRepo.createdByChallengerId): a correspondence challenge for
+    // two weeks. A real-time one whose sender left goes Offline and drops
+    // out, though it stays acceptable for three hours; nor is a link from
+    // /api/challenge/open here, as it names no challenger. Missing or
+    // unreadable, it reads empty rather than hide the invitations beside it.
     #[serde(default, rename = "out", deserialize_with = "deserialize_any_readable_rows")]
     pub outgoing: Vec<IncomingChallenge>,
 }

@@ -1120,6 +1120,46 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     assert_eq!((&resolved["game_id"], &resolved["error"]), (&json!("wd000005"), &json!("You withdrew the challenge.")), "{resolved}");
     let cancels = lichess.requests().iter().filter(|request| request.as_str() == "POST /api/challenge/wd000005/cancel").count();
     assert_eq!(cancels, 1, "withdrawn once: {:#?}", lichess.requests());
+
+    // A real-time challenge whose connection drops is left open, and Lichess
+    // lists it no more once it goes Offline: Home keeps it, to withdraw.
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": true, "color": "black", "request_id": 9267,
+    }));
+    lichess.push(FRIEND, json!({"id": "wd000006", "url": "https://lichess.org/wd000006", "status": "created",
+        "destUser": {"id": "friend", "name": "Friend"}}));
+    frontend.read_until("the second waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "wd000006")
+    });
+    lichess.close(FRIEND);
+    let kept = |reply: &Value| reply["type"] == "PendingChallenges"
+        && outgoing(reply).is_some_and(|ids| ids.contains(&json!("wd000006")));
+    let replies = frontend.read_until("the lost challenge kept", |replies| {
+        replies.iter().any(kept) && replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "wd000006")
+    });
+    let resolved = replies.iter().find(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "wd000006").unwrap();
+    assert_eq!(resolved["connection_lost"], true, "{resolved}");
+    let row = replies.iter().find(|reply| kept(reply)).unwrap()["outgoing"].as_array().unwrap()
+        .iter().find(|row| row["id"] == "wd000006").unwrap().clone();
+    assert_eq!(row, json!({
+        "id": "wd000006", "opponent": "Friend", "your_color": "black", "limit_seconds": 300, "increment_seconds": 3,
+        "time_control": "clock", "variant": "standard", "rated": true,
+    }));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let read = |reply: &Value| reply["type"] == "PendingChallenges" && reply.get("cached").is_none();
+    let replies = frontend.read_until("a read without it", |replies| replies.iter().any(read));
+    assert!(kept(replies.iter().rfind(|reply| read(reply)).unwrap()), "{replies:#?}");
+    lichess.route("POST /api/challenge/wd000006/cancel", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "CancelChallenge", "id": "wd000006", "request_id": 9268}));
+    let replies = frontend.read_until("the lost challenge withdrawn", |replies| answered(replies, 9268));
+    let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9268)).unwrap();
+    assert_eq!(answer["type"], "ChallengeCancelled", "{answer}");
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let replies = frontend.read_until("a read after the withdrawal", |replies| replies.iter().any(read));
+    assert!(!replies.iter().any(kept), "{replies:#?}");
 }
 
 /// Lichess lists at most 50 games in progress, with a count of every game on

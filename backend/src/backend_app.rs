@@ -957,9 +957,38 @@ struct ChallengeList {
     // an answer or a start takes a row off, and a read under way cannot
     // bring it back.
     outgoing: Vec<OutgoingChallenge>,
+    // Real-time challenges this tablet sent whose connection dropped. Lichess
+    // marks one Offline 20 s after its sender stops answering and leaves it
+    // out of the list ("out" holds only challenges still Created), yet keeps
+    // it acceptable, and withdrawable, for three hours (lila
+    // ChallengeRepo.offline). Kept here for that long, from when it was lost
+    // (a boot clock reading, which counts the tablet's sleep).
+    remembered: Vec<(OutgoingChallenge, Instant)>,
 }
 
+/// How long Lichess keeps a real-time challenge whose sender left.
+const OFFLINE_CHALLENGE_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
+
 impl ChallengeList {
+    /// Keeps a sent challenge Lichess's list will not show, and lists it.
+    fn remember_sent(&mut self, row: OutgoingChallenge, now: Instant) -> Option<Vec<ChallengeInfo>> {
+        if self.resolved.contains(&row.id) || self.announced_games.contains(&row.id)
+            || self.outgoing.iter().any(|sent| sent.id == row.id) {
+            return None;
+        }
+        self.remembered.retain(|(kept, _)| kept.id != row.id);
+        self.remembered.push((row.clone(), now));
+        self.outgoing.push(row);
+        Some(self.snapshot.clone().unwrap_or_default())
+    }
+
+    fn expire_remembered(&mut self, now: Instant) {
+        let (kept, expired): (Vec<_>, Vec<_>) = std::mem::take(&mut self.remembered).into_iter()
+            .partition(|(_, lost_at)| now.saturating_duration_since(*lost_at) < OFFLINE_CHALLENGE_LIFETIME);
+        self.remembered = kept;
+        self.outgoing.retain(|sent| !expired.iter().any(|(gone, _)| gone.id == sent.id));
+    }
+
     fn pending_message(&self, challenges: Vec<ChallengeInfo>, cached: bool) -> BackendMessage {
         BackendMessage::PendingChallenges { challenges, outgoing: self.outgoing.clone(), cached }
     }
@@ -978,6 +1007,7 @@ impl ChallengeList {
         self.listed_offers.remove(id);
         let sent = self.outgoing.len();
         self.outgoing.retain(|challenge| challenge.id != id);
+        self.remembered.retain(|(challenge, _)| challenge.id != id);
         let received = self.snapshot.as_mut().is_some_and(|snapshot| {
             let previous = snapshot.len();
             snapshot.retain(|challenge| challenge.id != id);
@@ -1110,6 +1140,9 @@ struct MatchCompletion {
     creation_done: Option<oneshot::Sender<()>>,
     correspondence_post: Arc<std::sync::Mutex<Option<CorrespondencePost>>>,
     challenge_declines: Option<Arc<ChallengeDeclines>>,
+    // Where a real-time challenge whose connection dropped is kept, to be
+    // listed and withdrawn on Home.
+    challenge_list: Option<Arc<std::sync::Mutex<ChallengeList>>>,
 }
 
 struct GameRequest {
@@ -3491,6 +3524,7 @@ impl LichessBackend {
             MatchCompletion {
                 creation_done, correspondence_post: self.correspondence_post.clone(),
                 challenge_declines: self.account_stream.as_ref().map(|account| account.challenge_declines.clone()),
+                challenge_list: self.account_stream.as_ref().map(|account| account.challenge_list.clone()),
             },
             MatchCooldowns {
                 waits: self.match_creation_waits.clone(),
@@ -5280,6 +5314,29 @@ fn outgoing_challenge(c: IncomingChallenge) -> OutgoingChallenge {
     }
 }
 
+/// The row for a real-time challenge this tablet sent whose connection
+/// dropped, from what the request asked for.
+fn lost_challenge_row(request: &MatchRequest, id: &str, opponent: &str) -> OutgoingChallenge {
+    let MatchKind::Direct { rated, color, fen, .. } = &request.kind else { unreachable!("only a direct challenge is kept") };
+    let variant = if fen.is_some() { "fromPosition" } else if request.chess960() { "chess960" } else { "standard" };
+    OutgoingChallenge {
+        id: id.to_owned(),
+        opponent: Some(opponent.to_owned()),
+        opponent_title: None,
+        opponent_rating: None,
+        opponent_provisional: false,
+        open: false,
+        your_color: Some(color.clone()).filter(|side| matches!(side.as_str(), "white" | "black" | "random")),
+        initial_placement: fen.as_deref().and_then(thumbnail_placement),
+        limit_seconds: Some(request.minutes * 60),
+        increment_seconds: Some(request.increment),
+        time_control: crate::protocol::ChallengeTimeControlKind::Clock,
+        days_per_turn: None,
+        variant: Some(variant.to_owned()),
+        rated: Some(*rated),
+    }
+}
+
 // lila's GameRule values, in its order.
 const CHALLENGE_RULES: [&str; 5] = ["noAbort", "noRematch", "noGiveTime", "noClaimWin", "noEarlyDraw"];
 
@@ -5333,6 +5390,7 @@ fn challenge_list_reply(
                 !list.announced_games.contains(id) && !games.has_finished(id);
             challenges.retain(|challenge| pending(&challenge.id));
             outgoing.retain(|challenge| pending(&challenge.id));
+            list.remembered.retain(|(sent, _)| pending(&sent.id));
             list.rematch_offers.retain(|(offer, _, _)| pending(&offer.id));
             for (offer, support, _) in &list.rematch_offers {
                 if !challenges.iter().any(|challenge| challenge.id == offer.id) {
@@ -5346,11 +5404,16 @@ fn challenge_list_reply(
             list.support = known_support;
             list.snapshot = Some(challenges.clone());
             list.outgoing = outgoing;
+            let kept: Vec<_> = list.remembered.iter().map(|(sent, _)| sent.clone())
+                .filter(|sent| !list.outgoing.iter().any(|listed| listed.id == sent.id)).collect();
+            list.outgoing.extend(kept);
+            list.expire_remembered(crate::boot_clock::now());
             list.pending_message(challenges, false)
         }
         Err(error) if is_challenge_read_denial(&error) => {
             list.snapshot = None;
             list.outgoing.clear();
+            list.remembered.clear();
             list.support.clear();
             list.resolved.clear();
             challenge_read_denial()
@@ -5405,6 +5468,32 @@ mod challenge_list_tests {
     /// A list read's answer with these rows sent to the account.
     fn listing(rows: serde_json::Value) -> Result<super::ChallengeListResponse, serde_json::Error> {
         serde_json::from_value(serde_json::json!({"in": rows, "out": []}))
+    }
+
+    #[test]
+    fn a_lost_challenge_is_kept_for_as_long_as_lichess_keeps_it() {
+        let mut list = ChallengeList::default();
+        let row = |id: &str| crate::protocol::OutgoingChallenge {
+            id: id.into(), opponent: Some("Friend".into()), opponent_title: None, opponent_rating: None,
+            opponent_provisional: false, open: false, your_color: None, initial_placement: None,
+            limit_seconds: Some(300), increment_seconds: Some(0), time_control: crate::protocol::ChallengeTimeControlKind::Clock,
+            days_per_turn: None, variant: None, rated: Some(false),
+        };
+        let now = std::time::Instant::now();
+        assert!(list.remember_sent(row("lost0001"), now).is_some());
+        assert!(list.remember_sent(row("lost0001"), now).is_none(), "listed once");
+        list.resolved.insert("done0001".into());
+        list.announced_games.insert("game0001".into());
+        assert!(list.remember_sent(row("done0001"), now).is_none());
+        assert!(list.remember_sent(row("game0001"), now).is_none());
+        list.expire_remembered(now + super::OFFLINE_CHALLENGE_LIFETIME - std::time::Duration::from_secs(1));
+        assert_eq!(list.outgoing.len(), 1);
+        list.expire_remembered(now + super::OFFLINE_CHALLENGE_LIFETIME);
+        assert!(list.outgoing.is_empty() && list.remembered.is_empty());
+        // An answer takes it off before then.
+        assert!(list.remember_sent(row("lost0002"), now).is_some());
+        assert!(list.remove("lost0002"));
+        assert!(list.remembered.is_empty());
     }
 
     #[test]
@@ -7523,7 +7612,7 @@ async fn run_match_request(
     cooldowns: MatchCooldowns,
     credential_rejected: Arc<AtomicBool>,
 ) {
-    let MatchCompletion { creation_done, correspondence_post, challenge_declines } = completion;
+    let MatchCompletion { creation_done, correspondence_post, challenge_declines, challenge_list } = completion;
     let MatchRequest { minutes, increment, request_id, .. } = request;
     let clock = request.clock();
     let chess960 = request.chess960();
@@ -7611,6 +7700,15 @@ async fn run_match_request(
                 }.into()),
                 None => Some(challenge_connection_lost_message(request.days.is_some()).into()),
             };
+            if resolution.is_none() && request.days.is_none() {
+                if let Some(list) = &challenge_list {
+                    let row = lost_challenge_row(&request, &game_id, opponent_name.as_deref().unwrap_or(username));
+                    let mut list = list.lock().expect("challenge list lock poisoned");
+                    if let Some(challenges) = list.remember_sent(row, crate::boot_clock::now()) {
+                        send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
+                    }
+                }
+            }
             Ok(BackendMessage::ChallengeResolved {
                 game_id, request_id, error, connection_lost: resolution.is_none().then_some(true),
             })
