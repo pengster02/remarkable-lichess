@@ -2229,6 +2229,7 @@ fn a_sign_out_during_a_slow_revocation_still_signs_out() {
 /// A sign-out's revocation fails only once the app has reloaded and another
 /// account has signed in: no sign-in screen is left to say so, and the token
 /// is still live at Lichess. The next sign-out says it, and only that one.
+/// A 401 counts as revoked only for "No such token".
 #[cfg(feature = "test-endpoint")]
 fn a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out() {
     const REVOKE: &str = "DELETE /api/token";
@@ -2262,6 +2263,15 @@ fn a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out() {
     assert_eq!(sign_out(&mut frontend), false, "the first token is still live at Lichess");
     sign_in(&mut frontend, 761);
     assert_eq!(sign_out(&mut frontend), true, "told once");
+
+    // A 401 is a revoked token only when Lichess has no such token: a closed
+    // account's keeps its token (OAuthServer.auth), live if it is reopened.
+    lichess.route(REVOKE, 401, json!({"error": "No such user"}));
+    sign_in(&mut frontend, 762);
+    assert_eq!(sign_out(&mut frontend), false, "a closed account's token is kept at Lichess");
+    lichess.route(REVOKE, 401, json!({"error": "No such token"}));
+    sign_in(&mut frontend, 763);
+    assert_eq!(sign_out(&mut frontend), true, "a token Lichess no longer has");
     drop((frontend, lichess));
 }
 
@@ -2461,14 +2471,14 @@ fn a_clock_started_without_a_frame_runs_on_the_board() {
     lichess.route(PLAYING, 200, json!({"nowPlaying": [{
         "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
         "hasMoved": false, "isMyTurn": true, "lastMove": "", "perf": "rapid", "speed": "rapid", "rated": false,
-        "secondsLeft": 590, "source": "api", "variant": {"key": "standard", "name": "Standard"},
+        "secondsLeft": 580, "source": "api", "variant": {"key": "standard", "name": "Standard"},
         "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
     }]}));
     let replies = frontend.read_until("the running clock", |replies| {
         replies.iter().any(|reply| reply["type"] == "BoardState" && reply["main_clock_paused"] == false)
     });
     let running = replies.iter().find(|reply| reply["type"] == "BoardState" && reply["main_clock_paused"] == false).unwrap();
-    assert!(running["white_time_ms"].as_u64().is_some_and(|ms| (580_000..=590_000).contains(&ms)), "{running}");
+    assert!(running["white_time_ms"].as_u64().is_some_and(|ms| (570_000..=580_000).contains(&ms)), "{running}");
     assert_eq!(running["black_time_ms"], 590_000, "the opponent's clock waits for its turn: {running}");
     let asked = reads();
     let settle = Instant::now() + Duration::from_millis(2_600);
@@ -4874,7 +4884,9 @@ fn a_saved_sign_in_of_a_bot_account_is_refused() {
 /// An account with a playban is refused seeks with 403 and lila's reason
 /// (CtrlFilters.NoPlayban), as is one with a game on (NoCurrentGame). Only a
 /// 401 is about the credential: the refusal is shown in Lichess's words, the
-/// sign-in stays, and nothing holds the next request.
+/// sign-in stays, and nothing holds the next request. Nor does a seek still
+/// open from another app (lila's boardApiConcurrency, a 429 that is no rate
+/// limit): the next seek and a computer game are both posted.
 #[cfg(feature = "test-endpoint")]
 fn a_playban_refuses_the_seek_and_keeps_the_sign_in() {
     const SEEK: &str = "POST /api/board/seek";
@@ -4895,6 +4907,21 @@ fn a_playban_refuses_the_seek_and_keeps_the_sign_in() {
     let playing = seek(&mut frontend, 141);
     assert_eq!(playing["message"], "You are already playing someone", "not held by the ban before: {playing}");
     assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count(), 2, "{:#?}", lichess.requests());
+    // A seek still open from another app: lila's one-seek-per-account limit
+    // answers 429 too, but holds neither the next seek nor a computer game.
+    lichess.route(SEEK, 429, json!({"error": "Please only run 1 request(s) at a time"}));
+    let open = seek(&mut frontend, 142);
+    assert_eq!(open["message"], "This account already has a seek open, perhaps in another app. Try again once it ends.", "{open}");
+    assert!(open.get("wait_reason").is_none() && open.get("retry_after_ms").is_none(), "{open}");
+    assert!(open.get("held_routes").is_none(), "{open}");
+    let again = seek(&mut frontend, 143);
+    assert_eq!(again["message"], open["message"], "posted again, not held: {again}");
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count(), 4, "{:#?}", lichess.requests());
+    lichess.route("POST /api/challenge/ai", 201, json!({"id": "g2", "variant": {"key": "standard"}}));
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 144}));
+    frontend.read_until("the computer game", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ComputerGameCreated" && reply["request_id"] == 144)
+    });
     frontend.send(json!({"type": "RequestSettings"}));
     let replies = frontend.read_until("the account still signed in", |replies| has_type(replies, "SettingsState"));
     assert!(!has_type(&replies, "TokenInvalid"), "{replies:#?}");
