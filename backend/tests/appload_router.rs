@@ -6783,7 +6783,7 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
     lichess.route("POST /api/board/game/g1/move/e2e4", 200, json!({"ok": true}));
     let _board = resume(&lichess, &mut frontend, &[], human());
     let started = Instant::now();
-    let (mut signed_out, mut sign_ins) = (false, 0);
+    let (mut signed_out, mut sign_ins, mut attempts) = (false, 0, 0u32);
     for sent in 0..count {
         let r = &random;
         let request_id = r.maybe(r.number());
@@ -6925,22 +6925,26 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
                 // run reaches Lichess; a wait Lichess named may refuse it.
                 lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
                 lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
-                frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 4_000_000_000u32}));
-                // Only this attempt's answer: a random SaveToken's may land too.
-                const MINE: u32 = 4_000_000_000;
-                let ready = |reply: &Value| reply["type"] == "SignInReady" && reply["request_id"] == MINE;
+                // A request id of its own each time, and only that attempt's
+                // answers: a random SaveToken's may land too, and the backend
+                // takes a repeated attempt for the one already under way.
+                attempts += 1;
+                let mine = 4_000_000_000u32 + attempts;
+                frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": mine}));
+                let ready = |reply: &Value| reply["type"] == "SignInReady" && reply["request_id"] == mine;
                 let replies = frontend.read_until("the token checked again", |replies| {
-                    replies.iter().any(|reply| ready(reply) || (reply["type"] == "LoginFailed" && reply["request_id"] == MINE)
-                        || matches!(reply["type"].as_str(), Some("TokenInvalid" | "SignInCooldown")))
+                    replies.iter().any(|reply| {
+                        ready(reply) || (matches!(reply["type"].as_str(), Some("LoginFailed" | "SignInCooldown")) && reply["request_id"] == mine)
+                    })
                 });
                 if std::env::var_os("PROTOCOL_FUZZ_TRACE").is_some() {
                     let kinds = replies.iter().filter_map(|reply| reply["type"].as_str()).collect::<Vec<_>>();
                     eprintln!("fuzz {sent} sign-in again: {kinds:?} {}", replies.last().map(Value::to_string).unwrap_or_default());
                 }
                 if replies.iter().any(ready) {
-                    frontend.send(json!({"type": "CompleteSignIn", "request_id": 4_000_000_000u32}));
+                    frontend.send(json!({"type": "CompleteSignIn", "request_id": mine}));
                     let replies = frontend.read_until("signed in again", |replies| {
-                        replies.iter().any(|reply| matches!(reply["type"].as_str(), Some("TokenVerified" | "LoginFailed" | "TokenInvalid")))
+                        replies.iter().any(|reply| reply["type"] == "TokenVerified" || (reply["type"] == "LoginFailed" && reply["request_id"] == mine))
                     });
                     if has_type(&replies, "TokenVerified") {
                         signed_out = false;
