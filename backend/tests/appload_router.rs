@@ -63,6 +63,7 @@ fn main() {
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
+            signing_back_in_holds_the_next_move_behind_one_on_its_way,
             signing_out_withdraws_a_challenge_before_revoking,
             signing_out_withdraws_a_challenge_lichess_creates_meanwhile,
             home_lists_and_withdraws_challenges_the_account_sent,
@@ -899,6 +900,68 @@ fn a_sign_out_lets_a_move_on_its_way_be_answered_first() {
     let requests = lichess.requests();
     assert_eq!(requests.iter().filter(|request| *request == MOVE).count(), 1, "{requests:#?}");
     assert!(requests.iter().any(|request| request == REVOKE), "{requests:#?}");
+}
+
+/// The same account signs in again while a move sent before its sign-out is
+/// still out: the game's next move waits for it, as from a board left, since
+/// neither names its ply.
+#[cfg(feature = "test-endpoint")]
+fn signing_back_in_holds_the_next_move_behind_one_on_its_way() {
+    const MOVE: &str = "POST /api/board/game/g1/move/g1f3";
+    let (lichess, mut frontend, board) = signed_in_board("sign-back-in", &["e2e4", "e7e5"], human());
+    lichess.route(MOVE, 200, json!({"ok": true}));
+    lichess.hold(MOVE);
+    lichess.route("DELETE /api/token", 204, json!({}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 9271,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(MOVE);
+    frontend.send(json!({"type": "LogOut"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while frontend.config_dir().join("token").exists() {
+        assert!(Instant::now() < deadline, "the saved token was never removed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.route("POST /api/token/test", 200, json!({"lip_again": {"userId": "me", "scopes": "board:play,challenge:read"}}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_again", "request_id": 9272}));
+    frontend.read_until("the pasted token", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 9272}));
+    frontend.read_until("the same account again", |replies| has_type(replies, "TokenVerified"));
+
+    let stream_opens = || lichess.requests().iter().filter(|request| **request == format!("GET {GAME}")).count();
+    let opened = stream_opens();
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    while stream_opens() == opened {
+        assert!(Instant::now() < deadline + Duration::from_secs(10), "the board never opened: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.push(GAME, game_full(&["e2e4", "e7e5"], human()));
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the board again", 2);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "f1", "to": "c4", "request_id": 9273,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let is_refusal = |reply: &Value| reply["type"] == "MoveRejected" && reply["request_id"] == 9273;
+    let replies = frontend.read_until("the held move", |replies| replies.iter().any(is_refusal));
+    let refusal = replies.into_iter().find(is_refusal).unwrap();
+    assert_eq!(refusal["reason"], "Wait for your move to be sent.", "{refusal}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("/move/f1c4")), "{:#?}", lichess.requests());
+
+    // Another account's board of the game is not held by it.
+    lichess.route("POST /api/board/game/g1/move/f1c4", 200, json!({"ok": true}));
+    switch_to_other_account(&lichess, &mut frontend, 9274);
+    let board = resume_as_other_account(&lichess, &mut frontend, &["e2e4", "e7e5"]);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "f1", "to": "c4", "request_id": 9275,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let is_answer = |reply: &Value| reply["type"] == "MoveSubmitted" || (reply["request_id"] == 9275 && reply["type"] != "MovePreview");
+    let replies = frontend.read_until("the other account's move", |replies| replies.iter().any(is_answer));
+    let answer = replies.iter().find(|reply| is_answer(reply)).unwrap();
+    assert_eq!(answer["type"], "MoveSubmitted", "held by the first account's move: {answer}");
+    lichess.release(MOVE);
 }
 
 /// Signing out while a real-time challenge waits: the challenge is withdrawn

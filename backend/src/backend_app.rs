@@ -2287,6 +2287,10 @@ pub struct LichessBackend {
     game_action: Option<tokio::task::JoinHandle<()>>,
     /// Moves and takebacks sent from boards since left, still on their way.
     left_requests: Vec<LeftRequest>,
+    // Left requests a sign-out or switch took to finish under their own
+    // token, by account: the same account signed in again before they are
+    // answered still holds that game's next move behind them.
+    held_past_sign_out: Vec<(String, String, LeftHold, tokio::task::AbortHandle)>,
     // What the board had sent when its account was signed out, for the
     // sign-out to see answered before it revokes the token.
     sent_at_sign_out: Vec<tokio::task::JoinHandle<()>>,
@@ -2361,6 +2365,7 @@ impl LichessBackend {
             move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
             left_requests: Vec::new(),
+            held_past_sign_out: Vec::new(),
             sent_at_sign_out: Vec::new(),
             signed_in: SignedInAccount::default(),
             game_action_cooldown: HeaderRetryCooldown::default(),
@@ -3743,7 +3748,14 @@ impl LichessBackend {
     /// yet on its way, while the board's own Back lets it go.
     async fn take_sent_board_requests(&mut self) -> Vec<tokio::task::JoinHandle<()>> {
         self.leave_game_stream().await;
-        std::mem::take(&mut self.left_requests).into_iter().map(|left| left.task).collect()
+        self.held_past_sign_out.retain(|(.., task)| !task.is_finished());
+        let account_id = self.my_id.clone().unwrap_or_default();
+        std::mem::take(&mut self.left_requests).into_iter().map(|left| {
+            if let Some(hold) = left.hold {
+                self.held_past_sign_out.push((account_id.clone(), left.game_id, hold, left.task.abort_handle()));
+            }
+            left.task
+        }).collect()
     }
 
     /// Why a move or takeback of this game waits for one sent from a board
@@ -3751,11 +3763,17 @@ impl LichessBackend {
     /// shown. A takeback waits behind a takeback too, so each answer marks
     /// the board with its own ask.
     fn left_request_hold(&self, game_id: &str) -> Option<&'static str> {
-        let mut out = self.left_requests.iter()
-            .filter(|left| left.game_id == game_id && !left.task.is_finished());
-        out.find_map(|left| match left.hold? {
-            LeftHold::Move => Some("Wait for your move to be sent."),
-            LeftHold::Takeback => Some("Wait for the takeback to be sent."),
+        let account_id = self.my_id.as_deref().unwrap_or_default();
+        let left = self.left_requests.iter()
+            .filter(|left| left.game_id == game_id && !left.task.is_finished())
+            .filter_map(|left| left.hold);
+        let past_sign_out = self.held_past_sign_out.iter()
+            .filter(|(account, game, _, task)| account == account_id && game == game_id && !task.is_finished())
+            .map(|(_, _, hold, _)| *hold);
+        let mut out = left.chain(past_sign_out);
+        out.next().map(|hold| match hold {
+            LeftHold::Move => "Wait for your move to be sent.",
+            LeftHold::Takeback => "Wait for the takeback to be sent.",
         })
     }
 
