@@ -6713,10 +6713,26 @@ fn recv_record(fd: &OwnedFd, timeout: Duration) -> Option<Vec<u8>> {
 
 /// Well-formed messages of every type with extreme or nonsensical values
 /// (zero and maximal numbers, empty, huge and path-like ids, broken FENs),
-/// sent to a signed-in backend with a board open. The backend keeps
+/// sent to a signed-in backend with a board open, while Lichess's endpoints
+/// one by one answer errors, waits and bodies of the wrong shape. The backend keeps
 /// answering, and no task panics: the test backend aborts on a panic. Run
 /// with PROTOCOL_FUZZ=<messages> [PROTOCOL_FUZZ_SEED=<n>]; not part of the
-/// suite. A failing seed replays exactly with the same count.
+/// suite. Timing decides which replies a step sees, so a seed replays
+/// closely rather than exactly.
+#[cfg(feature = "test-endpoint")]
+const LICHESS_ROUTES: &[&str] = &[
+    "GET /api/account", "GET /api/account/preferences", "POST /api/token/test", "DELETE /api/token",
+    "GET /api/account/playing", "GET /api/challenge", "GET /api/users/status", "POST /api/board/seek",
+    "POST /api/challenge/ai", "POST /api/challenge/open", "POST /api/challenge/abcdefgh",
+    "POST /api/challenge/abcdefgh/accept", "POST /api/challenge/abcdefgh/decline", "POST /api/challenge/lobby001/accept",
+    "GET /api/games/user/me", "GET /game/export/abcdefgh", "GET /game/export/g1", "GET /api/cloud-eval",
+    "POST /api/board/game/g1/move/e2e4", "POST /api/board/game/g1/resign", "POST /api/board/game/g1/abort",
+    "POST /api/board/game/g1/berserk", "POST /api/board/game/g1/draw/true", "POST /api/board/game/g1/draw/false",
+    "POST /api/board/game/g1/takeback/true", "POST /api/board/game/g1/takeback/false",
+    "POST /api/board/game/g1/claim-victory", "POST /api/board/game/g1/claim-draw", "POST /api/board/game/g1/chat",
+    "POST /api/round/g1/add-time/15",
+];
+
 #[cfg(feature = "test-endpoint")]
 fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
     struct Random(std::cell::Cell<u64>);
@@ -6767,6 +6783,7 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
     lichess.route("POST /api/board/game/g1/move/e2e4", 200, json!({"ok": true}));
     let _board = resume(&lichess, &mut frontend, &[], human());
     let started = Instant::now();
+    let (mut signed_out, mut sign_ins) = (false, 0);
     for sent in 0..count {
         let r = &random;
         let request_id = r.maybe(r.number());
@@ -6867,6 +6884,27 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
         let kind = message["type"].as_str().unwrap_or_default().to_owned();
         let sent_at = Instant::now();
         frontend.send(message);
+        if sent % 50 == 49 {
+            // Lichess turns odd too: an endpoint at a time answers an error,
+            // a wait, a body that is no JSON or not the expected shape.
+            for _ in 0..4 {
+                let route = r.pick(LICHESS_ROUTES);
+                let status = r.pick(&[200, 200, 201, 204, 400, 401, 403, 404, 429, 500, 503]);
+                let body = r.pick(&[
+                    "{}", "[]", "null", "\"\"", "{\"error\":\"No such thing\"}", "{\"ok\":true}", "not json",
+                    "<!doctype html><title>x</title>", "{\"id\":\"g1\"}", "{\"nowPlaying\":\"x\"}",
+                    "{\"in\":[{\"id\":7}],\"out\":null}", "{\"id\":\"me\",\"username\":\"Me\",\"perfs\":[]}",
+                    "{\"saved-token\":{\"userId\":\"me\",\"scopes\":\"\"}}", "{\"error\":{\"global\":[\"Bad form\"]}}",
+                ]);
+                let content_type = if body.starts_with('<') { "text/html" } else { "application/json" };
+                let retry_after = r.pick(&["0", "1", "90", "99999999", "Wed, 21 Oct 2015 07:28:00 GMT", "x"]);
+                if r.chance(30) {
+                    lichess.route_raw(route, status, body.to_owned(), &[("content-type", content_type), ("retry-after", retry_after)]);
+                } else {
+                    lichess.route_raw(route, status, body.to_owned(), &[("content-type", content_type)]);
+                }
+            }
+        }
         if std::env::var_os("PROTOCOL_FUZZ_TRACE").is_some() {
             eprintln!("fuzz {sent} {kind} send {:?}", sent_at.elapsed());
         }
@@ -6874,10 +6912,42 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
         // fill the socket, and a backend blocked replying reads no more.
         while let Some(header) = recv_record(&frontend.socket, Duration::ZERO) {
             if u32::from_ne_bytes(header[4..8].try_into().unwrap()) > 0 {
-                recv_record(&frontend.socket, Duration::from_secs(5)).expect("a reply body follows its header");
+                let body = recv_record(&frontend.socket, Duration::from_secs(5)).expect("a reply body follows its header");
+                let reply: Value = serde_json::from_slice(&body).expect("every reply is JSON");
+                if ["SignedOut", "TokenInvalid", "AuthenticationRequired"].contains(&reply["type"].as_str().unwrap_or_default()) {
+                    signed_out = true;
+                }
             }
         }
         if sent % 25 == 24 || sent + 1 == count {
+            if signed_out {
+                // Signed in again, as the player would, so the rest of the
+                // run reaches Lichess; a wait Lichess named may refuse it.
+                lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+                lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
+                frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 4_000_000_000u32}));
+                // Only this attempt's answer: a random SaveToken's may land too.
+                const MINE: u32 = 4_000_000_000;
+                let ready = |reply: &Value| reply["type"] == "SignInReady" && reply["request_id"] == MINE;
+                let replies = frontend.read_until("the token checked again", |replies| {
+                    replies.iter().any(|reply| ready(reply) || (reply["type"] == "LoginFailed" && reply["request_id"] == MINE)
+                        || matches!(reply["type"].as_str(), Some("TokenInvalid" | "SignInCooldown")))
+                });
+                if std::env::var_os("PROTOCOL_FUZZ_TRACE").is_some() {
+                    let kinds = replies.iter().filter_map(|reply| reply["type"].as_str()).collect::<Vec<_>>();
+                    eprintln!("fuzz {sent} sign-in again: {kinds:?} {}", replies.last().map(Value::to_string).unwrap_or_default());
+                }
+                if replies.iter().any(ready) {
+                    frontend.send(json!({"type": "CompleteSignIn", "request_id": 4_000_000_000u32}));
+                    let replies = frontend.read_until("signed in again", |replies| {
+                        replies.iter().any(|reply| matches!(reply["type"].as_str(), Some("TokenVerified" | "LoginFailed" | "TokenInvalid")))
+                    });
+                    if has_type(&replies, "TokenVerified") {
+                        signed_out = false;
+                        sign_ins += 1;
+                    }
+                }
+            }
             let asked = Instant::now();
             frontend.send(json!({"type": "RequestAppInfo"}));
             frontend.read_until("the backend still answering", |replies| has_type(replies, "AppInfo"));
@@ -6886,6 +6956,10 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
             }
         }
     }
-    println!("protocol fuzz: {count} messages from seed {seed} answered in {:?}", started.elapsed());
+    let requests = lichess.requests();
+    let distinct = requests.iter().map(|request| request.split('?').next().unwrap_or_default()).collect::<std::collections::BTreeSet<_>>();
+    println!("protocol fuzz: {count} messages from seed {seed} answered in {:?}; Lichess asked {} times at {} routes",
+             started.elapsed(), requests.len(), distinct.len());
+    println!("protocol fuzz: signed in again {sign_ins} times");
     drop((frontend, lichess));
 }

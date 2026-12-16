@@ -283,9 +283,13 @@ Another run outside the suite fuzzes the protocol: `PROTOCOL_FUZZ=<messages>`
 (with `PROTOCOL_FUZZ_SEED=<n>`, default 1) sends a signed-in backend with a
 board open well-formed messages of every type with extreme or nonsensical
 values (zero and maximal numbers, empty, huge and path-like ids, broken FENs),
-reading replies as the tablet does, and checks every 25 messages that it still
-answers; a panic in any task aborts the test backend. A seed replays exactly
-with the same count, and `PROTOCOL_FUZZ_TRACE=1` prints each message sent.
+while every 50 messages four of Lichess's endpoints start answering errors,
+waits and bodies of the wrong shape. It reads replies as the tablet does,
+signs in again after a sign-out (a wait Lichess named may refuse that), and
+checks every 25 messages that the backend still answers; a panic in any task
+aborts the test backend. The end line says how often Lichess was asked and
+at how many routes. `PROTOCOL_FUZZ_TRACE=1` prints each message sent; timing
+decides which replies a step sees, so a seed replays closely, not exactly.
 
 ```bash
 PROTOCOL_FUZZ=20000 PROTOCOL_FUZZ_SEED=3 cargo test --features transport,test-endpoint --test appload_router
