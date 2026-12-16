@@ -7,7 +7,7 @@ use crate::game::replay::{
 use crate::game::session::{ChallengeRules, GameMemory, GameSession};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, starts_from_own_position, supports_variant};
 use crate::lichess::client::{
-    board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_missing_challenge_write, lichess_not_found,
+    board_stream_rejection, challenge_gone, challenge_response_reason, lichess_bad_request, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_missing_challenge_write, lichess_not_found,
     is_rate_limited, is_seek_already_open, is_too_many_downloads, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
     outcome_unknown, seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
     PLAYING_LIST_LIMIT, TOO_MANY_DOWNLOADS_MESSAGE, TOO_MANY_DOWNLOADS_RETRY,
@@ -15,13 +15,13 @@ use crate::lichess::client::{
 use crate::lichess::oauth;
 use crate::lichess::models::{
     ChallengeResolution, ChallengeResult, ChallengeTerms, ChatLine, EventGame, EventStreamMessage, GameStreamMessage,
-    Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, PlayingResponse, Variant,
+    Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, ChallengeListResponse, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, PlayingResponse, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{AccountPreferences, GameHistoryFilters, HistoryGame, Perfs};
 use crate::pgn_export::PgnGameId;
 use crate::protocol::{
-    BackendMessage, CachedHomeGames, ChallengeInfo, CreationRoutes, CloudEvaluationLine, FrontendMessage, FrontendRequest,
+    BackendMessage, CachedHomeGames, ChallengeInfo, OutgoingChallenge, CreationRoutes, CloudEvaluationLine, FrontendMessage, FrontendRequest,
     GameAction, GameActionRequest, GameStreamFinish, HistoryCursor, HistoryGameSummary, HomeGamesWait, HomeRatingsWait,
     MoveAnalysis, OngoingGameSummary,
     OpeningDatabase, OpeningExplorerRequest, RatingRange, RatingSummary, ReadWaitReason, ReviewGameDetails,
@@ -362,6 +362,9 @@ struct AccountStream {
 struct ChallengeDeclines {
     reasons: std::sync::Mutex<VecDeque<(String, String)>>,
     recorded: Notify,
+    // Challenges the player is withdrawing from the tablet: their own stream
+    // then ends as canceled, which is the player's doing, not Lichess's.
+    withdrawn: std::sync::Mutex<VecDeque<String>>,
 }
 
 const KEPT_DECLINE_REASONS: usize = 8;
@@ -370,6 +373,21 @@ const MAX_DECLINE_REASON_CHARS: usize = 200;
 const DECLINE_REASON_WAIT: Duration = Duration::from_secs(1);
 
 impl ChallengeDeclines {
+    fn mark_withdrawn(&self, id: &str, withdrawn: bool) {
+        let mut kept = self.withdrawn.lock().expect("withdrawn challenges lock poisoned");
+        kept.retain(|kept| kept != id);
+        if withdrawn {
+            if kept.len() == KEPT_DECLINE_REASONS {
+                kept.pop_front();
+            }
+            kept.push_back(id.to_owned());
+        }
+    }
+
+    fn withdrawn_here(&self, id: &str) -> bool {
+        self.withdrawn.lock().expect("withdrawn challenges lock poisoned").iter().any(|kept| kept == id)
+    }
+
     fn record(&self, id: &str, reason: &str) {
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
         if reason.is_empty() {
@@ -935,9 +953,17 @@ struct ChallengeList {
     // Lichess can drop one with no event (a newer challenge from the same
     // player replaces it, or it expires), so a later read without it ends it.
     listed_offers: HashSet<String>,
+    // What the account sent, from the same reads, kept as the snapshot is:
+    // an answer or a start takes a row off, and a read under way cannot
+    // bring it back.
+    outgoing: Vec<OutgoingChallenge>,
 }
 
 impl ChallengeList {
+    fn pending_message(&self, challenges: Vec<ChallengeInfo>, cached: bool) -> BackendMessage {
+        BackendMessage::PendingChallenges { challenges, outgoing: self.outgoing.clone(), cached }
+    }
+
     fn loading_message(&self) -> Option<BackendMessage> {
         if self.retry_pending {
             Some(BackendMessage::ChallengeRetryPending { pending: true })
@@ -950,11 +976,14 @@ impl ChallengeList {
         self.support.remove(id);
         self.rematch_offers.retain(|(offer, _, _)| offer.id != id);
         self.listed_offers.remove(id);
-        self.snapshot.as_mut().is_some_and(|snapshot| {
+        let sent = self.outgoing.len();
+        self.outgoing.retain(|challenge| challenge.id != id);
+        let received = self.snapshot.as_mut().is_some_and(|snapshot| {
             let previous = snapshot.len();
             snapshot.retain(|challenge| challenge.id != id);
             snapshot.len() != previous
-        })
+        });
+        received || self.outgoing.len() != sent
     }
 
     // Kept resolved, so a read already under way cannot bring the row back.
@@ -1910,6 +1939,8 @@ fn sign_in_check_message(failed: &str, answer: Option<&str>) -> String {
 enum ChallengeAction {
     Accept,
     Decline,
+    // Withdraws one the account sent.
+    Withdraw,
 }
 
 struct ChallengeRequest {
@@ -1921,7 +1952,12 @@ struct ChallengeRequest {
 enum ChallengeResponseError {
     Request(anyhow::Error),
     DetailsCoolingDown(Duration, ReadWaitReason),
+    // A withdrawal of a challenge whose game has started: Lichess would
+    // abort it, if it still could, rather than withdraw anything.
+    GameStarted,
 }
+
+const WITHDRAWN_GAME_STARTED: &str = "This challenge was accepted, and its game has started.";
 
 impl ChallengeRequest {
     fn failure(&self, message: String) -> BackendMessage {
@@ -4246,6 +4282,7 @@ impl LichessBackend {
         let list = account.challenge_list.clone();
         let games = account.home_games.clone();
         let credential_rejected = account.credential_rejected.clone();
+        let declines = account.challenge_declines.clone();
         if let Some(pending) = self.pending_challenge_action.as_mut() {
             if pending.matches(request.request_id) {
                 return;
@@ -4282,9 +4319,28 @@ impl LichessBackend {
                         result => result.map_err(ChallengeResponseError::Request),
                     }
                 }
+                ChallengeAction::Withdraw => {
+                    let started = list.lock().expect("challenge list lock poisoned").announced_games.contains(&request.challenge_id);
+                    if started {
+                        Err(ChallengeResponseError::GameStarted)
+                    } else {
+                        declines.mark_withdrawn(&request.challenge_id, true);
+                        let result = match client.cancel_challenge(&request.challenge_id).await {
+                            // One Lichess no longer has is as good as withdrawn.
+                            Err(error) if challenge_gone(&error) => Ok(()),
+                            Err(error) if lichess_bad_request(&error) => Err(ChallengeResponseError::GameStarted),
+                            result => result.map_err(ChallengeResponseError::Request),
+                        };
+                        if result.is_err() {
+                            declines.mark_withdrawn(&request.challenge_id, false);
+                        }
+                        result
+                    }
+                }
             };
             // An accept Lichess can't find may never get a cancel event.
-            let gone = matches!(&result, Err(ChallengeResponseError::Request(error)) if challenge_gone(error));
+            let gone = matches!(&result, Err(ChallengeResponseError::Request(error)) if challenge_gone(error))
+                || matches!(&result, Err(ChallengeResponseError::GameStarted));
             let (failure, reread) = match result {
                 Ok(()) => (None, false),
                 Err(ChallengeResponseError::Request(error)) if is_unauthorized(&error) => {
@@ -4300,6 +4356,7 @@ impl LichessBackend {
                 Err(ChallengeResponseError::DetailsCoolingDown(remaining, reason)) => {
                     (Some(request.details_cooling_down(remaining, reason)), false)
                 }
+                Err(ChallengeResponseError::GameStarted) => (Some(request.failure(WITHDRAWN_GAME_STARTED.into())), false),
             };
             if let Some(mut reply) = failure {
                 drop(done);
@@ -4311,7 +4368,7 @@ impl LichessBackend {
                     let mut list = list.lock().expect("challenge list lock poisoned");
                     if list.resolve(&request.challenge_id) {
                         if let Some(challenges) = list.snapshot.clone() {
-                            send_locked(&replier, &write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
+                            send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
                         }
                     }
                 }
@@ -4329,6 +4386,7 @@ impl LichessBackend {
                     BackendMessage::ChallengeAccepted { game_id: challenge_id, request_id }
                 }
                 ChallengeAction::Decline => BackendMessage::ChallengeDeclined { challenge_id, request_id },
+                ChallengeAction::Withdraw => BackendMessage::ChallengeCancelled { challenge_id, request_id },
             };
             send_locked(&replier, &write_lock, &reply);
             let _ = refresh.try_send(());
@@ -4768,7 +4826,7 @@ async fn read_account_events(
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             let (first, changed) = list.observe_start(&game.id);
                             if let Some(challenges) = changed {
-                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
+                                send_locked(replier, write_lock, &list.pending_message(challenges, true));
                             }
                             first
                         };
@@ -4847,7 +4905,7 @@ async fn read_account_events(
                             let (offer, support) = stream_rematch_offer(*offer, &list, &home);
                             drop(home);
                             if let Some(challenges) = list.offer_rematch(offer, support, crate::boot_clock::now()) {
-                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
+                                send_locked(replier, write_lock, &list.pending_message(challenges, true));
                             }
                         }
                         let _ = refresh_challenges.try_send(());
@@ -4860,7 +4918,7 @@ async fn read_account_events(
                             }
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             if let Some(challenges) = list.observe_resolution(&challenge.id) {
-                                send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
+                                send_locked(replier, write_lock, &list.pending_message(challenges, true));
                             }
                         }
                         let _ = refresh_challenges.try_send(());
@@ -5174,6 +5232,36 @@ fn challenge_info(c: IncomingChallenge) -> (ChallengeInfo, BoardSupport) {
     (info, decision)
 }
 
+/// A row of what the account sent, read as lila's challenge JSON: the
+/// destination user is the opponent, and the account's own choice of side.
+fn outgoing_challenge(c: IncomingChallenge) -> OutgoingChallenge {
+    let dest = c.dest_user.clone();
+    let color = match c.color.as_deref() {
+        Some("random") if c.terms.variant.as_ref().map(|variant| variant.key.as_str()) != Some("fromPosition") => Some("random".to_owned()),
+        Some("random" | "white" | "black") | None => c.final_color.clone().filter(|side| matches!(side.as_str(), "white" | "black"))
+            .or_else(|| c.color.clone().filter(|side| matches!(side.as_str(), "white" | "black"))),
+        Some(_) => None,
+    };
+    let (info, _) = challenge_info(c);
+    OutgoingChallenge {
+        open: dest.is_none(),
+        opponent: dest.as_ref().map(|user| user.name.clone()),
+        opponent_title: dest.as_ref().and_then(|user| user.title.as_deref())
+            .map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned),
+        opponent_rating: dest.as_ref().and_then(|user| user.rating).filter(|rating| *rating > 0),
+        opponent_provisional: dest.as_ref().and_then(|user| user.provisional).unwrap_or(false),
+        your_color: color,
+        id: info.id,
+        initial_placement: info.initial_placement,
+        limit_seconds: info.limit_seconds,
+        increment_seconds: info.increment_seconds,
+        time_control: info.time_control,
+        days_per_turn: info.days_per_turn,
+        variant: info.variant,
+        rated: info.rated,
+    }
+}
+
 // lila's GameRule values, in its order.
 const CHALLENGE_RULES: [&str; 5] = ["noAbort", "noRematch", "noGiveTime", "noClaimWin", "noEarlyDraw"];
 
@@ -5191,12 +5279,13 @@ fn challenge_your_color(color: Option<&str>, final_color: Option<&str>, variant:
 }
 
 fn challenge_list_reply(
-    result: anyhow::Result<Vec<IncomingChallenge>>,
+    result: anyhow::Result<ChallengeListResponse>,
     list: &mut ChallengeList,
     games: &AccountGames,
 ) -> BackendMessage {
     match result {
-        Ok(challenges) => {
+        Ok(ChallengeListResponse { incoming: challenges, outgoing }) => {
+            let mut outgoing: Vec<_> = outgoing.into_iter().map(outgoing_challenge).collect();
             let mut known_support = HashMap::new();
             let home = games.list.lock().expect("home game list lock poisoned");
             let mut challenges: Vec<_> = challenges
@@ -5210,7 +5299,8 @@ fn challenge_list_reply(
                     info
                 })
                 .collect();
-            list.resolved.retain(|id| challenges.iter().any(|challenge| challenge.id == *id));
+            list.resolved.retain(|id| challenges.iter().any(|challenge| challenge.id == *id)
+                || outgoing.iter().any(|challenge| challenge.id == *id));
             list.expire_rematch_offers(crate::boot_clock::now());
             let listed = |id: &str| challenges.iter().any(|challenge| challenge.id == id);
             let shown_before = std::mem::take(&mut list.listed_offers);
@@ -5224,6 +5314,7 @@ fn challenge_list_reply(
             let pending = |id: &str| !list.resolved.contains(id) &&
                 !list.announced_games.contains(id) && !games.has_finished(id);
             challenges.retain(|challenge| pending(&challenge.id));
+            outgoing.retain(|challenge| pending(&challenge.id));
             list.rematch_offers.retain(|(offer, _, _)| pending(&offer.id));
             for (offer, support, _) in &list.rematch_offers {
                 if !challenges.iter().any(|challenge| challenge.id == offer.id) {
@@ -5236,10 +5327,12 @@ fn challenge_list_reply(
             known_support.retain(|id, _| pending(id));
             list.support = known_support;
             list.snapshot = Some(challenges.clone());
-            BackendMessage::PendingChallenges { challenges, cached: false }
+            list.outgoing = outgoing;
+            list.pending_message(challenges, false)
         }
         Err(error) if is_challenge_read_denial(&error) => {
             list.snapshot = None;
+            list.outgoing.clear();
             list.support.clear();
             list.resolved.clear();
             challenge_read_denial()
@@ -5290,6 +5383,59 @@ mod accepted_game_tests {
 #[cfg(test)]
 mod challenge_list_tests {
     use super::{challenge_info, challenge_list_reply, AccountGames, BackendMessage, ChallengeList};
+
+    /// A list read's answer with these rows sent to the account.
+    fn listing(rows: serde_json::Value) -> Result<super::ChallengeListResponse, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({"in": rows, "out": []}))
+    }
+
+    #[test]
+    fn challenges_the_account_sent_are_listed_until_they_end() {
+        let mut list = ChallengeList::default();
+        let games = AccountGames::default();
+        let read = || serde_json::from_value(serde_json::json!({"in": [], "out": [
+            {"id": "sent0001", "challenger": {"id": "me", "name": "Me"},
+             "destUser": {"id": "owl", "name": "Owl", "title": " IM ", "rating": 1500, "provisional": true},
+             "rated": true, "variant": {"key": "standard", "name": "Standard"}, "speed": "correspondence",
+             "timeControl": {"type": "correspondence", "daysPerTurn": 3}, "color": "white", "finalColor": "white"},
+            {"id": "open0001", "challenger": {"id": "me", "name": "Me"}, "destUser": null,
+             "rated": false, "variant": {"key": "standard", "name": "Standard"},
+             "timeControl": {"type": "clock", "limit": 300, "increment": 3}, "color": "random", "finalColor": "black"},
+            {"id": "posn0001", "challenger": {"id": "me", "name": "Me"}, "destUser": {"id": "cat", "name": "Cat"},
+             "variant": {"key": "fromPosition", "name": "From Position"}, "initialFen": "8/8/8/8/8/8/k7/K7 w - - 0 1",
+             "timeControl": {"type": "unlimited"}, "color": "random", "finalColor": "black"},
+        ]})).map_err(anyhow::Error::from);
+        let sent = |reply: &BackendMessage| match reply {
+            BackendMessage::PendingChallenges { outgoing, .. } => outgoing.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let reply = challenge_list_reply(read(), &mut list, &games);
+        assert_eq!(sent(&reply), ["sent0001", "open0001", "posn0001"]);
+        let BackendMessage::PendingChallenges { challenges, outgoing, cached } = &reply else { unreachable!() };
+        assert!(challenges.is_empty() && !cached);
+        let row = serde_json::to_value(&outgoing[0]).unwrap();
+        assert_eq!(row, serde_json::json!({
+            "id": "sent0001", "opponent": "Owl", "opponent_title": "IM", "opponent_rating": 1500, "opponent_provisional": true,
+            "your_color": "white", "limit_seconds": null, "increment_seconds": null, "time_control": "correspondence",
+            "days_per_turn": 3, "variant": "standard", "rated": true,
+        }));
+        let open = serde_json::to_value(&outgoing[1]).unwrap();
+        assert_eq!((&open["open"], &open["opponent"], &open["your_color"]), (&serde_json::json!(true), &serde_json::Value::Null, &serde_json::json!("random")), "{open}");
+        // From a position the drawn side shows, with the position.
+        let position = serde_json::to_value(&outgoing[2]).unwrap();
+        assert_eq!((&position["your_color"], &position["initial_placement"], &position["time_control"]),
+            (&serde_json::json!("black"), &serde_json::json!("8/8/8/8/8/8/k7/K7"), &serde_json::json!("unlimited")), "{position}");
+
+        // A friend's answer takes a row off, and a read already under way
+        // cannot bring it back; a start takes one off as accepted.
+        list.read_resolutions = Some(Default::default());
+        let after_decline = list.observe_resolution("sent0001").expect("the row goes");
+        assert_eq!(sent(&list.pending_message(after_decline, true)), ["open0001", "posn0001"]);
+        list.finish_read(true);
+        assert_eq!(sent(&challenge_list_reply(read(), &mut list, &games)), ["open0001", "posn0001"]);
+        assert!(list.observe_start("posn0001").1.is_some());
+        assert_eq!(sent(&challenge_list_reply(read(), &mut list, &games)), ["open0001"]);
+    }
 
     #[test]
     fn a_challenger_who_is_not_signed_in_is_named_as_lichess_names_them() {
@@ -5448,7 +5594,7 @@ mod challenge_list_tests {
         // play at Blitz: the stream's limit gives way to the listed row, and
         // the stream's copy of a listed offer is not limited again.
         let rows = serde_json::json!([challenge("blitz001", "seek1", 180, 2)]);
-        let reply = challenge_list_reply(serde_json::from_value(rows).map_err(anyhow::Error::from), &mut list, &games);
+        let reply = challenge_list_reply(listing(rows).map_err(anyhow::Error::from), &mut list, &games);
         let BackendMessage::PendingChallenges { challenges, .. } = reply else { panic!("{reply:?}") };
         let listed = support(&challenges);
         assert!(listed.contains(&("blitz001".into(), Some(true), None)), "{listed:?}");
@@ -5499,7 +5645,7 @@ mod challenge_list_tests {
             "speed": "rapid", "variant": {"key": "standard", "name": "Standard"},
             "timeControl": {"type": "clock", "limit": 600, "increment": 0},
         })).unwrap());
-        let read = || serde_json::from_value(serde_json::json!([
+        let read = || listing(serde_json::json!([
             {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"}},
         ])).map_err(anyhow::Error::from);
         let ids = |reply: BackendMessage| match reply {
@@ -5572,7 +5718,7 @@ mod challenge_list_tests {
         info.rematch_of = Some("g2".into());
         let listed = unread.offer_rematch(info, support, now + super::REMATCH_OFFER_LIFETIME).unwrap();
         assert_eq!(listed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["later001"]);
-        let shown = || serde_json::from_value(serde_json::json!([
+        let shown = || listing(serde_json::json!([
             {"id": "shown001", "challenger": {"id": "opp", "name": "Opp"}, "rematchOf": "g3"},
         ])).map_err(anyhow::Error::from);
         let mut read_once = ChallengeList::default();
@@ -5590,7 +5736,7 @@ mod challenge_list_tests {
         // newer challenge from the same player replaces it.
         let (info, support) = fresh("stored01");
         assert!(list.offer_rematch(info, support, now).is_some());
-        let read_with_stored = || serde_json::from_value(serde_json::json!([
+        let read_with_stored = || listing(serde_json::json!([
             {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"}},
             {"id": "stored01", "challenger": {"id": "opp", "name": "Opp"}, "rematchOf": "g1"},
         ])).map_err(anyhow::Error::from);
@@ -5611,7 +5757,7 @@ mod challenge_list_tests {
         list.read_resolutions = Some(Default::default());
         assert_eq!(list.observe_resolution("invite01"), None);
         list.finish_read(true);
-        let stale = serde_json::from_value(serde_json::json!([
+        let stale = listing(serde_json::json!([
             {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"}},
             {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
         ])).map_err(anyhow::Error::from);
@@ -5625,7 +5771,7 @@ mod challenge_list_tests {
     fn a_started_game_leaves_the_snapshot_and_stays_out_of_late_replies() {
         let mut list = ChallengeList::default();
         let games = AccountGames::default();
-        let response = || serde_json::from_value(serde_json::json!([
+        let response = || listing(serde_json::json!([
             {"id": "invite01", "challenger": {"id": "visitor", "name": "Visitor"},
              "speed": "rapid", "variant": {"key": "standard", "name": "Standard"}},
             {"id": "another1", "challenger": {"id": "other", "name": "Other"},
@@ -5645,7 +5791,7 @@ mod challenge_list_tests {
 
         assert!(matches!(challenge_list_reply(response(), &mut list, &games),
             BackendMessage::PendingChallenges { challenges, .. } if challenges == updated));
-        let late = || serde_json::from_value(serde_json::json!([
+        let late = || listing(serde_json::json!([
             {"id": "newgame1", "challenger": {"id": "visitor", "name": "Visitor"}}
         ])).map_err(anyhow::Error::from);
         assert_eq!(list.observe_start("newgame1"), (true, None));
@@ -5661,7 +5807,7 @@ mod challenge_list_tests {
     fn an_invitation_lichess_no_longer_has_stays_out_of_an_older_read() {
         let mut list = ChallengeList::default();
         let games = AccountGames::default();
-        let response = || serde_json::from_value(serde_json::json!([
+        let response = || listing(serde_json::json!([
             {"id": "expired1", "challenger": {"id": "visitor", "name": "Visitor"}},
             {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
         ])).map_err(anyhow::Error::from);
@@ -5674,7 +5820,7 @@ mod challenge_list_tests {
             BackendMessage::PendingChallenges { challenges, .. } if challenges.len() == 1 && challenges[0].id == "another1"));
         assert!(list.resolved.contains("expired1"));
         // Once Lichess's list leaves it out, nothing more is kept.
-        let fresh = serde_json::from_value(serde_json::json!([
+        let fresh = listing(serde_json::json!([
             {"id": "another1", "challenger": {"id": "other", "name": "Other"}}
         ])).map_err(anyhow::Error::from);
         assert!(matches!(challenge_list_reply(fresh, &mut list, &games), BackendMessage::PendingChallenges { .. }));
@@ -5713,7 +5859,7 @@ mod challenge_list_tests {
         use crate::lichess::client::DeclineReason;
         let mut list = ChallengeList::default();
         assert_eq!(list.decline_reason("anything"), None, "no list, no reason");
-        let response = serde_json::from_value(serde_json::json!([
+        let response = listing(serde_json::json!([
             {"id": "bullet01", "challenger": {"id": "a", "name": "A"}, "speed": "bullet",
              "variant": {"key": "standard", "name": "Standard"}, "timeControl": {"type": "clock", "limit": 60, "increment": 0}},
             {"id": "atomic01", "challenger": {"id": "b", "name": "B"}, "speed": "rapid",
@@ -5836,7 +5982,7 @@ fn send_cached_challenges(
 ) {
     // A screen copy misses reloads. A failure alone hides rows on a fresh Home.
     if let Some(challenges) = &list.snapshot {
-        send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges: challenges.clone(), cached: true });
+        send_locked(replier, write_lock, &list.pending_message(challenges.clone(), true));
     }
 }
 
@@ -7441,7 +7587,10 @@ async fn run_match_request(
                     Some(declines) => declines.wait_for(&game_id, DECLINE_REASON_WAIT).await,
                     None => None,
                 })),
-                Some(ChallengeResolution::Canceled) => Some("The challenge was canceled on Lichess.".into()),
+                Some(ChallengeResolution::Canceled) => Some(match &challenge_declines {
+                    Some(declines) if declines.withdrawn_here(&game_id) => "You withdrew the challenge.",
+                    _ => "The challenge was canceled on Lichess.",
+                }.into()),
                 None => Some(challenge_connection_lost_message(request.days.is_some()).into()),
             };
             Ok(BackendMessage::ChallengeResolved {
@@ -8505,6 +8654,11 @@ impl AppLoadBackend for LichessBackend {
             FrontendMessage::DeclineChallenge { id, request_id } => {
                 self.start_challenge_action(replier, ChallengeRequest {
                     challenge_id: id, request_id, action: ChallengeAction::Decline,
+                }).await;
+            }
+            FrontendMessage::CancelChallenge { id, request_id } => {
+                self.start_challenge_action(replier, ChallengeRequest {
+                    challenge_id: id, request_id, action: ChallengeAction::Withdraw,
                 }).await;
             }
             FrontendMessage::RequestSettings => self.handle_request_settings(replier),

@@ -1,6 +1,6 @@
 use crate::lichess::models::{
     Account, AccountPreferences, AccountPreferencesReply, ChallengeDetails, ChallengeListResponse, ChallengeOpenJson, ChallengeTerms, CloudEvaluation, CreatedGame, GameExport,
-    GameHistoryFilters, HistoryGame, IncomingChallenge, OpeningExplorerSourceMove, PlayingGame,
+    GameHistoryFilters, HistoryGame, OpeningExplorerSourceMove, PlayingGame,
     PlayingResponse, UserStatus,
 };
 #[cfg(any(feature = "transport", test))]
@@ -365,6 +365,13 @@ pub(crate) fn challenge_response_reason(error: &anyhow::Error) -> String {
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn challenge_gone(error: &anyhow::Error) -> bool {
     lichess_not_found(error)
+}
+
+/// Lichess answered 400. A withdrawal gets one for a challenge whose game is
+/// under way and can no longer be aborted (lila Challenge.apiCancel).
+#[cfg(feature = "transport")]
+pub(crate) fn lichess_bad_request(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<HttpResponseError>().is_some_and(|http| http.status == reqwest::StatusCode::BAD_REQUEST)
 }
 
 /// Lichess answered 404: gone for good (a deleted game, say), not worth a retry.
@@ -1221,14 +1228,12 @@ impl LichessClient {
             .await.map(drop)
     }
 
-    /// GET /api/challenge returns {"in": [...], "out": [...]} -- only "in"
-    /// (challenges targeted at you) matters here.
-    pub async fn get_challenges(&self) -> Result<Vec<IncomingChallenge>> {
+    /// GET /api/challenge: the challenges sent to the account and those it sent.
+    pub async fn get_challenges(&self) -> Result<ChallengeListResponse> {
         let resp = self
             .send_with_service_wait("get_challenges", self.no_redirect_http.get(format!("{}/api/challenge", self.base_url)))
             .await?;
-        let parsed = resp.json::<ChallengeListResponse>().await?;
-        Ok(parsed.incoming)
+        Ok(resp.json::<ChallengeListResponse>().await?)
     }
 
     pub async fn get_challenge_terms(&self, id: &str) -> Result<ChallengeTerms> {
@@ -4293,7 +4298,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let challenges = client.get_challenges().await.unwrap();
+        let challenges = client.get_challenges().await.unwrap().incoming;
         assert_eq!(challenges.len(), 5);
         assert_eq!(challenges[0].id, "c1");
         assert_eq!(challenges[0].challenger.as_ref().map(|user| user.name.as_str()), Some("Opponent"));

@@ -65,6 +65,7 @@ fn main() {
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_out_withdraws_a_challenge_before_revoking,
             signing_out_withdraws_a_challenge_lichess_creates_meanwhile,
+            home_lists_and_withdraws_challenges_the_account_sent,
             a_full_playing_list_says_more_games_are_on_lichess,
             switching_accounts_lets_a_move_on_its_way_be_answered,
             switching_accounts_keeps_a_left_action_s_limit_to_its_account,
@@ -968,6 +969,94 @@ fn signing_out_withdraws_a_challenge_lichess_creates_meanwhile() {
     let requests = lichess.requests();
     let at = |wanted: &str| requests.iter().position(|request| request == wanted).unwrap();
     assert!(at(CANCEL) < at(REVOKE), "{requests:#?}");
+}
+
+/// Home lists what the account sent, and withdraws it: one Lichess no longer
+/// has counts as withdrawn, one whose game has started is not withdrawn (a
+/// cancel would abort that game), and New game's own wait for a challenge
+/// withdrawn from Home ends as the player's doing.
+#[cfg(feature = "test-endpoint")]
+fn home_lists_and_withdraws_challenges_the_account_sent() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, mut frontend) = signed_in("sent-challenges");
+    let sent = |id: &str, days: u32| json!({
+        "id": id, "url": format!("https://lichess.org/{id}"), "status": "created",
+        "challenger": {"id": "me", "name": "Me", "rating": 1500}, "destUser": {"id": "friend", "name": "Friend", "rating": 1600},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "correspondence",
+        "timeControl": {"type": "correspondence", "daysPerTurn": days}, "color": "white", "finalColor": "white",
+        "direction": "out",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": [sent("wd000001", 3), sent("wd000002", 5), sent("wd000003", 7)]}));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let outgoing = |reply: &Value| reply["outgoing"].as_array().map(|rows| rows.iter().map(|row| row["id"].clone()).collect::<Vec<_>>());
+    let replies = frontend.read_until("the sent challenges", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply.get("outgoing").is_some())
+    });
+    let listed = replies.iter().find(|reply| reply["type"] == "PendingChallenges" && reply.get("outgoing").is_some()).unwrap();
+    assert_eq!(outgoing(listed).unwrap(), [json!("wd000001"), json!("wd000002"), json!("wd000003")], "{listed}");
+    assert_eq!(listed["outgoing"][0]["opponent"], "Friend", "{listed}");
+    assert_eq!(listed["outgoing"][0]["days_per_turn"], 3, "{listed}");
+    assert!(listed["challenges"].as_array().is_some_and(Vec::is_empty), "{listed}");
+
+    // Withdrawn: answered, and the next read no longer lists it.
+    lichess.route("POST /api/challenge/wd000001/cancel", 200, json!({"ok": true}));
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": [sent("wd000002", 5), sent("wd000003", 7)]}));
+    frontend.send(json!({"type": "CancelChallenge", "id": "wd000001", "request_id": 9261}));
+    let replies = frontend.read_until("the withdrawal", |replies| answered(replies, 9261));
+    let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9261)).unwrap();
+    assert_eq!((&answer["type"], &answer["challenge_id"]), (&json!("ChallengeCancelled"), &json!("wd000001")), "{answer}");
+    // Already gone at Lichess (declined or expired meanwhile): as good as withdrawn.
+    lichess.route("POST /api/challenge/wd000002/cancel", 404, json!({"error": "Not found"}));
+    frontend.send(json!({"type": "CancelChallenge", "id": "wd000002", "request_id": 9262}));
+    let replies = frontend.read_until("the withdrawal of a gone challenge", |replies| answered(replies, 9262));
+    let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9262)).unwrap();
+    assert_eq!(answer["type"], "ChallengeCancelled", "{answer}");
+    // Its game under way and past aborting: Lichess refuses, and the row goes.
+    lichess.route("POST /api/challenge/wd000003/cancel", 400, json!({"error": "Missing opponentToken"}));
+    frontend.send(json!({"type": "CancelChallenge", "id": "wd000003", "request_id": 9263}));
+    let replies = frontend.read_until("the refused withdrawal", |replies| answered(replies, 9263));
+    let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9263)).unwrap();
+    assert_eq!((&answer["type"], &answer["message"], &answer["gone"]),
+        (&json!("ChallengeActionFailed"), &json!("This challenge was accepted, and its game has started."), &json!(true)), "{answer}");
+
+    // A game the account stream announced is not withdrawn: the cancel would abort it.
+    lichess.push(EVENTS, json!({"type": "gameStart", "game": {
+        "id": "wd000004", "gameId": "wd000004", "fullId": "wd000004abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "friend", "speed": "correspondence", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "friend", "username": "Friend", "rating": 1600}, "compat": {"bot": false, "board": true},
+    }}));
+    frontend.read_until("the started game", |replies| has_type(replies, "GameStarted"));
+    frontend.send(json!({"type": "CancelChallenge", "id": "wd000004", "request_id": 9264}));
+    let replies = frontend.read_until("the withdrawal of a started game", |replies| answered(replies, 9264));
+    let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9264)).unwrap();
+    assert_eq!((&answer["type"], &answer["gone"]), (&json!("ChallengeActionFailed"), &json!(true)), "{answer}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("wd000004/cancel")), "{:#?}", lichess.requests());
+
+    // New game waits on a real-time challenge withdrawn from Home: its wait
+    // ends as withdrawn, not as canceled on Lichess.
+    const FRIEND: &str = "POST /api/challenge/friend";
+    lichess.stream(FRIEND);
+    lichess.route("POST /api/challenge/wd000005/cancel", 200, json!({"ok": true}));
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 0,
+        "rated": false, "color": "random", "request_id": 9265,
+    }));
+    lichess.push(FRIEND, json!({"id": "wd000005", "url": "https://lichess.org/wd000005", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "wd000005")
+    });
+    frontend.send(json!({"type": "CancelChallenge", "id": "wd000005", "request_id": 9266}));
+    lichess.wait_for_request("POST /api/challenge/wd000005/cancel");
+    lichess.push(FRIEND, json!({"done": "canceled"}));
+    let replies = frontend.read_until("the ended wait", |replies| {
+        answered(replies, 9266) && replies.iter().any(|reply| reply["type"] == "ChallengeResolved")
+    });
+    let resolved = replies.iter().find(|reply| reply["type"] == "ChallengeResolved").unwrap();
+    assert_eq!((&resolved["game_id"], &resolved["error"]), (&json!("wd000005"), &json!("You withdrew the challenge.")), "{resolved}");
+    let cancels = lichess.requests().iter().filter(|request| request.as_str() == "POST /api/challenge/wd000005/cancel").count();
+    assert_eq!(cancels, 1, "withdrawn once: {:#?}", lichess.requests());
 }
 
 /// Lichess lists at most 50 games in progress, with a count of every game on
@@ -7299,7 +7388,7 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
             15 => json!({"type": "AddTime", "seconds": r.number(), "request_id": request_id}),
             16 => json!({"type": "SendChat", "game_id": r.id(), "text": r.text()}),
             17 => json!({"type": "RequestChallenges", "replay_cached": r.chance(50)}),
-            18 => json!({"type": r.pick(&["AcceptChallenge", "DeclineChallenge"]), "id": r.id(), "request_id": request_id}),
+            18 => json!({"type": r.pick(&["AcceptChallenge", "DeclineChallenge", "CancelChallenge"]), "id": r.id(), "request_id": request_id}),
             19 => json!({"type": "RequestSettings"}),
             20 => json!({
                 "type": "SaveSettings", "request_id": request_id, "dark_mode": r.maybe(json!(r.chance(50))),
