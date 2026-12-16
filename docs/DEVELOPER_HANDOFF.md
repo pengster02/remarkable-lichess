@@ -297,6 +297,12 @@ byte:
 REAL_PGNS=/path/to/pgns cargo test --release --lib real_lichess_exports -- --ignored
 ```
 
+Lichess's monthly archives at `https://database.lichess.org` hold the same
+PGN, clocks and some evals included, without the `GameId` header the API
+adds: the start of one is enough (`curl -r 0-8388607`, then `zstd -dc`, which
+stops at the cut), with the last, cut game dropped and a `[GameId "…"]` line
+taken from each game's `Site` added after it.
+
 Check the lockfile against the RustSec advisory database before a release
 (install the tool once with `cargo install cargo-audit --locked`):
 

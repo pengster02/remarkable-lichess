@@ -1107,6 +1107,9 @@ struct MatchRequest {
     request_id: Option<u32>,
 }
 
+// The standard start as Lichess writes it (scalachess Fen.initial).
+const STANDARD_START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
 // Match Lichess's speed estimate. Base time alone rejects valid increment
 // clocks, and one speed floor cannot cover both public seeks and friend games.
 fn board_clock_estimate_seconds(limit_seconds: u64, increment_seconds: u32) -> u64 {
@@ -1201,8 +1204,10 @@ impl MatchRequest {
                     return Err("That is not a Chess960 starting position.");
                 }
             } else {
-                // FromPositionFEN.yaml: "the game cannot be rated" (lila ApiConfig.validRated).
-                if rated_challenge {
+                // FromPositionFEN.yaml: "the game cannot be rated" (lila
+                // ApiConfig.validRated). The standard start itself is no
+                // position game: lila keeps it Standard (ApiConfig.autoVariant).
+                if rated_challenge && fen.trim() != STANDARD_START_FEN {
                     return Err("A game from a position cannot be rated.");
                 }
                 // The same check the board makes before playing such a game.
@@ -1386,6 +1391,10 @@ mod match_clock_tests {
         };
         assert_eq!(direct(false, ODDS).validate(), Ok(()));
         assert_eq!(direct(true, ODDS).validate(), Err("A game from a position cannot be rated."));
+        // The standard start is a Standard game to Lichess, and may be rated.
+        assert_eq!(direct(true, STANDARD_START_FEN).validate(), Ok(()));
+        assert_eq!(direct(true, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1").validate(),
+            Err("A game from a position cannot be rated."));
         assert_eq!(direct(false, "startpos").validate(), Err("That starting position is not valid."));
         assert_eq!(direct(false, "8/8/8/8 w - - 0 1").validate(), Err("That starting position is not valid."));
         let computer = |fen: &str| correspondence(MatchKind::Computer { level: 2, color: "white".into(), fen: Some(fen.into()) }, 3);
