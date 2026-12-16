@@ -383,15 +383,26 @@ app's on both sides. A seed fails when:
 - it answers an offer Lichess already took;
 - it sends a move while holding moves;
 - once all is answered, the board is out of step, held, or cannot move or
-  offer.
+  offer;
+- it accepts a proposal our move declined once the board had that move.
+
+Its Lichess follows lila: a move's frame keeps both flags, then the mover's
+opponent's proposal goes in a decline frame of its own (`MovePlayer`,
+`Takebacker.no`), and an accept goes back to where the proposal named
+(`Takebacker.acceptedPlies`), more than two plies when moves came after it.
 
 It found the backend holding a move after a takeback that the board had
 shown before its answer arrived (fixed in `takeback_ask`), and a takeback the
 board never showed holding moves again at every later stream drop (now its
-record goes once its wait has passed with the stream up). An accept that
-crosses the opponent's withdrawal makes Lichess propose your own takeback
-(lila Takebacker has one "yes" endpoint). That is a protocol race, counted
-as `race_acceptCrossedWithdrawal` and not failed. The board then shows your
+record goes once its wait has passed with the stream up). With lila's move
+rule it also catches the backend showing the opponent's proposal our move had
+declined (fixed by `lapsed_takeback_offer`) and takeback asks going while a
+lost move might have been played (now held on both sides): with either fix
+undone, seeds fail within the first dozen. An accept that crosses
+the opponent's withdrawal, or a lost move's frame later than the backend
+waits, makes Lichess propose your own takeback (lila Takebacker has one
+"yes" endpoint). That is a protocol race, counted as
+`race_acceptCrossedWithdrawal` and not failed. The board then shows your
 offer with Cancel. When the backend's hold rules change, change the model
 with them.
 

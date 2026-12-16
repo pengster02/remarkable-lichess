@@ -739,6 +739,8 @@ TestCase {
                 {tag: "your own move and the reply, on a reconnect", said: true, ownMove: true},
                 {tag: "it stands through your own move; the reply declines it", said: true, ownMove: true,
                  stands: true},
+                {tag: "the reply's own frame still shows it; Lichess's decline frame follows", said: true,
+                 ownMove: true, stands: true, replyFrame: true},
                 {tag: "you cancel it, its answer first", cancel: "answerFirst"},
                 {tag: "you cancel it, the board first", cancel: "boardFirst"},
                 {tag: "your cancel refused, then declined", cancel: "refused", said: true}]
@@ -786,6 +788,14 @@ TestCase {
             next.outcome = {result: "0-1", reason: "Resignation"}
         }
         if (!row.accepted && !row.standing && !row.withdrawn) next.takeback_available_in_ms = 10000
+        if (row.replyFrame) {
+            // lila builds the move's frame before declining (MovePlayer).
+            var replied = Object.assign({}, next, {takeback_offered_by_you: true})
+            delete replied.takeback_available_in_ms
+            endpoint.reply(replied)
+            verify(board.takebackOfferedByYou)
+            verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+        }
         endpoint.reply(next)
         if (row.cancel === "boardFirst") answerTakeback(false)
         if (!row.said) {
