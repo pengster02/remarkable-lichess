@@ -821,10 +821,10 @@ and Paper Pro Move orientation.
 A real-time challenge whose connection drops before anyone answers turns
 "offline" on Lichess: Lichess leaves it out of the challenge list but lets the
 friend accept it for up to three hours. The tablet withdraws it as soon as
-Lichess can be reached, unless the friend accepted first, and Home lists it
-with Withdraw until then. That lasts while the app runs: closed before Lichess
-could be reached, the app forgets the challenge, which the friend can still
-accept until Lichess's three hours are up.
+Lichess can be reached, unless the friend accepted first, after a restart too,
+and Home lists it with Withdraw until then. That needs the account that sent
+it signed in: signed out, or signed in to another account, the friend can
+still accept it until the three hours are up.
 
 ---
 

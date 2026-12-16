@@ -1007,8 +1007,11 @@ Minimum emulator smoke test:
   rating or title) and withdraws it (`withdraw_lost_challenge`: status read,
   then cancel, retried with backoff), sending a cached `PendingChallenges`
   without it once done. The row goes then, or when it is answered, starts,
-  is withdrawn from Home or the three hours pass; it and the withdrawal are
-  in memory only, so a restart of the app loses them. A token without
+  is withdrawn from Home or the three hours pass. It is also kept in the
+  config folder's `lost-challenges.json` (`lost_challenges.rs`: account, row
+  and the wall-clock time it was lost), so the same account's next sign-in
+  within the three hours lists it again and resumes the withdrawal; another
+  account's sign-in leaves it on disk until then. A token without
   `challenge:read` gets the withdrawal too (lila's `/show` refuses it, so
   the cancel goes without the status read), but Home shows no sent
   challenges for it, only the refused read. lila lists by
