@@ -954,19 +954,23 @@ impl GameSession {
 
     /// Starts the account's clock from the playing list's `secondsLeft`
     /// (Pov.remainingSeconds, which counts a running clock), read at
-    /// `read_at`: a reading 2 s or more under the initial time means Lichess
-    /// runs it. Returns whether the board changed.
+    /// `read_at`: a reading 2 s or more under the held clock means Lichess
+    /// runs it. Returns whether the board changed. The held clock, not the
+    /// configured initial time: gameFull's `initial` is 0 for a 0+N clock,
+    /// which lila starts from its increment (Clock.Config.initTime), and time
+    /// added before the start raises the held clock past it.
     pub fn observe_running_clock(&mut self, seconds_left: u64, read_at: Instant) -> bool {
-        let Some(initial_ms) = self.initial_clock_ms.filter(|_| self.needs_clock_start_probe()) else { return false };
+        if self.initial_clock_ms.is_none() || !self.needs_clock_start_probe() {
+            return false;
+        }
         let left_ms = seconds_left.saturating_mul(1000);
-        if initial_ms.saturating_sub(left_ms) < SILENT_CLOCK_START_MARGIN_MS {
+        let held_ms = if self.your_color == "black" { self.state.btime } else { self.state.wtime };
+        if held_ms.saturating_sub(left_ms) < SILENT_CLOCK_START_MARGIN_MS {
             return false;
         }
         // The board charges its turn from state_received_at: set that so the
-        // charge at `read_at` brings the held clock down to the reading. A
-        // held clock already under it (rounding) is charged from `read_at`.
-        let held_ms = if self.your_color == "black" { self.state.btime } else { self.state.wtime };
-        let Some(since) = read_at.checked_sub(Duration::from_millis(held_ms.saturating_sub(left_ms))) else {
+        // charge at `read_at` brings the held clock down to the reading.
+        let Some(since) = read_at.checked_sub(Duration::from_millis(held_ms - left_ms)) else {
             return false;
         };
         self.state_received_at = since;
@@ -2947,12 +2951,28 @@ mod tests {
         assert!((591_900..=592_000).contains(&white_time_ms), "{white_time_ms}");
         assert_eq!(black_time_ms, 600_000);
 
-        // A held clock that rounds under the reading runs from the reading.
-        let mut held_low = swiss_opening("", None, false);
-        held_low.state.wtime = 589_600;
-        let read_at = held_low.state_received_at + Duration::from_millis(5_000);
-        assert!(held_low.observe_running_clock(590, read_at));
-        assert_eq!(clocks(held_low.board_state_at(read_at + Duration::from_millis(1_000))).0, 588_600);
+        // Measured from the held clock: time added before the start raises
+        // it (lila's moretime), so a reading under the initial time but not
+        // under the held clock is a clock still standing.
+        let mut added = swiss_opening("", None, false);
+        added.state.wtime = 615_000;
+        let read_at = added.state_received_at + Duration::from_millis(5_000);
+        assert!(!added.observe_running_clock(614, read_at));
+        assert!(added.observe_running_clock(612, read_at));
+        assert_eq!(clocks(added.board_state_at(read_at + Duration::from_millis(1_000))).0, 611_000);
+
+        // A 0+5 clock: gameFull's initial is 0 (BotJsonView limit.millis),
+        // while lila starts the clocks from the increment (initTime).
+        let mut full = sample_full("");
+        full.clock.as_mut().unwrap().initial = 0;
+        full.clock.as_mut().unwrap().increment = 5_000;
+        (full.state.wtime, full.state.btime, full.state.winc, full.state.binc) = (5_000, 5_000, 5_000, 5_000);
+        let (mut no_base, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        assert!(no_base.needs_clock_start_probe());
+        let read_at = no_base.state_received_at + Duration::from_millis(2_000);
+        assert!(!no_base.observe_running_clock(4, read_at), "within rounding of the held clock");
+        assert!(no_base.observe_running_clock(3, read_at));
+        assert_eq!(clocks(no_base.board_state_at(read_at + Duration::from_millis(1_000))).0, 2_000);
 
         // Nothing to ask on the opponent's turn, after both first moves, with
         // a deadline, or once a Swiss deadline has started the clock.

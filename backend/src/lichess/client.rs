@@ -143,6 +143,23 @@ impl std::fmt::Display for HttpResponseError {
 
 impl std::error::Error for HttpResponseError {}
 
+/// lila runs one Board API seek per account at a time
+/// (Limiters.boardApiConcurrency, around the hook in Setup.boardApiHook) and
+/// refuses another with 429 "Please only run 1 request(s) at a time"
+/// (ConcurrencyLimit.limitedDefault). That is no rate limit: the 5-a-minute
+/// setupPost limit answers 429 too, but computer games share only that one,
+/// and this seek can be made again once the other ends.
+#[derive(Debug)]
+struct SeekAlreadyOpen;
+
+impl std::fmt::Display for SeekAlreadyOpen {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("create_seek failed with status 429: another seek from this account is open")
+    }
+}
+
+impl std::error::Error for SeekAlreadyOpen {}
+
 /// lila's game, challenge and tournament ids are letters and digits (a
 /// game's full id adds the player's four). An id goes into a path as it is,
 /// and URL parsing resolves dot segments and starts a query at `?`: one with
@@ -196,6 +213,9 @@ pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
     if error.downcast_ref::<HeadersTimeout>().is_some() {
         return "Lichess didn't answer in time. Try again.".into();
     }
+    if error.downcast_ref::<SeekAlreadyOpen>().is_some() {
+        return "This account already has a seek open, perhaps in another app. Try again once it ends.".into();
+    }
     // reqwest files a body that did not parse under the same kind as a
     // dropped body; only the parse error says Lichess sent the whole reply.
     if error.chain().any(|cause| cause.is::<serde_json::Error>()) {
@@ -218,7 +238,9 @@ pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
 /// check the connection, or an offline state, would mislead.
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn lichess_answered(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| cause.is::<HttpResponseError>() || cause.is::<serde_json::Error>())
+    error.chain().any(|cause| {
+        cause.is::<HttpResponseError>() || cause.is::<SeekAlreadyOpen>() || cause.is::<serde_json::Error>()
+    })
 }
 
 /// Whether a request may have reached Lichess though no answer came back: a
@@ -407,8 +429,13 @@ async fn error_from_response(context: &str, mut resp: reqwest::Response) -> anyh
     {
         return http_response_error(context, status, None);
     }
-    // Reading the whole body before trimming lets an outage grow the buffer.
-    // Dropping every body loses actionable reasons such as missing scopes.
+    http_response_error(context, status, read_error_reason(&mut resp).await)
+}
+
+/// Lichess's reason in an error body. Reading the whole body before trimming
+/// lets an outage grow the buffer; dropping every body loses actionable
+/// reasons such as missing scopes.
+async fn read_error_reason(resp: &mut reqwest::Response) -> Option<String> {
     let mut body = Vec::new();
     loop {
         match resp.chunk().await {
@@ -416,12 +443,12 @@ async fn error_from_response(context: &str, mut resp: reqwest::Response) -> anyh
                 let remaining = HTTP_ERROR_BODY_LIMIT - body.len();
                 if chunk.len() > remaining {
                     body.extend_from_slice(&chunk[..remaining]);
-                    return http_response_error(context, status, http_error_reason(&body, true));
+                    return http_error_reason(&body, true);
                 }
                 body.extend_from_slice(&chunk);
             }
-            Ok(None) => return http_response_error(context, status, http_error_reason(&body, false)),
-            Err(_) => return http_response_error(context, status, None),
+            Ok(None) => return http_error_reason(&body, false),
+            Err(_) => return None,
         }
     }
 }
@@ -618,6 +645,18 @@ impl LichessClient {
         context: &str,
         builder: reqwest::RequestBuilder,
     ) -> Result<reqwest::Response> {
+        self.send_stream(context, builder, false).await
+    }
+
+    /// `one_seek_at_a_time`: a 429's body is read to tell lila's one-seek
+    /// limit from a rate limit. The wait is recorded by the creation task,
+    /// which a cancel does not stop, so reading first loses no wait.
+    async fn send_stream(
+        &self,
+        context: &str,
+        builder: reqwest::RequestBuilder,
+        one_seek_at_a_time: bool,
+    ) -> Result<reqwest::Response> {
         // Bound stream setup only. A connect timeout leaves headers unbounded,
         // while a request-wide timeout also cuts off a healthy streaming body.
         let deadline = tokio::time::Instant::now() + self.request_timeout;
@@ -635,6 +674,16 @@ impl LichessClient {
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(http_response_error(context, status, None));
+        }
+        if one_seek_at_a_time && status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let rate_limited = rate_limit_error(context, &response);
+            let mut response = response;
+            let reason = tokio::time::timeout_at(deadline, read_error_reason(&mut response)).await.ok().flatten();
+            if reason.is_some_and(|reason| reason.starts_with("Please only run ")) {
+                log::warn!("{context}: Lichess refused a second seek from this account");
+                return Err(SeekAlreadyOpen.into());
+            }
+            return Err(rate_limited);
         }
 
         if let Some(error) = service_wait_error(context, &response) {
@@ -1182,8 +1231,8 @@ impl LichessClient {
         form.extend(seek_rating_range_field(rating_range)?);
         form.extend(variant_form(chess960));
         let resp = self
-            .send_direct_authenticated_stream("create_seek", self.stream_http.post(format!("{}/api/board/seek", self.base_url))
-                .form(&form))
+            .send_stream("create_seek", self.stream_http.post(format!("{}/api/board/seek", self.base_url))
+                .form(&form), true)
             .await?;
         Ok(response_to_lines(resp))
     }
@@ -3464,6 +3513,52 @@ mod tests {
         // test is just the request shape. Draining/holding-open behavior is covered
         // by `create_seek_keeps_the_stream_open_until_the_server_closes_it` below.
         let _stream = client.create_seek(10, 0, false, "random", None, false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_seek_refused_by_lichess_is_no_rate_limit() {
+        // lila's boardApiConcurrency (one seek per account) and its setupPost
+        // limit both answer 429; only the body tells them apart.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/board/seek"))
+            .and(body_string_contains("time=10"))
+            .respond_with(ResponseTemplate::new(429)
+                .set_body_json(serde_json::json!({"error": "Please only run 1 request(s) at a time"})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/board/seek"))
+            .and(body_string_contains("time=15"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "90")
+                .set_body_json(serde_json::json!({"error": "Too many requests. Try again later."})))
+            .mount(&server)
+            .await;
+
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let open = client.create_seek(10, 0, false, "random", None, false).await.err().unwrap();
+        assert!(open.downcast_ref::<HttpResponseError>().is_none(), "{open}");
+        assert_eq!(http_retry_after(&open, reqwest::StatusCode::TOO_MANY_REQUESTS), None);
+        assert!(lichess_answered(&open));
+        assert_eq!(user_facing_reason(&open),
+                   "This account already has a seek open, perhaps in another app. Try again once it ends.");
+
+        let limited = client.create_seek(15, 0, false, "random", None, false).await.err().unwrap();
+        assert_eq!(limited.downcast_ref::<HttpResponseError>().map(|error| error.status),
+                   Some(reqwest::StatusCode::TOO_MANY_REQUESTS));
+        assert_eq!(http_retry_after(&limited, reqwest::StatusCode::TOO_MANY_REQUESTS), Some(Duration::from_secs(90)));
+
+        // Only the seek reads the body: a challenge's 429 stays a rate limit.
+        Mock::given(method("POST"))
+            .and(path("/api/challenge/friend"))
+            .respond_with(ResponseTemplate::new(429)
+                .set_body_json(serde_json::json!({"error": "Please only run 1 request(s) at a time"})))
+            .mount(&server)
+            .await;
+        let challenge = client.create_challenge("friend", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random", None, false)
+            .await.err().unwrap();
+        assert_eq!(challenge.downcast_ref::<HttpResponseError>().map(|error| error.status),
+                   Some(reqwest::StatusCode::TOO_MANY_REQUESTS));
     }
 
     #[tokio::test]
