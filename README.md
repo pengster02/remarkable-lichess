@@ -701,6 +701,11 @@ docker exec remarkable-lichess-local sh -lc \
    -input frontend/tests -import frontend/ui -import frontend/tests/imports'
 ```
 
+`scripts/qml-tests.sh` runs the same suite and also fails on a script error,
+a binding loop or a failed assignment, which qmltestrunner only prints; pass
+it qmltestrunner arguments (such as `-input frontend/tests/tst_live_layout.qml`)
+to run less.
+
 [`docs/DEVELOPER_HANDOFF.md`](docs/DEVELOPER_HANDOFF.md) carries a 20-step
 emulator smoke test for changes that touch live play.
 

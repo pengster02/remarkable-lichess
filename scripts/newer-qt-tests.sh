@@ -9,7 +9,9 @@
 #   scripts/newer-qt-tests.sh 6.9.3 -input frontend/tests/tst_seek_screen.qml
 #
 # Arguments after the version go to the runner (default: the whole suite).
-# WORK (default /tmp/qt-wheel-VERSION) keeps the wheel and the runner.
+# WORK (default /tmp/qt-wheel-VERSION) keeps the wheel and the runner, and
+# WORK/run, the runner with that Qt's plugins and modules, for
+# QMLTESTRUNNER=WORK/run scripts/qml-tests.sh.
 # Needs python3 with pip, a C++ compiler and network access to PyPI once.
 set -euo pipefail
 
@@ -34,7 +36,13 @@ EOF
         "$qt/lib/libQt6QuickTest.so.6" -Wl,-rpath,"$qt/lib"
 fi
 
+cat > "$work/run" <<EOF
+#!/bin/sh
+QT_PLUGIN_PATH='$qt/plugins' QML_IMPORT_PATH='$qt/qml' exec '$work/qmltestrunner' "\$@"
+EOF
+chmod +x "$work/run"
+
 if [ $# -eq 0 ]; then set -- -input frontend/tests; fi
 cd "$repo"
-QT_PLUGIN_PATH=$qt/plugins QML_IMPORT_PATH=$qt/qml QT_QPA_PLATFORM=offscreen LANG=C.UTF-8 \
-    exec "$work/qmltestrunner" "$@" -import frontend/ui -import frontend/tests/imports
+QT_QPA_PLATFORM=offscreen LANG=C.UTF-8 \
+    exec "$work/run" "$@" -import frontend/ui -import frontend/tests/imports
