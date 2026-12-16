@@ -1871,8 +1871,7 @@ Rectangle {
                     if (keepBoard) root.reviewBoardGameId = request.gameId
                     // Scope the return data to this replay. A root cache can reach
                     // later visits, while saved settings would outlive sign-out.
-                    root.reviewReturnVisit = visit
-                    screenLoader.setSource("GameReviewScreen.qml", {
+                    var reviewProperties = {
                         pgnGameId: request.gameId,
                         boardOrigin: request.boardOrigin,
                         initialFenInferred: msg.initial_fen_inferred === true,
@@ -1897,7 +1896,9 @@ Rectangle {
                                       rating_diff: msg.rating_diff}
                         } : null,
                         // No functions here: onLoaded hands them over (see reviewReturnVisit).
-                    })
+                    }
+                    root.reviewReturnVisit = visit
+                    screenLoader.setSource("GameReviewScreen.qml", reviewProperties)
                     root.reviewReturnVisit = null
                     if (msg.variation_storage === true && screenLoader.item) {
                         screenLoader.item.loadSavedVariations()
