@@ -1083,7 +1083,7 @@ Rectangle {
     readonly property var lichessReachedTypes: [
         "GameHistory", "GameMoves", "SeekCreated", "CorrespondenceSeekPosted", "ChallengeCreated",
         "ComputerGameCreated", "OpenChallengeCreated", "ChallengeAccepted", "ChallengeDeclined",
-        "MoveSubmitted", "GameActionCompleted", "ChatSent", "AccountEventsResumed", "PgnExported"
+        "ChallengeCancelled", "MoveSubmitted", "GameActionCompleted", "ChatSent", "AccountEventsResumed", "PgnExported"
     ]
 
     function noteLichessReached(msg) {

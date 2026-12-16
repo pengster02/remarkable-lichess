@@ -997,9 +997,14 @@ Minimum emulator smoke test:
   (lila's `out`; omitted when empty, and the section with it). lila lists
   status Created only (`ChallengeRepo.selectCreated`): a real-time challenge
   whose sender stopped pinging for 20 s turns Offline, leaves the list, and
-  stays acceptable for three hours, so one left after a lost connection is
-  not shown, and New game's hint for that case says only that the friend may
-  still accept. They show
+  stays acceptable, and withdrawable, for three hours. The backend keeps one
+  whose own connection dropped in `outgoing` itself (`ChallengeList.remembered`,
+  built from the request's terms, so with no rating or title) until it is
+  answered, starts, is withdrawn or the three hours pass; that record is in
+  memory only, so a restart of the app loses it. lila lists by
+  `challenger.id`, so a link from New game (`/api/challenge/open`, made with
+  no challenger) never shows; a link made on the website does, as `open`.
+  They show
   under the invitations as "Sent challenges": the opponent, or "Open
   challenge" for a link one (`open`), then the terms in an invitation's words
   (`HomeChallengeRow` with `sent`), with Withdraw beside the text rather than
@@ -1479,7 +1484,8 @@ Minimum emulator smoke test:
   submission in `waitingChallengeByCorrespondence`, as the hidden form can
   change) stays open for Lichess's two weeks, and so does one whose
   connection was lost, as its game may have started: those say "Stop
-  waiting", and that the friend may still accept. Once the account stream
+  waiting", and that the friend may still accept and the challenge stays on
+  Home, where Withdraw takes it back. Once the account stream
   has announced the challenge's game (`directGameStartIds`), leaving opens
   it instead and sends no `CancelMatch`: a cancel would abort it, or leave
   it unopened once the backend had read the accept.
