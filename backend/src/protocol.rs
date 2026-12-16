@@ -1452,6 +1452,9 @@ pub enum BackendMessage {
         // The request may have reached Lichess: no answer came back.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         outcome_unknown: bool,
+        // The backend held the request itself: nothing went to Lichess.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        held: bool,
     },
     // A failure reply can disappear when the action is settled. The move
     // cooldown would also pause otherwise legal moves.
@@ -1494,6 +1497,9 @@ pub enum BackendMessage {
         // The move may have reached Lichess: no answer came back.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         outcome_unknown: bool,
+        // The backend held the move itself: nothing went to Lichess.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        held: bool,
     },
     // A late rejection may no longer have a Board to roll back. A scoped
     // reply alone misses that case, and a board snapshot may never arrive.

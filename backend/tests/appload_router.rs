@@ -754,6 +754,7 @@ fn a_dropped_game_stream_catches_up_after_reconnecting() {
     let replies = frontend.read_until("the refusal", |replies| replies.iter().any(is_refusal));
     let refusal = replies.iter().find(|reply| is_refusal(reply)).unwrap();
     assert_eq!(refusal["reason"], "Not your turn, or game already over", "{refusal}");
+    assert!(refusal.get("held").is_none(), "Lichess refused it, not the backend: {refusal}");
     for reply in &replies {
         if reply["type"] == "BoardState" {
             assert_eq!(reply["position_history"].as_array().map(Vec::len).unwrap_or(3), 3, "the board keeps its position: {reply}");
@@ -1772,6 +1773,8 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
         let replies = frontend.read_until(what, |replies| answered(replies, id));
         let reply = replies.into_iter().find(|reply| answered(std::slice::from_ref(reply), id)).unwrap();
         assert_eq!(reply["type"], "GameActionFailed", "{reply}");
+        // Refused by the backend itself: nothing went to Lichess.
+        assert_eq!(reply["held"], true, "{reply}");
         reply["message"].as_str().unwrap().to_owned()
     };
     frontend.send(json!({"type": "AddTime", "seconds": 90, "request_id": 158, "expected_game_id": "g1"}));
@@ -1793,6 +1796,7 @@ fn abort_add_time_takeback_and_resign_with_a_human() {
         answered(replies, 164) && replies.iter().any(|reply| reply["type"] == "BoardState" && reply["can_give_time"] == false)
     });
     let reply = replies.iter().find(|reply| reply["request_id"] == 164).unwrap();
+    assert!(reply.get("held").is_none(), "Lichess refused it: {reply}");
     assert_eq!(reply["message"], "Giving time needs a Lichess token with challenge:write permission.", "{reply}");
     // So does the board opened again, for the rest of the sign-in.
     let closed = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {GAME}")).count();
@@ -5745,7 +5749,7 @@ fn a_move_sent_from_a_left_board_holds_the_next_there() {
     }
     let back = resume(&lichess, &mut frontend, &moves, human());
     let held = make_move(&mut frontend, 322, back.position_id);
-    assert_eq!((&held["type"], &held["reason"]), (&json!("MoveRejected"), &json!("Wait for your move to be sent.")), "{held}");
+    assert_eq!((&held["type"], &held["reason"], &held["held"]), (&json!("MoveRejected"), &json!("Wait for your move to be sent."), &json!(true)), "{held}");
     frontend.send(json!({
         "type": "TakebackAction", "accept": true, "offer_intent": "offer", "request_id": 323,
         "expected_game_id": "g1", "expected_position_id": back.position_id,

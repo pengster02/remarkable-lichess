@@ -1894,17 +1894,23 @@ struct MoveSubmission {
 // it early loses the status, and treating every denial as sign-out loses valid sessions.
 enum GameActionFailure {
     Rejected(anyhow::Error),
+    // Refused here before anything went to Lichess.
+    Held(String),
     // Keep the full wait until IPC encoding. u32 milliseconds truncate long
     // hints, and wall clock timestamps can shift while the backend is waiting.
-    CoolingDown(Duration, ReadWaitReason),
+    // A wait Lichess asked for; `held` when it ran already and this request
+    // was not sent.
+    CoolingDown(Duration, ReadWaitReason, bool),
 }
 
 impl GameActionFailure {
     fn reply(self, game_id: Option<&str>, request: GameActionRequest) -> BackendMessage {
         let unknown = matches!(&self, Self::Rejected(error) if outcome_unknown(error));
+        let held = matches!(self, Self::Held(_) | Self::CoolingDown(_, _, true));
         let (message, retry_after_ms, wait_reason) = match self {
             Self::Rejected(error) => (user_facing_reason(&error), None, None),
-            Self::CoolingDown(wait, reason) => {
+            Self::Held(reason) => (reason, None, None),
+            Self::CoolingDown(wait, reason, _) => {
                 let notice = match reason {
                     ReadWaitReason::RateLimited => GAME_ACTION_RATE_LIMIT_MESSAGE,
                     ReadWaitReason::Unavailable => "Lichess game actions are temporarily unavailable. Wait before trying again.",
@@ -1914,7 +1920,7 @@ impl GameActionFailure {
         };
         match game_id {
             Some(id) => BackendMessage::GameActionFailed {
-                game_id: id.to_owned(), request, message, retry_after_ms, wait_reason, outcome_unknown: unknown,
+                game_id: id.to_owned(), request, message, retry_after_ms, wait_reason, outcome_unknown: unknown, held,
             },
             None => BackendMessage::ErrorMsg { message },
         }
@@ -3646,7 +3652,7 @@ impl LichessBackend {
         F: FnOnce(LichessClient, String) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send,
     {
-        let rejected = |reason: &str| GameActionFailure::Rejected(anyhow::anyhow!(reason.to_owned()));
+        let rejected = |reason: &str| GameActionFailure::Held(reason.to_owned());
         let fail = |reason| {
             self.send(replier, &rejected(reason).reply(expected_game_id, request));
         };
@@ -3684,7 +3690,7 @@ impl LichessBackend {
                 }
             }
             if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
-                self.send(replier, &GameActionFailure::CoolingDown(remaining, reason)
+                self.send(replier, &GameActionFailure::CoolingDown(remaining, reason, true)
                     .reply(scoped.then_some(game.game_id.as_str()), request));
                 return;
             }
@@ -3734,13 +3740,13 @@ impl LichessBackend {
                     game.validate_offer(request.action, offer).map_err(rejected)?;
                 }
                 if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
-                    return Err(GameActionFailure::CoolingDown(remaining, reason));
+                    return Err(GameActionFailure::CoolingDown(remaining, reason, true));
                 }
                 post(client, game_id.clone()).await.map_err(|error| {
                     if let Some((remaining, reason)) = cooldown.start_wait(&error) {
                         // Record and publish before the Board can settle this action.
                         send_locked(&replier, &write_lock, &game_action_wait(remaining, reason));
-                        GameActionFailure::CoolingDown(remaining, reason)
+                        GameActionFailure::CoolingDown(remaining, reason, false)
                     } else {
                         GameActionFailure::Rejected(error)
                     }
@@ -3838,8 +3844,9 @@ impl LichessBackend {
         request: MoveRequest,
     ) {
         let request_id = request.request_id;
+        // Every refusal here comes before the move is sent.
         let reject = |game_id, reason| BackendMessage::MoveRejected {
-            game_id, request_id, reason, retry_after_ms: None, wait_reason: None, outcome_unknown: false,
+            game_id, request_id, reason, retry_after_ms: None, wait_reason: None, outcome_unknown: false, held: true,
         };
         let (Some(client), Some(account)) = (self.client.clone(), self.account_stream.as_ref()) else {
             self.send(replier, &reject(expected_game_id.map(str::to_owned), "Not connected to Lichess".into()));
@@ -3871,7 +3878,7 @@ impl LichessBackend {
                 return;
             }
             if let Some((remaining, reason)) = self.move_submission_cooldown.remaining_with_reason() {
-                self.send(replier, &move_cooling_down(&session.game_id, request_id, remaining, reason));
+                self.send(replier, &move_cooling_down(&session.game_id, request_id, remaining, reason, true));
                 return;
             }
             let (preview, canceled) = match session.begin_move(&uci, request_id) {
@@ -6633,7 +6640,7 @@ mod game_board_support_tests {
 }
 
 fn move_cooling_down(
-    game_id: &str, request_id: Option<u32>, remaining: Duration, reason: ReadWaitReason,
+    game_id: &str, request_id: Option<u32>, remaining: Duration, reason: ReadWaitReason, held: bool,
 ) -> BackendMessage {
     let message = match reason {
         ReadWaitReason::RateLimited => MOVE_RATE_LIMIT_MESSAGE,
@@ -6642,7 +6649,7 @@ fn move_cooling_down(
     BackendMessage::MoveRejected {
         game_id: Some(game_id.to_owned()), request_id, reason: message.into(),
         retry_after_ms: Some(retry_wait_ms(remaining)), wait_reason: reason.explicit_unavailability(),
-        outcome_unknown: false,
+        outcome_unknown: false, held,
     }
 }
 
@@ -6665,7 +6672,7 @@ async fn submit_move(
     let MoveRequest { request_id, from, to, promotion, .. } = request;
     let rejection = if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
         // A settled worker may have received a wait while the new move was being queued.
-        Some(move_cooling_down(&game_id, request_id, remaining, reason))
+        Some(move_cooling_down(&game_id, request_id, remaining, reason, true))
     } else {
         let submitted_at = Instant::now();
         // Run to Lichess's answer even once the board has settled or been
@@ -6680,11 +6687,11 @@ async fn submit_move(
             if let Some((remaining, reason)) = cooldown.start_wait(&error) {
                 // The Board can settle the move or close before this reply takes the session lock.
                 send_locked(&replier, &write_lock, &move_submission_wait(remaining, reason));
-                move_cooling_down(&game_id, request_id, remaining, reason)
+                move_cooling_down(&game_id, request_id, remaining, reason, false)
             } else {
                 BackendMessage::MoveRejected {
                     game_id: Some(game_id.clone()), request_id, reason: user_facing_reason(&error),
-                    retry_after_ms: None, wait_reason: None, outcome_unknown: outcome_unknown(&error),
+                    retry_after_ms: None, wait_reason: None, outcome_unknown: outcome_unknown(&error), held: false,
                 }
             }
         });
