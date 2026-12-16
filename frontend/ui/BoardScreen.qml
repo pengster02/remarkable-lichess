@@ -4629,8 +4629,9 @@ Rectangle {
             if (typeof msg.request_id === "number" && !moveRequestGate.matches(msg.game_id, msg.request_id)) return
             var sentMove = moveRequestGate.pending
             boardScreen.rollbackMovePreview()
+            // `held`: the backend refused it itself, so nothing reached Lichess.
             boardScreen.boardNotice = msg.retry_after_ms > 0 || msg.outcome_unknown === true ? null
-                : {text: "Move rejected: " + msg.reason, positionBound: true}
+                : {text: (msg.held === true ? "Move not sent: " : "Move rejected: ") + msg.reason, positionBound: true}
             // It may have been played: moves wait for the board (lostMoveWatch),
             // unless a board already showed it, passing the turn.
             if (msg.outcome_unknown === true && boardScreen.liveTurn === boardScreen.yourColor)

@@ -999,7 +999,10 @@ Minimum emulator smoke test:
   reconnect); a board with a later ply showed the move, and one without it,
   or the silent wait's end, tells "e4 wasn't played." with the reason. A
   lost answer after a board already showed the move (the turn passed) holds
-  nothing. A plain refusal still reads "Move rejected: …". A takeback offer
+  nothing. A plain refusal still reads "Move rejected: …", and one the
+  backend made itself before anything went to Lichess (`held`: its own
+  holds and checks, or a wait already running) reads "Move not sent: …".
+  A takeback offer
   or accept waits with your moves (`takebackAsksHeld`), and the backend
   refuses one too: if the move was played it declined the opponent's
   proposal, and an accept with none standing proposes a takeback of yours
