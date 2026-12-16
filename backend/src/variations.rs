@@ -512,6 +512,42 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    // Keys are notices: one that no longer reads or repeats another is not
+    // written again, and all of them go before any line when room runs out.
+    #[test]
+    fn kept_aside_keys_give_way_to_lines() {
+        let dir = test_directory();
+        let account = "alice";
+        let game = "example";
+        let original = [START.into(), E4.into()];
+        let corrected = [START.into(), D4.into()];
+        let file = path(&dir, account, game);
+        let dormant = ReviewVariations { positions: vec![branch(1, E4, ["Nf6"])] };
+        let key = |ply: u32| serde_json::json!({"ply": ply, "fen": START});
+        let ledger = serde_json::json!({"positions": dormant.positions, "kept_aside": [
+            {"ply": 1, "fen": "invalid"}, key(5), key(5),
+        ]});
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, ledger.to_string()).unwrap();
+        assert!(!save(&dir, account, game, &corrected, ReviewVariations::default()).unwrap());
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(written["kept_aside"], serde_json::json!([key(5)]), "{written}");
+
+        let moves = ["Nf6", "Nf3", "Ng8", "Ng1"];
+        let active = ReviewVariations { positions: vec![branch(1, D4, moves.into_iter().cycle().take(650))] };
+        let keys: Vec<_> = (2..1200).map(key).collect();
+        let ledger = serde_json::json!({"positions": dormant.positions, "kept_aside": keys}).to_string();
+        let own = serde_json::to_vec(&active).unwrap().len();
+        assert!(ledger.len() <= MAX_SNAPSHOT_BYTES && ledger.len() + own > MAX_SNAPSHOT_BYTES);
+        fs::write(&file, &ledger).unwrap();
+        assert!(!save(&dir, account, game, &corrected, active.clone()).unwrap(), "no line goes aside");
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&active));
+        assert_eq!(load(&dir, account, game, &original).unwrap(), lines(&dormant));
+        assert!(!String::from_utf8(fs::read(&file).unwrap()).unwrap().contains("kept_aside"));
+        assert!(set_aside_files(&file).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn lines(variations: &ReviewVariations) -> Loaded {
         Loaded { variations: variations.clone(), ..Loaded::default() }
     }
