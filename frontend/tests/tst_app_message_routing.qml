@@ -11558,6 +11558,53 @@ TestCase {
         if (stays) verify(findChild(home, "homeWithdrawChallenge").enabled)
     }
 
+    // The whole way round: a correspondence challenge sent from New game,
+    // left waiting there, is listed on Home as Lichess lists it and
+    // withdrawn from there. What New game said it would do, it does.
+    function test_aCorrespondenceChallengeLeftWaitingIsWithdrawnFromHome() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        seek.selectMode("challenge")
+        seek.correspondence = true
+        findChild(seek, "usernameField").text = "Friend_1"
+        seek.submitChallenge()
+        var create = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(create.type, "CreateChallenge")
+        verify(create.days > 0)
+        endpoint.reply({type: "ChallengeCreated", game_id: "corr0001", request_id: create.request_id})
+        compare(findChild(seek, "stopWaitingHint").text,
+                "If you stop waiting, the challenge stays on Home, where you can withdraw it.")
+        var stop = findChild(seek, "cancelMatchButton")
+        compare(stop.text, "Stop waiting")
+        stop.clicked()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
+                {type: "CancelMatch", request_id: create.request_id})
+        verify(endpoint.sentMessages.every(function(message) { return message.type !== "CancelChallenge" }))
+
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: [
+            {id: "corr0001", opponent: "Friend_1", your_color: "random", time_control: "correspondence",
+             days_per_turn: create.days, rated: create.rated, variant: "standard",
+             limit_seconds: null, increment_seconds: null}]})
+        var section = findChild(home, "homeSentChallengesSection")
+        verify(section.visible && waitForRendering(home))
+        var withdraw = findChild(section, "homeWithdrawChallenge")
+        compare(findChild(withdraw.parent, "homeChallengeName").text, "Friend_1")
+        verify(findChild(withdraw.parent, "homeChallengeDetails").text.indexOf("per move") !== -1)
+        mouseClick(withdraw, withdraw.width / 2, withdraw.height / 2)
+        var cancel = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(cancel.type, "CancelChallenge")
+        compare(cancel.id, "corr0001")
+        endpoint.reply({type: "ChallengeCancelled", challenge_id: "corr0001", request_id: cancel.request_id})
+        verify(!section.visible)
+        // The backend's re-read after the cancel no longer lists it.
+        endpoint.reply({type: "PendingChallenges", challenges: []})
+        compare(home.sentChallenges.length, 0)
+        compare(app.resolvedChallengeIds, [])
+        compare(home.actionError, "")
+    }
+
     // A withdrawal holds invitation answers back as another answer does; its
     // reply ends only it, and a list read before the cancel brings back the
     // sent row but leaves the invitation beside it.
