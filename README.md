@@ -809,6 +809,12 @@ The constraints that shaped this app, and that changes should respect:
 Known remaining work includes a final real-device pass for ghosting, latency,
 and Paper Pro Move orientation.
 
+One Lichess behaviour the app cannot reach: a real-time challenge whose
+connection drops before anyone answers turns "offline" on Lichess. Lichess
+leaves it out of the challenge list but lets the friend accept it for up to
+three hours. New game says the friend may still accept, and Home cannot show
+it or withdraw it.
+
 ---
 
 ## Credits and licenses
