@@ -9525,6 +9525,54 @@ TestCase {
         compare(sent(first).length, sentBefore + 1)
     }
 
+    // lila posts a correspondence seek without the setup limit that real-
+    // time seeks share with computer games: the seeks' wait leaves it free,
+    // computer games stay held (by days too), and a wait the post itself
+    // meets names no group, so it holds every route.
+    function test_aCorrespondenceSeekIsOutsideTheSeeksWait() {
+        endpoint.reply({type: "MatchCreationCooldown", retry_after_ms: 60000, held_routes: "seeks_and_computer"})
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        var error = findChild(seek, "seekErrorText")
+        var find = findChild(seek, "findOpponentButton")
+        var computer = findChild(seek, "computerGameButton")
+        var notice = "Lichess is limiting seeks and computer games. Try again shortly."
+        seek.selectMode("seek")
+        verify(!find.enabled)
+        compare(error.text, notice)
+
+        seek.correspondence = true
+        verify(seek.correspondenceActive)
+        verify(find.enabled)
+        verify(!error.visible)
+        seek.selectMode("computer")
+        verify(seek.correspondenceActive)
+        verify(!computer.enabled)
+        compare(error.text, notice)
+        var sentBefore = endpoint.sentMessages.length
+        seek.submitComputerGame()
+        compare(endpoint.sentMessages.length, sentBefore)
+
+        seek.selectMode("seek")
+        verify(find.enabled)
+        find.clicked()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "CreateSeek")
+        verify(request.days > 0)
+        compare(app.matchCreationRetryAt, 0)
+        endpoint.reply({type: "SeekFailed", request_id: request.request_id, retry_after_ms: 45000,
+                        message: "Lichess is limiting game creation. Try again in 45s."})
+        verify(seek.showingSetup)
+        verify(app.matchCreationRetryAt > 0)
+        verify(!find.enabled)
+        compare(error.text, "Lichess is limiting game creation. Try again shortly.")
+        findChild(seek, "usernameField").text = "opponent"
+        ;["challenge", "open"].forEach(function(mode) {
+            seek.selectMode(mode)
+            verify(!findChild(seek, mode === "open" ? "openChallengeButton" : "challengePlayerButton").enabled, mode)
+        })
+    }
+
     // Lichess limits challenges to a player per account, and seeks, computer
     // games and open challenges per address: a rate-limited challenge holds
     // only challenges, told by its own failure or replayed to a reloaded app.
