@@ -495,25 +495,35 @@ fn the_installed_backend_starts_and_stops() {
     #[cfg(feature = "test-endpoint")]
     {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        // A save a crash cut short left a copy of a token beside the settings.
-        let mut stray = None;
-        let mut frontend = Frontend::start_program("installed-token-only", program, |dir| {
-            let config = dir.join("config");
-            std::fs::create_dir_all(&config).unwrap();
-            let left = config.join(".remarkable-lichess-0123456789abcdef0123456789abcdef.tmp");
-            std::fs::write(&left, "lip_left_by_a_crash").unwrap();
-            stray = Some(left);
-            vec![
-                ("REMARKABLE_LICHESS_CONFIG_DIR", config.display().to_string()),
+        let base = std::env::temp_dir().join(format!("appload-router-claim-{}", std::process::id()));
+        let config = base.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let stray = config.join(".remarkable-lichess-0123456789abcdef0123456789abcdef.tmp");
+        let start = |name: &str| {
+            let config = config.display().to_string();
+            let mut frontend = Frontend::start_program(name, program, |_| vec![
+                ("REMARKABLE_LICHESS_CONFIG_DIR", config),
                 ("REMARKABLE_LICHESS_TEST_BASE_URL", format!("http://{closed}")),
                 ("REMARKABLE_LICHESS_SIGN_IN", "token".to_owned()),
-            ]
-        });
-        frontend.send_raw(NEW_COORDINATOR, "");
-        let replies = frontend.read_until("the token-only start", |replies| has_type(replies, "SignInOptions"));
-        let options = replies.iter().find(|reply| reply["type"] == "SignInOptions").unwrap();
-        assert_eq!(options["qr_available"], false, "{options}");
-        assert!(!stray.unwrap().exists(), "the start-up removes what a crash left");
+            ]);
+            frontend.send_raw(NEW_COORDINATOR, "");
+            let replies = frontend.read_until("the token-only start", |replies| has_type(replies, "SignInOptions"));
+            let options = replies.iter().find(|reply| reply["type"] == "SignInOptions").unwrap();
+            assert_eq!(options["qr_available"], false, "{options}");
+            frontend
+        };
+        // Another backend still alive (one waiting to close, say) holds the
+        // folder: what may be its save in flight is left.
+        let other = start("installed-first");
+        std::fs::write(&stray, "lip_mid_save").unwrap();
+        drop(start("installed-beside-another"));
+        assert!(stray.exists(), "another backend's file is left");
+        // With it gone, the file is what a crash left mid-save: a copy of a
+        // token beside the settings.
+        drop(other);
+        drop(start("installed-token-only"));
+        assert!(!stray.exists(), "the start-up removes what a crash left");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     let dir = std::env::temp_dir().join(format!("appload-router-unreachable-{}", std::process::id()));

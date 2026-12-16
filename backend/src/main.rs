@@ -17,12 +17,12 @@ async fn main() {
     // One directory keeps settings alongside the token across AppLoad and Docker.
     // A token-only override would split their defaults, and HOME differs by launcher.
     let token_path = credentials::token_path(std::env::var_os("REMARKABLE_LICHESS_CONFIG_DIR"));
-    if let Some(parent) = token_path.parent() {
+    // Before the backend saves anything: a crash mid-save can leave a copy of
+    // the token beside it. Held until the backend exits.
+    let _claim = token_path.parent().map(|parent| {
         let _ = std::fs::create_dir_all(parent);
-        // Before the backend saves anything: a crash mid-save can leave a
-        // copy of the token beside it.
-        backend::remove_stray_temporaries(parent);
-    }
+        backend::claim_and_clean(parent)
+    });
     // A bare `.unwrap()` here used to panic with an unstructured backtrace on
     // either failure -- log a clean, greppable error through the logger this
     // file already just initialized instead, matching how every other error

@@ -160,8 +160,9 @@ lichess.org and its opening explorer:
   and outlasts another account's, a mistyped token is still refused, and a
   limit answered after a sign-out or a cancelled sign-in still holds), storage
   that cannot be read or written (at sign-out too), a copy of a token a crash
-  left mid-save removed at start-up, the emulator's token-only sign-in while
-  Lichess is unreachable.
+  left mid-save removed at start-up (but not while another backend still holds
+  the settings folder, as its save may be in flight), the emulator's
+  token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once
