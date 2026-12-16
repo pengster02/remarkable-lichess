@@ -73,6 +73,23 @@ TestCase {
                         fen: fens[g * 3], color: g % 2 ? "black" : "white", last_move: ucis[g * 3]})
         home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: games})
         compare(home.ongoingGames.length, 12)
+        // Invitations and sent challenges, one withdrawn: rows made and
+        // dropped every cycle, as a day of correspondence makes them.
+        var sentId = "sent" + i
+        endpoint.reply({type: "PendingChallenges", challenges: [
+            {id: "invite" + i, challenger: "Challenger", challenger_rating: 1800, time_control: "correspondence",
+             days_per_turn: 3, rated: true, variant: "standard", board_supported: true}
+        ], outgoing: [
+            {id: sentId, opponent: "Friend", opponent_rating: 1700, your_color: "white", time_control: "clock",
+             limit_seconds: 300, increment_seconds: 3, rated: false, variant: "standard"},
+            {id: "open" + i, open: true, your_color: "random", time_control: "correspondence", days_per_turn: 2,
+             limit_seconds: null, increment_seconds: null, rated: false, variant: "standard"}
+        ]})
+        compare(home.sentChallenges.length, 2)
+        verify(app.respondToChallenge("withdraw", sentId))
+        endpoint.reply({type: "ChallengeCancelled", challenge_id: sentId, request_id: lastSent().request_id})
+        compare(home.sentChallenges.length, 1)
+        endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: []})
 
         app.navigateTo("SeekScreen.qml")
         app.navigateTo("SettingsScreen.qml")

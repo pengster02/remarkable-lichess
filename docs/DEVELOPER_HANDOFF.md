@@ -991,7 +991,12 @@ Minimum emulator smoke test:
   list and the board's card at once, joins `resolvedChallengeIds` so that a
   read already on its way cannot bring it back, and starts no linger.
 - Home reads challenges the account sent from `PendingChallenges.outgoing`
-  (lila's `out`; omitted when empty, and the section with it). They show
+  (lila's `out`; omitted when empty, and the section with it). lila lists
+  status Created only (`ChallengeRepo.selectCreated`): a real-time challenge
+  whose sender stopped pinging for 20 s turns Offline, leaves the list, and
+  stays acceptable for three hours, so one left after a lost connection is
+  not shown, and New game's hint for that case says only that the friend may
+  still accept. They show
   under the invitations as "Sent challenges": the opponent, or "Open
   challenge" for a link one (`open`), then the terms in an invitation's words
   (`HomeChallengeRow` with `sent`), with Withdraw beside the text rather than
