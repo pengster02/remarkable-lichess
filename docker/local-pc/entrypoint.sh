@@ -18,13 +18,9 @@ chmod 1777 /tmp/.X11-unix
 
 echo "==> Building AppLoad PC emulator for Linux"
 export XOVI_REPO="${XOVI_SRC}"
-mkdir -p "${APPLOAD_BUILD_DIR}"
-cd "${APPLOAD_BUILD_DIR}"
-# An out-of-tree build keeps host files intact. Cleaning in place deletes host
-# output, and copying the whole source tree makes each rebuild cold.
-qmake6 "${APPLOAD_SRC}/appload.pro"
-make -j"$(nproc)"
-test -x "${APPLOAD_BUILD_DIR}/appload"
+# Built from an update-only copy, made safe for this image's Qt 6.4, so the
+# host checkout is never edited (see build-appload.sh).
+build-appload.sh "${APPLOAD_SRC}" "${BUILD_ROOT}/appload-source" "${APPLOAD_BUILD_DIR}"
 
 echo "==> Building Linux backend with transport"
 cd "${APP_SRC}/backend"

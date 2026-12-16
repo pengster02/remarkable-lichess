@@ -241,6 +241,27 @@ TestCase {
         compare(preset("Hello").icon.name, "check")
     }
 
+    // Lichess echoes the player's own lines on the game stream, so a preset
+    // sent from the website, or one whose answer was lost, comes as a
+    // ChatSent with no SendChat before it. It is kept once, a late failure
+    // leaves it sent, and pressing it sends nothing.
+    function test_aPresetSentElsewhereShowsSent() {
+        open()
+        board.showGameActions = true
+        var count = sentChat().length
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Hello"})
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Hello"})
+        compare(app.chatMemory.sentIn("chat"), ["Hello"])
+        verify(!preset("Hello").enabled)
+        compare(preset("Hello").icon.name, "check")
+        verify(preset("Good luck").enabled)
+
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Hello", message: "late"})
+        compare(preset("Hello").icon.name, "check")
+        preset("Hello").clicked()
+        compare(sentChat().length, count)
+    }
+
     // A preset sent before signing out names nothing for the next account.
     function test_signingOutForgetsSentPresets() {
         open()

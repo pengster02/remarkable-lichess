@@ -104,6 +104,14 @@ the token from standard input and writes it to the private config volume.
 The main emulator mounts the app's `backend/` and `frontend/` directories
 read-only. The checkout root stays on the host. Cargo and RCC output go to the
 emulator's build volume. [README instructions](../README.md#run-locally)
+AppLoad itself is built by `docker/local-pc/build-appload.sh` from an
+update-only copy in that volume, so the clone is never edited. The copy
+makes two of AppLoad's lines safe for the image's Qt 6.4:
+`QQuickItem::setFocusPolicy` (Qt 6.7) is guarded by a version check, and the
+launcher's `for…of` over `library.applications` becomes an index loop.
+Without the second change, launching the app by name stops on a `TypeError`.
+Each change applies only while the original line is there, and a rebuild
+with nothing new compiles nothing.
 
 For a quick frontend-only redeploy into an already running emulator:
 
@@ -1199,6 +1207,9 @@ Minimum emulator smoke test:
   carries the keys forward and the replay's own save clears its own. Being
   its own file, the record never takes a line's room, the ledger keeps the
   format an older build reads, and a damaged record costs only its notice.
+  The record is written after the ledger, so a failure between the two
+  costs a notice rather than showing one for lines still in the ledger, and
+  a save leaves a record it could not read untouched.
   A key belongs to its root position, as the lines do: any replay through
   that position shows those lines and is told, and its save answers the
   key for every such replay.
@@ -1241,6 +1252,43 @@ certificate roots in the target build, and checks that the token stays out of
 the log. The script lists the packages it needs. It does not run the QML
 frontend, the e-ink screen, AppLoad, Wi-Fi or sleep, so it does not replace
 the pass on the tablet below.
+
+The AppLoad PC emulator runs the rest: the packaged `resources.rcc` loaded
+by AppLoad itself, with the backend on AppLoad's socket. To reach the
+signed-in screens without a real account, build the backend with
+`--features transport,test-endpoint` (never shipped: it refuses
+`production`) and point `REMARKABLE_LICHESS_TEST_BASE_URL` at a local
+stand-in for Lichess. The routes Home and a board need are the ones the
+router harness's `signed_in` fixture serves (`backend/tests/appload_router.rs`):
+
+- `GET /api/account`
+- `POST /api/token/test`
+- `GET /api/account/playing`
+- `GET /api/challenge`
+- `GET /api/users/status`
+- `GET /api/account/preferences`
+- the event stream, and the game's board stream with a `POST` per move
+
+A pass on 2026-12-16 (Qt 6.4.2, current upstream AppLoad through
+`build-appload.sh`) found no warning from the app's QML:
+
+- Signed out, it opened on the QR sign-in, and on the token form when asked.
+- A made-up token typed in was refused by lichess.org, and the board said so.
+- Signed in against a stand-in, Home listed the game and every rating.
+- The game opened, and moves tapped on the board went out, with the
+  opponent's reply arriving on the stream.
+- Game actions and the in-place resign confirmation fit the window, and
+  backing out sent nothing.
+- Stopping AppLoad ended the backend.
+
+The same day, `docker/local-pc`'s image built unchanged on Ubuntu 24.04. Its
+entrypoint built AppLoad through `build-appload.sh`, built the backend and
+`resources.rcc`, staged the app and started AppLoad under Xvfb. The app
+launched on AppLoad's socket, the sign-in screen drew, and noVNC answered
+on port 6080.
+
+This does not cover e-ink, xochitl's input or the tablet's own AppLoad
+build.
 
 ## Highest-value remaining work
 
