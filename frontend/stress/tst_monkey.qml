@@ -13,8 +13,9 @@ import "../ui/SteadyClock.js" as SteadyClock
 // Paper Pro and reMarkable 2 canvases, upright or on a keyboard folio), or
 // lets time pass: a running timer fires as its interval would, and the wall
 // clock moves on, or back as when a tablet corrects its time. A tap on a
-// control nothing covers must reach it; one that does not names the culled
-// row and ends the run. scripts/monkey.sh flags any warning that is not the
+// control nothing covers must reach it, and after each turn a few shown,
+// uncovered texts and QR codes must take a tap on a touch area laid over
+// them; a miss names the culled row and ends the run. scripts/monkey.sh flags any warning that is not the
 // app's own log of an injected error, and any exception. Not part of
 // frontend/tests: it is slow and random, and its finds become tests there.
 TestCase {
@@ -27,6 +28,8 @@ TestCase {
     height: 2160
 
     Item { id: host; width: 954; height: 1696 }
+    // A throwaway touch area laid over a shown item (see probeShown).
+    Component { id: probeArea; MouseArea { anchors.fill: parent; z: 1000000 } }
     readonly property var canvases: [[954, 1696], [1696, 954], [1620, 2160], [2160, 1620], [1404, 1872], [1872, 1404]]
 
     property var app
@@ -261,7 +264,7 @@ TestCase {
     function diagnose(item) {
         for (var a = item; a && a !== app; a = a.parent) {
             var column = a.parent
-            if (!column || typeof column.forceLayout !== "function") continue
+            if (!column || column.populate === undefined) continue // positioners only
             a.visible = false
             column.forceLayout()
             a.visible = true
@@ -325,6 +328,50 @@ TestCase {
         console.log("MONKEY " + step + " turn " + size[0] + "x" + size[1])
         host.width = size[0]
         host.height = size[1]
+        probeShown(step)
+    }
+
+    function collectShown(item, out, depth) {
+        if (!item || depth > 80 || item.visible === false || item.opacity === 0) return
+        // Texts and QR codes only: a child laid into anything else, a
+        // positioner above all, could move what it is probing. (Text has a
+        // forceLayout of its own; only positioners have populate.)
+        var shows = (item.textFormat !== undefined && typeof item.text === "string" && item.text.length > 0
+                     && item.populate === undefined && typeof item.clicked !== "function")
+            || item.totalModules > 0 // a QR code
+        if (shows && item.width > 4 && item.height > 4) {
+            var p = item.mapToItem(host, item.width / 2, item.height / 2)
+            if (p.x >= 0 && p.y >= 0 && p.x < host.width && p.y < host.height) out.push(item)
+        }
+        var kids = item.children
+        if (kids) for (var i = 0; i < kids.length; i++) collectShown(kids[i], out, depth + 1)
+    }
+
+    // A culled row is drawn nowhere, its text and codes included, and the
+    // only sign of it is that touches pass by. So lay a throwaway touch area
+    // over a few shown, uncovered texts and codes and tap it.
+    function probeShown(step) {
+        var out = []
+        collectShown(app, out, 0)
+        for (var n = 0; n < 6 && out.length; n++) {
+            var item = pick(out)
+            settle(item)
+            if (!item.visible || item.width <= 4 || item.height <= 4) continue
+            var probe = probeArea.createObject(item)
+            var centre = probe.mapToItem(app, probe.width / 2, probe.height / 2)
+            var inside = centre.x >= 0 && centre.y >= 0 && centre.x < host.width && centre.y < host.height
+            if (inside && pressTarget(app, centre.x, centre.y) === probe && !takesTap(probe, probe)) {
+                wait(50)
+                if (!takesTap(probe, probe)) {
+                    console.warn("MONKEY " + step + " shown but not drawn: " + label(item) + " on " + host.width + "x" + host.height)
+                    diagnose(probe)
+                    stopped = true
+                    probe.destroy()
+                    return
+                }
+            }
+            probe.destroy()
+        }
     }
 
     function test_monkey() {
