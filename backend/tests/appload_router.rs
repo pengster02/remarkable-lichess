@@ -3804,6 +3804,19 @@ fn history_and_exports_recheck_filters_and_wait_out_limits() {
     assert_eq!(reply["message"], "Could not load games from Lichess. Try again.", "no HTTP details: {reply}");
     assert!(reply["retry_after_ms"].is_null(), "a plain failure can be retried at once: {reply}");
 
+    // Two downloads already running for the account is no rate limit: the
+    // next read goes to Lichess.
+    lichess.route(HISTORY, 429, json!({"error": "Please only run 2 request(s) at a time"}));
+    let reply = history_reply(&mut frontend, 3011);
+    assert_eq!(reply["type"], "GameHistoryFailed", "{reply}");
+    assert!(reply["message"].as_str().is_some_and(|message| message.starts_with("Lichess runs two game downloads")), "{reply}");
+    assert_eq!(reply["retry_after_ms"], 5_000, "{reply}");
+    let reads = history_reads();
+    lichess.route_raw(HISTORY, 200, row(Some("hist0001"), true, "white"), &ndjson);
+    let reply = history_reply(&mut frontend, 3012);
+    assert_eq!(reply["type"], "GameHistory", "no wait is kept: {reply}");
+    assert_eq!(history_reads(), reads + 1);
+
     lichess.route(HISTORY, 429, json!({}));
     let reply = history_reply(&mut frontend, 302);
     assert_eq!(reply["message"], "Lichess limited game history requests.", "{reply}");

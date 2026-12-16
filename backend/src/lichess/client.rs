@@ -40,6 +40,12 @@ pub const TOKEN_REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_
 const HISTORY_PAGE_SIZE: usize = 20;
 const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
 const HTTP_ERROR_REASON_LIMIT: usize = 240;
+#[cfg(any(feature = "transport", test))]
+pub(crate) const TOO_MANY_DOWNLOADS_MESSAGE: &str =
+    "Lichess runs two game downloads at a time for an account, and two are running. Try again in a few seconds.";
+/// Long enough for an aborted load to end at Lichess too.
+#[cfg(feature = "transport")]
+pub(crate) const TOO_MANY_DOWNLOADS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Days per move that Lichess accepts for correspondence: the `days` enum of
 /// api-board-seek.yaml, api-challenge-username.yaml and api-challenge-ai.yaml.
@@ -160,6 +166,27 @@ impl std::fmt::Display for SeekAlreadyOpen {
 
 impl std::error::Error for SeekAlreadyOpen {}
 
+/// lila runs two game downloads per account at a time, across every app
+/// (GlobalConcurrencyLimitUser, around the export in Game.apiExportByUser),
+/// and refuses another with 429 "Please only run 2 request(s) at a time".
+/// /api/games/user has no rate limit of its own, so that is no wait to keep:
+/// the next read can go once either download ends, as an aborted load does.
+#[derive(Debug)]
+struct TooManyDownloads;
+
+impl std::fmt::Display for TooManyDownloads {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("get_game_history failed with status 429: this account runs as many game downloads as Lichess allows")
+    }
+}
+
+impl std::error::Error for TooManyDownloads {}
+
+#[cfg(feature = "transport")]
+pub(crate) fn is_too_many_downloads(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<TooManyDownloads>().is_some()
+}
+
 /// lila's game, challenge and tournament ids are letters and digits (a
 /// game's full id adds the player's four). An id goes into a path as it is,
 /// and URL parsing resolves dot segments and starts a query at `?`: one with
@@ -216,6 +243,9 @@ pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
     if error.downcast_ref::<SeekAlreadyOpen>().is_some() {
         return "This account already has a seek open, perhaps in another app. Try again once it ends.".into();
     }
+    if error.downcast_ref::<TooManyDownloads>().is_some() {
+        return TOO_MANY_DOWNLOADS_MESSAGE.into();
+    }
     // reqwest files a body that did not parse under the same kind as a
     // dropped body; only the parse error says Lichess sent the whole reply.
     if error.chain().any(|cause| cause.is::<serde_json::Error>()) {
@@ -239,7 +269,8 @@ pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn lichess_answered(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
-        cause.is::<HttpResponseError>() || cause.is::<SeekAlreadyOpen>() || cause.is::<serde_json::Error>()
+        cause.is::<HttpResponseError>() || cause.is::<SeekAlreadyOpen>() || cause.is::<TooManyDownloads>()
+            || cause.is::<serde_json::Error>()
     })
 }
 
@@ -850,15 +881,24 @@ impl LichessClient {
         if let Some(until_ms) = until_ms {
             query.push(("until".to_string(), until_ms.to_string()));
         }
-        let resp = self
-            .send_with_service_wait(
-                "get_game_history",
-                self.no_redirect_http
-                    .get(format!("{}/api/games/user/{}", self.base_url, username))
-                    .header("Accept", "application/x-ndjson")
-                    .query(&query),
-            )
-            .await?;
+        let request = self.no_redirect_http
+            .get(format!("{}/api/games/user/{}", self.base_url, username))
+            .header("Accept", "application/x-ndjson")
+            .query(&query);
+        let response = self.send_logged("get_game_history", self.bearer(request)).await?;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            // The request's own timeout bounds this read.
+            let rate_limited = rate_limit_error("get_game_history", &response);
+            let mut response = response;
+            if read_error_reason(&mut response).await.is_some_and(|reason| reason.starts_with("Please only run ")) {
+                return Err(TooManyDownloads.into());
+            }
+            return Err(rate_limited);
+        }
+        if let Some(error) = service_wait_error("get_game_history", &response) {
+            return Err(error);
+        }
+        let resp = Self::check_direct_response("get_game_history", response).await?;
         let body = resp.text().await?;
         // Dropping a broken row can hide the lookahead, while treating the
         // response as empty can misreport an entire archive as exhausted.

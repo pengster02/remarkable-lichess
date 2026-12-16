@@ -545,9 +545,10 @@ lichess.org and its opening explorer:
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent
   rating, a game Lichess no longer has, a page or a game too large to send,
-  PGN export, failed and rate-limited loads, cancelled loads, review with
-  Lichess's suggested lines and both players' summaries, cloud evaluations, a
-  full evaluation queue and one dropped when another review replaces it, a
+  PGN export, failed and rate-limited loads (two downloads already running for
+  the account is no rate limit), cancelled loads, review with Lichess's
+  suggested lines and both players' summaries, cloud evaluations, a full
+  evaluation queue and one dropped when another review replaces it, a
   set-position review proven by the board or kept for it, the opening explorer
   (a Chess960 review looks its positions up in the Lichess database, as
   Masters has no Chess960 games) and saved variations (a damaged file, or

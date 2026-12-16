@@ -8,8 +8,9 @@ use crate::game::session::{ChallengeRules, GameMemory, GameSession};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, starts_from_own_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_missing_challenge_write, lichess_not_found,
-    is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
+    is_rate_limited, is_too_many_downloads, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
     outcome_unknown, seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
+    TOO_MANY_DOWNLOADS_MESSAGE, TOO_MANY_DOWNLOADS_RETRY,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
@@ -2784,6 +2785,12 @@ impl LichessBackend {
                 Err(error) if is_unauthorized(&error) => {
                     report_account_rejection(&replier, &credential_rejected);
                     return;
+                }
+                Err(error) if is_too_many_downloads(&error) => {
+                    // Kept out of the history wait: the next read may go
+                    // as soon as another download ends.
+                    history_failure(request_id, TOO_MANY_DOWNLOADS_MESSAGE.into(),
+                        Some(retry_wait_ms(TOO_MANY_DOWNLOADS_RETRY)))
                 }
                 Err(error) => {
                     if let Some(cooldown) = RetryWait::after_error(&error) {
