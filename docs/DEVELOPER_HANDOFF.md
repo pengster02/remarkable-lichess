@@ -1029,13 +1029,21 @@ Minimum emulator smoke test:
   `chess960` entry of the account's ratings (`SeekScreen.ratingKey`); without
   one the form says "no Chess960 rating yet". A Rematch passes the terms'
   `variant` and `fen` through `playAgain`, and New opponent passes `variant`.
+  New opponent keeps a rated Chess960 game by days rated (the board's
+  `resultRated`), although the terms say casual: lila's challenge rule does
+  not bind a seek (`HookConfig.updateFrom`, `Seek.make`).
   While a Rematch's start applies, its note ("Same Chess960 start as the
   last game.") takes the variant control's place, since the game is either
   From Position or keeps its Chess960 start. In landscape every mode's time
   tiles run four across, and the Opponents range sits in the left column
   under the rating line it is centred on. The right column's rows sit
   `spacingXs` apart. With those, the fullest setup of each mode fits one page
-  on the Move.
+  on the Move. The docked action keeps the right column's width there, and
+  an error sits beside it under the time tiles (`errorBesideAction`), so an
+  error costs the form no height; above the action, a one-line error once
+  pushed the fullest challenge or computer setup onto three pages. In
+  portrait only the fullest Quick pairing (custom clock, chosen side and a
+  range) pages with an error, between whole sections.
 - Keep cosmetic animation out. Explicitly trigger network-heavy analysis panels.
 - Use `DisplayMethodArea.Fast` only for frequently changing regions such as
   clocks; the PC emulator does not reproduce real e-ink waveform behavior.
@@ -1179,7 +1187,9 @@ Minimum emulator smoke test:
   `set_aside: true`, and the position panel says so in plain ink
   (`variationSetAsideNotice`) until the review closes: a damaged file read
   on load, or other replays' lines that left this one no room on save.
-  Replies to another review or another save say nothing.
+  Replies to another review say nothing; a save's reply says so even when
+  a later save has superseded it, as only the save that moved the file
+  carries the flag.
 
 ## Build and deploy to a tablet
 

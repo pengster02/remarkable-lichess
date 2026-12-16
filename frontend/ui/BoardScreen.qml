@@ -3882,9 +3882,15 @@ Rectangle {
     function findNewOpponent() {
         var terms = boardScreen.rematchTerms
         if (!boardScreen.newOpponentOffered) return
+        // The terms' rated follows lila's challenge rule, under which a
+        // Chess960 game by days is never rated. A seek has no such rule
+        // (lila HookConfig.updateFrom keeps the game's rated, and Seek.make
+        // takes it), so a rated Chess960 game by days pairs rated again.
+        var chess960ByDays = terms.variant === "chess960" && terms.days > 0
         boardScreen.playAgain({
             kind: "seek", minutes: terms.minutes, increment: terms.increment, days: terms.days,
-            rated: terms.rated === true, variant: terms.variant || ""
+            rated: terms.rated === true || (chess960ByDays && boardScreen.resultRated === true),
+            variant: terms.variant || ""
         })
     }
 

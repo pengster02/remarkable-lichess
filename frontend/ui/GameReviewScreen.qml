@@ -2365,11 +2365,14 @@ Rectangle {
                 variationStoreState = "failed"
             }
         } else if (msg.type === "ReviewVariationsSaved" || msg.type === "ReviewVariationsSaveFailed") {
-            if (msg.review_id !== reviewRequestId || msg.request_id !== pendingVariationSaveId) return
-            pendingVariationSaveId = 0
-            if (msg.type === "ReviewVariationsSaved") savedReviewVariations = pendingVariationSnapshot
+            if (msg.review_id !== reviewRequestId) return
+            // The file went aside whichever save moved it, even one a later
+            // save has since superseded: only that save's reply says so.
             if (msg.type === "ReviewVariationsSaved" && msg.set_aside === true)
                 variationSetAsideNotice = crowdedSetAsideNotice
+            if (msg.request_id !== pendingVariationSaveId) return
+            pendingVariationSaveId = 0
+            if (msg.type === "ReviewVariationsSaved") savedReviewVariations = pendingVariationSnapshot
             pendingVariationSnapshot = null
             if (msg.type === "ReviewVariationsSaveFailed" && msg.full === true) {
                 markVariationsFull()

@@ -544,14 +544,33 @@ TestCase {
              expected: {username: "Rival", minutes: 10, increment: 5, rated: true, color: "black",
                         fen: testCase.start960, variant: "chess960"}},
             {tag: "new opponent", button: "newOpponentButton", type: "CreateSeek",
-             expected: {minutes: 10, increment: 5, rated: true, color: "random", variant: "chess960"}}
+             expected: {minutes: 10, increment: 5, rated: true, color: "random", variant: "chess960"}},
+            // Lichess rates no Chess960 challenge by days, so the terms say
+            // casual, but a seek by days keeps a rated game rated.
+            {tag: "new opponent by days after a rated game", button: "newOpponentButton", type: "CreateSeek",
+             terms: {days: 3, rated: false}, gameRated: true,
+             expected: {days: 3, rated: true, variant: "chess960"}},
+            {tag: "new opponent by days after a casual game", button: "newOpponentButton", type: "CreateSeek",
+             terms: {days: 3, rated: false}, gameRated: false,
+             expected: {days: 3, rated: false, variant: "chess960"}}
         ]
     }
 
     function test_aChess960GameIsReplayedAsChess960(data) {
         openApp()
-        endpoint.reply(finished({username: "Rival", minutes: 10, increment: 5, rated: true, color: "black",
-                                 fen: start960, variant: "chess960", new_opponent: true}))
+        var terms = data.terms ? Object.assign({username: "Rival", color: "black", fen: start960,
+                                                variant: "chess960", new_opponent: true}, data.terms)
+            : {username: "Rival", minutes: 10, increment: 5, rated: true, color: "black",
+               fen: start960, variant: "chess960", new_opponent: true}
+        var state = finished(terms)
+        if (data.gameRated !== undefined) {
+            state.rated = data.gameRated
+            delete state.white_time_ms
+            delete state.black_time_ms
+            delete state.initial_clock_ms
+            state.game_description = (data.gameRated ? "Rated" : "Casual") + " Correspondence"
+        }
+        endpoint.reply(state)
         var button = resultButton(data.button)
         verify(button.visible && waitForRendering(button))
         tryVerify(function() { return board.resultActionsArmed }, 3000)
