@@ -36,8 +36,28 @@ pub fn widen_send_buffer(fd: RawFd, wanted: usize) -> io::Result<usize> {
     Ok(usize::try_from(granted).unwrap_or(0).saturating_sub(RECORD_OVERHEAD))
 }
 
-/// The process's Unix SOCK_SEQPACKET sockets: AppLoad's own, as the backend
-/// opens no other.
+/// The path a connected Unix socket's peer is bound to.
+fn peer_path(fd: RawFd) -> Option<Vec<u8>> {
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    let status = unsafe { libc::getpeername(fd, &mut address as *mut _ as *mut libc::sockaddr, &mut len) };
+    if status != 0 {
+        return None;
+    }
+    let offset = std::mem::size_of::<libc::sa_family_t>();
+    let path_len = (len as usize).saturating_sub(offset).min(address.sun_path.len());
+    let path: Vec<u8> = address.sun_path[..path_len].iter().map(|&byte| byte as u8).collect();
+    Some(path.split(|&byte| byte == 0).next().unwrap_or_default().to_vec())
+}
+
+/// The socket connected to AppLoad at `path` (the backend's first argument).
+/// AppLoad opens its sockets without close-on-exec, so the backend may hold
+/// others of its own and of other apps' backends; only this one is ours.
+pub fn appload_socket(path: &str) -> Option<RawFd> {
+    seqpacket_sockets().into_iter().find(|&fd| peer_path(fd).is_some_and(|peer| peer == path.as_bytes()))
+}
+
+/// The process's Unix SOCK_SEQPACKET sockets.
 pub fn seqpacket_sockets() -> Vec<RawFd> {
     let Ok(entries) = std::fs::read_dir("/proc/self/fd") else { return Vec::new() };
     let mut fds: Vec<RawFd> = entries
@@ -94,5 +114,37 @@ mod tests {
         assert_eq!(send(ours, fits + 1).unwrap_err().raw_os_error(), Some(libc::EMSGSIZE));
         assert!(seqpacket_sockets().contains(&ours));
         unsafe { libc::close(ours); libc::close(theirs); }
+    }
+
+    // Of the sockets the process holds, only the one connected to AppLoad's
+    // path is picked: a socket pair, or a listener, has no such peer.
+    #[test]
+    fn only_the_socket_connected_to_the_path_is_appload() {
+        let dir = std::env::temp_dir().join(format!("appload-socket-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("router.sock");
+        let _ = std::fs::remove_file(&path);
+        let path_text = path.to_str().unwrap();
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (slot, byte) in address.sun_path.iter_mut().zip(path_text.bytes()) {
+            *slot = byte as libc::c_char;
+        }
+        let _ = std::fs::remove_file(&path);
+        let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        let server = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0) };
+        assert_eq!(unsafe { libc::bind(server, &address as *const _ as *const libc::sockaddr, size) }, 0);
+        assert_eq!(unsafe { libc::listen(server, 1) }, 0);
+        let client = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0) };
+        assert_eq!(unsafe { libc::connect(client, &address as *const _ as *const libc::sockaddr, size) }, 0);
+        let (other, other_peer) = pair();
+        assert_eq!(appload_socket(path_text), Some(client));
+        assert_eq!(appload_socket("/elsewhere.sock"), None);
+        unsafe {
+            for fd in [server, client, other, other_peer] {
+                libc::close(fd);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
