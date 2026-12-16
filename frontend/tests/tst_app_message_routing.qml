@@ -6111,6 +6111,33 @@ TestCase {
         compare(app.accountOngoingGames.length, 2)
     }
 
+    // A games wait keeps what its read said of Lichess's full list: Home
+    // reopened during the wait shows the note with the rows it restores.
+    function test_aGamesWaitKeepsTheNoteOnGamesLeftOut() {
+        app.navigateTo("HomeScreen.qml")
+        var list = []
+        for (var i = 0; i < 50; ++i)
+            list.push({game_id: "full" + ("000" + i).slice(-4), is_my_turn: true, speed: "correspondence"})
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true,
+                        ongoing_games: list, more_on_lichess: true, unlisted_my_turn: 3})
+        var text = "Lichess lists 50 games at a time: 3 more games on your move are not shown."
+        compare(findChild(screen.item, "unlistedGamesNotice").text, text)
+        var sent = endpoint.sentMessages.length
+        findChild(screen.item, "homeGamesRefreshButton").clicked()
+        tryVerify(function() {
+            return endpoint.sentMessages.slice(sent).some(function(message) { return message.type === "RequestHome" })
+        }, 3000)
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), retry_after_ms: 60000,
+                        message: "Lichess is limiting requests.", cached_games: {games: list, age_ms: 0}})
+        verify(screen.item.readState.gamesWait)
+        app.navigateTo("SettingsScreen.qml")
+        app.navigateTo("HomeScreen.qml")
+        compare(screen.item.ongoingGames.length, 50)
+        var notice = findChild(screen.item, "unlistedGamesNotice")
+        verify(notice.visible)
+        compare(notice.text, text)
+    }
+
     // A game that finished while the account stream was down (the tablet
     // asleep) is not replayed on reconnect. On a board the app reads the list
     // again, so Next game stops offering it; Home and a saved wait read

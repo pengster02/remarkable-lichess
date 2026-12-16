@@ -115,8 +115,9 @@ Rectangle {
         ongoingGames.length > 0 ? String(ongoingGames.length) : ""
     // From the newest read (HomeState.more_on_lichess, unlisted_my_turn): a
     // full list may leave games out, and the backend counts those on your
-    // move from Lichess's own count over every game. A cached list says
-    // neither, so only its "50+" shows until the read lands.
+    // move from Lichess's own count over every game. A games wait keeps both
+    // with its rows; a cached list says neither, so only its "50+" shows
+    // until the read lands.
     property bool moreGamesOnLichess: false
     property int unlistedMyTurn: 0
     readonly property string unlistedGamesText: unlistedMyTurn > 0
@@ -303,6 +304,8 @@ Rectangle {
             loadedOnce = true
             loadError = games.message
             ongoingGames = games.games
+            moreGamesOnLichess = games.moreOnLichess === true
+            unlistedMyTurn = games.unlistedMyTurn > 0 ? games.unlistedMyTurn : 0
             correspondenceClocks = games.clocks
             correspondenceNowMs = SteadyClock.now()
             finishedGameIds = games.finished
@@ -1135,6 +1138,7 @@ Rectangle {
             homeScreen.readState.gamesWait = gameRetryDelay.running
                 ? {message: homeScreen.loadError,
                    games: homeScreen.ongoingGames,
+                   moreOnLichess: homeScreen.moreGamesOnLichess, unlistedMyTurn: homeScreen.unlistedMyTurn,
                    clocks: homeScreen.correspondenceClocks, finished: homeScreen.finishedGameIds}
                 : null
         } else if (msg.type === "ChallengesLoadFailed") {

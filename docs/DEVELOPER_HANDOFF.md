@@ -933,8 +933,9 @@ Minimum emulator smoke test:
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
   most lila allows; a full list's count reads "50+", and `HomeState`'s
   `more_on_lichess` and `unlisted_my_turn` put `unlistedGamesNotice` above
-  the rows, naming the games on your move left out; a cached list carries
-  neither, so only its "50+" shows until the read lands). A game a
+  the rows, naming the games on your move left out; a games wait saves both
+  with its rows, while a cached list carries neither, so only its "50+"
+  shows until the read lands). A game a
   start event adds before the next read goes where lila's `Pov.priority`
   would put it: real-time before correspondence, your turn first. Among your
   turns a game with under 30 seconds left (aged to now) stays ahead of it,
@@ -1445,7 +1446,10 @@ Minimum emulator smoke test:
   submission in `waitingChallengeByCorrespondence`, as the hidden form can
   change) stays open for Lichess's two weeks, and so does one whose
   connection was lost, as its game may have started: those say "Stop
-  waiting", and that the friend may still accept.
+  waiting", and that the friend may still accept. Once the account stream
+  has announced the challenge's game (`directGameStartIds`), leaving opens
+  it instead and sends no `CancelMatch`: a cancel would abort it, or leave
+  it unopened once the backend had read the accept.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch
