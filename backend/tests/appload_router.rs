@@ -63,6 +63,7 @@ fn main() {
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
+            a_full_playing_list_says_more_games_are_on_lichess,
             switching_accounts_lets_a_move_on_its_way_be_answered,
             a_computer_game_takes_back_but_offers_no_draw,
             an_incoming_challenge_is_accepted_and_starts_a_game,
@@ -618,6 +619,7 @@ fn signed_in_with(name: &str, prepare: impl FnOnce(&mock_lichess::MockLichess)) 
     let replies = frontend.read_until("Home", |replies| has_type(replies, "HomeState"));
     let home = replies.iter().find(|reply| reply["type"] == "HomeState").unwrap();
     assert!(home.to_string().contains(r#""game_id":"g1""#), "Home lists the game: {home}");
+    assert!(home.get("more_on_lichess").is_none() && home.get("unlisted_my_turn").is_none(), "{home}");
     (lichess, frontend)
 }
 
@@ -893,6 +895,30 @@ fn a_sign_out_lets_a_move_on_its_way_be_answered_first() {
     let requests = lichess.requests();
     assert_eq!(requests.iter().filter(|request| *request == MOVE).count(), 1, "{requests:#?}");
     assert!(requests.iter().any(|request| request == REVOKE), "{requests:#?}");
+}
+
+/// Lichess lists at most 50 games in progress, with a count of every game on
+/// the player's move: a full list says more may be on Lichess, and how many
+/// on the player's move it left out.
+#[cfg(feature = "test-endpoint")]
+fn a_full_playing_list_says_more_games_are_on_lichess() {
+    let (lichess, mut frontend) = signed_in("home-cap");
+    let games: Vec<Value> = (0..50).map(|n| json!({
+        "gameId": format!("c{n:07}"), "fullId": format!("c{n:07}abcd"), "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": true, "isMyTurn": n < 3,
+        "lastMove": "", "perf": "correspondence", "speed": "correspondence", "rated": false, "secondsLeft": 86_400,
+        "source": "friend", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": format!("o{n}"), "username": format!("O{n}"), "rating": 1500},
+    })).collect();
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": games, "nbMyTurn": 7}));
+    frontend.send(json!({"type": "RequestHome", "request_id": 9221}));
+    let replies = frontend.read_until("the full list", |replies| {
+        replies.iter().any(|reply| reply["type"] == "HomeState" && reply["request_id"] == 9221)
+    });
+    let home = replies.into_iter().find(|reply| reply["type"] == "HomeState" && reply["request_id"] == 9221).unwrap();
+    assert_eq!(home["ongoing_games"].as_array().map(Vec::len), Some(50), "{home}");
+    assert_eq!(home["more_on_lichess"], true, "{home}");
+    assert_eq!(home["unlisted_my_turn"], 4, "{home}");
 }
 
 /// Another account signs in while a move and a chat preset are on their way:

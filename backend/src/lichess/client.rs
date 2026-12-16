@@ -38,6 +38,9 @@ const ONE_SHOT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_
 // is already gone by then, so a slow network only delays the revocation note.
 pub const TOKEN_REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const HISTORY_PAGE_SIZE: usize = 20;
+/// The most games lila's playing list holds (Account.doNowPlaying), while
+/// an account may play up to 200 (maxPlaying).
+pub const PLAYING_LIST_LIMIT: usize = 50;
 const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
 const HTTP_ERROR_REASON_LIMIT: usize = 240;
 #[cfg(any(feature = "transport", test))]
@@ -818,15 +821,20 @@ impl LichessClient {
     }
 
     pub async fn get_playing(&self) -> Result<Vec<PlayingGame>> {
-        // One maximal read keeps Lichess's urgent order. The default truncates
-        // at nine, and additional reads repeat the list without a cursor.
+        Ok(self.get_playing_list().await?.now_playing)
+    }
+
+    /// The games in progress with Lichess's count of those on this account's
+    /// move. One maximal read keeps Lichess's urgent order: the default
+    /// truncates at nine, and lila lists no more than PLAYING_LIST_LIMIT,
+    /// with no cursor for the rest.
+    pub async fn get_playing_list(&self) -> Result<PlayingResponse> {
         let resp = self
             .send_with_service_wait("get_playing", self.no_redirect_http
                 .get(format!("{}/api/account/playing", self.base_url))
-                .query(&[("nb", 50)]))
+                .query(&[("nb", PLAYING_LIST_LIMIT)]))
             .await?;
-        let parsed = resp.json::<PlayingResponse>().await?;
-        Ok(parsed.now_playing)
+        Ok(resp.json::<PlayingResponse>().await?)
     }
 
     pub async fn get_user_statuses(&self, user_ids: &[String]) -> Result<Vec<UserStatus>> {

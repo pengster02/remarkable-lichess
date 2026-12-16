@@ -10,12 +10,12 @@ use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_missing_challenge_write, lichess_not_found,
     is_rate_limited, is_seek_already_open, is_too_many_downloads, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
     outcome_unknown, seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
-    TOO_MANY_DOWNLOADS_MESSAGE, TOO_MANY_DOWNLOADS_RETRY,
+    PLAYING_LIST_LIMIT, TOO_MANY_DOWNLOADS_MESSAGE, TOO_MANY_DOWNLOADS_RETRY,
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
     ChallengeResolution, ChallengeResult, ChallengeTerms, ChatLine, EventGame, EventStreamMessage, GameStreamMessage,
-    Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, Variant,
+    Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, PlayingResponse, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
 use crate::lichess::models::{AccountPreferences, GameHistoryFilters, HistoryGame, Perfs};
@@ -6168,8 +6168,13 @@ async fn refresh_home_games(
         return;
     }
     let request_started_at = crate::boot_clock::now();
-    match client.get_playing().await {
-        Ok(games) => {
+    match client.get_playing_list().await {
+        Ok(PlayingResponse { now_playing: games, nb_my_turn }) => {
+            let more_on_lichess = games.len() >= PLAYING_LIST_LIMIT;
+            let listed_my_turn = games.iter().filter(|game| game.is_my_turn).count();
+            let unlisted_my_turn = nb_my_turn
+                .and_then(|all| all.checked_sub(u32::try_from(listed_my_turn).unwrap_or(u32::MAX)))
+                .filter(|&unlisted| unlisted > 0);
             let received_at = crate::boot_clock::now();
             let wifi_connected = wifi_link_state();
             let mut list = game_list.list.lock().expect("home game list lock poisoned");
@@ -6178,7 +6183,9 @@ async fn refresh_home_games(
             }
             let games = games.into_iter().map(ongoing_game_summary).collect();
             let ongoing_games = list.record(request_started_at, received_at, games);
-            send_locked(&replier, &write_lock, &BackendMessage::HomeState { request_id, wifi_connected, ongoing_games });
+            send_locked(&replier, &write_lock, &BackendMessage::HomeState {
+                request_id, wifi_connected, ongoing_games, more_on_lichess, unlisted_my_turn,
+            });
         }
         Err(error) if is_unauthorized(&error) => {
             report_account_rejection(&replier, &credential_rejected);

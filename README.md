@@ -513,14 +513,16 @@ lichess.org and its opening explorer:
   takeback on that game until Lichess shows it, and a board opened again
   learns its answer, even one that landed with no board open: a declined draw
   (only while the board shows the offer it answered, so a later offer still
-  shows), a berserk, a gift Lichess refused), an unknown ending, Home and
-  game-stream outages that are waited out, an account-stream outage, a limit
-  on that stream that holds only its own account, and a token revoked while it
-  reconnects or before a move or any other request, an aborted game Lichess
-  has since removed, a game or challenge id Lichess could not have made
-  (refused unsent), a game that ended while the board was away or that the
-  account stream reported as over while the board reconnects, and action and
-  Home waits that a reloaded screen is told about.
+  shows), a berserk, a gift Lichess refused), an unknown ending, Home (a full
+  list of Lichess's 50 games says more may be on Lichess, and how many on the
+  player's move it left out) and game-stream outages that are waited out, an
+  account-stream outage, a limit on that stream that holds only its own
+  account, and a token revoked while it reconnects or before a move or any
+  other request, an aborted game Lichess has since removed, a game or
+  challenge id Lichess could not have made (refused unsent), a game that ended
+  while the board was away or that the account stream reported as over while
+  the board reconnects, and action and Home waits that a reloaded screen is
+  told about.
 - Home and challenges: several games in progress at once, rating and challenge
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links (one refused to a token without challenge:write told
