@@ -68,7 +68,12 @@ Rectangle {
     onOpeningReviewChanged: if (!openingReview) openingGameId = ""
     onBackendSenderChanged: if (loading) requestFiltered()
     onNextRequestIdChanged: if (loading) requestFiltered()
-    Component.onDestruction: cancelPendingHistory()
+    // A queued reveal returns once the screen is let go (SeekScreen.discarded).
+    property bool discarded: false
+    Component.onDestruction: {
+        gameHistoryScreen.discarded = true
+        cancelPendingHistory()
+    }
 
     function cancelPendingHistory() {
         if (gameHistoryScreen.pendingHistoryRequest > 0 && gameHistoryScreen.backendSender) {
@@ -234,7 +239,7 @@ Rectangle {
     }
 
     function revealOlderFooter() {
-        if (!revealOlderFooterPending) return
+        if (gameHistoryScreen.discarded || !revealOlderFooterPending) return
         revealOlderFooterPending = false
         if (!olderPageNotice || !olderGamesButton.visible || olderButtonInView()) return
         restoredPosition = null

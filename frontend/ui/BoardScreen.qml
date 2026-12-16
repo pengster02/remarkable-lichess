@@ -3336,7 +3336,13 @@ Rectangle {
                 pageByRow: true
                 onDismissed: boardScreen.showMoves = false
 
+                // Closing Moves lets the dialog go, and a queued page move
+                // then returns (SeekScreen.discarded).
+                property bool discarded: false
+                Component.onDestruction: discarded = true
+
                 function focusDisplayedMove() {
+                    if (moveHistoryDialog.discarded) return
                     var index = boardScreen.historyIndex
                     if (index <= 0) return
                     var rowIndex = chessDisplay.moveRowIndex(index, boardScreen.positionHistory[0])

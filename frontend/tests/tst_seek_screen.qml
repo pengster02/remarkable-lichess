@@ -63,6 +63,17 @@ TestCase {
         // Resetting the form above writes it to the session memory; forget
         // it so a screen created by a test starts from the defaults.
         SeekMemory.reset()
+        // An earlier test may have turned or resized the screen, and a
+        // frame (when positioners lay out) comes only if something on screen
+        // changed: lay the screen out now, so taps land on its controls.
+        settleLayout(screenArea)
+    }
+
+    // Positioners place their children before the next frame; settle them
+    // innermost first, as the app's settleLayout does for one retry.
+    function settleLayout(item) {
+        for (var i = 0; i < item.children.length; ++i) settleLayout(item.children[i])
+        if (typeof item.forceLayout === "function") item.forceLayout()
     }
 
     function inPage(item) {
@@ -154,7 +165,6 @@ TestCase {
         var pager = findChild(seek, "seekFlickable")
         var picker = findChild(seek, "seekModePicker")
         var tab = findChild(picker, "seekMode_" + data.mode)
-        verify(waitForRendering(seek))
         mouseClick(tab, tab.width / 2, tab.height / 2)
         compare(seek.mode, data.mode)
         if (data.custom) findChild(seek, "timeControlCustom").clicked()
@@ -330,6 +340,42 @@ TestCase {
             verify(error.y + error.height <= screenBottom(seek) + 0.5)
         } finally {
             seek.formError = ""
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
+
+    // From Qt 6.9 a column stops drawing a row it laid out hidden, and
+    // passes touches by it, until it lays the row out shown. The form's rows
+    // move between the portrait column and the turned screen's two, so a row
+    // hidden in one and shown as the screen turns must still take a tap.
+    function test_rowsShownAsTheScreenTurnsTakeTaps_data() {
+        return [
+            {tag: "back to portrait", from: {w: 1696, h: 858}, to: {w: 960, h: 1600}},
+            {tag: "to landscape", from: {w: 960, h: 1600}, to: {w: 1696, h: 858}}
+        ]
+    }
+
+    function test_rowsShownAsTheScreenTurnsTakeTaps(data) {
+        try {
+            screenArea.width = data.from.w
+            screenArea.height = data.from.h
+            seek.speedRatings = sampleRatings
+            // A rematch from a position hides the variant and the Opponents range.
+            seek.selectMode("challenge")
+            seek.startFen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1"
+            verify(waitForRendering(seek))
+            verify(!findChild(seek, "variantControl").visible)
+            verify(!findChild(seek, "seekRatingRange").visible)
+            // The screen turns and quick pairing opens in the same moment.
+            screenArea.width = data.to.w
+            screenArea.height = data.to.h
+            seek.selectMode("seek")
+            compare(seek.sideBySide, data.to.w > data.to.h)
+            chooseRange(200)
+            chooseVariant("chess960")
+        } finally {
+            seek.startFen = ""
             screenArea.width = 960
             screenArea.height = 1600
         }
@@ -1019,7 +1065,7 @@ TestCase {
         var levels = findChild(seek, "computerLevelControl")
         verify(levels.visible)
         verify(levels.width / 8 >= 96 && levels.height >= 96)
-        mouseClick(levels, levels.width * 7.5 / 8, levels.height / 2)
+        tap(levels, 7.5 / 8)
         compare(seek.computerLevel, 8)
         seek.selectedColor = "black"
         seek.submitComputerGame()

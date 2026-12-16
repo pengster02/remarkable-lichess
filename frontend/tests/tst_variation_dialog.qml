@@ -91,12 +91,12 @@ TestCase {
         var top = panel.y
         var titleTop = title.mapToItem(dialog, 0, 0).y
         var actionTop = action.mapToItem(dialog, 0, 0).y
-        var height = panel.height
+        var panelHeight = panel.height
         findChild(action, "confirmActionPrimary").clicked()
         verify(action.armed)
         verify(findChild(action, "confirmActionCancel").visible)
         wait(30)
-        verify(panel.height > height)
+        verify(panel.height > panelHeight)
         compare(panel.y, top)
         compare(title.mapToItem(dialog, 0, 0).y, titleTop)
         compare(action.mapToItem(dialog, 0, 0).y, actionTop)

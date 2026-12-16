@@ -475,6 +475,41 @@ reach (a text field has both properties, a button all three), and
 boundaries no input can hit. Each test run gets `MEMORY_MB` (3072) of
 address space, so a change that allocates without end stops there.
 
+Newer Qt: the tablet's Qt is newer than Ubuntu's 6.4.2, so run the suite
+under a current release as well:
+
+```bash
+scripts/newer-qt-tests.sh 6.12.1
+```
+
+It takes Qt from the PySide6-Essentials wheel for that release (downloaded
+once into `WORK`, default `/tmp/qt-wheel-VERSION`) and builds a small
+qmltestrunner against it. Arguments after the version go to the runner, such as
+`-input frontend/tests/tst_seek_screen.qml`. The suite passes under 6.8.3,
+6.9.3 and 6.12.1 as under 6.4.2. What changed there:
+- From 6.9, a Column, Row, Grid or Flow stops drawing a child that it laid
+  out hidden or with no size, and lets touches pass through it. It undoes this
+  only when the same positioner lays that child out shown again. A child moved
+  to another positioner keeps the state, blank and untouchable. New game moves
+  its form rows between the portrait column and the turned screen's two, so
+  it lays out the columns on both sides of each move (`settleColumns`).
+  `test_rowsShownAsTheScreenTurnsTakeTaps` fails on 6.9 or later without
+  that, and passes on 6.4 and 6.8 either way. Lay out any new move between
+  positioners the same way, and run its test here.
+- Positioners place children just before a frame, and a frame comes only
+  after something on screen changes. Under 6.4 and 6.8 the New game screen
+  kept drawing frames; under 6.12 it stops. So `verify(waitForRendering(x))`
+  fails when nothing changed, and a click sent right after a row is shown or
+  moved can land on stale geometry, or on a child not yet un-hidden. Tap
+  through a helper that waits for a frame (`tap` in tst_seek_screen.qml), or
+  lay the screen out first (its `init` calls `settleLayout`).
+- A function queued with `Qt.callLater` still runs after main.qml's Loader
+  lets its screen go. On 6.4 it runs to the end: New game, left as it opened,
+  sent its replay as a challenge that no screen showed or would cancel. On
+  6.12 it runs as far as its first method call and logs a TypeError. Queued
+  screen work therefore returns first once the screen's `discarded` is set
+  (in `Component.onDestruction`). Give any new queued call the same check.
+
 Always also run:
 
 ```bash
