@@ -1000,9 +1000,12 @@ Minimum emulator smoke test:
   whose sender stopped pinging for 20 s turns Offline, leaves the list, and
   stays acceptable, and withdrawable, for three hours. The backend keeps one
   whose own connection dropped in `outgoing` itself (`ChallengeList.remembered`,
-  built from the request's terms, so with no rating or title) until it is
-  answered, starts, is withdrawn or the three hours pass; that record is in
-  memory only, so a restart of the app loses it. lila lists by
+  built from the request's terms, so with no rating or title) and withdraws
+  it (`withdraw_lost_challenge`: status read, then cancel, retried with
+  backoff), sending a cached `PendingChallenges` without it once done. The
+  row goes then, or when it is answered, starts, is withdrawn from Home or
+  the three hours pass; it and the withdrawal are in memory only, so a
+  restart of the app loses them. lila lists by
   `challenger.id`, so a link from New game (`/api/challenge/open`, made with
   no challenger) never shows; a link made on the website does, as `open`.
   They show
@@ -1020,10 +1023,12 @@ Minimum emulator smoke test:
   both lists until a read omits it. A failed read keeps the sent rows with
   "Showing the last loaded challenges."; a refused one (no challenge
   permission) clears them with the invitations.
-  The backend answers `ChallengeCancelled` for one Lichess no longer has,
-  and `gone: true` with "This challenge was accepted, and its game has
-  started." for one whose game began (a cancel would abort it): Home shows
-  that message, and the game comes in from the account stream.
+  The backend reads the challenge's status before any cancel, as lila's
+  cancel aborts the game of a challenge just accepted. It answers
+  `ChallengeCancelled` for one Lichess no longer has, or already declined or
+  cancelled, and `gone: true` with "This challenge was accepted, and its
+  game has started." for one whose game began: Home shows that message, and
+  the game comes in from the account stream.
 - Accepting an invitation whose board support is unknown first reads its
   details (`/api/challenge/{id}/show`). While that read waits
   (`challengeDetailsCooldown`, from `details_retry_after_ms` or a replayed
@@ -1483,10 +1488,13 @@ Minimum emulator smoke test:
   for three hours), so the button says "Cancel challenge" and the hint says
   so, from "Sending challenge…" on. A correspondence one (captured at
   submission in `waitingChallengeByCorrespondence`, as the hidden form can
-  change) stays open for Lichess's two weeks, and so does one whose
-  connection was lost, as its game may have started: those say "Stop
-  waiting", and that the friend may still accept and the challenge stays on
-  Home, where Withdraw takes it back. Once the account stream
+  change) stays open for Lichess's two weeks: it says "Stop waiting", and
+  that the challenge stays on Home, where Withdraw takes it back. One whose
+  connection was lost is not withdrawn on leaving either, as its game may
+  have started: the hint says a real-time one is withdrawn once Lichess can
+  be reached (the backend does it, reading its status first), and a
+  correspondence one that the friend may still accept and Home lists it.
+  Once the account stream
   has announced the challenge's game (`directGameStartIds`), leaving opens
   it instead and sends no `CancelMatch`: a cancel would abort it, or leave
   it unopened once the backend had read the accept.
