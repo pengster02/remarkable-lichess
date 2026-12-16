@@ -324,6 +324,11 @@ Rectangle {
     // a decline or a cancel is watched as an ask would be, so the status line
     // names no takeback for it.
     property bool takebackWatchResumed: false
+    // Our proposal withdrawn by a cancel we sent or a move of ours (lila
+    // cancels the mover's own proposal), until a board shows it gone.
+    // Lichess starts the decline's wait for that too (lila Takebacker.no),
+    // so the board does not call it declined.
+    property bool takebackWithdrawnByYou: false
     // A lost answer's message (outcome_unknown), shown only if the wait ends
     // with no board showing the takeback: until then it may have landed.
     property string takebackLostMessage: ""
@@ -342,14 +347,20 @@ Rectangle {
         id: takebackLandingWait
         objectName: "takebackLandingWait"
         interval: 2500
+        // The wait passed while the stream reconnected, and a stream board
+        // came since: the backend's wait ended at that board (its snapshot).
+        property bool overdue: false
+        property bool boardSinceOverdue: false
         onTriggered: {
             if (boardScreen.streamReconnecting) {
+                overdue = true
                 restart()
                 return
             }
             var lost = boardScreen.takebackLostMessage
+            var seen = boardSinceOverdue
             boardScreen.stopTakebackWatch()
-            boardScreen.takebackUnconfirmed = true
+            boardScreen.takebackUnconfirmed = !seen
             if (lost.length > 0) boardScreen.boardNotice = {text: lost, positionBound: true}
             boardScreen.executePendingPremove()
         }
@@ -424,6 +435,7 @@ Rectangle {
         if (msg.from_game_stream === true || Number.isInteger(msg.resolved_move_request_id)) {
             boardScreen.takebackUnconfirmed = false
             boardScreen.lostMoveUnconfirmed = false
+            if (takebackLandingWait.overdue) takebackLandingWait.boardSinceOverdue = true
         }
         if (boardScreen.lostMoveWatch !== null && msg.from_game_stream === true)
             boardScreen.settleLostMove(boardScreen.fenPly(msg.fen) > boardScreen.lostMoveWatch.ply)
@@ -442,11 +454,14 @@ Rectangle {
     }
 
     function watchTakeback(fen, resumed) {
+        boardScreen.takebackWithdrawnByYou = false
         boardScreen.takebackWatchPly = boardScreen.fenPly(fen)
         boardScreen.takebackWatchResumed = resumed === true
         boardScreen.takebackLanded = false
         boardScreen.takebackAwaitingBoard = false
         takebackLandingWait.stop()
+        takebackLandingWait.overdue = false
+        takebackLandingWait.boardSinceOverdue = false
     }
 
     // A game change, a finished game or a failed stream ends every takeback
@@ -454,6 +469,7 @@ Rectangle {
     function forgetTakebackRequest() {
         boardScreen.stopTakebackWatch()
         boardScreen.takebackUnconfirmed = false
+        boardScreen.takebackWithdrawnByYou = false
         boardScreen.answeredOfferWatch = null
     }
 
@@ -474,6 +490,8 @@ Rectangle {
         boardScreen.takebackLanded = false
         boardScreen.takebackAwaitingBoard = false
         takebackLandingWait.stop()
+        takebackLandingWait.overdue = false
+        takebackLandingWait.boardSinceOverdue = false
     }
 
     // A takeback request answered. A refusal, a decline or a cancel moves
@@ -492,6 +510,8 @@ Rectangle {
         if (offer !== null)
             boardScreen.answeredOfferWatch = completed ? {ply: offer.ply, answered: true} : null
         var lost = !completed && msg.outcome_unknown === true && asks
+        // A cancel Lichess refused left our proposal standing.
+        if (!completed && msg.outcome_unknown !== true && !asks) boardScreen.takebackWithdrawnByYou = false
         if ((completed || lost) && !boardScreen.takebackLanded && asks) {
             boardScreen.takebackAwaitingBoard = true
             takebackLandingWait.restart()
@@ -1466,6 +1486,10 @@ Rectangle {
         }, action, {intent: intent})
         if (sent && action === "Takeback" && (intent === "accept" || intent === "decline") &&
                 boardScreen.takebackOfferedByOpponent) boardScreen.watchAnsweredOffer(boardScreen.liveFen)
+        // A cancel, or a decline while ours stands (Lichess cancels ours
+        // first), withdraws our proposal: no opponent's no.
+        if (sent && action === "Takeback" && !asks && boardScreen.takebackOfferedByYou)
+            boardScreen.takebackWithdrawnByYou = true
         // As lila's takebackYes, which proposes and accepts: the premove and
         // the game's piece choice planned on the move going back are dropped.
         // Explore's own picker is not the game's.
@@ -4130,6 +4154,7 @@ Rectangle {
                 boardScreen.streamReconnecting = !msg.game_stream_connected
                 if (msg.game_stream_connected) boardScreen.streamWaitReason = ""
             }
+            var previousLiveFen = boardScreen.liveFen
             var positionChanged = boardScreen.liveFen !== msg.fen ||
                 gameChanged
             var positionIdentityChanged = Number.isInteger(boardScreen.livePositionId) &&
@@ -4338,10 +4363,19 @@ Rectangle {
             boardScreen.drawOfferedByOpponent = msg.draw_offered_by_opponent || false
             boardScreen.takebackOfferedByOpponent = msg.takeback_offered_by_opponent || false
             // Our proposal gone, with the wait Lichess starts only after a
-            // decline (lila TakebackState), is the opponent's no.
+            // decline (lila TakebackState), is the opponent's no, unless we
+            // withdrew it: a cancel, or a move of ours (lila cancels the
+            // mover's own proposal), which new plies take in if any is ours.
+            var addedPlies = boardScreen.fenPly(msg.fen) - boardScreen.fenPly(previousLiveFen)
+            var ownMoveCame = addedPlies >= 2 || (addedPlies === 1 && msg.turn !== boardScreen.yourColor)
             var takebackDeclined = !gameChanged && boardScreen.takebackOfferedByYou &&
+                !boardScreen.takebackWithdrawnByYou && !ownMoveCame &&
                 msg.takeback_offered_by_you !== true && msg.can_offer_takeback !== true &&
                 typeof msg.takeback_available_in_ms === "number" && msg.takeback_available_in_ms > 0
+            // A board that brings our move with the proposal still on (the
+            // backend's prediction) is followed by Lichess dropping it.
+            if (msg.takeback_offered_by_you !== true) boardScreen.takebackWithdrawnByYou = false
+            else if (ownMoveCame && !gameChanged) boardScreen.takebackWithdrawnByYou = true
             boardScreen.drawOfferedByYou = msg.draw_offered_by_you || false
             boardScreen.takebackOfferedByYou = msg.takeback_offered_by_you || false
             boardScreen.canAbort = msg.can_abort || false
