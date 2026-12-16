@@ -1190,7 +1190,12 @@ Minimum emulator smoke test:
   on load, or other replays' lines that left this one no room on save.
   Replies to another review say nothing; a save's reply says so even when
   a later save has superseded it, as only the save that moved the file
-  carries the flag.
+  carries the flag. The replay whose lines went aside learns it too: the
+  ledger keeps a short `kept_aside` list of those roots' keys (`ply` and
+  `fen`, no lines), and `ReviewVariations` for a replay matching one carries
+  `kept_aside: true`, worded on the same notice. Another replay's save
+  carries the keys forward, the replay's own save clears its own, and the
+  keys are the first thing dropped if a ledger would pass the size limit.
 
 ## Build and deploy to a tablet
 

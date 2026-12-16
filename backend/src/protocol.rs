@@ -1675,11 +1675,15 @@ pub enum BackendMessage {
     // `set_aside`: this game's saved variations could not be used whole (an
     // unreadable file, or other replays' roots that left this one no room)
     // and were kept under another name; these start afresh or stand alone.
+    // `kept_aside`: some of this replay's lines were kept under another name
+    // when another replay of the game saved and found no room for them.
     ReviewVariations {
         review_id: u32,
         variations: ReviewVariations,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         set_aside: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        kept_aside: bool,
     },
     ReviewVariationsLoadFailed { review_id: u32, message: String },
     ReviewVariationsSaved {

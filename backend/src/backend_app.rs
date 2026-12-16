@@ -2941,9 +2941,9 @@ impl LichessBackend {
             });
         };
         Some(match variations::load(config_dir, account_id, &scope.game_id, &archive_line.fens) {
-            Ok((variations, set_aside)) => {
+            Ok(variations::Loaded { variations, set_aside, kept_aside }) => {
                 scope.loaded_variations = true;
-                BackendMessage::ReviewVariations { review_id, variations, set_aside }
+                BackendMessage::ReviewVariations { review_id, variations, set_aside, kept_aside }
             }
             Err(error) => {
                 scope.loaded_variations = false;
@@ -8957,6 +8957,32 @@ mod review_variation_reply_tests {
     }
 
     #[test]
+    fn a_replay_whose_lines_went_aside_is_told_on_load_until_it_saves() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-review-kept-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut backend = backend_with_review(&dir, true);
+        assert!(matches!(backend.save_variations_reply(7, 1, knight_shuffle(2)).unwrap(),
+            BackendMessage::ReviewVariationsSaved { set_aside: false, .. }));
+        let ledger = std::fs::read_dir(dir.join("review-variations-v1")).unwrap()
+            .map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|ext| ext == "json")).unwrap();
+        let lines = knight_shuffle(2);
+        // As another replay's crowded save leaves it: these lines' root keyed.
+        let written = serde_json::json!({"positions": lines.positions, "kept_aside": [{"ply": 0, "fen": START}]});
+        std::fs::write(&ledger, written.to_string()).unwrap();
+        let reply = backend.load_variations_reply(7).unwrap();
+        assert!(matches!(&reply, BackendMessage::ReviewVariations { set_aside: false, kept_aside: true, variations, .. }
+            if *variations == lines), "{reply:?}");
+        let sent = serde_json::to_string(&reply).unwrap();
+        assert!(sent.contains("\"kept_aside\":true") && !sent.contains("set_aside"), "{sent}");
+        assert!(matches!(backend.save_variations_reply(7, 2, knight_shuffle(4)).unwrap(),
+            BackendMessage::ReviewVariationsSaved { request_id: 2, set_aside: false, .. }));
+        let reply = backend.load_variations_reply(7).unwrap();
+        assert!(matches!(&reply, BackendMessage::ReviewVariations { kept_aside: false, .. }), "{reply:?}");
+        assert!(!serde_json::to_string(&reply).unwrap().contains("kept_aside"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_unreadable_ledger_is_set_aside_and_one_unopenable_is_reported() {
         let dir = std::env::temp_dir().join(format!("rm-lichess-review-unreadable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -8970,9 +8996,10 @@ mod review_variation_reply_tests {
 
         // The review starts afresh and says so; the damaged file is kept.
         let reply = backend.load_variations_reply(7).unwrap();
-        assert!(matches!(&reply, BackendMessage::ReviewVariations { review_id: 7, variations, set_aside: true }
+        assert!(matches!(&reply, BackendMessage::ReviewVariations { review_id: 7, variations, set_aside: true, kept_aside: false }
             if variations.positions.is_empty()), "{reply:?}");
-        assert!(serde_json::to_string(&reply).unwrap().contains("\"set_aside\":true"));
+        let sent = serde_json::to_string(&reply).unwrap();
+        assert!(sent.contains("\"set_aside\":true") && !sent.contains("kept_aside"), "{sent}");
         let saved = backend.save_variations_reply(7, 2, knight_shuffle(4)).unwrap();
         assert!(matches!(saved, BackendMessage::ReviewVariationsSaved { request_id: 2, set_aside: false, .. }));
         assert!(!serde_json::to_string(&saved).unwrap().contains("set_aside"));

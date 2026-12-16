@@ -6330,7 +6330,8 @@ TestCase {
     // says so: a damaged file on load, or other replays' lines that left no
     // room on save. The board says what became of the earlier lines.
     function test_aLedgerSetAsideIsSaidOnTheBoard_data() {
-        return [{tag: "unreadable on load", on: "load"}, {tag: "crowded on save", on: "save"}]
+        return [{tag: "unreadable on load", on: "load"}, {tag: "crowded on save", on: "save"},
+                {tag: "kept aside by another replay", on: "kept"}]
     }
 
     function test_aLedgerSetAsideIsSaidOnTheBoard(data) {
@@ -6346,15 +6347,18 @@ TestCase {
             "They were kept aside in another file, and new lines save afresh."
         var crowded = "Saved variations from other replays of this game left no room. " +
             "They were kept aside in another file, and this replay's lines are saved."
+        var kept = "Saved variations for this replay were kept aside in another file " +
+            "when another replay of this game needed the room."
+        var said = data.on === "load" ? unreadable : data.on === "kept" ? kept : crowded
         verify(!notice.visible)
         endpoint.reply({type: "ReviewVariations", review_id: reviewId + 1, variations: {positions: []},
                         set_aside: true})
         verify(!notice.visible, "another review's ledger says nothing here")
         endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: []},
-                        set_aside: data.on === "load"})
+                        set_aside: data.on === "load", kept_aside: data.on === "kept"})
         compare(review.variationStoreState, "ready")
-        compare(notice.visible, data.on === "load")
-        if (data.on === "load") compare(notice.text, unreadable)
+        compare(notice.visible, data.on !== "save")
+        if (data.on !== "save") compare(notice.text, said)
 
         var e6 = "rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
         var root = {ply: 1, fen: e4, nodes: [{parent: null, san: "e5", fen: e5}]}
@@ -6370,7 +6374,7 @@ TestCase {
         verify(save.request_id !== first.request_id)
         endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId + 1, request_id: first.request_id,
                         set_aside: true})
-        compare(notice.visible, data.on === "load", "another review's save says nothing here")
+        compare(notice.visible, data.on !== "save", "another review's save says nothing here")
         // The superseded save is the one that moved the file: only its
         // reply says so, and the board still does.
         endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: first.request_id,
@@ -6381,7 +6385,7 @@ TestCase {
         // A later save with nothing set aside keeps the notice: the earlier
         // lines are still in that other file.
         verify(notice.visible)
-        compare(notice.text, data.on === "load" ? unreadable : crowded)
+        compare(notice.text, data.on === "save" ? crowded : said)
         compare(review.savedReviewVariations, {positions: [grown]})
         compare(review.variationStorageError, "")
         verify(waitForRendering(review))

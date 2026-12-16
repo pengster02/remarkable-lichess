@@ -266,8 +266,9 @@ Settings already saved on the tablet are never replaced.
 - On-demand cached Lichess cloud evaluation with a SAN best line
 - On-demand master and rated-game opening statistics with playable moves
 - Local PGN export with the original Lichess tags, clocks, and annotations
-- Explore mode with locally saved variation branches (a damaged file is
-  kept aside under another name, and the board says so)
+- Explore mode with locally saved variation branches (a damaged file, or
+  another replay's lines that left no room, is kept aside under another
+  name, and the board of each replay concerned says so)
 
 **Built for the device**
 - Dark-first high-contrast palette, e-ink-focused sizing, minimal animation
