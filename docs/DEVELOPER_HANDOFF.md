@@ -1013,12 +1013,11 @@ Minimum emulator smoke test:
   the status line says "Takeback declined" beside the live line until the
   position changes, as lila tells the proposer (`Takebacker.no`); the
   backend forwards no system chat lines, which is where Lichess says it.
-  Lichess starts the same wait when we withdraw the proposal: a cancel we
-  sent (`takebackWithdrawnByYou`, also set by a decline while ours stands,
-  which Lichess applies to ours first), or a move of ours, since lila
-  cancels the mover's own proposal (`postHumanOrBotPlay`). A board whose new
-  plies take in a move of ours, or that follows one bringing our move with
-  the proposal still on (the backend's own prediction), says nothing. The
+  The opponent's move declines it too (lila `MovePlayer.postHumanOrBotPlay`
+  says no to the mover's opponent's proposal and draw offer); our own move
+  leaves it standing. Lichess starts the same wait when we cancel it
+  (`takebackWithdrawnByYou`, also set by a decline while ours stands, which
+  Lichess applies to ours first), so that board says nothing. The
   correspondence gift waits on `give_time_available_in_ms` (the opponent's
   first hour, lila Moretimer) in `giveTimeWait`, but the board does not turn
   the action on itself: the hour runs through the tablet's sleep and the
