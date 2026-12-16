@@ -470,17 +470,18 @@ on the tablet between taps, and no collection is forced. It reads the
 process's resident memory every 50 rounds and fails if it grows more than
 `GROWTH` megabytes (default 16) past round 50. On Qt 6.4.2 it holds at
 118–127 MB over 800 rounds; a planted leak of 200 KB a round fails it within
-300, on 6.12.1 too. On 6.12.1 it creeps: 141 MB at round 50, 165 at 800 and
-192 at 2400, with steps of about 11 MB at rounds 500 and 1000 as the
-collector's heap grows; 6.8.3 is much the same (137 MB at round 50, 170 at
-750). Collecting in one go (`QV4_GC_TIMELIMIT=0`) the same 2400 rounds go
-from 123 to 148 MB, about 11 KB a round, which 6.4.2 does not show. Leaving
-screens out of the round finds it in opening Review: without Review it is
-flat, and History alone, Home, New game, Settings and the live board add
-nothing. The reviewed games rotate over five IDs, and heaptrack finds no
-allocation the app holds (2.3 MB still allocated at exit after 600
-openings, spread over Qt's own code). At 5–11 KB an opening, a hundred
-reviews cost about a megabyte. Run it there with `GROWTH=40`. Driving screens with no event loop between them (one long
+300, on 6.12.1 too. On 6.12.1 it holds at 131–134 MB over 2400 rounds.
+It used to creep there (141 MB at round 50, 192 at 2400; 6.8.3 much the
+same), and a soak of Review alone found why: 4000 openings went from 87 to
+255 MB, about 40 KB each, with no sign of levelling off. The functions
+main.qml handed Review in `setSource`'s property map (the cooldown bindings
+and the way back to History) outlive the screen on Qt 6.8 and later, together
+with the scope they were made in, which was the GameMoves handler with the
+reply's moves and positions and the History screen. Functions assigned in
+the Loader's `onLoaded` go with the screen, so Review gets them there now
+(`reviewReturnVisit` carries the visit across), and 2000 openings hold at
+100–101 MB from the 250th on. Give a screen functions in `onLoaded`, never in
+`setSource`'s map. Driving screens with no event loop between them (one long
 JavaScript loop) keeps every closed screen until the loop yields, about
 1.4 GB after 50 rounds: that is the test's doing, not the app's. The backend's
 own soak is `ROUTER_SOAK` (backend/tests/appload_router.rs).
@@ -573,6 +574,12 @@ qmltestrunner against it. Arguments after the version go to the runner, such as
   seconds apart, so the soak now runs the event loop for `PAUSE` (50 ms)
   between rounds. 10 ms was not enough. The app runs inside xochitl's
   process and cannot set the collector's environment.
+- From 6.8 a function given to a screen in Loader `setSource`'s property
+  map, a `Qt.binding` included, outlives the screen together with the scope
+  it was made in; one assigned in `onLoaded` goes with the screen. Review got
+  its cooldown bindings and way back to History that way from the GameMoves
+  handler and kept about 40 KB an opening without end (the screen soak
+  section has the figures). Give screens functions in `onLoaded` only.
 
 Always also run:
 
