@@ -220,6 +220,45 @@ TestCase {
         compare(findChild(state, "historyEmptyTitle").text, "No finished games yet.")
     }
 
+    // "Load older games" alone on the last page: the empty last reply takes
+    // that page away, and the view shows the new last page with "No older
+    // games." on it. The pager used to fall back to page 1 there.
+    function test_theEndNoticeShowsAfterAFooterOnlyLastPage() {
+        var pager = findChild(history, "historyList")
+        var notice = findChild(history, "historyEndNotice")
+        var button = findChild(history, "loadOlderGamesButton")
+        var games = []
+        for (var i = 0; i < 20; i++)
+            games.push({game_id: "g" + i, opponent_name: "Opponent " + i, result: "draw"})
+        var footerOnly = 0
+        for (var h = 1100; h <= 1900; h += 23) {
+            height = h
+            history.requestFiltered()
+            history.handleMessage({type: "GameHistory", request_id: sentMessages[sentMessages.length - 1].request_id,
+                                   games: games, next_cursor: {until_ms: 1}})
+            verify(waitForRendering(pager))
+            pager.lastPage()
+            var lastCardBottom = 0
+            var column = button.parent
+            for (var k = 0; k < column.children.length; k++) {
+                var child = column.children[k]
+                if (child !== button && child.visible && child.height > 50)
+                    lastCardBottom = Math.max(lastCardBottom, child.y + child.height)
+            }
+            if (lastCardBottom > pager.contentY + 0.5) continue
+            footerOnly++
+            history.loadOlderGames()
+            history.handleMessage({type: "GameHistory", request_id: sentMessages[sentMessages.length - 1].request_id,
+                                   games: []})
+            verify(waitForRendering(pager))
+            verify(notice.visible)
+            verify(pager.currentPage > 1, "height " + h)
+            compare(pager.currentPage, pager.pageCount, "height " + h)
+            verify(pager.shows(notice.y, notice.height), "height " + h)
+        }
+        verify(footerOnly > 0)
+    }
+
     function loadGames(games) {
         history.requestFiltered()
         var request = sentMessages[sentMessages.length - 1].request_id

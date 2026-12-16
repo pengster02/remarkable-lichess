@@ -825,6 +825,136 @@ TestCase {
         verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
     }
 
+    // The opponent's move declines our proposal, and a premove fires on
+    // that board: the decline is drawn with our move and stays until the
+    // opponent's next move, rather than going before it is ever shown.
+    function test_aDeclineStaysThroughAPremove() {
+        var proposing = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        board.premovesEnabled = true
+        board.onBoardGesture("d2", "d4")
+        verify(board.pendingPremove !== null)
+
+        var declined = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+        declined.position_id = 6
+        declined.takeback_available_in_ms = 10000
+        declined.legal_moves = [{from: "d2", to: "d4", promotion: null}, {from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(declined)
+        compare(sentMoves().length, 1)
+        verify(board.topStatusText().indexOf("Takeback declined") >= 0, board.topStatusText())
+
+        var afterD4 = "r1bqkbnr/pppp1ppp/2n5/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq - 0 3"
+        var played = state([start, afterE4, afterE5, afterNf3, afterNc6, afterD4], ["e4", "e5", "Nf3", "Nc6", "d4"],
+                           "black")
+        played.position_id = 7
+        played.takeback_available_in_ms = 9000
+        played.resolved_move_request_id = sentMoves()[0].request_id
+        endpoint.reply(played)
+        compare(board.topStatusText(), "Waiting for opponent · Takeback declined")
+        // The backend's echo of the same position keeps it.
+        endpoint.reply(Object.assign({}, played, {from_game_stream: true, resolved_move_request_id: undefined}))
+        compare(board.topStatusText(), "Waiting for opponent · Takeback declined")
+
+        var afterExd4 = "r1bqkbnr/pppp1ppp/2n5/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4"
+        var replied = state([start, afterE4, afterE5, afterNf3, afterNc6, afterD4, afterExd4],
+                            ["e4", "e5", "Nf3", "Nc6", "d4", "exd4"], "white")
+        replied.position_id = 8
+        replied.takeback_available_in_ms = 8000
+        endpoint.reply(replied)
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+    }
+
+    // The premove's first board already has the opponent's reply (a
+    // reconnect's snapshot with both moves): the decline goes with it.
+    function test_aDeclineGoesWhenThePremovesFirstBoardIsTheirReply() {
+        var proposing = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        board.premovesEnabled = true
+        board.onBoardGesture("d2", "d4")
+        var declined = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+        declined.position_id = 6
+        declined.takeback_available_in_ms = 10000
+        declined.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        endpoint.reply(declined)
+        compare(sentMoves().length, 1)
+        verify(board.topStatusText().indexOf("Takeback declined") >= 0, board.topStatusText())
+        var afterD4 = "r1bqkbnr/pppp1ppp/2n5/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq - 0 3"
+        var afterExd4 = "r1bqkbnr/pppp1ppp/2n5/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4"
+        var replied = state([start, afterE4, afterE5, afterNf3, afterNc6, afterD4, afterExd4],
+                            ["e4", "e5", "Nf3", "Nc6", "d4", "exd4"], "white")
+        replied.position_id = 8
+        replied.takeback_available_in_ms = 8000
+        replied.from_game_stream = true
+        replied.resolved_move_request_id = sentMoves()[0].request_id
+        endpoint.reply(replied)
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+    }
+
+    // A move made by hand after the decline was shown ends it, as before.
+    function test_aDeclineGoesWithAMoveMadeByHand() {
+        var proposing = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        var declined = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+        declined.position_id = 6
+        declined.takeback_available_in_ms = 10000
+        declined.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        endpoint.reply(declined)
+        verify(board.topStatusText().indexOf("Takeback declined") >= 0, board.topStatusText())
+        verify(board.submitMove("d2", "d4", null))
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+    }
+
+    // Our cancel's answer comes first (completed, or lost), then Lichess's
+    // board for it: ours gone, with the wait it starts. A later Takeback
+    // request at that position, refused for its own reason, says no decline.
+    function test_aLaterTakebackRefusalSaysNoDecline_data() {
+        return [{tag: "cancel completed; a later decline of theirs refused", first: "completed", later: "decline"},
+                {tag: "cancel lost; a later decline of theirs refused", first: "lost", later: "decline"},
+                {tag: "cancel completed; a later offer held by a wait", first: "completed", later: "offer"}]
+    }
+
+    function test_aLaterTakebackRefusalSaysNoDecline(row) {
+        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, 1)
+        endpoint.reply({type: row.first === "completed" ? "GameActionCompleted" : "GameActionFailed",
+                        game_id: "selected", action: "Takeback", request_id: sentTakebacks()[0].request_id,
+                        message: "Lichess didn't answer in time.", outcome_unknown: row.first === "lost"})
+        compare(board.pendingActionRequest, null)
+        endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false, takeback_available_in_ms: 10000}))
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+        compare(board.takebackGoneBeforeCancel, null)
+        if (row.later === "decline") {
+            endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false,
+                                                         takeback_offered_by_opponent: true,
+                                                         takeback_available_in_ms: 9000}))
+            verify(board.takebackOfferedByOpponent)
+            board.requestOfferAction("Takeback", "decline")
+        } else {
+            endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false, can_offer_takeback: true}))
+            board.requestOfferAction("Takeback", "offer")
+        }
+        compare(sentTakebacks().length, 2)
+        var failure = {type: "GameActionFailed", game_id: "selected", action: "Takeback",
+                       request_id: sentTakebacks()[1].request_id, message: "Offer changed."}
+        if (row.later === "offer") {
+            failure.message = "Lichess is limiting game actions."
+            failure.retry_after_ms = 30000
+            failure.wait_reason = "rate_limited"
+        }
+        endpoint.reply(failure)
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+    }
+
     // A cancel refused once the position has moved on, or one whose answer
     // was lost, says no decline: the refusal's own words stand.
     function test_aLateCancelRefusalSaysNoDecline_data() {
