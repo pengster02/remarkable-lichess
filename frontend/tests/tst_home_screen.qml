@@ -375,7 +375,7 @@ TestCase {
             {tag: "one day", fields: {time_control: "correspondence", days_per_turn: 1}, label: "1 day per move"},
             {tag: "three days", fields: {time_control: "correspondence", days_per_turn: 3}, label: "3 days per move"},
             {tag: "missing days", fields: {time_control: "correspondence"}, label: "Correspondence"},
-            {tag: "unlimited", fields: {time_control: "unlimited"}, label: "Untimed"},
+            {tag: "unlimited", fields: {time_control: "unlimited"}, label: "Unlimited"},
             {tag: "unknown typed control", fields: {time_control: "future", limit_seconds: 600, increment_seconds: 0},
                 label: "Time control unavailable"},
             {tag: "missing legacy control", fields: {limit_seconds: null, increment_seconds: null},

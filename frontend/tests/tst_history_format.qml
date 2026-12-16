@@ -114,7 +114,7 @@ TestCase {
             {tag: "correspondence", game: {speed: "correspondence", days_per_turn: 3},
                 label: "Correspondence · 3 days"},
             {tag: "one day", game: {speed: "correspondence", days_per_turn: 1}, label: "Correspondence · 1 day"},
-            {tag: "unlimited correspondence", game: {speed: "correspondence"}, label: "Correspondence"},
+            {tag: "unlimited correspondence", game: {speed: "correspondence"}, label: "Correspondence · Unlimited"},
             {tag: "older backend", game: {speed: "blitz"}, label: "Blitz"},
             {tag: "terms without a speed", game: {clock_initial_seconds: 180, clock_increment_seconds: 2},
                 label: "3+2"},
@@ -125,7 +125,7 @@ TestCase {
                 clock_increment_seconds: 2}, label: "Blitz"},
             {tag: "text clock", game: {speed: "blitz", clock_initial_seconds: "180", clock_increment_seconds: 2},
                 label: "Blitz"},
-            {tag: "zero days", game: {speed: "correspondence", days_per_turn: 0}, label: "Correspondence"},
+            {tag: "zero days", game: {speed: "correspondence", days_per_turn: 0}, label: "Correspondence · Unlimited"},
             {tag: "days beside half a clock", game: {speed: "correspondence", clock_initial_seconds: 180,
                 days_per_turn: 3}, label: "Correspondence · 3 days"},
             {tag: "nothing known", game: {}, label: ""}
