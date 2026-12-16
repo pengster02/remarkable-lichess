@@ -1252,6 +1252,37 @@ the log. The script lists the packages it needs. It does not run the QML
 frontend, the e-ink screen, AppLoad, Wi-Fi or sleep, so it does not replace
 the pass on the tablet below.
 
+The AppLoad PC emulator runs the rest: the packaged `resources.rcc` loaded
+by AppLoad itself, with the backend on AppLoad's socket. To reach the
+signed-in screens without a real account, build the backend with
+`--features transport,test-endpoint` (never shipped: it refuses
+`production`) and point `REMARKABLE_LICHESS_TEST_BASE_URL` at a local
+stand-in for Lichess. The routes Home and a board need are the ones the
+router harness's `signed_in` fixture serves (`backend/tests/appload_router.rs`):
+
+- `GET /api/account`
+- `POST /api/token/test`
+- `GET /api/account/playing`
+- `GET /api/challenge`
+- `GET /api/users/status`
+- `GET /api/account/preferences`
+- the event stream, and the game's board stream with a `POST` per move
+
+A pass on 2026-12-16 (Qt 6.4.2, current upstream AppLoad through
+`build-appload.sh`) found no warning from the app's QML:
+
+- Signed out, it opened on the QR sign-in, and on the token form when asked.
+- A made-up token typed in was refused by lichess.org, and the board said so.
+- Signed in against a stand-in, Home listed the game and every rating.
+- The game opened, and moves tapped on the board went out, with the
+  opponent's reply arriving on the stream.
+- Game actions and the in-place resign confirmation fit the window, and
+  backing out sent nothing.
+- Stopping AppLoad ended the backend.
+
+This does not cover e-ink, xochitl's input or the tablet's own AppLoad
+build.
+
 ## Highest-value remaining work
 
 A final real-device pass for ghosting, latency, physical touch size, and
