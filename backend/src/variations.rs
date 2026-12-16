@@ -597,6 +597,44 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    // One root is keyed once, however the record came to repeat it, and a
+    // record past its limit counts as none rather than being read in part.
+    #[test]
+    fn the_record_keys_each_root_once_and_ignores_one_too_large() {
+        let dir = test_directory();
+        let account = "alice";
+        let game = "example";
+        let original = [START.into(), E4.into()];
+        let corrected = [START.into(), D4.into()];
+        let file = path(&dir, account, game);
+        let record = kept_aside_path(&file);
+        let key = RootKey { ply: 1, fen: E4.into() };
+        let raw = |record: &Path| serde_json::from_slice::<Vec<serde_json::Value>>(&fs::read(record).unwrap()).unwrap();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let repeated = serde_json::json!([key, {"ply": 1, "fen": E4.replace(" - 0 1", " e3 0 1")}, "junk", key]);
+        fs::write(&record, repeated.to_string()).unwrap();
+        assert_eq!(read_kept_aside(&file), std::slice::from_ref(&key));
+
+        // A crowded save keys a root the record already holds: still once.
+        let moves = ["Nf6", "Nf3", "Ng8", "Ng1"];
+        let long = |fen| ReviewVariations { positions: vec![branch(1, fen, moves.into_iter().cycle().take(650))] };
+        fs::write(&record, serde_json::json!([key]).to_string()).unwrap();
+        assert!(!save(&dir, account, game, &original, long(E4)).unwrap());
+        assert!(!record.exists(), "the replay's own save answered its key");
+        fs::write(&record, serde_json::json!([key]).to_string()).unwrap();
+        assert!(save(&dir, account, game, &corrected, long(D4)).unwrap());
+        assert_eq!(raw(&record), [serde_json::to_value(&key).unwrap()]);
+        assert!(load(&dir, account, game, &original).unwrap().kept_aside);
+
+        // Valid JSON one byte past the limit, so only the limit refuses it.
+        let mut bytes = serde_json::to_vec(&[&key]).unwrap();
+        bytes.resize(MAX_KEPT_ASIDE_BYTES + 1, b' ');
+        fs::write(&record, bytes).unwrap();
+        assert!(read_kept_aside(&file).is_empty());
+        assert!(!load(&dir, account, game, &original).unwrap().kept_aside);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn lines(variations: &ReviewVariations) -> Loaded {
         Loaded { variations: variations.clone(), ..Loaded::default() }
     }
