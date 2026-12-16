@@ -55,6 +55,7 @@ fn main() {
             a_late_seek_announcement_offers_a_new_opponent,
             a_rate_limited_move_says_to_wait_and_is_not_retried,
             a_seek_is_matched_and_a_cancelled_seek_is_withdrawn,
+            a_correspondence_seek_is_outside_the_real_time_seek_limit,
             history_pages_without_repeats_and_exports_pgn_unchanged,
             a_finished_game_opens_in_review_with_cloud_evaluations,
             chat_presets_opponent_lines_and_a_claimed_win,
@@ -63,6 +64,7 @@ fn main() {
             castling_posts_the_kings_move_and_chess960_takes_the_rook,
             a_correspondence_promotion_from_a_set_position,
             garbled_stream_lines_leave_the_game_playable,
+            a_move_in_a_frame_not_read_is_fetched_again,
             challenges_to_a_friend_by_link_and_declined,
             a_pasted_token_signs_in_and_settings_survive_a_restart,
             a_first_sign_in_starts_from_the_accounts_lichess_preferences,
@@ -5566,6 +5568,75 @@ fn challenges_to_a_friend_by_link_and_declined() {
     assert_eq!(declined["challenge_id"], "in1", "{declined}");
     let declines = lichess.requests().iter().filter(|request| request.ends_with("/decline")).count();
     assert_eq!(declines, 1, "declined once: {:#?}", lichess.requests());
+}
+
+/// lila limits real-time seeks with computer games (setupPost) but posts a
+/// correspondence seek with no limit (Setup.boardApiHook): a real-time
+/// seek's wait leaves it free. A limit Lichess puts on one anyway is no
+/// group's, so it holds every route.
+#[cfg(feature = "test-endpoint")]
+fn a_correspondence_seek_is_outside_the_real_time_seek_limit() {
+    const SEEK: &str = "POST /api/board/seek";
+    let reply_to = |frontend: &mut Frontend, kinds: &[&str], request_id: u32| {
+        let matches = |reply: &Value| kinds.iter().any(|kind| reply["type"] == *kind) && reply["request_id"] == request_id;
+        let replies = frontend.read_until("the reply", |replies| replies.iter().any(matches));
+        replies.into_iter().find(|reply| matches(reply)).unwrap()
+    };
+    let seeks = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count();
+    let (lichess, mut frontend) = signed_in("correspondence-limit");
+    lichess.route(SEEK, 429, json!({"error": "Too many requests"}));
+    let real_time = json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random"});
+    let correspondence = json!({"type": "CreateSeek", "days": 3, "rated": false, "color": "random"});
+    let with_id = |request: &Value, request_id: u32| { let mut request = request.clone(); request["request_id"] = json!(request_id); request };
+    frontend.send(with_id(&real_time, 900));
+    let limited = reply_to(&mut frontend, &["SeekFailed"], 900);
+    assert_eq!(limited["held_routes"], "seeks_and_computer", "{limited}");
+
+    lichess.route(SEEK, 200, json!({"id": "cs9"}));
+    frontend.send(with_id(&correspondence, 901));
+    let posted = reply_to(&mut frontend, &["SeekFailed", "CorrespondenceSeekPosted"], 901);
+    assert_eq!(posted["type"], "CorrespondenceSeekPosted", "{posted}");
+    assert_eq!(seeks(&lichess), 2);
+    frontend.send(with_id(&real_time, 902));
+    let held = reply_to(&mut frontend, &["SeekFailed"], 902);
+    assert_eq!(held["held_routes"], "seeks_and_computer", "the real-time limit still holds: {held}");
+    assert_eq!(seeks(&lichess), 2, "held on the tablet");
+    drop((frontend, lichess));
+
+    let (lichess, mut frontend) = signed_in("correspondence-limited");
+    lichess.route(SEEK, 429, json!({"error": "Too many requests"}));
+    frontend.send(with_id(&correspondence, 903));
+    let limited = reply_to(&mut frontend, &["SeekFailed"], 903);
+    assert!(limited["held_routes"].is_null(), "no group's limit: {limited}");
+    frontend.send(json!({"type": "CreateOpenChallenge", "minutes": 10, "increment": 0, "rated": false, "request_id": 904}));
+    let held = reply_to(&mut frontend, &["MatchCreationFailed", "OpenChallengeCreated"], 904);
+    assert_eq!(held["type"], "MatchCreationFailed", "every route waits: {held}");
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/open")).count(), 0);
+    drop((frontend, lichess));
+}
+
+/// The opponent's move comes in a board frame the backend cannot read, and
+/// Lichess then sends only keepalives while it waits for ours. The board
+/// opens the stream again rather than wait for a frame that will not come,
+/// and the snapshot shows the move.
+#[cfg(feature = "test-endpoint")]
+fn a_move_in_a_frame_not_read_is_fetched_again() {
+    let (lichess, mut frontend, mut board) = signed_in_board("unread-move", &["e2e4"], human());
+    let streams = || lichess.requests().iter().filter(|request| request.starts_with("GET /api/board/game/stream/g1")).count();
+    lichess.push(GAME, json!({
+        "type": "gameState", "moves": "e2e4 e7e5", "wtime": "soon", "btime": 1, "winc": 0, "binc": 0, "status": "started",
+    }));
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while streams() < 2 {
+        assert!(Instant::now() < deadline, "the stream is opened again: {:#?}", lichess.requests());
+        lichess.push(GAME, json!(null));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    lichess.push(GAME, game_full(&["e2e4", "e7e5"], human()));
+    board.read(&mut frontend, "the move after the snapshot", 2);
+    assert_eq!(board.sans, ["e4", "e5"]);
+    assert_eq!(board.last["turn"], "white", "{}", board.last);
+    drop((frontend, lichess));
 }
 
 /// Garbled and hostile stream lines: none may crash the backend (any panic

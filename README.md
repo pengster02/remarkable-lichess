@@ -494,15 +494,15 @@ lichess.org and its opening explorer:
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for Lichess to show the board),
-  replies that overtake a slow move or resignation, garbled stream lines, an
-  unknown ending, Home and game-stream outages that are waited out, an
-  account-stream outage, a limit on that stream that holds only its own
-  account, and a token revoked while it reconnects or before a move or any
-  other request, an aborted game Lichess has since removed, a game or
-  challenge id Lichess could not have made (refused unsent), a game that ended
-  while the board was away or that the account stream reported as over while
-  the board reconnects, and action and Home waits that a reloaded screen is
-  told about.
+  replies that overtake a slow move or resignation, garbled stream lines, a
+  move in a board frame not read (the stream is opened again), an unknown
+  ending, Home and game-stream outages that are waited out, an account-stream
+  outage, a limit on that stream that holds only its own account, and a token
+  revoked while it reconnects or before a move or any other request, an
+  aborted game Lichess has since removed, a game or challenge id Lichess could
+  not have made (refused unsent), a game that ended while the board was away
+  or that the account stream reported as over while the board reconnects, and
+  action and Home waits that a reloaded screen is told about.
 - Home and challenges: several games in progress at once, rating and challenge
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
@@ -516,7 +516,8 @@ lichess.org and its opening explorer:
   after a reload too, and dropped after Lichess forgets them), real-time and
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload or answered after a sign-out (a challenge's
-  limit is its account's own).
+  limit is its account's own, and a correspondence seek is outside the
+  real-time seek limit).
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent
@@ -543,10 +544,16 @@ cargo clippy --features transport,test-endpoint --all-targets -- -D warnings
 ```
 
 The live-session scenario backtest (`game/session_scenarios.rs`) runs 120
-random games by default. Raise `SCENARIO_CASES` for a longer run:
+random games by default. Raise `SCENARIO_CASES` for a longer run, and set
+`SCENARIO_FROM` to start at a later seed than 1, so the run tries games the
+default never does:
 
 ```bash
 SCENARIO_CASES=5000 cargo test --release --lib scenarios
+```
+
+```bash
+SCENARIO_FROM=30001 SCENARIO_CASES=50000 cargo test --release --lib scenarios
 ```
 
 The same checks also run on real games. Point `REAL_GAMES` at an NDJSON
