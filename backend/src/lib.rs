@@ -23,5 +23,4 @@ pub mod credentials;
 pub mod backend_app;
 #[cfg(feature = "transport")]
 pub mod appload_socket;
-#[cfg(feature = "transport")]
 mod wake_timer;

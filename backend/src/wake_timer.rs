@@ -5,7 +5,8 @@
 //! board for that long. Each wait here also arms a CLOCK_BOOTTIME timer,
 //! which counts suspend and so fires on waking once the time has gone by
 //! asleep. The tokio timer still runs beside it: tests on paused tokio time
-//! end on it, as does a kernel without the timer.
+//! end on it, as does a kernel without the timer, and a build without
+//! `transport` (which brings libc) has only it.
 
 use std::future::Future;
 use std::time::Duration;
@@ -40,15 +41,17 @@ pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Outp
 /// Ends when CLOCK_BOOTTIME has moved `duration`; never ends where that
 /// timer cannot be had, leaving the wait to the tokio timer.
 async fn boot_time_sleep(duration: Duration) {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "transport"))]
     if let Ok(timer) = linux::BootTimer::new(duration) {
         timer.expired().await;
         return;
     }
+    #[cfg(not(all(target_os = "linux", feature = "transport")))]
+    let _ = duration;
     std::future::pending::<()>().await;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "transport"))]
 mod linux {
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -111,16 +114,17 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
+    #[cfg(feature = "transport")]
     #[tokio::test]
     async fn the_boot_time_timer_fires_after_its_time() {
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         tokio::time::timeout(Duration::from_secs(5), boot_time_sleep(Duration::from_millis(30))).await
             .expect("the boot-time timer fires on its own");
         assert!(started.elapsed() >= Duration::from_millis(30), "{:?}", started.elapsed());
     }
 
+    #[cfg(feature = "transport")]
     #[tokio::test]
     async fn a_zero_wait_ends_at_once() {
         tokio::time::timeout(Duration::from_secs(5), boot_time_sleep(Duration::ZERO)).await
@@ -129,9 +133,10 @@ mod tests {
 
     // A runtime kept busy never moves paused tokio time, as tokio's clock
     // stands still in suspend: only the boot-time timer can end the wait.
+    #[cfg(feature = "transport")]
     #[tokio::test(start_paused = true)]
     async fn the_boot_time_timer_ends_a_wait_tokio_time_has_not_reached() {
-        let (started, tokio_started) = (Instant::now(), tokio::time::Instant::now());
+        let (started, tokio_started) = (std::time::Instant::now(), tokio::time::Instant::now());
         let wait = sleep(Duration::from_millis(30));
         tokio::pin!(wait);
         loop {

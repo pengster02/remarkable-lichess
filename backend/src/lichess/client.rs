@@ -582,7 +582,13 @@ impl LichessClient {
     /// `error_from_response`), instead of only showing up as a bare `anyhow`
     /// message with no indication of which endpoint failed.
     async fn send_logged(&self, context: &str, builder: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        self.send_with_logging(context, builder.timeout(self.request_timeout)).await
+        // reqwest's timeout stands still while the tablet sleeps; the wake
+        // timer ends a request a sleep left hanging as soon as it wakes.
+        let send = self.send_with_logging(context, builder.timeout(self.request_timeout));
+        crate::wake_timer::timeout(self.request_timeout, send).await.unwrap_or_else(|_| {
+            log::warn!("{context}: timed out waiting for Lichess response headers");
+            Err(HeadersTimeout { context: context.to_owned() }.into())
+        })
     }
 
     async fn send_with_service_wait(&self, context: &str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
@@ -615,7 +621,8 @@ impl LichessClient {
         // Bound stream setup only. A connect timeout leaves headers unbounded,
         // while a request-wide timeout also cuts off a healthy streaming body.
         let deadline = tokio::time::Instant::now() + self.request_timeout;
-        let response = match tokio::time::timeout_at(deadline, self.send_with_logging(context, self.bearer(builder))).await {
+        let send = self.send_with_logging(context, self.bearer(builder));
+        let response = match crate::wake_timer::timeout(self.request_timeout, send).await {
             Ok(result) => result?,
             Err(_) => {
                 log::warn!("{context}: timed out waiting for Lichess response headers");
@@ -3203,9 +3210,47 @@ mod tests {
         let mut client = LichessClient::with_base_url("test-token".into(), server.uri());
         client.request_timeout = std::time::Duration::from_millis(20);
         let error = client.make_move("g1", "d7d5").await.unwrap_err();
-        assert!(error
-            .downcast_ref::<reqwest::Error>()
-            .is_some_and(reqwest::Error::is_timeout));
+        // reqwest's timeout or the wake timer beside it, whichever ends first:
+        // either way a move that may have landed, read as a timeout.
+        assert!(outcome_unknown(&error), "{error:#}");
+        assert_eq!(user_facing_reason(&error), "Lichess didn't answer in time. Try again.", "{error:#}");
+    }
+
+    // A runtime kept busy never moves paused tokio time, as tokio's clock
+    // stands still while the tablet sleeps: a request left hanging must still
+    // end, by the boot-time timer, so a move sent before a sleep does not hold
+    // the board long after waking.
+    #[cfg(feature = "transport")]
+    #[tokio::test(start_paused = true)]
+    async fn a_request_hanging_across_a_sleep_ends_on_waking() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // Takes the request and never answers.
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().take(2).collect();
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            drop(held);
+        });
+        let mut client = LichessClient::with_base_url("test-token".into(), format!("http://{address}"));
+        client.request_timeout = std::time::Duration::from_millis(50);
+        async fn on_busy_runtime<T>(request: impl std::future::Future<Output = Result<T>>) -> anyhow::Error {
+            let started = std::time::Instant::now();
+            tokio::pin!(request);
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut request => break result.err().expect("nothing answered"),
+                    () = tokio::task::yield_now() => {}
+                }
+                assert!(started.elapsed() < std::time::Duration::from_secs(5), "the request never ended");
+            }
+        }
+        let error = on_busy_runtime(client.make_move("g1", "e2e4")).await;
+        assert!(outcome_unknown(&error), "{error:#}");
+        assert_eq!(user_facing_reason(&error), "Lichess didn't answer in time. Try again.", "{error:#}");
+        // A stream's setup waits for the headers the same way.
+        let error = on_busy_runtime(client.stream_lines("/api/stream/event")).await;
+        assert_eq!(user_facing_reason(&error), "Lichess didn't answer in time. Try again.", "{error:#}");
     }
 
     #[tokio::test]
