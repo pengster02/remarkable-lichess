@@ -36,6 +36,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    backend::backend_app::fit_replies_to_appload_socket();
     if let Err(e) = app.run().await {
         log::error!("AppLoad run loop exited with an error: {e}");
         std::process::exit(1);

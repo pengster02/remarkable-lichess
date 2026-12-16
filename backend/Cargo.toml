@@ -46,6 +46,8 @@ getrandom = "0.4"
 qrcode = { version = "0.14", default-features = false }
 log = "0.4"
 env_logger = { version = "0.11", optional = true }
+# The AppLoad socket's send buffer (src/appload_socket.rs); already locked through appload-client.
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.42.0", features = ["test-util"] }
@@ -60,7 +62,7 @@ harness = false
 required-features = ["transport"]
 
 [features]
-transport = ["dep:appload-client", "dep:async-trait"]
+transport = ["dep:appload-client", "dep:async-trait", "dep:libc"]
 # Enable logging. Silent by default: no build outside `production` installs a
 # logger, and with no logger the level defaults to Off, so every log call is
 # inert (the macros never format or emit). The device build (scripts/build-rm.sh)

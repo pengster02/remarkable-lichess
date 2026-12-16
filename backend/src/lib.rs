@@ -21,3 +21,5 @@ pub mod credentials;
 
 #[cfg(feature = "transport")]
 pub mod backend_app;
+#[cfg(feature = "transport")]
+pub mod appload_socket;
