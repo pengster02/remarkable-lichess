@@ -324,10 +324,9 @@ Rectangle {
     // a decline or a cancel is watched as an ask would be, so the status line
     // names no takeback for it.
     property bool takebackWatchResumed: false
-    // Our proposal withdrawn by a cancel we sent or a move of ours (lila
-    // cancels the mover's own proposal), until a board shows it gone.
-    // Lichess starts the decline's wait for that too (lila Takebacker.no),
-    // so the board does not call it declined.
+    // Our proposal withdrawn by a cancel we sent, until a board shows it
+    // gone. Lichess starts the decline's wait for that too (lila
+    // Takebacker.no), so the board does not call it declined.
     property bool takebackWithdrawnByYou: false
     // A lost answer's message (outcome_unknown), shown only if the wait ends
     // with no board showing the takeback: until then it may have landed.
@@ -390,6 +389,11 @@ Rectangle {
     // What your own moves wait on: a takeback request or a lost move's answer.
     readonly property bool ownMovesHeld: boardScreen.takebackPosting || boardScreen.lostMoveWatch !== null ||
         boardScreen.unconfirmedWaitHeld
+    // A takeback offered or accepted meanwhile could reach a board Lichess has
+    // moved past: the lost move, if played, declined the opponent's proposal
+    // (lila MovePlayer), and an accept with none standing proposes one of
+    // ours. The backend refuses these too; a decline or a cancel goes.
+    readonly property bool takebackAsksHeld: boardScreen.lostMoveWatch !== null
     Timer {
         id: moveOutcomeWait
         objectName: "moveOutcomeWait"
@@ -1477,7 +1481,7 @@ Rectangle {
         if (!boardScreen.offerActionsAvailable) return
         if (action === "Takeback" && boardScreen.takebackAnswersHeld) return
         var asks = boardScreen.asksTakeback(action, intent)
-        if (asks && boardScreen.moveSending) return
+        if (asks && (boardScreen.moveSending || boardScreen.takebackAsksHeld)) return
         var sent = boardScreen.requestGameAction({
             type: action + "Action",
             accept: intent === "offer" || intent === "accept",
@@ -2220,7 +2224,8 @@ Rectangle {
                         highlighted: true
                         enabled: boardScreen.offerResponseEnabled &&
                             !(boardScreen.incomingOffer === "takeback" &&
-                                (boardScreen.moveSending || boardScreen.takebackAnswersHeld))
+                                (boardScreen.moveSending || boardScreen.takebackAnswersHeld ||
+                                    boardScreen.takebackAsksHeld))
                         onClicked: boardScreen.respondToOffer("accept")
                     }
                     BoardToolButton {
@@ -3012,7 +3017,7 @@ Rectangle {
             text: "Accept takeback"
             highlighted: true
             enabled: !boardScreen.gameActionCoolingDown && !boardScreen.moveSending &&
-                !boardScreen.takebackAnswersHeld
+                !boardScreen.takebackAnswersHeld && !boardScreen.takebackAsksHeld
             visible: boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByOpponent
             onClicked: boardScreen.requestOfferAction("Takeback", "accept")
         }
@@ -3030,7 +3035,7 @@ Rectangle {
             width: parent.width
             text: boardScreen.opponentAiLevel > 0 ? "Take back move" : "Offer takeback"
             enabled: !boardScreen.gameActionCoolingDown && !boardScreen.moveSending &&
-                !boardScreen.takebackAwaitingBoard
+                !boardScreen.takebackAwaitingBoard && !boardScreen.takebackAsksHeld
             visible: boardScreen.offerActionsAvailable && boardScreen.canOfferTakeback &&
                 !boardScreen.takebackOfferedByOpponent
             onClicked: boardScreen.requestOfferAction("Takeback", "offer")
@@ -4154,7 +4159,6 @@ Rectangle {
                 boardScreen.streamReconnecting = !msg.game_stream_connected
                 if (msg.game_stream_connected) boardScreen.streamWaitReason = ""
             }
-            var previousLiveFen = boardScreen.liveFen
             var positionChanged = boardScreen.liveFen !== msg.fen ||
                 gameChanged
             var positionIdentityChanged = Number.isInteger(boardScreen.livePositionId) &&
@@ -4363,19 +4367,15 @@ Rectangle {
             boardScreen.drawOfferedByOpponent = msg.draw_offered_by_opponent || false
             boardScreen.takebackOfferedByOpponent = msg.takeback_offered_by_opponent || false
             // Our proposal gone, with the wait Lichess starts only after a
-            // decline (lila TakebackState), is the opponent's no, unless we
-            // withdrew it: a cancel, or a move of ours (lila cancels the
-            // mover's own proposal), which new plies take in if any is ours.
-            var addedPlies = boardScreen.fenPly(msg.fen) - boardScreen.fenPly(previousLiveFen)
-            var ownMoveCame = addedPlies >= 2 || (addedPlies === 1 && msg.turn !== boardScreen.yourColor)
+            // decline (lila TakebackState), is the opponent's no: an explicit
+            // one, or their move (lila MovePlayer declines the mover's
+            // opponent's proposal). Our own move leaves it standing. Unless we
+            // withdrew it by a cancel, which starts that wait too.
             var takebackDeclined = !gameChanged && boardScreen.takebackOfferedByYou &&
-                !boardScreen.takebackWithdrawnByYou && !ownMoveCame &&
+                !boardScreen.takebackWithdrawnByYou &&
                 msg.takeback_offered_by_you !== true && msg.can_offer_takeback !== true &&
                 typeof msg.takeback_available_in_ms === "number" && msg.takeback_available_in_ms > 0
-            // A board that brings our move with the proposal still on (the
-            // backend's prediction) is followed by Lichess dropping it.
             if (msg.takeback_offered_by_you !== true) boardScreen.takebackWithdrawnByYou = false
-            else if (ownMoveCame && !gameChanged) boardScreen.takebackWithdrawnByYou = true
             boardScreen.drawOfferedByYou = msg.draw_offered_by_you || false
             boardScreen.takebackOfferedByYou = msg.takeback_offered_by_you || false
             boardScreen.canAbort = msg.can_abort || false

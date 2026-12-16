@@ -726,8 +726,9 @@ TestCase {
     // Lichess tells the proposer their takeback was declined (lila
     // Takebacker.no). The board reads it from our proposal giving way to the
     // wait Lichess starts only after a decline, and keeps the live line first.
-    // Lichess starts that wait when we withdraw it too, by a cancel or by a
-    // move of ours (lila cancels the mover's own proposal): no decline then.
+    // The opponent's move declines it too (lila MovePlayer); our own move
+    // leaves it standing. Lichess starts that wait when we cancel it too: no
+    // decline then.
     function test_aDeclinedTakebackIsSaidOnTheStatusLine_data() {
         return [{tag: "declined", said: true},
                 {tag: "declined, seen with the opponent's next move on a reconnect", said: true, moved: true},
@@ -735,9 +736,9 @@ TestCase {
                 {tag: "still standing", standing: true},
                 {tag: "withdrawn, with no wait", withdrawn: true},
                 {tag: "the game ends with it", ended: true},
-                {tag: "your own move withdraws it", ownMove: true},
-                {tag: "your own move and the reply, on a reconnect", ownMove: true, replied: true},
-                {tag: "your own move, predicted with it on, then Lichess drops it", ownMove: true, predicted: true},
+                {tag: "your own move and the reply, on a reconnect", said: true, ownMove: true},
+                {tag: "it stands through your own move; the reply declines it", said: true, ownMove: true,
+                 stands: true},
                 {tag: "you cancel it, its answer first", cancel: "answerFirst"},
                 {tag: "you cancel it, the board first", cancel: "boardFirst"},
                 {tag: "your cancel refused, then declined", cancel: "refused", said: true}]
@@ -762,18 +763,20 @@ TestCase {
             next = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
             next.position_id = 7
         } else if (row.ownMove) {
-            next = row.replied
-                ? state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
-                : state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
-            next.position_id = 7
-            if (row.predicted) {
-                // The backend's board for the move it played keeps the flag;
-                // Lichess's echo drops it, with the decline's wait.
-                var prediction = Object.assign({}, next, {takeback_offered_by_you: true})
-                endpoint.reply(prediction)
+            if (row.stands) {
+                // The backend's board for the move it played, then Lichess's
+                // echo, both with the proposal on.
+                var played = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+                played.position_id = 6
+                played.takeback_offered_by_you = true
+                endpoint.reply(played)
+                endpoint.reply(Object.assign({}, played, {from_game_stream: true}))
                 verify(board.takebackOfferedByYou)
-                next.from_game_stream = true
+                compare(board.topStatusText(), "Waiting for opponent")
             }
+            next = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+            next.position_id = 7
+            next.from_game_stream = true
         } else if (row.accepted) {
             next = state([start, afterE4], ["e4"], "black")
             next.position_id = 6
@@ -1975,6 +1978,67 @@ TestCase {
             verify(board.boardNotice === null || board.boardNotice.text.indexOf("wasn't played") < 0,
                    "it was played")
         }
+    }
+
+    // A move whose answer was lost may have been played, and if it was it
+    // declined the opponent's proposal (lila MovePlayer): an accept would
+    // then propose a takeback of ours, and an offer would take back from a
+    // board not yet shown. Both wait for the board, as moves do; a decline
+    // still goes.
+    function test_aLostMoveHoldsTakebackAsksUntilTheBoardShows_data() {
+        return [
+            {tag: "an accept, until a stream board", accept: true},
+            {tag: "an accept, until the wait passes", accept: true, waited: true},
+            {tag: "an offer, until a stream board"},
+            {tag: "a decline goes meanwhile", accept: true, decline: true}
+        ]
+    }
+
+    function test_aLostMoveHoldsTakebackAsksUntilTheBoardShows(row) {
+        var before = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        before.position_id = 95
+        before.game_stream_connected = true
+        before.takeback_offered_by_opponent = row.accept === true
+        before.can_offer_takeback = row.accept !== true
+        before.legal_moves = [{from: "g1", to: "f3", promotion: null, san: "Nf3"}]
+        endpoint.reply(before)
+        board.onBoardGesture("g1", "f3")
+        compare(sentMoves().length, 1)
+        endpoint.reply({type: "MoveRejected", game_id: "selected", request_id: sentMoves()[0].request_id,
+                        reason: "Lichess didn't answer in time. Try again.", outcome_unknown: true})
+        verify(board.takebackAsksHeld)
+        if (row.decline) {
+            board.respondToOffer("decline")
+            compare(sentTakebacks().length, 1)
+            compare(sentTakebacks()[0].offer_intent, "decline")
+            return
+        }
+        var intent = row.accept ? "accept" : "offer"
+        if (row.accept) verify(!findChild(board, "offerAcceptButton").enabled)
+        board.showGameActions = true
+        var listed = findChild(board, row.accept ? "acceptTakebackButton" : "offerTakebackButton")
+        tryVerify(function() { return listed !== null && listed.visible })
+        verify(!listed.enabled)
+        board.requestOfferAction("Takeback", intent)
+        board.respondToOffer("accept")
+        compare(sentTakebacks().length, 0, "nothing asked while the move may have been played")
+
+        if (row.waited) {
+            findChild(board, "moveOutcomeWait").triggered()
+        } else {
+            var same = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+            same.position_id = 95
+            same.game_stream_connected = true
+            same.from_game_stream = true
+            same.takeback_offered_by_opponent = row.accept === true
+            same.can_offer_takeback = row.accept !== true
+            same.legal_moves = before.legal_moves
+            endpoint.reply(same)
+        }
+        verify(!board.takebackAsksHeld)
+        verify(listed.enabled)
+        board.requestOfferAction("Takeback", intent)
+        compare(sentTakebacks().length, 1, "the board shows the move unplayed: the " + intent + " goes")
     }
 
     // A takeback's wait or a lost move's can end with the stream up and no
