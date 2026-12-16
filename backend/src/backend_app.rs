@@ -8966,9 +8966,10 @@ mod review_variation_reply_tests {
         let ledger = std::fs::read_dir(dir.join("review-variations-v1")).unwrap()
             .map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|ext| ext == "json")).unwrap();
         let lines = knight_shuffle(2);
-        // As another replay's crowded save leaves it: these lines' root keyed.
-        let written = serde_json::json!({"positions": lines.positions, "kept_aside": [{"ply": 0, "fen": START}]});
-        std::fs::write(&ledger, written.to_string()).unwrap();
+        // As another replay's crowded save leaves it: these lines' root keyed
+        // in the record beside the ledger.
+        let record = ledger.with_extension("kept-aside");
+        std::fs::write(&record, serde_json::json!([{"ply": 0, "fen": START}]).to_string()).unwrap();
         let reply = backend.load_variations_reply(7).unwrap();
         assert!(matches!(&reply, BackendMessage::ReviewVariations { set_aside: false, kept_aside: true, variations, .. }
             if *variations == lines), "{reply:?}");
@@ -8979,6 +8980,7 @@ mod review_variation_reply_tests {
         let reply = backend.load_variations_reply(7).unwrap();
         assert!(matches!(&reply, BackendMessage::ReviewVariations { kept_aside: false, .. }), "{reply:?}");
         assert!(!serde_json::to_string(&reply).unwrap().contains("kept_aside"));
+        assert!(!record.exists(), "the answered record is removed");
         let _ = std::fs::remove_dir_all(dir);
     }
 

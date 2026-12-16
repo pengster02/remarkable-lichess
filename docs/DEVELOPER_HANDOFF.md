@@ -1190,12 +1190,17 @@ Minimum emulator smoke test:
   on load, or other replays' lines that left this one no room on save.
   Replies to another review say nothing; a save's reply says so even when
   a later save has superseded it, as only the save that moved the file
-  carries the flag. The replay whose lines went aside learns it too: the
-  ledger keeps a short `kept_aside` list of those roots' keys (`ply` and
-  `fen`, no lines), and `ReviewVariations` for a replay matching one carries
+  carries the flag. The replay whose lines went aside learns it too: a
+  small record beside the ledger (`<hash>.kept-aside`, at most 16 KiB, the
+  oldest dropped first) keeps those roots' keys (`ply` and `fen`, no
+  lines), and `ReviewVariations` for a replay matching one carries
   `kept_aside: true`, worded on the same notice. Another replay's save
-  carries the keys forward, the replay's own save clears its own, and the
-  keys are the first thing dropped if a ledger would pass the size limit.
+  carries the keys forward and the replay's own save clears its own. Being
+  its own file, the record never takes a line's room, the ledger keeps the
+  format an older build reads, and a damaged record costs only its notice.
+  A key belongs to its root position, as the lines do: any replay through
+  that position shows those lines and is told, and its save answers the
+  key for every such replay.
 
 ## Build and deploy to a tablet
 
