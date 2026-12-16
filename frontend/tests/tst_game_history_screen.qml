@@ -169,6 +169,57 @@ TestCase {
         compare(history.nextHistoryCursor, null)
     }
 
+    // A filtered read lila cut a row short still offers older games, and
+    // the next read may then come back empty with no cursor: the list
+    // stays, the button goes, and the list's end says there are no more.
+    // With nothing loaded at all, the empty state still names its cause.
+    function test_anOlderPageThatEndsTheArchiveSaysSo() {
+        var notice = findChild(history, "historyEndNotice")
+        var state = findChild(history, "historyEmptyState")
+        var button = findChild(history, "loadOlderGamesButton")
+        var first = {game_id: "first", opponent_name: "First opponent"}
+        var cursor = {until_ms: 1765526400001, seen_at_cutoff: ["first"]}
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[0].request_id,
+                               games: [first], next_cursor: cursor})
+        verify(button.visible)
+        verify(!notice.visible)
+        history.loadOlderGames()
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[1].request_id, games: []})
+        compare(history.games, [first])
+        verify(!button.visible)
+        verify(!state.visible)
+        verify(notice.visible && waitForRendering(notice))
+        compare(notice.text, "No older games.")
+        compare(history.olderPageNotice, "")
+        compare(history.captureHistoryVisit("").olderPagesEnded, true)
+
+        // A new read starts the list over.
+        history.requestFiltered()
+        verify(!notice.visible)
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[2].request_id,
+                               games: [first], next_cursor: cursor})
+        // An older page with games that ends the archive needs no note.
+        history.loadOlderGames()
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[3].request_id,
+                               games: [{game_id: "second"}]})
+        compare(history.games.length, 2)
+        verify(!button.visible)
+        verify(!notice.visible)
+
+        // Nothing loaded: an empty page, then an empty end.
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[4].request_id,
+                               games: [], next_cursor: cursor})
+        compare(findChild(state, "historyEmptyTitle").text, "No games to show on this page.")
+        history.loadOlderGames()
+        history.handleMessage({type: "GameHistory", request_id: sentMessages[5].request_id, games: []})
+        verify(!button.visible)
+        verify(!notice.visible)
+        verify(state.visible)
+        compare(findChild(state, "historyEmptyTitle").text, "No finished games yet.")
+    }
+
     function loadGames(games) {
         history.requestFiltered()
         var request = sentMessages[sentMessages.length - 1].request_id

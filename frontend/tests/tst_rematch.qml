@@ -160,13 +160,15 @@ TestCase {
                  return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 5, increment: 3,
                          rated: true, color: "black", fen: testCase.start960, variant: "chess960"}
              }},
+            // Lichess deals the computer's Chess960 start (lila
+            // Config.fenGame): a start in the terms is not sent.
             {tag: "computer, Chess960",
              request: {kind: "computer", level: 4, minutes: 10, increment: 0, color: "white", fen: testCase.start960,
                        variant: "chess960"},
              mode: "computer",
              expected: function(id) {
                  return {type: "ChallengeAi", request_id: id, level: 4, minutes: 10, increment: 0, color: "white",
-                         fen: testCase.start960, variant: "chess960"}
+                         variant: "chess960"}
              }},
             // lila's New opponent seeks the game's variant again (hookLike).
             {tag: "new opponent, Chess960",
@@ -384,6 +386,29 @@ TestCase {
                               color: "white", fen: odds})
         compare(other.variant, "standard")
         compare(findChild(other, "seekStartPositionNote").text, "Starts from the last game's position.")
+        other.cancelWaiting()
+    }
+
+    // Lichess deals a new Chess960 start against Stockfish: a computer
+    // rematch's start, if the terms carried one, is not sent or noted.
+    function test_aComputerChess960RematchLeavesTheStartToLichess() {
+        var screen = openWith({kind: "computer", level: 3, minutes: 10, increment: 5, color: "black",
+                               fen: start960, variant: "chess960"})
+        compare(screen.mode, "computer")
+        compare(screen.variant, "chess960")
+        verify(!screen.startFenApplies)
+        compare(sentMessages.length, 1)
+        compare(sentMessages[0].type, "ChallengeAi")
+        compare(sentMessages[0].variant, "chess960")
+        verify(!sentMessages[0].hasOwnProperty("fen"))
+        screen.handleMessage({type: "MatchCreationFailed", request_id: sentMessages[0].request_id,
+                              message: "Lichess could not create that game."})
+        verify(!findChild(screen, "seekStartPositionNote").visible)
+        verify(findChild(screen, "variantControl").visible)
+        // A computer rematch from a Standard position keeps it.
+        var other = openWith({kind: "computer", level: 3, minutes: 10, increment: 5, color: "black", fen: odds})
+        verify(other.startFenApplies)
+        compare(sentMessages[sentMessages.length - 1].fen, odds)
         other.cancelWaiting()
     }
 

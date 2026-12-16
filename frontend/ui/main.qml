@@ -1756,7 +1756,9 @@ Rectangle {
                 } else if (msg.type === "ChallengeCreateFailed") {
                     root.recordCreationWait(msg, msg.held_routes || "")
                 } else if (msg.type === "SeekFailed") {
-                    root.recordCreationWait(msg, msg.held_routes || "seeks_and_computer")
+                    // A correspondence seek is outside the seeks' own limit,
+                    // so a wait it met without a group holds every route.
+                    root.recordCreationWait(msg, msg.held_routes || (failedPost ? "" : "seeks_and_computer"))
                 } else if (msg.type === "MatchCreationFailed") {
                     root.recordCreationWait(msg, msg.held_routes || root.creationRoutesByRequest[msg.request_id] || "")
                 }

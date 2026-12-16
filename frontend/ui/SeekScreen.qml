@@ -64,15 +64,18 @@ Rectangle {
     // A wait on every game-creation route (an outage, or a route not known).
     property bool matchCreationCoolingDown: false
     property bool matchCreationUnavailable: false
-    // Lichess rate-limits seeks with computer games, and challenges with
-    // open links: a limit on one group leaves the other free.
+    // Lichess rate-limits real-time seeks with computer games, and
+    // challenges with open links: a limit on one group leaves the other
+    // free. A correspondence seek is outside both (lila posts it without
+    // the setup limit), so only a wait on every route holds it.
     property bool seeksAndComputerCoolingDown: false
     property bool challengesAndLinksCoolingDown: false
     // Lichess limits challenges to a player per account: seeks, open
     // challenges and computer games can still start meanwhile.
     property bool challengeCreationCoolingDown: false
     readonly property bool canSubmit: !waiting && pendingAction.length === 0 && !matchCreationCoolingDown
-    readonly property bool canSubmitSeek: canSubmit && !seeksAndComputerCoolingDown
+    readonly property bool canSubmitSeek: canSubmit && (correspondenceActive || !seeksAndComputerCoolingDown)
+    readonly property bool canSubmitComputer: canSubmit && !seeksAndComputerCoolingDown
     readonly property bool canSubmitOpen: canSubmit && !challengesAndLinksCoolingDown
     readonly property bool canSubmitChallenge: canSubmitOpen && !challengeCreationCoolingDown
     // The game-starting action on screen, or "" while a status or a link
@@ -90,7 +93,7 @@ Rectangle {
         ? (matchCreationUnavailable
             ? "Lichess game creation is temporarily unavailable. Try again shortly."
             : "Lichess is limiting game creation. Try again shortly.")
-        : (mode === "seek" || mode === "computer") && seeksAndComputerCoolingDown
+        : (mode === "seek" && !correspondenceActive || mode === "computer") && seeksAndComputerCoolingDown
         ? "Lichess is limiting seeks and computer games. Try again shortly."
         : (mode === "challenge" || mode === "open") && challengesAndLinksCoolingDown
         ? "Lichess is limiting challenges and open links. Try again shortly."
@@ -210,8 +213,12 @@ Rectangle {
     // A Rematch of a From Position game starts from that position, in a
     // challenge or computer game. Another mode or Rated (which Lichess
     // refuses for a position) drops it, and a note says while it applies.
+    // Lichess deals a computer game's Chess960 start itself (lila starts a
+    // computer game from a position only in From Position), so a Chess960
+    // start applies to a challenge only.
     property string startFen: ""
-    readonly property bool startFenApplies: startFen.length > 0 && (mode === "challenge" || mode === "computer")
+    readonly property bool startFenApplies: startFen.length > 0
+        && (mode === "challenge" || mode === "computer" && !chess960)
     // Standard or Chess960, which every route takes (lila's seek, challenge,
     // computer and open-challenge forms): Lichess picks one of the 960
     // starts, or a Chess960 Rematch keeps its game's start (startFen).
@@ -508,7 +515,8 @@ Rectangle {
     // Whether a game of this kind can be sent now: each waits only for the
     // limits on its own route.
     function canSubmitKind(kind) {
-        return kind === "seek" || kind === "computer" ? canSubmitSeek
+        return kind === "seek" ? canSubmitSeek
+            : kind === "computer" ? canSubmitComputer
             : kind === "open" ? canSubmitOpen
             : kind === "challenge" ? canSubmitChallenge
             : canSubmit
@@ -853,7 +861,7 @@ Rectangle {
     }
 
     function submitComputerGame() {
-        if (!showingSetup || !canSubmitSeek) return
+        if (!showingSetup || !canSubmitComputer) return
         mode = "computer"
         if (!validateTimeControl(challengeClockLimits)) return
         var level = computerLevel
@@ -992,7 +1000,7 @@ Rectangle {
                 : "Start casual computer game"
             highlighted: true
             visible: seekScreen.primaryAction === "computer"
-            enabled: seekScreen.canSubmitSeek
+            enabled: seekScreen.canSubmitComputer
             onClicked: seekScreen.submitComputerGame()
         }
     }

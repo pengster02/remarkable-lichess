@@ -784,7 +784,11 @@ Minimum emulator smoke test:
   which a `ChallengeCreateFailed` needs: without it a challenge's rate
   limit is the account's own. Each
   button and its notice go by its own group (`canSubmitSeek`,
-  `canSubmitOpen`, `canSubmitChallenge`), and a queued game by its kind.
+  `canSubmitComputer`, `canSubmitOpen`, `canSubmitChallenge`), and a queued
+  game by its kind. Only a real-time seek shares the computer games' limit:
+  lila posts a correspondence seek without setupPost (`Setup.boardApiHook`),
+  so the seeks' wait leaves it free, and a `SeekFailed` for a correspondence
+  post with no `held_routes` holds every route, as the backend records it.
   A rate limit on a challenge to a player holds only that action, as
   Lichess limits those per account (`challengeCreationCooldown`, from a
   rate-limited `ChallengeCreateFailed` or a replayed
@@ -1055,9 +1059,18 @@ Minimum emulator smoke test:
   and Lichess streams the decline in a frame of its own, so after our move
   the backend hides the opponent's proposal until then
   (`lapsed_takeback_offer`, as `lapsed_draw_offer` for a draw, whose decline
-  Lichess never streams): an Accept on it would propose ours. Lichess starts the same wait when we cancel it
+  Lichess never streams): an Accept on it would propose ours. That holds
+  when the frame that first showed their proposal came after our move's
+  answer too: the prediction drops it (it has the moves before ours), so
+  our move's own frame, the first after the prediction, lapses what it
+  shows of theirs. Lichess starts the same wait when we cancel it
   (`takebackWithdrawnByYou`, also set by a decline while ours stands, which
-  Lichess applies to ours first), so that board says nothing. The
+  Lichess applies to ours first), so that board says nothing. If the
+  backend then refuses the cancel (nothing left to cancel, "Offer
+  changed."), Lichess never had it and the opponent's no came first: the
+  line says "Takeback declined" then, while the position is the one that
+  board showed (`takebackGoneBeforeCancel`). A cancel whose answer was lost
+  says nothing either way. The
   correspondence gift waits on `give_time_available_in_ms` (the opponent's
   first hour, lila Moretimer) in `giveTimeWait`, but the board does not turn
   the action on itself: the hour runs through the tablet's sleep and the
@@ -1100,6 +1113,10 @@ Minimum emulator smoke test:
   `chess960` entry of the account's ratings (`SeekScreen.ratingKey`); without
   one the form says "no Chess960 rating yet". A Rematch passes the terms'
   `variant` and `fen` through `playAgain`, and New opponent passes `variant`.
+  Against Stockfish Lichess deals a new Chess960 start (lila starts a
+  computer game from a position only in From Position, `Config.fenGame`),
+  so a Chess960 start never applies in computer mode (`startFenApplies`);
+  the backend sends none in such a rematch's terms and refuses one.
   New opponent keeps a rated Chess960 game by days rated (the board's
   `resultRated`), although the terms say casual: lila's challenge rule does
   not bind a seek (`HookConfig.updateFrom`, `Seek.make`).

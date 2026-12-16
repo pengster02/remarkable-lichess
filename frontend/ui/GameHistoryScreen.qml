@@ -33,6 +33,9 @@ Rectangle {
     property string olderLoadError: ""
     property bool hasUnavailableGames: false
     property bool olderPageEmpty: false
+    // An older read that ended the archive without a new game: the button
+    // goes, so the list's end says why rather than the tap seeming lost.
+    property bool olderPagesEnded: false
     readonly property string olderPageNotice: olderLoadError ||
         (olderPageEmpty && !historyCoolingDown ? "No new games on that page." : "")
     property var nextHistoryCursor: null
@@ -137,6 +140,7 @@ Rectangle {
             olderLoadError: olderLoadError,
             hasUnavailableGames: hasUnavailableGames,
             olderPageEmpty: olderPageEmpty,
+            olderPagesEnded: olderPagesEnded,
             nextHistoryCursor: nextHistoryCursor,
             restoredPosition: position
         }
@@ -195,6 +199,7 @@ Rectangle {
         gameHistoryScreen.olderLoadError = ""
         gameHistoryScreen.hasUnavailableGames = false
         gameHistoryScreen.olderPageEmpty = false
+        gameHistoryScreen.olderPagesEnded = false
         gameHistoryScreen.revealOlderFooterPending = false
         gameHistoryScreen.nextHistoryCursor = null
         gameHistoryScreen.restoredPosition = null
@@ -663,6 +668,19 @@ Rectangle {
                 wrapSubtitle: true
                 onClicked: gameHistoryScreen.loadOlderGames()
             }
+
+            Text {
+                objectName: "historyEndNotice"
+                width: historyColumn.width
+                visible: gameHistoryScreen.olderPagesEnded && historyRows.count > 0
+                topPadding: theme.spacingSmall
+                text: "No older games."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: theme.textMuted
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontSmall
+            }
         }
     }
 
@@ -785,6 +803,8 @@ Rectangle {
                 if (msg.has_unavailable_games === true) gameHistoryScreen.hasUnavailableGames = true
                 gameHistoryScreen.applyHistoryPage(msg.games || [], older)
                 gameHistoryScreen.nextHistoryCursor = msg.next_cursor || null
+                gameHistoryScreen.olderPagesEnded = older && !gameHistoryScreen.nextHistoryCursor &&
+                    gameHistoryScreen.games.length === previousCount
                 if (older && gameHistoryScreen.nextHistoryCursor && gameHistoryScreen.games.length === previousCount) {
                     // Keep the result with the next action. A header notice is
                     // separate from the footer, and auto-paging adds unrequested reads.
