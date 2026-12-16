@@ -1701,19 +1701,30 @@ fn revocation_out() -> Option<RevocationOut> {
 }
 
 // What a creation leaves to withdraw at Lichess (a real-time challenge
-// dropped unresolved, a computer game or link no one claimed) holds a read
-// guard from the creation's start until the withdrawal is answered: a
-// sign-out or switch revokes the token only after, or the withdrawal would
-// meet a revoked token and leave the challenge open; exit waits for it too.
-static WITHDRAWALS_OUT: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> = std::sync::LazyLock::new(Default::default);
-type WithdrawalOut = tokio::sync::OwnedRwLockReadGuard<()>;
+// dropped unresolved, a computer game or link no one claimed) is counted
+// from the creation's start until the withdrawal is answered: a sign-out or
+// switch revokes the token only after, or the withdrawal would meet a
+// revoked token and leave the challenge open; exit waits for it too. Every
+// creation counts, one started while a sign-out already waits included, so
+// none is left out of a later wait.
+static WITHDRAWALS_OUT: std::sync::LazyLock<tokio::sync::watch::Sender<usize>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
 
-fn withdrawal_out() -> Option<WithdrawalOut> {
-    WITHDRAWALS_OUT.clone().try_read_owned().ok()
+struct WithdrawalOut(());
+
+impl Drop for WithdrawalOut {
+    fn drop(&mut self) {
+        WITHDRAWALS_OUT.send_modify(|out| *out -= 1);
+    }
+}
+
+fn withdrawal_out() -> WithdrawalOut {
+    WITHDRAWALS_OUT.send_modify(|out| *out += 1);
+    WithdrawalOut(())
 }
 
 async fn withdrawals_answered() {
-    drop(WITHDRAWALS_OUT.write().await);
+    let _ = WITHDRAWALS_OUT.subscribe().wait_for(|out| *out == 0).await;
 }
 
 async fn wait_for_revocations() {
@@ -3866,7 +3877,7 @@ impl LichessBackend {
                 }
                 post(client, game_id.clone()).await.map_err(|error| {
                     let still_signed_in = signed_in.is(account_id.as_deref());
-                    if let Some((remaining, reason)) = cooldown.start_wait(&error).filter(|_| still_signed_in) {
+                    if let Some((remaining, reason)) = still_signed_in.then(|| cooldown.start_wait(&error)).flatten() {
                         // Record and publish before the Board can settle this action.
                         send_locked(&replier, &write_lock, &game_action_wait(remaining, reason));
                         GameActionFailure::CoolingDown(remaining, reason, false)
@@ -7054,7 +7065,7 @@ async fn submit_move(
         let elapsed = submitted_at.elapsed();
         let still_signed_in = signed_in.is(memories.as_ref().map(|(account_id, _)| account_id.as_str()));
         let rejection = response.err().map(|error| {
-            if let Some((remaining, reason)) = cooldown.start_wait(&error).filter(|_| still_signed_in) {
+            if let Some((remaining, reason)) = still_signed_in.then(|| cooldown.start_wait(&error)).flatten() {
                 // The Board can settle the move or close before this reply takes the session lock.
                 send_locked(&replier, &write_lock, &move_submission_wait(remaining, reason));
                 move_cooling_down(&game_id, request_id, remaining, reason, false)
@@ -7346,7 +7357,7 @@ async fn run_match_request(
     {
         let (client, kind, days, cooldowns) = (client.clone(), request.kind.clone(), request.days, cooldowns.clone());
         tokio::spawn(async move {
-            let _out = withdrawal_out();
+            let mut out = Some(withdrawal_out());
             let created = match (&kind, days) {
                 (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
                     .create_correspondence_seek(days, *rated, *rating_range, chess960).await
@@ -7360,7 +7371,7 @@ async fn run_match_request(
                 (MatchKind::Direct { username, rated, color, fen }, days) => client
                     .create_challenge(username, clock, *rated, color, fen.as_deref(), chess960).await
                     .map(|(game_id, opponent_name, lines)| Created::Challenge(game_id.clone(), opponent_name, PendingChallenge {
-                        lines, id: game_id, withdraw_with: days.is_none().then(|| (client.clone(), withdrawal_out())),
+                        lines, id: game_id, withdraw_with: days.is_none().then(|| (client.clone(), out.take())),
                     })),
                 (MatchKind::Computer { level, color, fen }, _) => client
                     .challenge_ai(*level, clock, color, fen.as_deref(), chess960).await.map(Created::Computer),
