@@ -440,6 +440,52 @@ TestCase {
         }
     }
 
+    // New game opened on a turned tablet moves the time section to the left
+    // column as it opens. The portrait column once laid it out before the
+    // section had laid out its own rows, saw it empty and, from Qt 6.9,
+    // stopped drawing it: every clock tile was blank and dead.
+    function test_openedTurnedTakesEveryTap_data() {
+        return [
+            {tag: "the Move", w: 1696, h: 858},
+            {tag: "Paper Pro", w: 2160, h: 1524},
+            {tag: "reMarkable 2", w: 1872, h: 1308}
+        ]
+    }
+
+    function test_openedTurnedTakesEveryTap(data) {
+        try {
+            screenArea.width = data.w
+            screenArea.height = data.h
+            var screen = openAgain()
+            verify(screen.sideBySide)
+            function firstMouseArea(item) {
+                if (item.acceptedButtons !== undefined) return item
+                for (var i = 0; i < item.children.length; i++) {
+                    var found = firstMouseArea(item.children[i])
+                    if (found) return found
+                }
+                return null
+            }
+            var names = ["timeControl_10+5", "timeControl_30+20", "timeControlCustom", "timeControlDays",
+                         "variantControl", "gameTypeControl"]
+            for (var i = 0; i < names.length; i++) {
+                var control = findChild(screen, names[i])
+                verify(control && control.visible, names[i] + " shown")
+                var target = typeof control.clicked === "function" && control.acceptedButtons === undefined
+                    && control.down !== undefined ? control : firstMouseArea(control)
+                var fired = false
+                var mark = function() { fired = true }
+                target.clicked.connect(mark)
+                tap(target)
+                target.clicked.disconnect(mark)
+                verify(fired, names[i] + " takes the tap")
+            }
+        } finally {
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
+
     function formRects(names) {
         var section = findChild(seek, "timeControlSection")
         section.forceLayout()

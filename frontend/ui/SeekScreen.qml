@@ -272,9 +272,12 @@ Rectangle {
     // section, and Cancel or Edit game setup, which turning back takes out
     // of the portrait column and puts back in order. So lay out every column
     // of the form before rows move and after: one with nothing changed
-    // since it last laid out does nothing.
+    // since it last laid out does nothing. Inner columns go first: an outer
+    // one laying out the time section before the section has laid out its
+    // own rows sees it empty and hides it, and a New game opened turned
+    // then carried it to the left pane blank and dead.
     function settleColumns() {
-        var columns = [seekColumn, timeControlSection, formLeftPane, formRightPane]
+        var columns = [timeControlSection, formLeftPane, formRightPane, seekColumn]
         for (var i = 0; i < columns.length; i++) columns[i].forceLayout()
     }
 

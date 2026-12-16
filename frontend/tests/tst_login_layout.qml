@@ -334,6 +334,44 @@ TestCase {
         else verify(findChild(login, "tokenLinkText").visible)
     }
 
+    // Turned, switching between the code and a token moves the other way to
+    // sign in beside the steps. From Qt 6.9 a column stops drawing a hidden
+    // row and passes touches by it, and a row moved into another column
+    // while it became shown stayed that way: blank and dead. Every switch
+    // here is a real tap, so a control that cannot take one fails.
+    function test_turnedSignInSwitchesTakeEveryTap_data() {
+        return [{tag: "the Move", width: 1696, height: 954},
+                {tag: "Paper Pro", width: 2160, height: 1620},
+                {tag: "reMarkable 2", width: 1872, height: 1404}]
+    }
+
+    function test_turnedSignInSwitchesTakeEveryTap(data) {
+        var host = login.parent
+        testCase.width = data.width
+        testCase.height = data.height
+        host.width = data.width
+        host.height = data.height - theme.topBarHeight
+        verify(waitForRendering(login))
+        function tap(name) {
+            var button = findChild(login, name)
+            verify(button && button.visible && button.enabled, name + " shown")
+            var fired = false
+            var mark = function() { fired = true }
+            button.clicked.connect(mark)
+            mouseClick(button)
+            button.clicked.disconnect(mark)
+            verify(fired, name + " takes the tap")
+            verify(waitForRendering(login))
+        }
+        tap("manualEntryButton")
+        verify(login.manualEntry)
+        tap("backToScanButton")
+        verify(!login.manualEntry)
+        compare(sent[sent.length - 1].type, "StartLogin")
+        tap("manualEntryButton")
+        verify(login.manualEntry)
+    }
+
     // Opening the keyboard must not move anything: the field, Done typing
     // (beside the field) and Sign in stay put and above the keyboard in
     // every state the form can be in, and the code gives way, never below

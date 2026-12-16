@@ -285,9 +285,17 @@ Rectangle {
                         // where they stay as the code's slot changes state.
                         Item {
                             width: 1
-                            visible: qrActions.parent === qrLead
+                            visible: qrActions.parent === qrActionsBeside && qrActions.visible
                             height: Math.max(theme.spacingSmall,
                                 loginScreen.qrSlotSize - qrSteps.height - qrActions.height)
+                        }
+
+                        // Holds the code's actions beside the code (see
+                        // qrActionsUnder).
+                        Item {
+                            id: qrActionsBeside
+                            width: parent.width
+                            height: qrActions.parent === qrActionsBeside && qrActions.visible ? qrActions.height : 0
                         }
                     }
 
@@ -454,9 +462,18 @@ Rectangle {
                             // the code when it sits under the steps.
                             Item {
                                 width: 1
-                                visible: backToScanButton.parent === tokenLead && backToScanButton.visible
+                                visible: backToScanButton.parent === backToScanBeside && backToScanButton.visible
                                 height: Math.max(theme.spacingMedium,
                                     tokenQrPlate.height - tokenSteps.height - backToScanButton.height)
+                            }
+
+                            // Holds the other sign-in beside the form (see
+                            // qrActionsUnder).
+                            Item {
+                                id: backToScanBeside
+                                width: parent.width
+                                height: backToScanButton.parent === backToScanBeside && backToScanButton.visible
+                                    ? backToScanButton.height : 0
                             }
                         }
 
@@ -586,64 +603,83 @@ Rectangle {
                 width: parent.width
                 spacing: theme.spacingSmall
 
-                // Under the steps when the code sits beside them (a
-                // `parent` binding), so the code keeps the page's height.
-                Column {
-                    id: qrActions
-                    objectName: "qrActions"
-                    parent: loginScreen.sideBySide && !loginScreen.showingTokenEntry ? qrLead : bottomGroup
+                // The code's actions and the other sign-in go under the steps
+                // when the code sits beside them (`parent` bindings), so the
+                // code keeps the page's height. Each moves between holders,
+                // never between columns: from Qt 6.9 a column stops drawing a
+                // hidden row and passes touches by it, and a row moved into
+                // another column as it was shown stayed blank and dead. A
+                // holder never moves, and its column shows it again once it
+                // has a height.
+                Item {
+                    id: qrActionsUnder
                     width: parent.width
-                    spacing: theme.spacingSmall
-                    visible: !loginScreen.showingTokenEntry
+                    height: qrActions.parent === qrActionsUnder && qrActions.visible ? qrActions.height : 0
 
-                    Row {
-                        id: codeActions
+                    Column {
+                        id: qrActions
+                        objectName: "qrActions"
+                        parent: loginScreen.sideBySide && !loginScreen.showingTokenEntry ? qrActionsBeside : qrActionsUnder
                         width: parent.width
                         spacing: theme.spacingSmall
-                        visible: loginScreen.showingQr
+                        visible: !loginScreen.showingTokenEntry
 
-                        AppButton {
-                            objectName: "showSignInLinkButton"
-                            compact: true
-                            width: (codeActions.width - codeActions.spacing) / 2
-                            text: "No camera? Show link"
-                            onClicked: loginScreen.linkRequested = true
+                        Row {
+                            id: codeActions
+                            width: parent.width
+                            spacing: theme.spacingSmall
+                            visible: loginScreen.showingQr
+
+                            AppButton {
+                                objectName: "showSignInLinkButton"
+                                compact: true
+                                width: (codeActions.width - codeActions.spacing) / 2
+                                text: "No camera? Show link"
+                                onClicked: loginScreen.linkRequested = true
+                            }
+
+                            AppButton {
+                                objectName: "newCodeButton"
+                                compact: true
+                                width: (codeActions.width - codeActions.spacing) / 2
+                                enabled: !loginScreen.signInCoolingDown
+                                text: "Get a new code"
+                                onClicked: loginScreen.startLogin()
+                            }
                         }
 
                         AppButton {
-                            objectName: "newCodeButton"
-                            compact: true
-                            width: (codeActions.width - codeActions.spacing) / 2
-                            enabled: !loginScreen.signInCoolingDown
-                            text: "Get a new code"
-                            onClicked: loginScreen.startLogin()
+                            objectName: "manualEntryButton"
+                            width: parent.width
+                            // Level with the code's actions under the steps.
+                            compact: loginScreen.sideBySide
+                            text: "Enter a token instead"
+                            enabled: loginScreen.phase !== "committing"
+                            onClicked: loginScreen.showManualEntry()
                         }
-                    }
-
-                    AppButton {
-                        objectName: "manualEntryButton"
-                        width: parent.width
-                        // Level with the code's actions under the steps.
-                        compact: loginScreen.sideBySide
-                        text: "Enter a token instead"
-                        enabled: loginScreen.phase !== "committing"
-                        onClicked: loginScreen.showManualEntry()
                     }
                 }
 
-                AppButton {
-                    id: backToScanButton
-                    objectName: "backToScanButton"
-                    // Under the steps when the form sits beside them, where
-                    // the code leaves room, so the page keeps its height for
-                    // the code and the form.
-                    parent: loginScreen.sideBySide && loginScreen.showingTokenEntry ? tokenLead : bottomGroup
+                Item {
+                    id: backToScanUnder
                     width: parent.width
-                    // Not "Scan a code": the token steps show a code too.
-                    text: "Sign in without a token"
-                    visible: loginScreen.showingScanAlternative
-                    enabled: loginScreen.phase !== "committing" && !loginScreen.signInCoolingDown
-                    onClicked: loginScreen.startLogin()
+                    height: backToScanButton.parent === backToScanUnder && backToScanButton.visible
+                        ? backToScanButton.height : 0
+
+                    AppButton {
+                        id: backToScanButton
+                        objectName: "backToScanButton"
+                        // Under the steps when the form sits beside them, where
+                        // the code leaves room, so the page keeps its height for
+                        // the code and the form.
+                        parent: loginScreen.sideBySide && loginScreen.showingTokenEntry ? backToScanBeside : backToScanUnder
+                        width: parent.width
+                        // Not "Scan a code": the token steps show a code too.
+                        text: "Sign in without a token"
+                        visible: loginScreen.showingScanAlternative
+                        enabled: loginScreen.phase !== "committing" && !loginScreen.signInCoolingDown
+                        onClicked: loginScreen.startLogin()
+                    }
                 }
             }
         }

@@ -5,25 +5,32 @@ import "MonkeySeed.js" as Seed
 import "../ui/SteadyClock.js" as SteadyClock
 
 // Random play against the whole app: run it with scripts/monkey.sh, which
-// writes MonkeyLib.js (every backend message the QML suite sends the app,
-// by type) and MonkeySeed.js (seed and step count) beside this file in a
-// scratch copy. Each step taps a visible, enabled control, answers a request
-// the app sent with a reply of a type that request can get, injects a
-// message, navigates, opens a game or a review, swipes, or lets time pass:
-// a running timer fires as its interval would, and the wall clock moves on,
-// or back as when a tablet corrects its time. The run passes when nothing
-// throws; scripts/monkey.sh then flags any warning that is not the app's
-// own log of an injected error. Not part of frontend/tests: it is slow and
-// random, and its finds become tests there.
+// writes MonkeyLib.js (every backend message the QML suite sends the app, by
+// type) and MonkeySeed.js (seed and step count) beside this file in a scratch
+// copy. Each step taps a visible, enabled control, answers a request the app
+// sent with a reply of a type that request can get, injects a message,
+// navigates, opens a game or a review, swipes, turns the screen (the Move,
+// Paper Pro and reMarkable 2 canvases, upright or on a keyboard folio), or
+// lets time pass: a running timer fires as its interval would, and the wall
+// clock moves on, or back as when a tablet corrects its time. A tap on a
+// control nothing covers must reach it; one that does not names the culled
+// row and ends the run. scripts/monkey.sh flags any warning that is not the
+// app's own log of an injected error, and any exception. Not part of
+// frontend/tests: it is slow and random, and its finds become tests there.
 TestCase {
     id: testCase
     name: "Monkey"
     when: windowShown
     visible: true
-    width: 954
-    height: 1696
+    // Room for the largest canvas; the app fills `host`, which turns.
+    width: 2160
+    height: 2160
+
+    Item { id: host; width: 954; height: 1696 }
+    readonly property var canvases: [[954, 1696], [1696, 954], [1620, 2160], [2160, 1620], [1404, 1872], [1872, 1404]]
 
     property var app
+    property bool stopped: false
     property var endpoint
     property var screen
     property real rng: 0
@@ -139,8 +146,8 @@ TestCase {
     function collect(item, out, depth) {
         if (!item || depth > 80 || item.visible === false || item.opacity === 0) return
         if (item.enabled !== false && typeof item.clicked === "function" && item.width > 4 && item.height > 4) {
-            var p = item.mapToItem(testCase, item.width / 2, item.height / 2)
-            if (p.x >= 0 && p.y >= 0 && p.x < testCase.width && p.y < testCase.height) out.push(item)
+            var p = item.mapToItem(host, item.width / 2, item.height / 2)
+            if (p.x >= 0 && p.y >= 0 && p.x < host.width && p.y < host.height) out.push(item)
         }
         var kids = item.children
         if (kids) for (var i = 0; i < kids.length; i++) collect(kids[i], out, depth + 1)
@@ -200,7 +207,118 @@ TestCase {
         if (!out.length) return
         var item = pick(out)
         console.log("MONKEY " + step + " tap " + label(item) + " of " + out.length)
+        settle(item)
+        // A control nothing covers must take the tap. Qt 6.9+ positioners
+        // can leave a shown row culled after a turn, and a culled control is
+        // drawn nowhere and takes no touch, with no error to show for it.
+        var centre = item.mapToItem(app, item.width / 2, item.height / 2)
+        var top = pressTarget(app, centre.x, centre.y)
+        var expected = top !== null && (top === item || isAncestor(item, top))
+        if (expected && !takesTap(item, top)) {
+            wait(50)
+            if (takesTap(item, top)) {
+                console.log("MONKEY " + step + " tap needed a frame: " + label(item))
+            } else {
+                console.warn("MONKEY " + step + " tap not delivered: " + label(item) + " on " + host.width + "x" + host.height)
+                diagnose(item)
+                stopped = true
+            }
+        }
+    }
+
+    // A finger lands on what a frame drew, after the layouts that frame
+    // ran: a row shown a moment ago can still be waiting for its column.
+    function settle(item) {
+        for (var round = 0; round < 8; round++) {
+            var pending = null
+            for (var a = item; a && a !== testCase && !pending; a = a.parent) if (isPolishScheduled(a)) pending = a
+            if (!pending) return
+            waitForItemPolished(pending, 1000)
+        }
+    }
+
+    function takesTap(item, top) {
+        var watched = top !== item && typeof top.clicked === "function" ? [item, top] : [item]
+        var fired = false
+        var mark = function() { fired = true }
+        for (var i = 0; i < watched.length; i++) watched[i].clicked.connect(mark)
         mouseClick(item, item.width / 2, item.height / 2)
+        for (var j = 0; j < watched.length; j++) {
+            try { watched[j].clicked.disconnect(mark) } catch (e) {}
+        }
+        return fired
+    }
+
+    // Names the culled item: hides and shows each ancestor in turn, laying
+    // out its positioner between, until the tap lands. That rewrites
+    // `visible` bindings, so the run stops after it.
+    function diagnose(item) {
+        for (var a = item; a && a !== app; a = a.parent) {
+            var column = a.parent
+            if (!column || typeof column.forceLayout !== "function") continue
+            a.visible = false
+            column.forceLayout()
+            a.visible = true
+            column.forceLayout()
+            if (takesTap(item, item)) {
+                var path = []
+                for (var b = column; b && b !== app; b = b.parent) path.push(String(b).split("(")[0] + (b.objectName ? "#" + b.objectName : ""))
+                console.warn("MONKEY culled: " + label(a) + " in " + path.join(" < "))
+                return
+            }
+        }
+        console.warn("MONKEY no positioner had culled it")
+    }
+
+    function isAncestor(ancestor, item) {
+        for (var p = item.parent; p; p = p.parent) if (p === ancestor) return true
+        return false
+    }
+
+    function takesPresses(item) {
+        if (item.acceptedButtons !== undefined) return item.acceptedButtons !== Qt.NoButton // MouseArea
+        if ((item.down !== undefined && item.autoRepeat !== undefined) // buttons
+            || item.cursorPosition !== undefined || item.flicking !== undefined) return true
+        // An enabled pointer handler, such as a pager's swipe on its blank
+        // space, has the press before anything under its item.
+        var data = item.data
+        for (var i = 0; data && i < data.length; i++) {
+            if (data[i] && data[i].grabPermissions !== undefined && data[i].enabled) return true
+        }
+        return false
+    }
+
+    // The item a press at (x, y) reaches first, the way Qt delivers it:
+    // children in reverse paint order, those with z below 0 after their
+    // parent, skipping hidden and disabled items and a clipping item's
+    // children outside it. Culling is the one thing it cannot see.
+    function pressTarget(item, x, y) {
+        var inside = x >= 0 && y >= 0 && x < item.width && y < item.height
+        if (item.clip && !inside) return null
+        var kids = []
+        for (var k = 0; k < item.children.length; k++) kids.push({child: item.children[k], index: k})
+        kids.sort(function(a, b) { return a.child.z - b.child.z || a.index - b.index })
+        var selfDone = false
+        for (var i = kids.length - 1; i >= 0; i--) {
+            var child = kids[i].child
+            if (!selfDone && child.z < 0) {
+                selfDone = true
+                if (inside && takesPresses(item)) return item
+            }
+            if (!child.visible || !child.enabled) continue
+            var p = item.mapToItem(child, x, y)
+            var hit = pressTarget(child, p.x, p.y)
+            if (hit) return hit
+        }
+        return !selfDone && inside && takesPresses(item) ? item : null
+    }
+
+    function turn(step) {
+        var sizes = canvases.filter(function(c) { return c[0] !== host.width || c[1] !== host.height })
+        var size = pick(sizes)
+        console.log("MONKEY " + step + " turn " + size[0] + "x" + size[1])
+        host.width = size[0]
+        host.height = size[1]
     }
 
     function test_monkey() {
@@ -208,12 +326,12 @@ TestCase {
         SteadyClock.reset(testCase.fakeClock)
         var component = Qt.createComponent("../ui/main.qml")
         compare(component.status, Component.Ready, component.errorString())
-        app = createTemporaryObject(component, testCase)
+        app = createTemporaryObject(component, host)
         endpoint = findChild(app, "testAppLoadEndpoint")
         screen = findChild(app, "screenLoader")
         endpoint.reply({type: "TokenVerified", username: "player"})
         var handled = 0
-        for (var step = 0; step < Seed.steps; step++) {
+        for (var step = 0; step < Seed.steps && !stopped; step++) {
             var roll = rand()
             var waiting = endpoint.sentMessages.length - handled
             if (rand() < 0.12) {
@@ -230,7 +348,7 @@ TestCase {
                 var target = pick(["HomeScreen.qml", "GameHistoryScreen.qml", "SeekScreen.qml", "SettingsScreen.qml"])
                 console.log("MONKEY " + step + " navigate " + target)
                 app.navigateTo(target)
-            } else if (roll < 0.98) {
+            } else if (roll < 0.96) {
                 var gameMessage = libMessage(pick(["BoardState", "GameStarted", "HomeState"]))
                 var gameId = gameMessage.game_id || (gameMessage.games && gameMessage.games[0] && gameMessage.games[0].game_id) || "monkey1"
                 if (rand() < 0.5) {
@@ -250,10 +368,12 @@ TestCase {
                         endpoint.reply(moves)
                     }
                 }
+            } else if (roll < 0.99) {
+                turn(step)
             } else {
-                var x = 100 + rand() * (width - 200), y = 300 + rand() * (height - 600)
+                var x = 100 + rand() * (host.width - 200), y = 300 + rand() * (host.height - 600)
                 console.log("MONKEY " + step + " swipe")
-                mouseDrag(testCase, x, y, (rand() < 0.5 ? -1 : 1) * 300, 0)
+                mouseDrag(host, x, y, (rand() < 0.5 ? -1 : 1) * 300, 0)
             }
             wait(rand() < 0.1 ? 60 : 2)
         }

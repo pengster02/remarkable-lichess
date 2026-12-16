@@ -376,13 +376,17 @@ STEPS=3000 ./scripts/monkey.sh 1 2 3 4
 
 `frontend/stress/tst_monkey.qml` taps visible controls, answers the app's
 requests with replies harvested from the QML suite's own backend messages,
-injects messages, navigates, and lets time pass (timers fire, the wall clock
-moves on or back). The script harvests once into its scratch directory
+injects messages, navigates, turns the screen between the Move, Paper Pro and
+reMarkable 2 canvases (upright or on a folio), and lets time pass (timers
+fire, the wall clock moves on or back). The script harvests once into its scratch directory
 (`FRESH=1` again after protocol changes). Of each message type it keeps one of
 each shape (the fields filled, and the paired event), then others at random up
 to 40, so rare boards such as a Swiss deadline stay in. It runs the seeds in
 parallel and fails on any exception or warning other than the app's log of an
-injected backend error. A failing seed replays exactly with the same seed,
+injected backend error. Each tap on a control that nothing covers must reach
+it, after the layouts a frame would run first; one that does not names the
+row a positioner left culled and ends the run (only Qt 6.9 and later cull, so
+run a few seeds with a newer Qt as the next section describes). A failing seed replays exactly with the same seed,
 `STEPS` and harvest; turn what it finds into a test in `frontend/tests`.
 
 Move and takeback races, also outside the suite:
@@ -509,12 +513,21 @@ qmltestrunner against it. Arguments after the version go to the runner, such as
   its form rows between the portrait column and the turned screen's two.
   Turning back also takes every row out of the portrait column and puts it
   back in order. So New game lays out all four of the form's columns before
-  and after each move (`settleColumns`). A column with nothing changed since
-  its last layout does nothing. `test_rowsShownAsTheScreenTurnsTakeTaps` and
-  `test_rowsShownJustBeforeATurnTakeTaps` fail on 6.9 or later without that
-  (Custom's steppers, Edit game setup and Cancel stayed blank and dead), and
-  pass on 6.4 and 6.8 either way. Lay out any new move between positioners
-  the same way, and run its test here.
+  and after each move (`settleColumns`), inner columns first: an outer column
+  that laid out the time section before the section had laid out its own
+  rows saw it empty, and a New game opened turned carried every clock tile to
+  the left column dead. A column with nothing changed since its last layout
+  does nothing. `test_rowsShownAsTheScreenTurnsTakeTaps`,
+  `test_rowsShownJustBeforeATurnTakeTaps` and `test_openedTurnedTakesEveryTap`
+  fail on 6.9 or later without that (Custom's steppers, Edit game setup,
+  Cancel and the clock tiles stayed blank and dead), and pass on 6.4 and 6.8
+  either way. The sign-in page instead moves its code's actions and "Sign in
+  without a token" between plain holder Items that never move, so no
+  positioner ever has them to hide (`test_turnedSignInSwitchesTakeEveryTap`).
+  Prefer holders for a new move between positioners, or lay out like New
+  game, and run its test here. The monkey (`scripts/monkey.sh` with
+  `QMLTESTRUNNER` set to a 6.9+ runner) turns the screen and checks that
+  every tap on an uncovered control lands, naming the culled row if not.
 - Positioners place children just before a frame, and a frame comes only
   after something on screen changes. Under 6.4 and 6.8 the New game screen
   kept drawing frames; under 6.12 it stops. So `verify(waitForRendering(x))`
