@@ -871,10 +871,18 @@ impl GameSession {
     }
 
     fn note_own_draw_offer(&mut self) {
-        let (wdraw, bdraw) = self.draw_flags();
-        if if self.your_color == "black" { bdraw } else { wdraw } {
+        if self.own_draw_flag() {
             self.mark_draw_offered();
         }
+    }
+
+    fn own_draw_flag(&self) -> bool {
+        let (wdraw, bdraw) = self.draw_flags();
+        if self.your_color == "black" { bdraw } else { wdraw }
+    }
+
+    fn own_takeback_proposed(&self) -> bool {
+        if self.your_color == "black" { self.state.btakeback } else { self.state.wtakeback }
     }
 
     fn draw_flags(&self) -> (bool, bool) {
@@ -1137,6 +1145,7 @@ impl GameSession {
     ) -> anyhow::Result<(BackendMessage, bool)> {
         let previous_position_id = self.position_id;
         let previous_plies = self.move_history.len();
+        let offering_before = self.own_draw_flag();
         enum Change {
             Appended(String),
             Rebuilt(String, Chess),
@@ -1235,7 +1244,12 @@ impl GameSession {
         self.note_takeback_shown();
         self.release_seen_takeback();
         self.move_unseen = None;
-        self.note_own_draw_offer();
+        // An offer standing through a takeback is not made again: Lichess
+        // keeps the flag but drops the offer's ply (lila Rewind), so another
+        // may follow once it lapses.
+        if !offering_before {
+            self.note_own_draw_offer();
+        }
         self.state_received_at = boot_clock::now();
         self.game_stream_connected = game_stream_connected;
         self.prior_moves_before_prediction = prior_moves_before_prediction;
@@ -1304,13 +1318,29 @@ impl GameSession {
         }
         if self.position_history.first() == previous.position_history.first() {
             // A snapshot cannot show that the clock kept running after a takeback
-            // into the opening, nor when this player last offered a draw.
+            // into the opening, nor when this player last offered a draw. A
+            // takeback while the stream was away forgot the offers from the
+            // plies it removed, the one it went back to included (lila Rewind),
+            // and an offer of ours standing through it is no new one.
+            let plies = self.move_history.len();
+            let rewound = previous.move_history.len() > plies;
             let clock_started = self.clock_started || previous.clock_started;
             let mut offered = self.own_draw_offer_plies.clone();
-            offered.extend(previous.own_draw_offer_plies.iter().copied().filter(|&ply| ply <= self.move_history.len()));
+            if rewound && previous.own_draw_flag() {
+                offered.retain(|&ply| ply < plies);
+            }
+            offered.extend(previous.own_draw_offer_plies.iter().copied()
+                .filter(|&ply| ply < plies || ply == plies && !rewound));
             offered.sort_unstable();
             offered.dedup();
-            if (clock_started, &offered) != (self.clock_started, &self.own_draw_offer_plies) {
+            // Our proposal gone without a takeback was declined meanwhile, as
+            // the stream would have shown.
+            let declined = previous.own_takeback_proposed() && !self.own_takeback_proposed()
+                && !(rewound && !self.opponent_is_ai);
+            if declined {
+                self.takeback_declines.decline(boot_clock::now());
+            }
+            if declined || (clock_started, &offered) != (self.clock_started, &self.own_draw_offer_plies) {
                 (self.clock_started, self.own_draw_offer_plies) = (clock_started, offered);
                 if let BackendMessage::BoardState { .. } = board {
                     *board = self.board_state();
@@ -1387,7 +1417,10 @@ impl GameSession {
         }
         self.clock_started |= memory.clock_started;
         let plies = self.move_history.len();
-        self.own_draw_offer_plies.extend(memory.own_draw_offer_plies.iter().copied().filter(|&ply| ply <= plies));
+        // A board further on than this one was taken back to it (lila Rewind).
+        let rewound = memory.plies > plies;
+        self.own_draw_offer_plies.extend(memory.own_draw_offer_plies.iter().copied()
+            .filter(|&ply| ply < plies || ply == plies && !rewound));
         self.own_draw_offer_plies.sort_unstable();
         self.own_draw_offer_plies.dedup();
     }
@@ -2930,6 +2963,107 @@ mod tests {
         assert_eq!(accepted, (600_000, 600_000, None, true));
         let past_deadline = session.state_received_at + Duration::from_millis(20_000);
         assert_eq!(clocks(session.board_state_at(past_deadline)), (600_000, 600_000, None, true));
+    }
+
+    // lila's Rewind drops the draw offers from the ply it goes back to on,
+    // that one included, and keeps a standing offer's flag without its ply;
+    // a reconnect or a reopened board after it agrees with the live stream.
+    #[test]
+    fn takebacks_forget_draw_offers_as_lichess_does_however_the_board_learns_of_them() {
+        let frame = |moves: &str, wdraw: bool, wtakeback: bool| GameState {
+            moves: moves.into(), wdraw, wtakeback, ..sample_full("").state
+        };
+        let offers = |board: &BackendMessage| match board {
+            BackendMessage::BoardState { can_offer_draw, .. } => *can_offer_draw,
+            other => panic!("{other:?}"),
+        };
+        let session = |moves: &str| GameSession::from_game_full(&sample_full(moves), "my-id").unwrap();
+
+        // Offered at ply 2, declined at ply 4, then taken back to ply 2.
+        let (mut live, _) = session("e2e4 e7e5");
+        live.apply_stream_update(frame("e2e4 e7e5", true, false)).unwrap();
+        live.apply_stream_update(frame("e2e4 e7e5 g1f3", true, false)).unwrap();
+        live.apply_stream_update(frame("e2e4 e7e5 g1f3 b8c6", false, false)).unwrap();
+        assert_eq!(live.own_draw_offer_plies, [2]);
+        let mut away = live.clone_for_test("e2e4 e7e5 g1f3 b8c6");
+        let memory = away.memory();
+        let board = live.apply_stream_update(frame("e2e4 e7e5", false, false)).unwrap().unwrap();
+        assert!(live.own_draw_offer_plies.is_empty() && offers(&board));
+        let (mut reconnected, mut board) = session("e2e4 e7e5");
+        reconnected.inherit_pending_requests(&mut away, &mut board);
+        assert!(reconnected.own_draw_offer_plies.is_empty() && offers(&board), "{:?}", reconnected.own_draw_offer_plies);
+        let (mut reopened, _) = session("e2e4 e7e5");
+        reopened.recall(&memory);
+        assert!(reopened.own_draw_offer_plies.is_empty() && offers(&reopened.board_state()));
+        // Without a takeback an offer at the board's own ply stays.
+        let (mut same, mut board) = session("e2e4 e7e5 g1f3 b8c6");
+        let mut away = live.clone_for_test("e2e4 e7e5 g1f3 b8c6");
+        away.own_draw_offer_plies = vec![4];
+        same.inherit_pending_requests(&mut away, &mut board);
+        assert_eq!(same.own_draw_offer_plies, [4]);
+        let (mut reopened, _) = session("e2e4 e7e5 g1f3 b8c6");
+        reopened.recall(&away.memory());
+        assert_eq!(reopened.own_draw_offer_plies, [4]);
+
+        // An offer standing through our takeback is not made again, so
+        // another may follow once the opponent's move declines it.
+        let (mut live, _) = session("e2e4 e7e5");
+        live.apply_stream_update(frame("e2e4 e7e5", true, false)).unwrap();
+        live.apply_stream_update(frame("e2e4 e7e5 g1f3", true, false)).unwrap();
+        let mut away = live.clone_for_test("e2e4 e7e5 g1f3");
+        away.state.wdraw = true;
+        live.apply_stream_update(frame("e2e4 e7e5", true, false)).unwrap();
+        assert!(live.own_draw_offer_plies.is_empty());
+        live.apply_stream_update(frame("e2e4 e7e5 g1f3", true, false)).unwrap();
+        let board = live.apply_stream_update(frame("e2e4 e7e5 g1f3 b8c6", false, false)).unwrap().unwrap();
+        assert!(live.own_draw_offer_plies.is_empty() && offers(&board));
+        // The same seen only by a reconnect's snapshot, its flag still set.
+        let (mut reconnected, mut board) = GameSession::from_game_full(&GameFull {
+            state: frame("e2e4 e7e5", true, false), ..sample_full("e2e4 e7e5")
+        }, "my-id").unwrap();
+        assert_eq!(reconnected.own_draw_offer_plies, [2], "a snapshot alone reads the flag as an offer");
+        reconnected.inherit_pending_requests(&mut away, &mut board);
+        assert!(reconnected.own_draw_offer_plies.is_empty(), "{:?}", reconnected.own_draw_offer_plies);
+        // An offer made at the rewound ply after a takeback, from no flag, is new.
+        let (mut fresh, mut board) = GameSession::from_game_full(&GameFull {
+            state: frame("e2e4 e7e5", true, false), ..sample_full("e2e4 e7e5")
+        }, "my-id").unwrap();
+        let mut unflagged = live.clone_for_test("e2e4 e7e5 g1f3");
+        fresh.inherit_pending_requests(&mut unflagged, &mut board);
+        assert_eq!(fresh.own_draw_offer_plies, [2]);
+    }
+
+    // A proposal of ours a reconnect no longer shows, with no takeback, was
+    // declined while the stream was away: Lichess counts it (Takebacker.no).
+    #[test]
+    fn a_takeback_declined_while_the_stream_was_away_counts_on_reconnect() {
+        let proposal = GameState { moves: "e2e4 e7e5 g1f3 b8c6".into(), wtakeback: true, ..sample_full("").state };
+        let takeback = |board: &BackendMessage| match board {
+            BackendMessage::BoardState { can_offer_takeback, .. } => *can_offer_takeback,
+            other => panic!("{other:?}"),
+        };
+        let (mut previous, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        previous.apply_stream_update(proposal.clone()).unwrap();
+        previous.mark_stream_disconnected();
+        let (mut reconnected, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        reconnected.carry_takeback_declines(previous.takeback_declines, previous.ply_count());
+        let mut board = reconnected.board_state();
+        assert!(takeback(&board));
+        reconnected.inherit_pending_requests(&mut previous, &mut board);
+        assert_eq!(reconnected.takeback_declines.count, 1);
+        assert!(!takeback(&board), "the board waits as the live stream's would");
+        // Still standing, or accepted (fewer plies): nothing is declined.
+        let (mut previous, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        previous.apply_stream_update(proposal).unwrap();
+        let (mut standing, mut board) = GameSession::from_game_full(&GameFull {
+            state: GameState { moves: "e2e4 e7e5 g1f3 b8c6".into(), wtakeback: true, ..sample_full("").state },
+            ..sample_full("e2e4 e7e5 g1f3 b8c6")
+        }, "my-id").unwrap();
+        standing.inherit_pending_requests(&mut previous, &mut board);
+        assert_eq!(standing.takeback_declines.count, 0);
+        let (mut accepted, mut board) = GameSession::from_game_full(&sample_full("e2e4 e7e5"), "my-id").unwrap();
+        accepted.inherit_pending_requests(&mut previous, &mut board);
+        assert_eq!(accepted.takeback_declines.count, 0);
     }
 
     #[test]
