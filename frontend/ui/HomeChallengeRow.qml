@@ -30,10 +30,12 @@ Rectangle {
     readonly property string personKey: sent ? "opponent" : "challenger"
     readonly property var personTitle: modelData[personKey + "_title"]
     readonly property var personRating: modelData[personKey + "_rating"]
-    readonly property string nameLabel: (typeof personTitle === "string" &&
-        personTitle.length > 0 ? personTitle + " " : "") +
+    // A sent link challenge (`open`) names no one: anyone with it can take it.
+    readonly property string nameLabel: sent && modelData.open === true ? "Open challenge"
+        : (typeof personTitle === "string" && personTitle.length > 0 ? personTitle + " " : "") +
         (typeof modelData[personKey] === "string" && modelData[personKey].length > 0 ? modelData[personKey] : "Opponent")
-    readonly property string ratingLabel: typeof personRating === "number" && personRating > 0
+    readonly property string ratingLabel: !(sent && modelData.open === true) &&
+        typeof personRating === "number" && personRating > 0
         ? personRating + (modelData[personKey + "_provisional"] === true ? "?" : "") : ""
     readonly property real horizontalPadding: theme.spacingSmall
     readonly property real verticalPadding: theme.spacingSmall

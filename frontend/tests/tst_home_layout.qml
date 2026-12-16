@@ -572,7 +572,9 @@ TestCase {
             {tag: "no outgoing field", outgoing: undefined, ids: []},
             {tag: "not a list", outgoing: {id: "s1"}, ids: []},
             {tag: "a row without an id", outgoing: [{opponent: "Owl"}, {id: "", opponent: "Hawk"}, {id: "s2", opponent: "Kite"}], ids: ["s2"]},
-            {tag: "a row without a name", outgoing: [{id: "s3"}], ids: ["s3"], name: "Opponent"}
+            {tag: "a row without a name", outgoing: [{id: "s3"}], ids: ["s3"], name: "Opponent"},
+            {tag: "an open link challenge", outgoing: [{id: "s4", open: true, opponent_rating: 1500}], ids: ["s4"],
+             name: "Open challenge", rating: ""}
         ]
     }
 
@@ -585,6 +587,7 @@ TestCase {
         verify(waitForRendering(home))
         compare(sentRows().length, data.ids.length)
         if (data.name) compare(findChild(sentRows()[0], "homeChallengeName").text, data.name)
+        if (data.rating !== undefined) compare(findChild(sentRows()[0], "homeChallengeRating").text, data.rating)
     }
 
     // Lichess no longer has it: it goes from either list, and a wait on
