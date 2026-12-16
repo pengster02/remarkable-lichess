@@ -420,6 +420,25 @@ waits, makes Lichess propose your own takeback (lila Takebacker has one
 offer with Cancel. When the backend's hold rules change, change the model
 with them.
 
+Memory over a long session, also outside the suite:
+
+```bash
+./scripts/screen-soak.sh
+CYCLES=3000 ./scripts/screen-soak.sh
+```
+
+`frontend/stress/tst_screen_soak.qml` repeats a tablet session's round: a
+live board from a snapshot whose last moves arrive one frame at a time, Home
+with a dozen games, New game, Settings, and a reviewed game stepped through.
+The event loop runs between rounds, as on the tablet, and no collection is
+forced. It reads the process's resident memory every 50 rounds and fails if
+it grows more than `GROWTH` megabytes (default 16) past round 50. At 800
+rounds it holds at 118–127 MB; a planted leak of 200 KB a round fails it
+within 300. Driving screens with no event loop between them (one long
+JavaScript loop) keeps every closed screen until the loop yields, about
+1.4 GB after 50 rounds: that is the test's doing, not the app's. The backend's
+own soak is `ROUTER_SOAK` (backend/tests/appload_router.rs).
+
 Always also run:
 
 ```bash
