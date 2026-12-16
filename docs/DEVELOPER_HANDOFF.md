@@ -256,6 +256,17 @@ SCENARIO_CASES=5000 cargo test --release --lib scenarios
 SCENARIO_FROM=30001 SCENARIO_CASES=50000 cargo test --release --lib scenarios
 ```
 
+A long session on the tablet has its own run, outside the suite:
+`ROUTER_SOAK=<cycles>` makes the router opening a game, playing a move,
+reading Home and leaving, over and over, then compares the backend's
+resident memory after the first 50 cycles with the end. A 12,000-cycle run
+grew about 0.8 MiB, levelling off: allocator settling, not a game kept per
+visit (with `MALLOC_ARENA_MAX=1` it is flat from 6,000 cycles on).
+
+```bash
+ROUTER_SOAK=5000 cargo test --features transport,test-endpoint --test appload_router
+```
+
 The same checks also run on real games. Point `REAL_GAMES` at an NDJSON
 export with moves and clocks, such as a finished arena's
 `https://lichess.org/api/tournament/{id}/games?moves=true&clocks=true` or a
