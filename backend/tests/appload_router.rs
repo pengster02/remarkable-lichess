@@ -495,25 +495,35 @@ fn the_installed_backend_starts_and_stops() {
     #[cfg(feature = "test-endpoint")]
     {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        // A save a crash cut short left a copy of a token beside the settings.
-        let mut stray = None;
-        let mut frontend = Frontend::start_program("installed-token-only", program, |dir| {
-            let config = dir.join("config");
-            std::fs::create_dir_all(&config).unwrap();
-            let left = config.join(".remarkable-lichess-0123456789abcdef0123456789abcdef.tmp");
-            std::fs::write(&left, "lip_left_by_a_crash").unwrap();
-            stray = Some(left);
-            vec![
-                ("REMARKABLE_LICHESS_CONFIG_DIR", config.display().to_string()),
+        let base = std::env::temp_dir().join(format!("appload-router-claim-{}", std::process::id()));
+        let config = base.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let stray = config.join(".remarkable-lichess-0123456789abcdef0123456789abcdef.tmp");
+        let start = |name: &str| {
+            let config = config.display().to_string();
+            let mut frontend = Frontend::start_program(name, program, |_| vec![
+                ("REMARKABLE_LICHESS_CONFIG_DIR", config),
                 ("REMARKABLE_LICHESS_TEST_BASE_URL", format!("http://{closed}")),
                 ("REMARKABLE_LICHESS_SIGN_IN", "token".to_owned()),
-            ]
-        });
-        frontend.send_raw(NEW_COORDINATOR, "");
-        let replies = frontend.read_until("the token-only start", |replies| has_type(replies, "SignInOptions"));
-        let options = replies.iter().find(|reply| reply["type"] == "SignInOptions").unwrap();
-        assert_eq!(options["qr_available"], false, "{options}");
-        assert!(!stray.unwrap().exists(), "the start-up removes what a crash left");
+            ]);
+            frontend.send_raw(NEW_COORDINATOR, "");
+            let replies = frontend.read_until("the token-only start", |replies| has_type(replies, "SignInOptions"));
+            let options = replies.iter().find(|reply| reply["type"] == "SignInOptions").unwrap();
+            assert_eq!(options["qr_available"], false, "{options}");
+            frontend
+        };
+        // Another backend still alive (one waiting to close, say) holds the
+        // folder: what may be its save in flight is left.
+        let other = start("installed-first");
+        std::fs::write(&stray, "lip_mid_save").unwrap();
+        drop(start("installed-beside-another"));
+        assert!(stray.exists(), "another backend's file is left");
+        // With it gone, the file is what a crash left mid-save: a copy of a
+        // token beside the settings.
+        drop(other);
+        drop(start("installed-token-only"));
+        assert!(!stray.exists(), "the start-up removes what a crash left");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     let dir = std::env::temp_dir().join(format!("appload-router-unreachable-{}", std::process::id()));
@@ -2285,11 +2295,16 @@ fn a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out() {
 /// A QR sign-in's token lives a year at Lichess and only the tablet holds
 /// it. Starting up keeps it as the app's own; when its check fails and the
 /// player signs in again with another token, it is revoked. A pasted token
-/// replaced that way is left alone: it may serve the player's other tools.
+/// replaced that way is left alone: it may serve the player's other tools,
+/// and so is one saved over a marked token by a build that knew no marker.
 #[cfg(feature = "test-endpoint")]
 fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
     const REVOKE: &str = "DELETE /api/token";
-    let start = |name: &str, minted: bool, account: u16| {
+    let digest = |token: &str| -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(token.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    let start = |name: &str, mark: Option<String>, account: u16| {
         let lichess = mock_lichess::MockLichess::start();
         lichess.route("GET /api/account", account, json!({"id": "me", "username": "Me", "perfs": {}}));
         lichess.route("POST /api/token/test", 200, json!({
@@ -2302,8 +2317,8 @@ fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
         let url = lichess.url();
         let frontend = Frontend::start_with(name, |dir| {
             std::fs::write(dir.join("token"), "lio_old").unwrap();
-            if minted {
-                std::fs::write(dir.join("token-minted"), "").unwrap();
+            if let Some(mark) = mark {
+                std::fs::write(dir.join("token-minted"), mark).unwrap();
             }
             vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
         });
@@ -2322,24 +2337,30 @@ fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
     };
     let revokes = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| *request == REVOKE).count();
 
-    let (lichess, mut frontend) = start("minted-kept", true, 200);
+    let (lichess, mut frontend) = start("minted-kept", Some(digest("lio_old")), 200);
     frontend.read_until("the saved sign-in", |replies| has_type(replies, "TokenVerified"));
     assert!(frontend.config_dir().join("token-minted").exists(), "starting up keeps the token the app's own");
     drop((frontend, lichess));
 
-    let (lichess, mut frontend) = start("minted-replaced", true, 500);
-    sign_in_again(&lichess, &mut frontend);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while revokes(&lichess) == 0 {
-        assert!(Instant::now() < deadline, "the replaced QR token is revoked: {:#?}", lichess.requests());
-        std::thread::sleep(Duration::from_millis(20));
+    // Marked as this build marks, and as an earlier build did (empty).
+    for (name, mark) in [("minted-replaced", digest("lio_old")), ("minted-replaced-earlier", String::new())] {
+        let (lichess, mut frontend) = start(name, Some(mark), 500);
+        sign_in_again(&lichess, &mut frontend);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while revokes(&lichess) == 0 {
+            assert!(Instant::now() < deadline, "the replaced QR token is revoked: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop((frontend, lichess));
     }
-    drop((frontend, lichess));
 
-    let (lichess, mut frontend) = start("pasted-replaced", false, 500);
-    sign_in_again(&lichess, &mut frontend);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(revokes(&lichess), 0, "a pasted token is left alone: {:#?}", lichess.requests());
+    for (name, mark) in [("pasted-replaced", None), ("pasted-over-a-mark", Some(digest("lio_gone")))] {
+        let (lichess, mut frontend) = start(name, mark, 500);
+        sign_in_again(&lichess, &mut frontend);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(revokes(&lichess), 0, "a pasted token is left alone: {:#?}", lichess.requests());
+        drop((frontend, lichess));
+    }
 }
 
 /// The player signs out and closes the app at once, while Lichess is still
@@ -3213,6 +3234,21 @@ fn a_qr_sign_in_from_the_phone() {
     wait_for_revokes(3);
     assert!(!frontend.config_dir().join("token").exists());
 
+    // A mark that cannot be written keeps the token from being saved: left
+    // unmarked, no later sign-in would revoke it.
+    let marker = frontend.config_dir().join("token-minted");
+    std::fs::create_dir(&marker).unwrap();
+    let (redirect, state) = start(&mut frontend, 408);
+    assert!(phone_visits(&redirect, &format!("code=abc&state={state}")).starts_with("HTTP/1.1 200"));
+    frontend.read_until("the verified code", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 408}));
+    let unsaved = |reply: &Value| reply["type"] == "LoginFailed" && reply["request_id"] == 408;
+    let replies = frontend.read_until("the unsaved sign-in", |replies| replies.iter().any(unsaved));
+    assert_eq!(replies.iter().find(|reply| unsaved(reply)).unwrap()["reason"], "Could not save the verified sign-in on this device.");
+    wait_for_revokes(4);
+    assert!(!frontend.config_dir().join("token").exists());
+    std::fs::remove_dir(&marker).unwrap();
+
     let (redirect, state) = start(&mut frontend, 403);
     let before = exchanges();
     assert!(phone_visits(&redirect, "code=abc&state=forged").starts_with("HTTP/1.1 404"), "a forged visit is turned away");
@@ -3228,9 +3264,10 @@ fn a_qr_sign_in_from_the_phone() {
     let replies = frontend.read_until("the sign-in", |replies| has_type(replies, "TokenVerified"));
     assert_eq!(replies.iter().find(|reply| reply["type"] == "TokenVerified").unwrap()["username"], "Me");
     assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap().trim(), "lio_qr");
-    assert!(frontend.config_dir().join("token-minted").exists(), "the token is marked as the app's own");
+    let mark = std::fs::read_to_string(frontend.config_dir().join("token-minted")).unwrap();
+    assert!(mark.len() == 64 && mark.bytes().all(|byte| byte.is_ascii_hexdigit()), "the token is marked as the app's own, by digest: {mark}");
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(revokes(), 3, "the installed token is kept: {:#?}", lichess.requests());
+    assert_eq!(revokes(), 4, "the installed token is kept: {:#?}", lichess.requests());
     // Signing out forgets the mark with the token.
     frontend.send(json!({"type": "LogOut"}));
     frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
@@ -6168,7 +6205,7 @@ fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
     lichess.route(GIFT, 403, json!({"error": "Missing scope: challenge:write"}));
     lichess.route(DECLINE, 200, json!({"ok": true}));
     // Each answer lands with no board open, then the board opens again.
-    let left_answer = |frontend: &mut Frontend, key: &str, bdraw: bool| -> Value {
+    let left_answer = |frontend: &mut Frontend, key: &str, moves: &[&str], bdraw: bool| -> Value {
         lichess.wait_for_request(key);
         frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
         wait_for_the_board_stream_closed(&lichess);
@@ -6177,7 +6214,7 @@ fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
         let replies = frontend.read_until("the answer with no board open", |_| Instant::now() >= until);
         assert!(!replies.iter().any(|reply| reply["type"] == "BoardState"), "{replies:#?}");
         frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
-        let mut full = game_full(&moves, human());
+        let mut full = game_full(moves, human());
         full["state"]["bdraw"] = json!(bdraw);
         lichess.push(GAME, full);
         let back = last_board_where(frontend, "the reopened board", &|reply| reply["game_id"] == "g1");
@@ -6187,7 +6224,7 @@ fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
     };
     lichess.hold(GIFT);
     frontend.send(json!({"type": "AddTime", "seconds": 20, "request_id": 905, "expected_game_id": "g1"}));
-    let reopened = left_answer(&mut frontend, GIFT, false);
+    let reopened = left_answer(&mut frontend, GIFT, &moves, false);
     assert_eq!(reopened["can_give_time"], false, "the refused gift was kept: {reopened}");
 
     let mut offered = game_state(&moves, "started", None);
@@ -6199,8 +6236,26 @@ fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
         "type": "DrawAction", "accept": false, "offer_intent": "decline", "request_id": 906,
         "expected_game_id": "g1", "expected_position_id": shown["position_id"],
     }));
-    let reopened = left_answer(&mut frontend, DECLINE, true);
+    let reopened = left_answer(&mut frontend, DECLINE, &moves, true);
     assert_eq!(reopened["draw_offered_by_opponent"], false, "the decline was kept: {reopened}");
+
+    // A decline holds to the offer it answered: opened again once the game
+    // has gone on (Lichess allows that side a new offer 20 plies later), the
+    // board shows the new offer.
+    let later = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"];
+    let mut offered = game_state(&later, "started", None);
+    offered["bdraw"] = json!(true);
+    lichess.push(GAME, offered);
+    let shown = last_board_where(&mut frontend, "the next offer", &|reply| reply["draw_offered_by_opponent"] == true);
+    lichess.hold(DECLINE);
+    frontend.send(json!({
+        "type": "DrawAction", "accept": false, "offer_intent": "decline", "request_id": 908,
+        "expected_game_id": "g1", "expected_position_id": shown["position_id"],
+    }));
+    let much_later = [&later[..], &["b5a4", "g8f6", "e1g1", "f8e7", "f1e1", "b7b5", "a4b3", "d7d6", "c2c3", "e8g8",
+        "h2h3", "c6b8", "d2d4", "b8d7", "c3c4", "c7c6", "c4b5", "a6b5", "b1c3", "c8b7"]].concat();
+    let reopened = left_answer(&mut frontend, DECLINE, &much_later, true);
+    assert_eq!(reopened["draw_offered_by_opponent"], true, "a new offer is no declined one: {reopened}");
 }
 
 /// An arena berserk sent from a board since left, answered with no board of
@@ -6783,7 +6838,7 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
     lichess.route("POST /api/board/game/g1/move/e2e4", 200, json!({"ok": true}));
     let _board = resume(&lichess, &mut frontend, &[], human());
     let started = Instant::now();
-    let (mut signed_out, mut sign_ins) = (false, 0);
+    let (mut signed_out, mut sign_ins, mut attempts) = (false, 0, 0u32);
     for sent in 0..count {
         let r = &random;
         let request_id = r.maybe(r.number());
@@ -6925,22 +6980,26 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
                 // run reaches Lichess; a wait Lichess named may refuse it.
                 lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
                 lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
-                frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 4_000_000_000u32}));
-                // Only this attempt's answer: a random SaveToken's may land too.
-                const MINE: u32 = 4_000_000_000;
-                let ready = |reply: &Value| reply["type"] == "SignInReady" && reply["request_id"] == MINE;
+                // A request id of its own each time, and only that attempt's
+                // answers: a random SaveToken's may land too, and the backend
+                // takes a repeated attempt for the one already under way.
+                attempts += 1;
+                let mine = 4_000_000_000u32 + attempts;
+                frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": mine}));
+                let ready = |reply: &Value| reply["type"] == "SignInReady" && reply["request_id"] == mine;
                 let replies = frontend.read_until("the token checked again", |replies| {
-                    replies.iter().any(|reply| ready(reply) || (reply["type"] == "LoginFailed" && reply["request_id"] == MINE)
-                        || matches!(reply["type"].as_str(), Some("TokenInvalid" | "SignInCooldown")))
+                    replies.iter().any(|reply| {
+                        ready(reply) || (matches!(reply["type"].as_str(), Some("LoginFailed" | "SignInCooldown")) && reply["request_id"] == mine)
+                    })
                 });
                 if std::env::var_os("PROTOCOL_FUZZ_TRACE").is_some() {
                     let kinds = replies.iter().filter_map(|reply| reply["type"].as_str()).collect::<Vec<_>>();
                     eprintln!("fuzz {sent} sign-in again: {kinds:?} {}", replies.last().map(Value::to_string).unwrap_or_default());
                 }
                 if replies.iter().any(ready) {
-                    frontend.send(json!({"type": "CompleteSignIn", "request_id": 4_000_000_000u32}));
+                    frontend.send(json!({"type": "CompleteSignIn", "request_id": mine}));
                     let replies = frontend.read_until("signed in again", |replies| {
-                        replies.iter().any(|reply| matches!(reply["type"].as_str(), Some("TokenVerified" | "LoginFailed" | "TokenInvalid")))
+                        replies.iter().any(|reply| reply["type"] == "TokenVerified" || (reply["type"] == "LoginFailed" && reply["request_id"] == mine))
                     });
                     if has_type(&replies, "TokenVerified") {
                         signed_out = false;

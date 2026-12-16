@@ -119,6 +119,9 @@ fn invalid(message: &str) -> io::Error {
 
 fn path(config_dir: &Path, account_id: &str, game_id: &str) -> PathBuf {
     // Per-game hashes avoid exposing identifiers in paths or rewriting an account-wide file.
+    // A build rewrites a ledger whole, dropping fields it does not know, and
+    // sets aside one it cannot read (larger, or with moves it refuses), so a
+    // format an older build would read wrongly belongs in a new folder (v2).
     let mut key = Sha256::new();
     key.update((account_id.len() as u64).to_be_bytes());
     key.update(account_id.as_bytes());
@@ -216,11 +219,67 @@ fn write_kept_aside(ledger: &Path, mut keys: Vec<RootKey>) -> io::Result<()> {
 // another replay's roots to take this one's) is kept beside it under a new
 // name rather than deleted or left to block every save.
 fn set_aside(file: &Path) -> io::Result<()> {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let mut aside = file.as_os_str().to_owned();
-    aside.push(format!(".{stamp}.set-aside"));
+    set_aside_at(file, stamp())
+}
+
+// Never over another set-aside ledger (a clock that cannot be read stamps
+// every one alike).
+fn set_aside_at(file: &Path, stamp: u128) -> io::Result<()> {
+    let aside = (0..).map(|attempt| aside_name(file, stamp, attempt)).find(|aside| !aside.exists())
+        .expect("some name is free");
     fs::rename(file, aside)
+}
+
+fn stamp() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
+}
+
+fn aside_name(file: &Path, stamp: u128, attempt: u32) -> PathBuf {
+    let mut aside = file.as_os_str().to_owned();
+    match attempt {
+        0 => aside.push(format!(".{stamp}.set-aside")),
+        _ => aside.push(format!(".{stamp}-{attempt}.set-aside")),
+    }
+    PathBuf::from(aside)
+}
+
+// A save that sets the ledger aside keeps it in place until the new one is
+// written: moved first, a full disk would leave neither, and every replay's
+// lines would vanish with no notice. A link costs no room; a copy, on disk
+// before the new ledger replaces this one, serves where the file system has
+// no links. Neither ever writes over a file already there.
+fn copy_aside(file: &Path) -> io::Result<PathBuf> {
+    copy_aside_at(file, stamp())
+}
+
+fn copy_aside_at(file: &Path, stamp: u128) -> io::Result<PathBuf> {
+    for attempt in 0..1000 {
+        let aside = aside_name(file, stamp, attempt);
+        let error = match fs::hard_link(file, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => error,
+        };
+        log::warn!("copying the review variations to set aside, as linking failed: {error}");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut copy = match options.open(&aside) {
+            Ok(copy) => copy,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let copied = File::open(file).and_then(|mut source| io::copy(&mut source, &mut copy))
+            .and_then(|_| copy.sync_all());
+        if let Err(error) = copied {
+            drop(copy);
+            let _ = fs::remove_file(&aside);
+            return Err(error);
+        }
+        return Ok(aside);
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free name to set the review variations aside"))
 }
 
 /// The ledger's content, or None (set aside first) when it cannot be read as
@@ -285,11 +344,18 @@ pub fn save(
         Err(error) => return Err(error),
     };
     fs::create_dir_all(file.parent().expect("variation file has a parent"))?;
-    if set_aside_previous {
+    let aside = if set_aside_previous {
         log::warn!("setting aside saved review variations this replay cannot keep beside its own");
-        set_aside(&file)?;
+        Some(copy_aside(&file)?)
+    } else {
+        None
+    };
+    if let Err(error) = crate::storage::replace(&file, &bytes) {
+        if let Some(aside) = aside {
+            let _ = fs::remove_file(aside);
+        }
+        return Err(error);
     }
-    crate::storage::replace(&file, &bytes)?;
     // This replay's own save answers the record of its roots kept aside; the
     // other replays' roots that just went aside join it, newest last. The
     // record only raises a notice, so failing to keep it never fails the save.
@@ -507,6 +573,59 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         assert_eq!(fs::read(&file).unwrap(), saved);
         assert_eq!(set_aside_files(&file).len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_cannot_be_written_keeps_the_ledger_it_would_set_aside() {
+        let dir = test_directory();
+        let account = "alice";
+        let game = "example";
+        let original = [START.into(), E4.into()];
+        let corrected = [START.into(), D4.into()];
+        let moves = ["Nf6", "Nf3", "Ng8", "Ng1"];
+        let dormant = ReviewVariations { positions: vec![branch(1, E4, moves.into_iter().cycle().take(650))] };
+        let active = ReviewVariations { positions: vec![branch(1, D4, moves.into_iter().cycle().take(650))] };
+        assert!(!save(&dir, account, game, &original, dormant.clone()).unwrap());
+        let file = path(&dir, account, game);
+        let bytes = fs::read(&file).unwrap();
+        // The disk is full: the save fails, and nothing it would set aside moves.
+        crate::storage::FAIL_REPLACE.with(|fail| fail.set(true));
+        let error = save(&dir, account, game, &corrected, active.clone()).unwrap_err();
+        crate::storage::FAIL_REPLACE.with(|fail| fail.set(false));
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert!(set_aside_files(&file).is_empty());
+        assert_eq!(load(&dir, account, game, &original).unwrap(), lines(&dormant));
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), Loaded::default());
+        // Room again: the save sets the whole ledger aside, as before.
+        assert!(save(&dir, account, game, &corrected, active.clone()).unwrap());
+        assert_eq!(set_aside_files(&file), std::slice::from_ref(&bytes));
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&active));
+        assert_eq!(load(&dir, account, game, &original).unwrap(), Loaded { kept_aside: true, ..Loaded::default() });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn setting_aside_never_writes_over_a_file_already_there() {
+        let dir = test_directory();
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ledger.json");
+        fs::write(&file, b"ledger").unwrap();
+        // A link a crash left, and an earlier ledger set aside, both stamped 0.
+        fs::hard_link(&file, aside_name(&file, 0, 0)).unwrap();
+        fs::write(aside_name(&file, 0, 1), b"earlier").unwrap();
+        let aside = copy_aside_at(&file, 0).unwrap();
+        assert_eq!(aside, aside_name(&file, 0, 2));
+        assert_eq!(fs::read(&aside).unwrap(), b"ledger");
+        assert_eq!(fs::read(&file).unwrap(), b"ledger");
+        assert_eq!(fs::read(aside_name(&file, 0, 0)).unwrap(), b"ledger");
+        assert_eq!(fs::read(aside_name(&file, 0, 1)).unwrap(), b"earlier");
+        fs::remove_file(&aside).unwrap();
+        set_aside_at(&file, 0).unwrap();
+        assert!(!file.exists());
+        assert_eq!(fs::read(aside_name(&file, 0, 1)).unwrap(), b"earlier");
+        assert_eq!(fs::read(aside_name(&file, 0, 2)).unwrap(), b"ledger");
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -418,7 +418,9 @@ enum LeftOutcome {
     MaybePlayed { expected_moves: String },
     /// A takeback offered or accepted at `asked_at_ply`, answered or lost.
     TakebackSent { asked_at_ply: usize },
-    DrawDeclined,
+    /// The opponent's offer declined at `moves`: one they make later is
+    /// another offer (Lichess clears an offer with the next move).
+    DrawDeclined { moves: String },
     Berserked,
 }
 
@@ -436,7 +438,13 @@ fn learn_left_outcome(game: &mut GameSession, outcome: &LeftOutcome) -> bool {
             false
         }
         LeftOutcome::TakebackSent { asked_at_ply } => { game.mark_takeback_sent(*asked_at_ply); false }
-        LeftOutcome::DrawDeclined => { game.mark_draw_declined(); true }
+        LeftOutcome::DrawDeclined { moves } => {
+            let answered = game.state.moves == *moves;
+            if answered {
+                game.mark_draw_declined();
+            }
+            answered
+        }
         LeftOutcome::Berserked => { game.mark_berserked(); true }
     }
 }
@@ -2317,17 +2325,15 @@ impl LichessBackend {
         // nothing has told the player, and a personal token may serve their
         // other tools too. One this app minted only the tablet holds, so it is
         // revoked once the new one is saved rather than left live unseen.
-        let replacing = std::fs::read_to_string(&self.token_path).ok().is_none_or(|saved| saved.trim() != token);
-        let unmarked = replacing && minted.is_none() && credentials::is_marked_minted(&self.token_path);
-        let replaced = credentials::saved_minted(&self.token_path).filter(|_| replacing);
-        let unmarking = if unmarked { credentials::mark_minted(&self.token_path, false) } else { Ok(()) };
-        let saved = unmarking.and_then(|()| credentials::save(&self.token_path, &token));
+        let mark = credentials::SignInMark::new(&self.token_path, &token, minted.is_some());
+        let replaced = mark.replaced.clone();
+        let saved = mark.before_save(&self.token_path).and_then(|()| credentials::save(&self.token_path, &token));
         if let Err(error) = &saved {
             log::warn!("could not persist verified sign-in: {error}");
-            if unmarked {
-                let _ = credentials::mark_minted(&self.token_path, true);
-            }
-            if request.request_id.is_some() {
+            mark.undo(&self.token_path);
+            // A minted token is never kept unsaved, as only the tablet holds
+            // it: dropped, it is revoked.
+            if request.request_id.is_some() || minted.is_some() {
                 self.send(replier, &BackendMessage::LoginFailed {
                     request_id: request.request_id,
                     reason: "Could not save the verified sign-in on this device.".into(),
@@ -2335,12 +2341,11 @@ impl LichessBackend {
                 });
                 return;
             }
+        } else {
+            mark.after_save(&self.token_path);
         }
         if let Some(minted) = minted {
             minted.keep();
-            if saved.is_ok() {
-                let _ = credentials::mark_minted(&self.token_path, true);
-            }
         }
         drop(MintedToken::new(replaced.filter(|_| saved.is_ok())));
         self.stop_account_activity().await;
@@ -3526,7 +3531,7 @@ impl LichessBackend {
             return Err(sign_in_removal_failure(error.kind()).into());
         }
         // A marker left behind is removed by the next pasted sign-in.
-        let _ = credentials::mark_minted(&self.token_path, false);
+        let _ = credentials::mark(&self.token_path, &[]);
         self.clear_authenticated_account().await;
         Ok(revocation)
     }
@@ -3682,7 +3687,7 @@ impl LichessBackend {
         let declines = offer.is_some_and(|offer| !offer.accept);
         let offer = offer.filter(|offer| offer.offer_intent.is_some() || offer.expected_position_id.is_some());
         let scoped = expected_game_id.is_some() || request.request_id.is_some();
-        let (game_id, mut canceled, asked_at_ply) = {
+        let (game_id, mut canceled, asked_at_ply, asked_at_moves) = {
             let mut guard = self.session.lock().await;
             match game_for_request(guard.as_ref(), expected_game_id) {
                 Ok(_) => {}
@@ -3726,7 +3731,7 @@ impl LichessBackend {
                 fail("A board action is already in progress.");
                 return;
             };
-            (game.game_id.clone(), canceled, game.ply_count())
+            (game.game_id.clone(), canceled, game.ply_count(), game.state.moves.clone())
         };
         stop_task(&mut self.game_action).await;
         let replier = replier.clone();
@@ -3776,7 +3781,8 @@ impl LichessBackend {
                     (Ok(()), GameAction::Takeback) if takeback_yes => Some(LeftOutcome::TakebackSent { asked_at_ply }),
                     (Err(GameActionFailure::Rejected(error)), GameAction::Takeback) if takeback_yes && outcome_unknown(error) =>
                         Some(LeftOutcome::TakebackSent { asked_at_ply }),
-                    (Ok(()), GameAction::Draw) if draw_answer == Some(false) => Some(LeftOutcome::DrawDeclined),
+                    (Ok(()), GameAction::Draw) if draw_answer == Some(false) =>
+                        Some(LeftOutcome::DrawDeclined { moves: asked_at_moves }),
                     (Ok(()), GameAction::Berserk) => Some(LeftOutcome::Berserked),
                     (Err(GameActionFailure::Rejected(error)), GameAction::AddTime) if is_give_time_denial(error) => {
                         home_games.give_time_denied.store(true, Ordering::Relaxed);
@@ -5907,8 +5913,8 @@ async fn fetch_opening_explorer(
         review_id, request_id, database, fen: fen.clone(), message: message.into(),
         retry_after_ms: delay.map(retry_wait_ms),
     };
-    // Lichess's explorer keeps Chess960 to its own games (lila explorerConfig
-    // offers Masters for Standard only); a standard query finds none.
+    // Masters holds no Chess960 games (lila explorerConfig offers it for
+    // Standard only), so a 960 position would find none there.
     if chess960 && database == OpeningDatabase::Masters {
         return failed(MASTERS_HAS_NO_CHESS960, None);
     }

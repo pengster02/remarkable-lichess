@@ -145,21 +145,24 @@ lichess.org and its opening explorer:
   refuses or grants to another account, a BOT account (the Board API refuses
   bots) refused at sign-in, a token Lichess has not confirmed yet, a QR token
   revoked when it goes unused (one Lichess issues after a cancel included) or
-  is replaced by another sign-in, while a pasted one is left alone, a sign-out
-  revoked before the app closes, a token from a QR trade still under way when
-  the app closes revoked, a sign-out during a slow revocation after a reload
-  and another sign-in, a revocation that fails after a reload and another
-  sign-in reported at the next sign-out, a closed account's sign-out not told
-  its token is revoked (Lichess keeps it; only "No such token" counts),
-  settings kept across a restart, a first sign-in starting from the account's
-  Lichess preferences, an outage at start-up, a reload during the sign-in
-  check, a revoked token, a rate-limited sign-in or token check (another
-  account still signs in, a wait that holds one account says so and outlasts
-  another account's, a mistyped token is still refused, and a limit answered
-  after a sign-out or a cancelled sign-in still holds), storage that cannot be
-  read or written (at sign-out too), a copy of a token a crash left mid-save
-  removed at start-up, the emulator's token-only sign-in while Lichess is
-  unreachable.
+  is replaced by another sign-in, while a pasted one is left alone (so is one
+  an older build saved over a marked QR token: the mark holds a digest of its
+  token), a QR token whose mark cannot be written neither saved nor left live,
+  a sign-out revoked before the app closes, a token from a QR trade still
+  under way when the app closes revoked, a sign-out during a slow revocation
+  after a reload and another sign-in, a revocation that fails after a reload
+  and another sign-in reported at the next sign-out, a closed account's
+  sign-out not told its token is revoked (Lichess keeps it; only "No such
+  token" counts), settings kept across a restart, a first sign-in starting
+  from the account's Lichess preferences, an outage at start-up, a reload
+  during the sign-in check, a revoked token, a rate-limited sign-in or token
+  check (another account still signs in, a wait that holds one account says so
+  and outlasts another account's, a mistyped token is still refused, and a
+  limit answered after a sign-out or a cancelled sign-in still holds), storage
+  that cannot be read or written (at sign-out too), a copy of a token a crash
+  left mid-save removed at start-up (but not while another backend still holds
+  the settings folder, as its save may be in flight), the emulator's
+  token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once
@@ -190,10 +193,11 @@ lichess.org and its opening explorer:
   still on its way when the board is left, the screen reloads or the app
   closes (it still reaches Lichess, stops at sign-out, holds the next move or
   takeback on that game until Lichess shows it, and a board opened again
-  learns its answer, even one that landed with no board open: a declined draw,
-  a berserk, a gift Lichess refused), an unknown ending, Home and game-stream
-  outages that are waited out, an account-stream outage, a limit on that
-  stream that holds only its own account, and a token revoked while it
+  learns its answer, even one that landed with no board open: a declined draw
+  (only while the board shows the offer it answered, so a later offer still
+  shows), a berserk, a gift Lichess refused), an unknown ending, Home and
+  game-stream outages that are waited out, an account-stream outage, a limit
+  on that stream that holds only its own account, and a token revoked while it
   reconnects or before a move or any other request, an aborted game Lichess
   has since removed, a game or challenge id Lichess could not have made
   (refused unsent), a game that ended while the board was away or that the
@@ -227,9 +231,9 @@ lichess.org and its opening explorer:
   Lichess's suggested lines and both players' summaries, cloud evaluations, a
   full evaluation queue and one dropped when another review replaces it, a
   set-position review proven by the board or kept for it, the opening explorer
-  (a Chess960 review reads Lichess's own Chess960 games and no Masters) and
-  saved variations (a damaged file, or other replays' branches that leave no
-  room, kept aside under another name).
+  (a Chess960 review looks its positions up in the Lichess database, as
+  Masters has no Chess960 games) and saved variations (a damaged file, or
+  other replays' branches that leave no room, kept aside under another name).
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`
@@ -1147,7 +1151,8 @@ Minimum emulator smoke test:
   (`never`, `premove`, `always`; default `premove`): a premove promotion
   becomes a queen unless the choice is `never`, a move on your turn or in
   Explore only under `always`. The old `auto_queen_promotion` switch loads as
-  `always` or `never` and is dropped on the next save. Premoves are on by
+  `always` or `never` and is dropped on the next save. A save keeps any key
+  this version does not know, so a later version's choices outlive a downgrade. Premoves are on by
   default, as lila's `premove` preference is. Settings shows both choices as a
   `ListRow` that opens a chooser (`SettingsScreen`'s `ChoiceDialog`).
 - A QR or pasted-token sign-in with no `settings.json` yet reads

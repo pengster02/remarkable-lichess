@@ -13,7 +13,8 @@ pub mod pgn_export;
 pub mod settings;
 pub mod variations;
 mod storage;
-pub use storage::remove_stray_temporaries;
+#[cfg(feature = "transport")]
+pub use storage::{claim_and_clean, ConfigClaim};
 mod boot_clock;
 
 #[cfg(any(feature = "transport", test))]

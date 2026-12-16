@@ -2,7 +2,17 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
+// Lets a test meet a full disk: the next writes on this thread fail as one.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_REPLACE.with(std::cell::Cell::get) {
+        return Err(io::Error::new(io::ErrorKind::StorageFull, "no space left on device"));
+    }
     // A private sibling keeps the old file intact until rename. In-place writes
     // expose partial data, and a shared temporary name races concurrent saves.
     let mut nonce = [0; 16];
@@ -80,11 +90,60 @@ pub(crate) fn create(path: &Path, contents: &[u8]) -> io::Result<bool> {
     result
 }
 
-/// Removes the private siblings a crash left between writing one and moving
-/// it into place, from the config folder and the folders saved into beside
-/// it: one can hold a token that a sign-out would never otherwise remove.
-/// Run at start-up, before anything is saved, so no write is in flight.
-pub fn remove_stray_temporaries(config_dir: &Path) {
+/// Held for the life of a backend: while any backend holds it, no other's
+/// start-up removes private siblings, one of which may be a save in flight.
+#[cfg(any(feature = "transport", test))]
+pub struct ConfigClaim(#[allow(dead_code)] Option<fs::File>);
+
+/// Claims the config folder and, if no other backend has claimed it, removes
+/// the private siblings a crash left between writing one and moving it into
+/// place, from the folder and the folders saved into beside it: one can hold a
+/// token that a sign-out would never otherwise remove. Call it at start-up,
+/// before anything is saved. Each backend holds a shared lock; the clean-up
+/// takes it alone first, which only a backend with no other alive can do (a
+/// second one started while the first still waits to close, say). The kernel
+/// lets a lock go with its process, a crashed one's too.
+#[cfg(any(feature = "transport", test))]
+pub fn claim_and_clean(config_dir: &Path) -> ConfigClaim {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        // A lock needs no more than reading: a lock file another user made
+        // (a container's, say) is still shared.
+        let path = config_dir.join(".remarkable-lichess.lock");
+        let Ok(lock) = options.open(&path).or_else(|_| fs::File::open(&path)) else {
+            // No lock to be had (a read-only folder saves nothing either).
+            remove_stray_temporaries(config_dir);
+            return ConfigClaim(None);
+        };
+        let fd = lock.as_raw_fd();
+        // SAFETY: flock on a descriptor this function owns.
+        // A file system without locks (some host mounts) cleans as before.
+        let alone = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0
+            || io::Error::last_os_error().raw_os_error() != Some(libc::EWOULDBLOCK);
+        if alone {
+            remove_stray_temporaries(config_dir);
+        } else {
+            log::warn!("another backend holds the config folder: leaving its temporary files");
+        }
+        // SAFETY: as above. Waits at most for another start-up's clean-up.
+        if unsafe { libc::flock(fd, libc::LOCK_SH) } != 0 {
+            log::warn!("could not hold the config folder: {}", io::Error::last_os_error());
+        }
+        ConfigClaim(Some(lock))
+    }
+    #[cfg(not(unix))]
+    {
+        remove_stray_temporaries(config_dir);
+        ConfigClaim(None)
+    }
+}
+
+#[cfg(any(feature = "transport", test))]
+fn remove_stray_temporaries(config_dir: &Path) {
     for directory in [config_dir.to_path_buf(), config_dir.join("review-variations-v1"), config_dir.join("exports")] {
         let Ok(entries) = fs::read_dir(&directory) else { continue };
         for entry in entries.flatten() {
@@ -121,10 +180,24 @@ mod tests {
             fs::write(file, b"kept").unwrap();
         }
         fs::create_dir_all(dir.join(".remarkable-lichess-folder.tmp")).unwrap();
-        remove_stray_temporaries(&dir);
+        // Another backend alive: its files may be saves in flight.
+        let other = claim_and_clean(&dir);
+        for stray in &strays {
+            fs::write(stray, b"lip_secret").unwrap();
+        }
+        let second = claim_and_clean(&dir);
+        assert!(strays.iter().all(|stray| stray.exists()), "another backend's files are left");
+        // The second still holds the folder once the first has gone.
+        drop(other);
+        drop(claim_and_clean(&dir));
+        assert!(strays.iter().all(|stray| stray.exists()), "the second backend's files are left");
+        drop(second);
+        let claim = claim_and_clean(&dir);
         assert!(strays.iter().all(|stray| !stray.exists()), "{strays:?}");
         assert!(kept.iter().all(|file| file.exists()), "{kept:?}");
         assert!(dir.join(".remarkable-lichess-folder.tmp").is_dir(), "only files are removed");
+        assert!(dir.join(".remarkable-lichess.lock").is_file());
+        drop(claim);
         fs::remove_dir_all(&dir).unwrap();
     }
 

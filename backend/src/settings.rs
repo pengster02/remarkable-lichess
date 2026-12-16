@@ -267,8 +267,26 @@ pub fn load(path: &Path) -> AppSettings {
         .unwrap_or_default()
 }
 
+// Switches this version reads only to migrate them: its own keys replace them.
+const MIGRATED_KEYS: [&str; 2] = ["move_confirmation", "auto_queen_promotion"];
+
+/// Saves the settings, keeping any keys this version does not know: a later
+/// version's choices outlive a downgrade (a value it reads otherwise than this
+/// one, a theme this one lacks, still goes back to this one's default).
 pub fn save(path: &Path, settings: &AppSettings) -> std::io::Result<()> {
-    let json = serde_json::to_vec(&settings.clone().normalized()).expect("AppSettings always serializes");
+    let serde_json::Value::Object(mut fields) = serde_json::to_value(settings.clone().normalized())
+        .expect("AppSettings always serializes")
+    else {
+        unreachable!("AppSettings serializes as an object")
+    };
+    let saved = std::fs::read(path).ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok());
+    for (key, value) in saved.into_iter().flatten() {
+        if !MIGRATED_KEYS.contains(&key.as_str()) {
+            fields.entry(key).or_insert(value);
+        }
+    }
+    let json = serde_json::to_vec(&fields).expect("a JSON object always serializes");
     crate::storage::replace(path, &json)
 }
 
@@ -527,6 +545,26 @@ mod tests {
         save(&path, &settings).unwrap();
         assert_eq!(load(&path), settings);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_later_versions_keys_outlive_a_save() {
+        let path = std::env::temp_dir().join(format!("remarkable-lichess-settings-later-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"dark_mode":true,"future_setting":42,"future_list":[1],"move_confirmation":true,"auto_queen_promotion":false}"#).unwrap();
+        let settings = AppSettings { dark_mode: false, confirm_resign: true, ..load(&path) };
+        save(&path, &settings).unwrap();
+        assert_eq!(load(&path), settings);
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["future_setting"], 42);
+        assert_eq!(saved["future_list"], serde_json::json!([1]));
+        assert_eq!(saved["dark_mode"], false, "this version's own keys are its choice");
+        assert!(saved.get("move_confirmation").is_none() && saved.get("auto_queen_promotion").is_none(), "migrated");
+        // A damaged file leaves nothing to keep.
+        std::fs::write(&path, "not json").unwrap();
+        save(&path, &settings).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap(),
+            serde_json::to_value(&settings).unwrap());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
