@@ -1,6 +1,7 @@
 import QtQuick 2.9
 import QtTest 1.2
 import "../ui"
+import "../ui/EinkFlash.js" as EinkFlash
 
 // Shared components added in the second UI pass: ListRow (and MenuRow on
 // top of it), the bundled icon font, icon slots on buttons, and the
@@ -387,6 +388,22 @@ TestCase {
         compare(dialog.overlayRefreshCount, 2)
         compare(flashesIn(host).length, 1)
         tryVerify(function() { return flashesIn(host).length === 0 }, 2000)
+    }
+
+    // Nothing to flash makes no area: no host, no region, or one with no
+    // width or no height. The smallest region still gets one.
+    function test_aFlashNeedsAHostAndAnArea() {
+        var host = createTemporaryObject(overlayComponent, testCase)
+        compare(EinkFlash.flash(null, Qt.rect(0, 0, 10, 10), 50), null)
+        compare(EinkFlash.flash(host, null, 50), null)
+        compare(EinkFlash.flash(host, Qt.rect(0, 0, 0, 10), 50), null)
+        compare(EinkFlash.flash(host, Qt.rect(0, 0, 10, 0), 50), null)
+        compare(flashesIn(host).length, 0)
+        var area = EinkFlash.flash(host, Qt.rect(5, 6, 1, 1), 50)
+        verify(area !== null)
+        compare(Qt.rect(area.x, area.y, area.width, area.height), Qt.rect(5, 6, 1, 1))
+        compare(flashesIn(host).length, 1)
+        tryVerify(function() { return flashesIn(host).length === 0 }, 2000, "flash area removed")
     }
 
     function test_smallDockedCardKeepsControlRefreshes() {

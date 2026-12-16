@@ -459,17 +459,21 @@ scripts and HistoryFormat added tests for:
 - saved lines merged with their parents;
 - premoves on Black's castling and Chess960 castling paths;
 - recaptures onto squares a pawn, knight, king or far rook attacks;
-- every QR mask pattern and mask choice, against qrcodegen;
+- every QR mask pattern and mask choice, the version tables, levels L, Q
+  and H, version 7's version information, the length field's width and
+  UTF-8's length boundaries, against qrcodegen;
 - correspondence seek retirement by clock;
 - the post hold's lifetime;
 - the swipe thresholds at their exact edges;
 - which items the swipe target search looks into (disabled panels, items
-  below their parent, wrappers with no size, clipped items).
+  below their parent, wrappers with no size, clipped items);
+- an overlay flash with no host or no area.
 
-What still survives there is of the first kind: the QR tables for versions
-the sign-in link never reaches, item-kind checks that only real Qt items
+What still survives there is of the first kind: QR penalty terms that
+move every mask's score alike, item-kind checks that only real Qt items
 reach (a text field has both properties, a button all three), and
-boundaries no input can hit.
+boundaries no input can hit. Each test run gets `MEMORY_MB` (3072) of
+address space, so a change that allocates without end stops there.
 
 Always also run:
 
