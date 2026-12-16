@@ -1515,6 +1515,13 @@ impl GameSession {
         self.pending_move.is_some()
     }
 
+    /// A takeback offered or accepted, not yet answered: a decline or
+    /// withdrawal never goes back (Takebacker.no).
+    pub fn takeback_pending(&self) -> bool {
+        self.pending_game_action.as_ref()
+            .is_some_and(|pending| pending.request.action == GameAction::Takeback && pending.accept != Some(false))
+    }
+
     pub fn cancel_game_action(&mut self) {
         self.pending_game_action = None;
     }
@@ -1580,9 +1587,7 @@ impl GameSession {
         // The move endpoint names no ply: posted beside a takeback, the move
         // could be played on the position the takeback goes back to.
         // A decline or withdrawal never goes back (Takebacker.no).
-        if self.pending_game_action.as_ref()
-            .is_some_and(|pending| pending.request.action == GameAction::Takeback && pending.accept != Some(false))
-        {
+        if self.takeback_pending() {
             return Err("Wait for the takeback to be sent.");
         }
         // A move may have been played though its answer was lost: the next

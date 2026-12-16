@@ -2072,6 +2072,8 @@ pub struct LichessBackend {
     // with game actions would also disable unrelated actions.
     move_submission_cooldown: HeaderRetryCooldown,
     game_action: Option<tokio::task::JoinHandle<()>>,
+    /// Moves and takebacks sent from boards since left, still on their way.
+    left_requests: Vec<LeftRequest>,
     // Switching actions or games can repeat a wait scoped to one operation.
     // Sharing the wait with moves would interfere with play during the pause.
     game_action_cooldown: HeaderRetryCooldown,
@@ -2140,6 +2142,7 @@ impl LichessBackend {
             move_submission: None,
             move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
+            left_requests: Vec::new(),
             game_action_cooldown: HeaderRetryCooldown::default(),
             game_stream: None,
             chat_presets: SentPresets::default(),
@@ -3467,6 +3470,9 @@ impl LichessBackend {
     async fn stop_game_stream(&mut self) {
         stop_task(&mut self.move_submission).await;
         stop_task(&mut self.game_action).await;
+        for mut left in std::mem::take(&mut self.left_requests) {
+            abort_task(&mut left.task).await;
+        }
         self.drop_game_stream().await;
     }
 
@@ -3474,9 +3480,31 @@ impl LichessBackend {
     /// resignation already handed over still reaches Lichess, as a chat preset
     /// does, and only its reply to this board is dropped.
     async fn leave_game_stream(&mut self) {
-        drop(self.move_submission.take());
-        drop(self.game_action.take());
+        let unanswered = self.session.lock().await.as_ref()
+            .map(|game| (game.game_id.clone(), game.move_pending(), game.takeback_pending()));
+        self.left_requests.retain(|left| !left.task.is_finished());
+        let (move_task, action_task) = (self.move_submission.take(), self.game_action.take());
+        if let Some((game_id, move_pending, takeback_pending)) = unanswered {
+            let left = [(move_task, move_pending, false), (action_task, takeback_pending, true)];
+            for (task, pending, takeback) in left {
+                if let Some(task) = task.filter(|_| pending) {
+                    self.left_requests.push(LeftRequest { game_id: game_id.clone(), takeback, task });
+                }
+            }
+        }
         self.drop_game_stream().await;
+    }
+
+    /// Why a move or takeback of this game waits for one sent from a board
+    /// left: each names no ply, and could land beside it on a board not shown.
+    fn left_request_hold(&self, game_id: &str, takeback: bool) -> Option<&'static str> {
+        let mut out = self.left_requests.iter()
+            .filter(|left| left.game_id == game_id && !left.task.is_finished());
+        out.find_map(|left| match (left.takeback, takeback) {
+            (false, _) => Some("Wait for your move to be sent."),
+            (true, false) => Some("Wait for the takeback to be sent."),
+            (true, true) => None,
+        })
     }
 
     async fn drop_game_stream(&mut self) {
@@ -3576,9 +3604,13 @@ impl LichessBackend {
             }
             // A takeback beside a move in flight could land first, and the
             // move, which names no ply, would be played where it went back to.
-            if request.action == GameAction::Takeback && !declines && game.move_pending() {
-                fail("Wait for your move to be sent.");
-                return;
+            if request.action == GameAction::Takeback && !declines {
+                let held = game.move_pending().then_some("Wait for your move to be sent.")
+                    .or_else(|| self.left_request_hold(&game.game_id, true));
+                if let Some(reason) = held {
+                    fail(reason);
+                    return;
+                }
             }
             // A move whose answer was lost may have been played, declining the
             // opponent's proposal (MovePlayer.postHumanOrBotPlay): an accept
@@ -3633,6 +3665,11 @@ impl LichessBackend {
             let mut guard = session.lock().await;
             let Some(game) = guard.as_mut().filter(|game| game.game_id == game_id) else { return };
             if canceled.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+                // A board of this game opened since this one was left waits,
+                // as this one would have, for the takeback to show.
+                if takeback_yes && result.is_ok() && game.state.status == "started" && !game.awaiting_final_position() {
+                    game.mark_takeback_sent(asked_at_ply);
+                }
                 return;
             }
             game.cancel_game_action();
@@ -3719,6 +3756,10 @@ impl LichessBackend {
                     return;
                 }
             };
+            if let Some(reason) = self.left_request_hold(&session.game_id, false) {
+                self.send(replier, &reject(Some(session.game_id.clone()), reason.into()));
+                return;
+            }
             if let Some((remaining, reason)) = self.move_submission_cooldown.remaining_with_reason() {
                 self.send(replier, &move_cooling_down(&session.game_id, request_id, remaining, reason));
                 return;
@@ -6547,6 +6588,17 @@ async fn submit_move(
     let Some(session) = guard.as_mut().filter(|session| session.game_id == game_id) else { return };
     // An authoritative board can settle the move between HTTP completion and this lock.
     if canceled.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+        // A board of this game opened since this one was left has not shown
+        // the move: the next, which names no ply, waits for Lichess to.
+        let maybe_played = match &rejection {
+            None => true,
+            Some(reply) => matches!(reply, BackendMessage::MoveRejected { outcome_unknown: true, .. }),
+        };
+        if maybe_played && session.state.status == "started" && !session.awaiting_final_position()
+            && session.state.moves == expected_moves
+        {
+            session.mark_move_unseen();
+        }
         return;
     }
     if let Some(reply) = rejection {
@@ -6568,6 +6620,14 @@ async fn submit_move(
             log::warn!("couldn't apply accepted move locally: {error}");
         }
     }
+}
+
+/// A move (or, with `takeback`, a takeback offer or accept) left running
+/// when its board was left.
+struct LeftRequest {
+    game_id: String,
+    takeback: bool,
+    task: tokio::task::JoinHandle<()>,
 }
 
 async fn stop_task(slot: &mut Option<tokio::task::JoinHandle<()>>) {
@@ -7539,11 +7599,12 @@ impl AppLoadBackend for LichessBackend {
         if message.msg_type == MSG_SYSTEM_TERMINATE {
             // A move, offer or resignation already sent still goes, as from a
             // board left, within the wait a revocation is given.
-            let sent = [self.move_submission.take(), self.game_action.take()];
+            let mut sent: Vec<_> = std::mem::take(&mut self.left_requests).into_iter().map(|left| left.task).collect();
+            sent.extend([self.move_submission.take(), self.game_action.take()].into_iter().flatten());
             self.stop_sign_in(None).await;
             self.stop_account_activity().await;
             let board = async {
-                for task in sent.into_iter().flatten() {
+                for task in sent {
                     let _ = task.await;
                 }
             };
