@@ -200,7 +200,7 @@ TestCase {
         "live board, Actions": function() { signIn(); board().showGameActions = true },
         "live board, Moves": function() { signIn(); board().showMoves = true },
         "live board, result": function() { signIn(); board()
-            endpoint.reply({type: "GameOver", game_id: "bounds", result: "white", reason: "Resignation"}) },
+            endpoint.finishGame("bounds", "white", "Resignation") },
         "live board, offers": function() { signIn()
             board({draw_offered_by_opponent: true, takeback_offered_by_opponent: true}) },
         "live board, Explore": function() { signIn(); board(correspondence).startExploring() },

@@ -323,7 +323,7 @@ TestCase {
         endpoint.reply(snapshot)
         compare(board.incomingOffer, "takeback")
         verify(!guard.armed)
-        endpoint.reply({type: "GameOver", game_id: "selected", result: "draw", reason: "Agreement"})
+        endpoint.finishGame("selected", "draw", "Agreement")
         verify(!response.visible)
     }
 
@@ -348,7 +348,7 @@ TestCase {
 
     function test_resultButtonsIgnoreTapsForAMoment(row) {
         endpoint.reply(state([start, afterE4, afterE5], ["e4", "e5"], "white"))
-        endpoint.reply({type: "GameOver", game_id: "selected", result: "white", reason: "Resignation"})
+        endpoint.finishGame("selected", "white", "Resignation")
         verify(!board.resultActionsArmed)
         var loader = findChild(board, "gameOverLoader")
         var button = findChild(loader.item, row.button)
@@ -460,7 +460,7 @@ TestCase {
         verify(control.visible)
         compare(button.text, "Claim draw")
         button.clicked()
-        endpoint.reply({type: "GameOver", game_id: "selected", result: "draw", reason: "Agreement"})
+        endpoint.finishGame("selected", "draw", "Agreement")
         verify(!control.visible)
         compare(control.armLevel, 0)
     }
@@ -713,7 +713,7 @@ TestCase {
             delete refused.takeback_available_in_ms
             endpoint.reply(refused)
         } else if (row.ended) {
-            endpoint.reply({type: "GameOver", game_id: "selected", result: "draw", reason: "Agreement"})
+            endpoint.finishGame("selected", "draw", "Agreement")
         }
         if (row.back) {
             tryCompare(board, "canOfferTakeback", true, 3000)
@@ -1272,7 +1272,7 @@ TestCase {
         var loader = findChild(board, "promotionLoader")
         verify(loader.item !== null)
         if (row.gameOver) {
-            endpoint.reply({type: "GameOver", game_id: "selected", result: "draw", reason: "Agreement"})
+            endpoint.finishGame("selected", "draw", "Agreement")
         } else {
             board.premovesEnabled = false
         }

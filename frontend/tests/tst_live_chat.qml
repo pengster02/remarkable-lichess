@@ -411,7 +411,7 @@ TestCase {
         compare(board.chatPresetGroup, "")
         board.showGameActions = true
         verify(!findChild(board, "chatPresetSection").visible)
-        endpoint.reply({type: "GameOver", game_id: "chat", result: "white", reason: "Checkmate"})
+        endpoint.finishGame("chat", "white", "Checkmate")
         compare(board.chatPresetGroup, "")
         verify(!findChild(board, "resultChatPresets").visible)
     }
@@ -421,7 +421,7 @@ TestCase {
     function test_endPresetsSitInTheStatusBandBesideTheResult() {
         open()
         var geometry = boardGeometry()
-        endpoint.reply({type: "GameOver", game_id: "chat", result: "white", reason: "Checkmate"})
+        endpoint.finishGame("chat", "white", "Checkmate")
         compare(board.chatPresetGroup, "end")
         var row = findChild(board, "resultChatPresets")
         verify(row.visible)
@@ -477,7 +477,7 @@ TestCase {
     // only on the Actions page the player never opened.
     function test_aFailedEndPresetSaysSoInTheBand() {
         open()
-        endpoint.reply({type: "GameOver", game_id: "chat", result: "white", reason: "Checkmate"})
+        endpoint.finishGame("chat", "white", "Checkmate")
         var row = findChild(board, "resultChatPresets")
         var guard = findChild(row, "resultChatTapGuard")
         tryVerify(function() { return guard.armed }, 3000)
@@ -507,7 +507,7 @@ TestCase {
     // An aborted game has no result to remark on.
     function test_abortedGameOffersNoEndPresets() {
         open({fen: start, turn: "white", position_history: [start], move_history: [], last_move: null})
-        endpoint.reply({type: "GameOver", game_id: "chat", result: "aborted", reason: "Aborted"})
+        endpoint.finishGame("chat", "aborted", "Aborted")
         verify(board.gameOver)
         compare(board.chatPresetGroup, "")
         verify(!findChild(board, "resultChatPresets").visible)

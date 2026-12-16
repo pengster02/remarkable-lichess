@@ -252,7 +252,7 @@ TestCase {
         mouseClick(app, theme.pageSideMargin + 10, theme.topBarHeight / 2)
         verify(String(screen.source).endsWith("BoardScreen.qml"))
 
-        endpoint.reply({type: "GameOver", game_id: "live", result: "white", reason: "Resignation"})
+        endpoint.finishGame("live", "white", "Resignation")
         verify(board.canNavigateHome)
         verify(back.visible)
         compare(back.text, "Home")

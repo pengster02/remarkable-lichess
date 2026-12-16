@@ -4966,7 +4966,7 @@ TestCase {
     }
 
     function test_terminalNoticeCannotNavAwayFromHistory() {
-        endpoint.reply({type: "GameOver", game_id: "other", result: "draw", reason: "Draw"})
+        endpoint.finishGame("other", "draw", "Draw")
         verify(String(screen.source).endsWith("GameHistoryScreen.qml"))
     }
 
@@ -6011,7 +6011,7 @@ TestCase {
         var board = screen.item
         compare(board.pairedEvent, data.event)
         compare(findChild(board, "gameChat").available, !data.event)
-        if (!data.playing) endpoint.reply({type: "GameOver", game_id: "event1", result: "white", reason: "Checkmate"})
+        if (!data.playing) endpoint.finishGame("event1", "white", "Checkmate")
         var start = {type: "GameStarted", game_id: data.sameGame ? "event1" : "event2", speed: "blitz",
                      board_supported: !data.unsupported}
         if (data.next) start.paired_event = data.next
@@ -6027,7 +6027,7 @@ TestCase {
         if (data.follows) {
             app.openGame("event1")
             endpoint.reply(state)
-            endpoint.reply({type: "GameOver", game_id: "event1", result: "white", reason: "Checkmate"})
+            endpoint.finishGame("event1", "white", "Checkmate")
             endpoint.reply(start)
             compare(app.selectedGameId, "event1")
         }
@@ -6082,8 +6082,7 @@ TestCase {
             endpoint.reply({type: "GameFinished", game_id: data.finishedFirst})
             compare(app.heldEventPairing === null, data.finishedFirst === "event2")
         }
-        endpoint.reply({type: "GameOver", game_id: data.otherGame ? "event3" : "event1", result: "white",
-                        reason: "Checkmate"})
+        endpoint.finishGame(data.otherGame ? "event3" : "event1", "white", "Checkmate")
         if (!data.follows) verify(board.finishedGameSelected)
         compare(app.selectedGameId, data.follows ? "event2" : (data.otherGame ? "event3" : "event1"))
         compare(screen.item === board, !data.follows)
@@ -7201,8 +7200,6 @@ TestCase {
                 {tag: "the opponent moves first", shown: false, next: {turn: "white", can_give_time: false}},
                 {tag: "the game ends first", shown: false,
                  next: {turn: "black", legal_moves: [], can_give_time: false, outcome: {result: "black", reason: "Resignation"}}},
-                {tag: "a game-over message ends it", shown: false,
-                 finish: {type: "GameOver", game_id: "corrA", result: "white", reason: "Resignation"}},
                 {tag: "an unavailable final position ends it", shown: false,
                  finish: {type: "FinalPositionUnavailable", game_id: "corrA", review_supported: true,
                           your_color: "white", outcome: {result: "white", reason: "Resignation"}}}]
@@ -7332,7 +7329,7 @@ TestCase {
         compare(screen.item.gameActionsLabel(), "Working…")
         compare(screen.item.statusText, "")
 
-        endpoint.reply({type: "GameOver", game_id: "active", result: "draw", reason: "Agreement"})
+        endpoint.finishGame("active", "draw", "Agreement")
         compare(screen.item.gameActionsLabel(), "Game over")
         endpoint.reply({type: "GameActionCompleted", game_id: "active", action: "AddTime",
                         request_id: second, seconds: 15})
@@ -12583,8 +12580,8 @@ TestCase {
         app.openGame("finished")
         if (data.route !== "first") endpoint.reply(boardState("finished"))
         if (data.route === "fallback") {
-            endpoint.reply({type: "GameOver", game_id: "finished",
-                            result: data.result, reason: data.reason})
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: "finished", review_supported: true,
+                            your_color: "white", outcome: {result: data.result, reason: data.reason}})
         } else {
             var finalBoard = boardState("finished")
             finalBoard.outcome = {result: data.result, reason: data.reason}
@@ -13302,8 +13299,7 @@ TestCase {
     function test_finishedStreamRefusalKeepsExportCooldownAndLateResult_data() {
         return [
             {tag: "final snapshot", type: "BoardState"},
-            {tag: "known outcome without board", type: "FinalPositionUnavailable"},
-            {tag: "legacy outcome without board", type: "GameOver"}
+            {tag: "known outcome without board", type: "FinalPositionUnavailable"}
         ]
     }
 
@@ -13335,7 +13331,6 @@ TestCase {
         var actualFinal = data.type === "BoardState" ? boardState("finished")
             : {type: data.type, game_id: "finished", your_color: "white"}
         actualFinal.outcome = outcome
-        if (data.type === "GameOver") Object.assign(actualFinal, outcome)
         endpoint.reply(actualFinal)
         verify(board.gameOver)
         compare(board.finalPositionUnavailable, data.type !== "BoardState")
@@ -14398,8 +14393,7 @@ TestCase {
         endpoint.reply(snapshot)
         if (!data.firstSnapshotFinished) {
             compare(screen.item.statusText, "")
-            endpoint.reply({type: "GameOver", game_id: "selected",
-                            result: "white", reason: "Opponent resigned"})
+            endpoint.finishGame("selected", "white", "Opponent resigned")
         }
         verify(screen.item.gameOver)
         compare(screen.item.statusText, "You won · Opponent resigned · +7 rating")
