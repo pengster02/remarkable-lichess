@@ -1548,12 +1548,13 @@ Rectangle {
                 width: parent.width
                 visible: seekScreen.canCancelMatch && seekScreen.trackingDirectChallenge
                 // A correspondence challenge stays open, and Home lists what
-                // the account sent; after a lost connection it may already
-                // have been taken.
+                // the account sent. After a lost connection it may already
+                // have been taken; if not, Home lists it too (the backend
+                // keeps a real-time one Lichess no longer lists).
                 text: seekScreen.leavingWithdrawsChallenge
                     ? "Cancelling withdraws the challenge on Lichess."
                     : seekScreen.challengeConnectionError
-                    ? "If you stop waiting, your opponent may still accept. Check Home for the game."
+                    ? "If you stop waiting, your opponent may still accept. The challenge stays on Home, where you can withdraw it."
                     : "If you stop waiting, the challenge stays on Home, where you can withdraw it."
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap

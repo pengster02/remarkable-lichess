@@ -574,7 +574,12 @@ TestCase {
             {tag: "a row without an id", outgoing: [{opponent: "Owl"}, {id: "", opponent: "Hawk"}, {id: "s2", opponent: "Kite"}], ids: ["s2"]},
             {tag: "a row without a name", outgoing: [{id: "s3"}], ids: ["s3"], name: "Opponent"},
             {tag: "an open link challenge", outgoing: [{id: "s4", open: true, opponent_rating: 1500}], ids: ["s4"],
-             name: "Open challenge", rating: ""}
+             name: "Open challenge", rating: ""},
+            // The row the backend keeps for a real-time challenge whose
+            // connection dropped, from the request alone.
+            {tag: "a lost real-time challenge", outgoing: [{id: "wd000006", opponent: "Friend", your_color: "black",
+             limit_seconds: 300, increment_seconds: 3, time_control: "clock", variant: "standard", rated: true}],
+             ids: ["wd000006"], name: "Friend", rating: "", details: "You play Black · 5+3 · Rated · Standard"}
         ]
     }
 
@@ -588,6 +593,7 @@ TestCase {
         compare(sentRows().length, data.ids.length)
         if (data.name) compare(findChild(sentRows()[0], "homeChallengeName").text, data.name)
         if (data.rating !== undefined) compare(findChild(sentRows()[0], "homeChallengeRating").text, data.rating)
+        if (data.details) compare(findChild(sentRows()[0], "homeChallengeDetails").text, data.details)
     }
 
     // Lichess no longer has it: it goes from either list, and a wait on

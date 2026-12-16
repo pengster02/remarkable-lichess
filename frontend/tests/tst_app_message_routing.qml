@@ -5622,6 +5622,29 @@ TestCase {
         compare(app.connectionMessage, "")
     }
 
+    // Answering an invitation or withdrawing a sent challenge reached
+    // Lichess too, even when its answer is that the challenge is gone.
+    function test_aChallengeAnswerBringsTheBarBackOnline_data() {
+        return [{tag: "declined", action: "decline", id: "invite01", reply: "ChallengeDeclined"},
+                {tag: "withdrawn", action: "withdraw", id: "sent0001", reply: "ChallengeCancelled"}]
+    }
+
+    function test_aChallengeAnswerBringsTheBarBackOnline(data) {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), wifi_connected: true,
+                        message: "Can't reach Lichess. Check your connection and retry."})
+        endpoint.reply({type: "PendingChallenges", challenges: [{id: "invite01", challenger: "Owl"}],
+                        outgoing: [{id: "sent0001", opponent: "Owl", time_control: "correspondence", days_per_turn: 2}]})
+        compare(app.connectivityLabel(false), "Offline — Lichess unreachable")
+        verify(app.respondToChallenge(data.action, data.id))
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.id, data.id)
+        endpoint.reply({type: data.reply, challenge_id: data.id, request_id: request.request_id})
+        compare(app.pendingInvitation, null)
+        compare(app.connectivityLabel(false), "Online")
+        compare(app.connectionMessage, "")
+    }
+
     // A cached replay is not an answer from Lichess.
     function test_aCachedReplayLeavesTheBarOffline() {
         app.navigateTo("HomeScreen.qml")
@@ -9261,7 +9284,7 @@ TestCase {
         endpoint.reply(lost)
         compare(stopWaiting.text, "Stop waiting")
         compare(findChild(screen.item, "stopWaitingHint").text,
-                "If you stop waiting, your opponent may still accept. Check Home for the game.")
+                "If you stop waiting, your opponent may still accept. The challenge stays on Home, where you can withdraw it.")
         stopWaiting.clicked()
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
                 {type: "CancelMatch", request_id: request})

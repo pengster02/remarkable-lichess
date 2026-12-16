@@ -811,11 +811,12 @@ The constraints that shaped this app, and that changes should respect:
 Known remaining work includes a final real-device pass for ghosting, latency,
 and Paper Pro Move orientation.
 
-One Lichess behaviour the app cannot reach: a real-time challenge whose
-connection drops before anyone answers turns "offline" on Lichess. Lichess
-leaves it out of the challenge list but lets the friend accept it for up to
-three hours. New game says the friend may still accept, and Home cannot show
-it or withdraw it.
+A real-time challenge whose connection drops before anyone answers turns
+"offline" on Lichess: Lichess leaves it out of the challenge list but lets the
+friend accept it for up to three hours. Home keeps it with Withdraw for those
+three hours from the tablet's own record, which lasts while the app runs.
+Closed and reopened within that time, the app no longer has it, and Lichess
+does not list it.
 
 ---
 
