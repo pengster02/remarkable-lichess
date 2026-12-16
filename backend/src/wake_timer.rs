@@ -168,10 +168,12 @@ mod tests {
     async fn an_answer_due_with_the_wait_wins() {
         for _ in 0..64 {
             let answer = async {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+                tokio::time::sleep(Duration::from_secs(3600)).await;
                 7
             };
-            assert_eq!(timeout(Duration::from_millis(1), answer).await, Ok(7));
+            // Hour-long waits: the real boot timer must not fire before
+            // paused time advances, however slow the host.
+            assert_eq!(timeout(Duration::from_secs(3600), answer).await, Ok(7));
         }
     }
 }

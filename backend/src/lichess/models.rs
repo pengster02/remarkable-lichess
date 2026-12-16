@@ -975,6 +975,9 @@ pub struct GameExport {
     pub clocks: Vec<Option<u32>>,
     #[serde(default, deserialize_with = "deserialize_export_analysis")]
     pub analysis: Vec<GameMoveAnalysis>,
+    // How the game was paired (lila GameApiV2: "lobby", "pool", "friend"...).
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
+    pub source: Option<String>,
 }
 
 // Malformed replay data still allows a scoped PGN export. Strict JSON rejection

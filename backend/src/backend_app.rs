@@ -4142,7 +4142,7 @@ impl LichessBackend {
                 .any(|(offer, _, _)| offer.id == request.challenge_id);
             let result = match request.action {
                 ChallengeAction::Accept => {
-                    accept_playable_challenge(&client, &list, &request.challenge_id, &details_cooldown).await
+                    accept_playable_challenge(&client, &list, &games, &request.challenge_id, &details_cooldown).await
                 }
                 ChallengeAction::Decline => {
                     let reason = list.lock().expect("challenge list lock poisoned").decline_reason(&request.challenge_id);
@@ -4210,6 +4210,7 @@ impl LichessBackend {
 async fn accept_playable_challenge(
     client: &LichessClient,
     list: &std::sync::Mutex<ChallengeList>,
+    games: &AccountGames,
     id: &str,
     details_cooldown: &HeaderRetryCooldown,
 ) -> Result<(), ChallengeResponseError> {
@@ -4233,6 +4234,10 @@ async fn accept_playable_challenge(
             })?;
             challenge_board_support(&terms)
         }
+    };
+    let board_support = match board_support {
+        BoardSupport::Playable => settle_unseen_rematch(client, list, games, id).await,
+        support => support,
     };
     let result = match board_support {
         BoardSupport::Playable => client.accept_challenge(id).await,
@@ -4293,14 +4298,80 @@ const GAME_NOT_FOUND: &str = "Lichess couldn't find this game.";
 const TOO_FAST_FOR_THE_BOARD: &str = "Lichess allows Blitz or slower for challenges played on the tablet.";
 const SEEK_REMATCH_TOO_FAST: &str = "Lichess allows Rapid or slower for a rematch of a lobby game on the tablet.";
 
-// lila makes a rematch under its game's source, and keeps a Blitz game
-// paired by a seek off the Board API. An unknown source stays playable.
-fn limit_seek_rematch(info: &mut ChallengeInfo, decision: &mut BoardSupport, games: &HomeGameList) {
-    use crate::protocol::ChallengeTimeControlKind;
-    let blitz = info.time_control == ChallengeTimeControlKind::Clock &&
+// A game's own rematch offer, accepted, is made under that game's source
+// (Rematcher.rematch), and lila keeps a Blitz game paired by a seek off the
+// Board API. An unknown source stays playable. A stored challenge naming a
+// game (offerRematchForGame) is joined as a Friend game instead
+// (ChallengeJoiner.createGame), which plays at Blitz: only offers the
+// stream alone has shown are limited, never a row a list read has listed.
+fn stream_rematch_offer(challenge: IncomingChallenge, list: &ChallengeList, games: &HomeGameList) -> (ChallengeInfo, BoardSupport) {
+    let (mut offer, mut support) = challenge_info(challenge);
+    if !list.listed_offers.contains(&offer.id) {
+        limit_seek_rematch(&mut offer, &mut support, games);
+    }
+    (offer, support)
+}
+
+// A stream-only rematch of a game not seen paired is read before it is
+// accepted: lila keeps a Blitz rematch of a lobby or pool game off the
+// Board API (Rematcher.rematch keeps the source). A read that fails leaves
+// the accept to Lichess, as before.
+async fn settle_unseen_rematch(
+    client: &LichessClient,
+    list: &std::sync::Mutex<ChallengeList>,
+    games: &AccountGames,
+    id: &str,
+) -> BoardSupport {
+    let unseen = {
+        let list = list.lock().expect("challenge list lock poisoned");
+        let home = games.list.lock().expect("home game list lock poisoned");
+        unseen_rematch_source(&list, &home, id)
+    };
+    let Some(game_id) = unseen else { return BoardSupport::Playable };
+    let source = match client.export_game(&game_id).await {
+        Ok(export) => export.source,
+        Err(error) => {
+            log::debug!("couldn't read how game {game_id} was paired: {error}");
+            return BoardSupport::Playable;
+        }
+    };
+    let mut list = list.lock().expect("challenge list lock poisoned");
+    let mut home = games.list.lock().expect("home game list lock poisoned");
+    home.note_source(&game_id, source.as_deref());
+    let Some((offer, _, _)) = list.rematch_offers.iter().find(|(offer, _, _)| offer.id == id) else {
+        return BoardSupport::Playable;
+    };
+    let mut offer = offer.clone();
+    let mut support = BoardSupport::Playable;
+    limit_seek_rematch(&mut offer, &mut support, &home);
+    if support != BoardSupport::Playable {
+        list.support.insert(id.to_owned(), support.clone());
+    }
+    support
+}
+
+fn rematch_is_blitz(info: &ChallengeInfo) -> bool {
+    info.time_control == crate::protocol::ChallengeTimeControlKind::Clock &&
         info.limit_seconds.zip(info.increment_seconds).is_some_and(|(limit, increment)| {
             board_clock_estimate_seconds(u64::from(limit), increment) < BOARD_RAPID_MIN_ESTIMATE_SECONDS
-        });
+        })
+}
+
+// The game a stream-only Blitz rematch offer names, when this sign-in never
+// saw how it was paired (played elsewhere, or before the app started): its
+// source decides whether the rematch plays on the board.
+fn unseen_rematch_source(list: &ChallengeList, games: &HomeGameList, id: &str) -> Option<String> {
+    if list.listed_offers.contains(id) {
+        return None;
+    }
+    let (offer, _, _) = list.rematch_offers.iter().find(|(offer, _, _)| offer.id == id)?;
+    let game_id = offer.rematch_of.as_deref().filter(|game_id| !game_id.trim().is_empty())?;
+    let seen = games.paired_by_seek(game_id) || games.paired_event(game_id).is_some() || games.finished_game(game_id).is_some();
+    (rematch_is_blitz(offer) && !seen).then(|| game_id.to_owned())
+}
+
+fn limit_seek_rematch(info: &mut ChallengeInfo, decision: &mut BoardSupport, games: &HomeGameList) {
+    let blitz = rematch_is_blitz(info);
     if matches!(decision, BoardSupport::Playable) && blitz &&
         info.rematch_of.as_deref().is_some_and(|game_id| games.paired_by_seek(game_id)) {
         *decision = BoardSupport::Unavailable(SEEK_REMATCH_TOO_FAST.into());
@@ -4602,9 +4673,11 @@ async fn read_account_events(
                             !challenge.id.trim().is_empty() &&
                             (player_id.is_empty() || challenge.dest_user.as_ref().is_none_or(|dest| dest.id.eq_ignore_ascii_case(player_id))));
                         if let Some(offer) = offer {
-                            let (mut offer, mut support) = challenge_info(*offer);
-                            limit_seek_rematch(&mut offer, &mut support, &games.list.lock().expect("home game list lock poisoned"));
+                            // The list's lock first, as a list read takes them.
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
+                            let home = games.list.lock().expect("home game list lock poisoned");
+                            let (offer, support) = stream_rematch_offer(*offer, &list, &home);
+                            drop(home);
                             if let Some(challenges) = list.offer_rematch(offer, support, crate::boot_clock::now()) {
                                 send_locked(replier, write_lock, &BackendMessage::PendingChallenges { challenges, cached: true });
                             }
@@ -4961,8 +5034,8 @@ fn challenge_list_reply(
             let mut challenges: Vec<_> = challenges
                 .into_iter()
                 .map(|c| {
-                    let (mut info, mut decision) = challenge_info(c);
-                    limit_seek_rematch(&mut info, &mut decision, &home);
+                    // Listed, so a stored challenge: joined as a Friend game.
+                    let (info, decision) = challenge_info(c);
                     if info.board_supported.is_some() {
                         known_support.insert(info.id.clone(), decision);
                     }
@@ -5158,10 +5231,13 @@ mod challenge_list_tests {
     // game onto the Board API only from a friend, the API or the computer.
     #[test]
     fn a_blitz_rematch_of_a_seek_game_is_unavailable_on_the_board() {
+        use crate::protocol::ChallengeInfo;
         let games = AccountGames::default();
         {
             let mut home = games.list.lock().unwrap();
-            home.note_source("seek1", Some("pool"));
+            for seek in ["seek1", "seek2", "seek3"] {
+                home.note_source(seek, Some("pool"));
+            }
             home.note_source("friend1", Some("friend"));
         }
         let challenge = |id: &str, rematch_of: &str, limit: u32, increment: u32| serde_json::json!({
@@ -5169,30 +5245,81 @@ mod challenge_list_tests {
             "variant": {"key": "standard", "name": "Standard"},
             "timeControl": {"type": "clock", "limit": limit, "increment": increment},
         });
-        let rows = serde_json::json!([
-            challenge("blitz001", "seek1", 180, 2),
-            // 5+3 is still Blitz in lila's estimate: 300 + 40 * 3 is 420, under 480.
-            challenge("blitz002", "seek1", 300, 3),
-            challenge("rapid001", "seek1", 600, 0),
-            challenge("friend01", "friend1", 180, 2),
-            challenge("unknown1", "elsewhere", 180, 2),
-        ]);
+        let support = |challenges: &[ChallengeInfo]| challenges.iter()
+            .map(|c| (c.id.clone(), c.board_supported, c.board_unavailable_reason.clone()))
+            .collect::<Vec<_>>();
+        // A game's own offer, shown by the stream alone, becomes a game under
+        // the seek's source: Blitz is kept off the board.
         let mut list = ChallengeList::default();
-        let reply = challenge_list_reply(serde_json::from_value(rows).map_err(anyhow::Error::from), &mut list, &games);
-        let BackendMessage::PendingChallenges { challenges, .. } = reply else { panic!("{reply:?}") };
-        let support: Vec<_> = challenges.iter()
-            .map(|c| (c.id.as_str(), c.board_supported, c.board_unavailable_reason.as_deref()))
-            .collect();
-        assert_eq!(support, [
-            ("blitz001", Some(false), Some(super::SEEK_REMATCH_TOO_FAST)),
-            ("blitz002", Some(false), Some(super::SEEK_REMATCH_TOO_FAST)),
-            ("rapid001", Some(true), None),
-            ("friend01", Some(true), None),
-            ("unknown1", Some(true), None),
-        ]);
+        let stream = |list: &mut ChallengeList, json: serde_json::Value| {
+            let home = games.list.lock().unwrap();
+            let (offer, decision) = super::stream_rematch_offer(serde_json::from_value(json).unwrap(), list, &home);
+            drop(home);
+            list.offer_rematch(offer, decision, crate::boot_clock::now()).unwrap()
+        };
+        for (id, rematch_of, limit, increment, supported) in [
+            ("blitz001", "seek1", 180, 2, false),
+            // 5+3 is still Blitz in lila's estimate: 300 + 40 * 3 is 420, under 480.
+            ("blitz002", "seek2", 300, 3, false),
+            ("rapid001", "seek3", 600, 0, true),
+            ("friend01", "friend1", 180, 2, true),
+            ("unknown1", "elsewhere", 180, 2, true),
+        ] {
+            let shown = stream(&mut list, challenge(id, rematch_of, limit, increment));
+            let row = shown.iter().find(|c| c.id == id).unwrap();
+            assert_eq!(row.board_supported, Some(supported), "{id}: {row:?}");
+            if !supported {
+                assert_eq!(row.board_unavailable_reason.as_deref(), Some(super::SEEK_REMATCH_TOO_FAST), "{id}");
+            }
+        }
         assert!(matches!(list.support.get("blitz001"), Some(super::BoardSupport::Unavailable(_))));
         assert!(matches!(list.decline_reason("blitz001"), Some(super::DeclineReason::TooFast)));
         assert!(list.decline_reason("rapid001").is_none());
+
+        // A list read shows stored challenges, joined as Friend games, which
+        // play at Blitz: the stream's limit gives way to the listed row, and
+        // the stream's copy of a listed offer is not limited again.
+        let rows = serde_json::json!([challenge("blitz001", "seek1", 180, 2)]);
+        let reply = challenge_list_reply(serde_json::from_value(rows).map_err(anyhow::Error::from), &mut list, &games);
+        let BackendMessage::PendingChallenges { challenges, .. } = reply else { panic!("{reply:?}") };
+        let listed = support(&challenges);
+        assert!(listed.contains(&("blitz001".into(), Some(true), None)), "{listed:?}");
+        assert!(matches!(list.support.get("blitz001"), Some(super::BoardSupport::Playable)));
+        assert!(list.decline_reason("blitz001").is_none());
+        let again = stream(&mut list, challenge("blitz001", "seek1", 180, 2));
+        let row = again.iter().find(|c| c.id == "blitz001").unwrap();
+        assert_eq!(row.board_supported, Some(true), "{row:?}");
+    }
+
+    // Only a stream-only Blitz rematch of a game this sign-in never saw is
+    // read before accepting: not one seen finished or paired, not a listed
+    // (stored) offer, and not a Rapid one, which plays whatever the source.
+    #[test]
+    fn only_an_unseen_games_blitz_rematch_is_read_before_accepting() {
+        let games = AccountGames::default();
+        let mut list = ChallengeList::default();
+        let offer = |id: &str, rematch_of: &str, limit: u32| challenge_info(serde_json::from_value(serde_json::json!({
+            "id": id, "challenger": {"id": "opp", "name": "Opp"}, "rematchOf": rematch_of,
+            "variant": {"key": "standard", "name": "Standard"},
+            "timeControl": {"type": "clock", "limit": limit, "increment": 2},
+        })).unwrap());
+        for (id, rematch_of, limit) in [("unseen01", "old00001", 180), ("finish01", "done0001", 180),
+            ("seek0001", "pool0001", 180), ("rapid001", "old00002", 600), ("stored01", "old00003", 180)] {
+            let (info, support) = offer(id, rematch_of, limit);
+            list.offer_rematch(info, support, crate::boot_clock::now());
+        }
+        list.listed_offers.insert("stored01".into());
+        {
+            let mut home = games.list.lock().unwrap();
+            home.finish("done0001", None, false);
+            home.note_source("pool0001", Some("pool"));
+        }
+        let home = games.list.lock().unwrap();
+        let unseen = |id: &str| super::unseen_rematch_source(&list, &home, id);
+        assert_eq!(unseen("unseen01").as_deref(), Some("old00001"));
+        for id in ["finish01", "seek0001", "rapid001", "stored01", "missing1"] {
+            assert_eq!(unseen(id), None, "{id}");
+        }
     }
 
     #[test]
