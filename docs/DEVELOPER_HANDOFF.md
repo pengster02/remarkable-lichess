@@ -1041,8 +1041,10 @@ Minimum emulator smoke test:
   an error sits beside it under the time tiles (`errorBesideAction`), so an
   error costs the form no height; above the action, a one-line error once
   pushed the fullest challenge or computer setup onto three pages. In
-  portrait only the fullest Quick pairing (custom clock, chosen side and a
-  range) pages with an error, between whole sections.
+  portrait Quick pairing's six tiles run four across too, Days filling the
+  second row beside Custom (`daysInline`), which saves a row, so every
+  mode's fullest portrait setup also fits one page with a three-line error
+  above the action (`test_theFullestSetupsFitOnePageWithAnError`).
 - Keep cosmetic animation out. Explicitly trigger network-heavy analysis panels.
 - Use `DisplayMethodArea.Fast` only for frequently changing regions such as
   clocks; the PC emulator does not reproduce real e-ink waveform behavior.
