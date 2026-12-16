@@ -452,7 +452,7 @@ TestCase {
         verify(!board.exploreOffered)
         board.cancelPendingMove()
         verify(board.exploreOffered)
-        endpoint.reply({type: "GameOver", game_id: "game", result: "white", reason: "Resignation"})
+        endpoint.finishGame("game", "white", "Resignation")
         verify(!board.exploreOffered)
     }
 
@@ -601,7 +601,7 @@ TestCase {
         board.onSquareTapped("f3")
         endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterNf3, "Nf3"))
         compare(board.fen, afterNf3)
-        endpoint.reply({type: "GameOver", game_id: "game", result: "black", reason: "Resignation"})
+        endpoint.finishGame("game", "black", "Resignation")
         verify(!board.exploring)
         compare(board.fen, afterE5)
         verify(board.showGameOverDialog)

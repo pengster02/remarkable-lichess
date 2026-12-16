@@ -560,7 +560,7 @@ TestCase {
         runState("Live game", "game-over", false, function() {
             signIn()
             var board = openLive()
-            endpoint.reply({type: "GameOver", game_id: "live1", result: "white", reason: "Checkmate"})
+            endpoint.finishGame("live1", "white", "Checkmate")
             // The result card ignores taps for its first second (TapGuard, so a
             // pen aimed at the board cannot land on Review or Home); that
             // window is covered by tst_board_prompts. Audit the card the

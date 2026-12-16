@@ -642,8 +642,7 @@ Rectangle {
     }
 
     function applyFinishToReview(msg) {
-        var aborted = msg.aborted === true || (msg.outcome && msg.outcome.result === "aborted") ||
-            (msg.type === "GameOver" && msg.result === "aborted")
+        var aborted = msg.aborted === true || (msg.outcome && msg.outcome.result === "aborted")
         if (msg.rated !== false && !aborted) return
         var fields = {game_id: msg.game_id, rating_diff: null}
         if (msg.rated === false) fields.rated = false
@@ -675,13 +674,13 @@ Rectangle {
         var review = screenLoader.item
         if (!review || !review.hasOwnProperty("pendingBoardOutcome") || review.pgnGameId !== msg.game_id) return
         var pending = review.pendingBoardOutcome
-        var outcome = msg.type === "GameOver" ? msg : msg.outcome
+        var outcome = msg.outcome
         if (!pending || !outcome || typeof outcome.result !== "string" || !outcome.result ||
                 (review.game && review.game.result === "aborted")) return
 
         var fullBoard = msg.type === "BoardState"
         if (!fullBoard && pending.game.result) return
-        var perspective = msg.type === "GameOver" ? pending.game.your_color : msg.your_color
+        var perspective = msg.your_color
         var side = msg.your_color_unverified === true ? null : chessDisplay.verifiedSide(perspective)
         var prior = Object.assign({}, pending.game, {
             result: chessDisplay.resultForSide(outcome.result, side),
@@ -1975,16 +1974,10 @@ Rectangle {
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
                 }
-            } else if (msg.type === "LogoutFailed" ||
-                       msg.type === "GameOver" || msg.type === "MoveRejected" ||
+            } else if (msg.type === "LogoutFailed" || msg.type === "MoveRejected" ||
                        msg.type === "GameStreamReconnecting" || msg.type === "GameStreamFailed" ||
                        msg.type === "OpponentGone" || msg.type === "MovePreview") {
                 if (msg.type === "MoveRejected") moveSubmissionCooldown.record(msg)
-                var gameOver = root.hasToken && msg.type === "GameOver"
-                if (gameOver) {
-                    root.applyFinishToReview(msg)
-                    root.updateOpenReviewFromBoard(msg)
-                }
                 if (msg.type === "GameStreamReconnecting" && root.hasToken && msg.finish)
                     root.applyFinishToReview({game_id: msg.game_id, rated: msg.finish.rated, aborted: msg.finish.aborted})
                 if (msg.type === "GameStreamFailed") root.releaseReviewBoard(msg.game_id)
@@ -2003,7 +1996,6 @@ Rectangle {
                 // ever forwarded to whichever screen is already showing.
                 if (screenLoader.item && screenLoader.item.handleMessage) {
                     screenLoader.item.handleMessage(msg)
-                    if (gameOver) root.updatePendingBoardReview(screenLoader.item, msg.game_id)
                 }
                 // Refused after its start was seen: no later start will retry it.
                 if (msg.type === "GameStreamFailed" && root.hasToken && msg.game_id === root.acceptedRematchId &&

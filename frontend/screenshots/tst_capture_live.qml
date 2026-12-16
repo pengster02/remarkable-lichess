@@ -260,7 +260,7 @@ TestCase {
     function test_19_game_over() {
         boot(false)
         var board = openLive(snapshot())
-        endpoint.reply({type: "GameOver", game_id: "live1", result: "black", reason: "Time forfeit"})
+        endpoint.finishGame("live1", "black", "Time forfeit")
         endpoint.reply({type: "RatingDiff", game_id: "live1", rating_diff: -7})
         shot("19-game-over")
         board.showGameOverDialog = false
@@ -270,7 +270,7 @@ TestCase {
     function test_21_game_over_dark() {
         boot(true)
         openLive(snapshot())
-        endpoint.reply({type: "GameOver", game_id: "live1", result: "white", reason: "Checkmate"})
+        endpoint.finishGame("live1", "white", "Checkmate")
         endpoint.reply({type: "RatingDiff", game_id: "live1", rating_diff: 6})
         shot("21-game-over-dark")
     }
@@ -375,7 +375,7 @@ TestCase {
     function test_34_game_over_draw_dark() {
         boot(true)
         var board = openLive(snapshot())
-        endpoint.reply({type: "GameOver", game_id: "live1", result: "draw", reason: "Agreement"})
+        endpoint.finishGame("live1", "draw", "Agreement")
         shot("34-game-over-draw-dark")
     }
 
@@ -539,7 +539,7 @@ TestCase {
     function test_39_chat_end_presets() {
         boot(false)
         var board = openLive(snapshot())
-        endpoint.reply({type: "GameOver", game_id: "live1", result: "black", reason: "Time forfeit"})
+        endpoint.finishGame("live1", "black", "Time forfeit")
         endpoint.reply({type: "RatingDiff", game_id: "live1", rating_diff: -7})
         var goodGame = findChild(board, "chatPreset:Good game")
         verify(goodGame && goodGame.visible)

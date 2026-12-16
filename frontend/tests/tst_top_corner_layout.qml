@@ -627,7 +627,17 @@ TestCase {
     function test_terminalNoticeRestoresTheAuthoritativeMoveAndIgnoresLatePreview() {
         var preview = loadBoardForPreview()
         board.handleMessage(preview)
-        board.handleMessage({type: "GameOver", game_id: "preview-view", result: "draw", reason: "Agreement"})
+        // The game ends before the previewed move is played: the backend's
+        // final board is the position Lichess holds, with the outcome.
+        var start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        board.handleMessage({
+            type: "BoardState", game_id: "preview-view", fen: afterE5, turn: "white",
+            white_time_ms: 60000, black_time_ms: 60000, your_color: "white", legal_moves: [],
+            position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"],
+            last_move: ["e7", "e5"], outcome: {result: "draw", reason: "Agreement"}
+        })
         verify(board.gameOver)
         compare(board.fen, board.liveFen)
         compare(board.turn, "white")
@@ -653,11 +663,12 @@ TestCase {
     function test_gameOverReasonIsReadable() {
         board.gameId = "g1"
         board.yourColor = "white"
+        var start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
         board.handleMessage({
-            type: "GameOver",
-            game_id: "g1",
-            result: "black",
-            reason: "Time forfeit"
+            type: "BoardState", game_id: "g1", fen: start, turn: "white",
+            white_time_ms: 0, black_time_ms: 60000, your_color: "white", legal_moves: [],
+            position_history: [start], move_history: [], last_move: null,
+            outcome: {result: "black", reason: "Time forfeit"}
         })
         compare(board.statusText, "You lost · Time forfeit")
         compare(board.gameReason, "Time forfeit")

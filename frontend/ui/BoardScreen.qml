@@ -4569,13 +4569,6 @@ Rectangle {
                 return
             }
             boardScreen.showOutcomeWithoutFinalPosition(msg)
-        } else if (msg.type === "GameOver") {
-            if (msg.game_id !== boardScreen.gameId) return
-            var alreadyFinished = boardScreen.gameOver && boardScreen.gameResult
-            if (msg.result === "aborted") boardScreen.rememberAbort(msg.game_id)
-            if (alreadyFinished) return
-            boardScreen.completeGame(msg.result, msg.reason,
-                boardScreen.finalPositionUnavailable ? boardScreen.resultPerspective : undefined)
         } else if (msg.type === "RatingDiff") {
             if (msg.game_id !== (boardScreen.requestedGameId || boardScreen.gameId)) return
             boardScreen.applyGameRating(msg.game_id, undefined, msg.rating_diff)

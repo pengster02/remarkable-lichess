@@ -130,7 +130,7 @@ TestCase {
         var size = square.width
         var back = findChild(app, "topBarBackButton")
         verify(!back.visible)
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        endpoint.finishGame("layout", "white", "Resignation")
         board.showGameOverDialog = false
         verify(back.visible)
         compare(square.width, size)
@@ -387,7 +387,7 @@ TestCase {
         verify(findChild(board, "boardSquare-a8").isLegalDestination)
         loader.item.dismissed()
 
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        endpoint.finishGame("layout", "white", "Checkmate")
         var result = findChild(board, "gameOverLoader")
         verify(result.item !== null)
         verify(result.y >= boardBottom)
@@ -501,7 +501,7 @@ TestCase {
         compare(board.boardAnnotations.length, 0)
         verify(!board.showGameActions)
 
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        endpoint.finishGame("layout", "white", "Checkmate")
         board.showGameOverDialog = false
         board.showGameActions = true
         compare(findChild(board, "reviewFinishedActionButton").text, "Review game")
@@ -772,7 +772,7 @@ TestCase {
 
     function test_resultCardOffersNextStepsInTwoRows() {
         open()
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        endpoint.finishGame("layout", "white", "Checkmate")
         var result = findChild(board, "gameOverLoader")
         verify(result.item !== null && waitForRendering(result.item))
         var review = findChild(result.item, "reviewFinishedGameButton")
@@ -1304,7 +1304,7 @@ TestCase {
         verify(!next.visible && !back.visible)
         endpoint.reply(correspondence())
         verify(next.visible)
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        endpoint.finishGame("layout", "white", "Resignation")
         board.showGameOverDialog = false
         verify(!next.visible && back.visible)
     }
@@ -1332,7 +1332,7 @@ TestCase {
         verifyDockCovers(findChild(board, "boardPromptDock"), findChild(board, "moveConfirmationLoader"), stripRect)
         board.cancelPendingMove()
 
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        endpoint.finishGame("layout", "white", "Resignation")
         verifyDockCovers(findChild(board, "boardResultDock"), findChild(board, "gameOverLoader"), stripRect)
         // Show board hands the room back to the final moves.
         board.showGameOverDialog = false
@@ -1436,7 +1436,7 @@ TestCase {
         verify(f3.isLegalDestination)
 
         // The result's chat presets and buttons fit the panel too.
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        endpoint.finishGame("layout", "white", "Resignation")
         verify(findChild(board, "gameOverLoader").item !== null)
         verify(waitForRendering(board))
         compare(truncatedTexts(board), [])
@@ -1607,7 +1607,7 @@ TestCase {
         // The result docks the same way. The end presets take the
         // opponent's status band only while the card leaves it clear: a
         // card over both cards would sit under them.
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Resignation"})
+        endpoint.finishGame("layout", "white", "Resignation")
         compare(board.chatPresetGroup, "end")
         var result = findChild(board, "gameOverLoader")
         verify(result.item !== null && waitForRendering(result.item))
@@ -1673,7 +1673,7 @@ TestCase {
         verify(findChild(board, "boardSquare-a8").isLegalDestination)
         picker.item.dismissed()
 
-        endpoint.reply({type: "GameOver", game_id: "layout", result: "white", reason: "Checkmate"})
+        endpoint.finishGame("layout", "white", "Checkmate")
         var result = findChild(board, "gameOverLoader")
         verifyDocked(result, true)
         var guard = findChild(board, "resultTapGuard")
