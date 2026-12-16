@@ -66,6 +66,7 @@ fn main() {
             garbled_stream_lines_leave_the_game_playable,
             a_move_in_a_frame_not_read_is_fetched_again,
             leaving_the_board_still_sends_what_was_asked_on_it,
+            closing_the_app_still_sends_a_resignation_on_its_way,
             challenges_to_a_friend_by_link_and_declined,
             a_pasted_token_signs_in_and_settings_survive_a_restart,
             a_first_sign_in_starts_from_the_accounts_lichess_preferences,
@@ -5691,6 +5692,33 @@ fn leaving_the_board_still_sends_what_was_asked_on_it() {
     let given_up: Vec<String> = lichess.requests().into_iter().filter(|request| request.starts_with("CLOSED POST")).collect();
     assert!(given_up.is_empty(), "requests cut off: {given_up:#?}");
     frontend.assert_alive("after leaving with requests out");
+}
+
+/// The app is closed while Lichess is slow to take a resignation. The
+/// backend waits for the answer before it exits, as it does for a token
+/// revocation, rather than cut the request off.
+#[cfg(feature = "test-endpoint")]
+fn closing_the_app_still_sends_a_resignation_on_its_way() {
+    const RESIGN: &str = "POST /api/board/game/g1/resign";
+    let (lichess, frontend, _board) = signed_in_board("exit-resign", &["e2e4", "e7e5"], human());
+    lichess.route(RESIGN, 200, json!({"ok": true}));
+    lichess.hold(RESIGN);
+    frontend.send(json!({"type": "Resign", "request_id": 311, "expected_game_id": "g1"}));
+    lichess.wait_for_request(RESIGN);
+    let answer_after = Duration::from_secs(2);
+    let closed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(answer_after);
+            lichess.release(RESIGN);
+        });
+        let started = Instant::now();
+        drop(frontend);
+        started.elapsed()
+    });
+    let requests = lichess.requests();
+    assert!(!requests.iter().any(|request| *request == format!("CLOSED {RESIGN}")), "the resignation is cut off: {requests:#?}");
+    assert!(closed >= answer_after && closed < answer_after + Duration::from_secs(5), "the backend leaves once answered: {closed:?}");
+    drop(lichess);
 }
 
 /// Garbled and hostile stream lines: none may crash the backend (any panic

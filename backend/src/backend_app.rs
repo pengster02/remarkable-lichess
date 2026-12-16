@@ -7537,9 +7537,20 @@ mod stream_watchdog_tests {
 impl AppLoadBackend for LichessBackend {
     async fn handle_message(&mut self, replier: &BackendReplier<Self>, message: Message) {
         if message.msg_type == MSG_SYSTEM_TERMINATE {
+            // A move, offer or resignation already sent still goes, as from a
+            // board left, within the wait a revocation is given.
+            let sent = [self.move_submission.take(), self.game_action.take()];
             self.stop_sign_in(None).await;
             self.stop_account_activity().await;
-            wait_for_revocations().await;
+            let board = async {
+                for task in sent.into_iter().flatten() {
+                    let _ = task.await;
+                }
+            };
+            let (board, ()) = tokio::join!(tokio::time::timeout(REVOCATION_EXIT_WAIT, board), wait_for_revocations());
+            if board.is_err() {
+                log::warn!("exiting before a move or board action was answered");
+            }
             return;
         }
         if message.msg_type == MSG_SYSTEM_NEW_COORDINATOR {
