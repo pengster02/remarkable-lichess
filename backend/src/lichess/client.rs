@@ -855,8 +855,15 @@ impl LichessClient {
         let remaining = games.iter().enumerate().filter(|(_, game)| unseen(game));
         // A filled reply can run out of lookahead after overlap removal.
         // Ending here hides games, and reusing the old cursor repeats the read.
+        // lila cuts an index read to `max` before keeping the games created
+        // before `until` (GameApiV2.exportByUser): one created at that very
+        // millisecond, a game never started at its last move's `.999`, leaves
+        // the reply a row short of a full one. That row cannot be reached by
+        // `until`, but treating the short reply as the archive's end would
+        // hide every older game; at worst the next read comes back empty.
+        let full = games.len() + usize::from(indexed) >= max as usize;
         let boundary = remaining.clone().nth(HISTORY_PAGE_SIZE).map(|(_, game)| game)
-            .or_else(|| games.last().filter(|_| games.len() >= max as usize));
+            .or_else(|| games.last().filter(|_| full));
         let next_cursor = if let Some(boundary) = boundary {
             let cutoff = key(boundary)
                 .ok_or_else(|| anyhow!("Lichess did not provide a date for the next history page"))?;
@@ -2552,6 +2559,63 @@ mod tests {
         let cursor = cursor.unwrap();
         assert_eq!(cursor.until_ms, second - 20 * 3_600_000 + 999);
         assert_eq!(cursor.seen_at_cutoff.len(), 0);
+    }
+
+    // lila cuts an index read to `max`, then keeps games created before
+    // `until`: the page's boundary, a game never started created at its last
+    // move's `.999`, drops out of the next reply. Paging goes on past it.
+    #[tokio::test]
+    async fn a_filtered_reply_a_row_short_does_not_end_history() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        let base = 1_765_526_400_000_i64;
+        let last_move = |number: i64| if number == 20 { base - number * 60_000 + 999 } else { base - number * 60_000 + 250 };
+        let created = |number: i64| if number == 20 { last_move(20) } else { last_move(number) - 1_000 };
+        let rows = |numbers: std::ops::Range<i64>| numbers.map(|number| serde_json::json!({
+            "id": format!("game{number:04}"), "createdAt": created(number), "lastMoveAt": last_move(number),
+            "players": { "white": {}, "black": {} },
+        }).to_string()).collect::<Vec<_>>().join("\n");
+        let second = |number: i64| last_move(number).div_euclid(1000) * 1000;
+        // The first read last: its mock, without `until`, matches every read.
+        for (max, until, numbers) in [
+            // The index lists games 20 to 40; game 20 is not created before `until`.
+            (21, Some(second(20) + 999), 21..41),
+            (22, Some(second(40) + 999), 40..60),
+            (21, None, 0..21),
+        ] {
+            let mut mock = Mock::given(method("GET")).and(path("/api/games/user/myuser"))
+                .and(query_param("rated", "true")).and(query_param("max", max.to_string()));
+            if let Some(until) = until {
+                mock = mock.and(query_param("until", until.to_string()));
+            }
+            mock.respond_with(ResponseTemplate::new(200).set_body_string(rows(numbers)))
+                .expect(1).mount(&server).await;
+        }
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let filters = GameHistoryFilters { rated: Some(true), speed: None, color: None };
+        let mut cursor = None;
+        let mut received = Vec::new();
+        for expected in [20, 20, 19] {
+            let (games, older) = client.get_game_history_page("myuser", &filters, cursor).await.unwrap();
+            assert_eq!(games.len(), expected);
+            received.extend(games.into_iter().map(|game| game.id.unwrap()));
+            cursor = older;
+        }
+        assert!(cursor.is_none());
+        let expected: Vec<_> = (0..60).filter(|&number| number != 20).map(|number| format!("game{number:04}")).collect();
+        assert_eq!(received, expected, "every game but the one `until` cannot reach");
+
+        // Unfiltered, lila filters by creation before the cut: a reply a row
+        // short is the archive's end.
+        let rows = (0..20).map(|number: i64| serde_json::json!({
+            "id": format!("last{number:04}"), "createdAt": base - number * 60_000,
+            "players": { "white": {}, "black": {} },
+        }).to_string()).collect::<Vec<_>>().join("\n");
+        Mock::given(method("GET")).and(path("/api/games/user/plain"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(rows)).expect(1).mount(&server).await;
+        let (games, older) = client.get_game_history_page("plain", &GameHistoryFilters::default(), None).await.unwrap();
+        assert_eq!((games.len(), older), (20, None));
     }
 
     #[tokio::test]

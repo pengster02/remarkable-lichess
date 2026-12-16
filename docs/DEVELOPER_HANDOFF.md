@@ -202,16 +202,17 @@ lichess.org and its opening explorer:
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload or answered after a sign-out (a challenge's
   limit is its account's own).
-- History and review: history paging and filters, a game drawn on time named
-  from its final position and one drawn by repetition from its moves, a
-  provisional opponent rating, a game Lichess no longer has, a page or a game
-  too large to send, PGN export, failed and rate-limited loads, cancelled
-  loads, review with Lichess's suggested lines and both players' summaries,
-  cloud evaluations, a full evaluation queue and one dropped when another
-  review replaces it, a set-position review proven by the board or kept for
-  it, the opening explorer (a Chess960 review reads Lichess's own Chess960
-  games and no Masters) and saved variations (a damaged file, or other
-  replays' branches that leave no room, kept aside under another name).
+- History and review: history paging and filters (a filtered page lila cut a
+  row short goes on to older games), a game drawn on time named from its final
+  position and one drawn by repetition from its moves, a provisional opponent
+  rating, a game Lichess no longer has, a page or a game too large to send,
+  PGN export, failed and rate-limited loads, cancelled loads, review with
+  Lichess's suggested lines and both players' summaries, cloud evaluations, a
+  full evaluation queue and one dropped when another review replaces it, a
+  set-position review proven by the board or kept for it, the opening explorer
+  (a Chess960 review reads Lichess's own Chess960 games and no Masters) and
+  saved variations (a damaged file, or other replays' branches that leave no
+  room, kept aside under another name).
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`
