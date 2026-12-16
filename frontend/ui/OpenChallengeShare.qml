@@ -6,8 +6,8 @@ SectionCard {
     // The clock and mode the link was created with, e.g. "10+0 Rapid · Casual".
     property string summary: ""
     property string side: "join"
-    readonly property string selectedUrl: !links ? "" : side === "join"
-        ? links.url : side === "white" ? links.url_white : links.url_black
+    readonly property string selectedUrl: !links ? "" : (side === "join"
+        ? links.url : side === "white" ? links.url_white : links.url_black) || ""
     readonly property var matrix: links && links.qr_codes ? links.qr_codes[side] || null : null
 
     compact: true
