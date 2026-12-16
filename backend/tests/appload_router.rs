@@ -346,7 +346,9 @@ fn signed_out_requests_are_answered_without_the_network() {
     assert_eq!(by_id(20)["type"], "AnalysisPosition");
     assert_eq!(by_id(21)["san"], "e4");
     assert_eq!(by_id(22)["type"], "AnalysisFailed", "an illegal analysis move is refused");
+    assert_eq!(by_id(22)["message"], "That move can't be played here.", "without the parser's words");
     assert_eq!(by_id(23)["type"], "AnalysisFailed", "an unreadable position is refused");
+    assert_eq!(by_id(23)["message"], "This position can't be explored.", "without the parser's words");
     for reply in &replies {
         let text = reply.to_string();
         assert!(!text.contains("http://") && !text.contains("https://"), "no request URLs on screen: {text}");
@@ -2046,6 +2048,27 @@ fn a_removed_aborted_game_opens_as_aborted() {
     let replies = frontend.read_until("the missing game", |replies| has_type(replies, "GameStreamFailed"));
     let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
     assert_eq!((&failed["game_id"], &failed["message"]), (&json!("miss0001"), &json!("Lichess couldn't find this game.")), "{failed}");
+
+    // An id lila could not have made reads as missing, and nothing is sent
+    // for it: in a path its dot segments and `?` would reach another route.
+    let before = lichess.requests().len();
+    for id in ["../../../account", "x/../../seek?"] {
+        frontend.send(json!({"type": "ResumeGame", "game_id": id}));
+        let replies = frontend.read_until("the impossible game", |replies| has_type(replies, "GameStreamFailed"));
+        let failed = replies.iter().find(|reply| reply["type"] == "GameStreamFailed").unwrap();
+        assert_eq!((&failed["game_id"], &failed["message"]), (&json!(id), &json!("Lichess couldn't find this game.")), "{failed}");
+        frontend.send(json!({"type": "AcceptChallenge", "id": id, "request_id": 2090}));
+        let replies = frontend.read_until("the impossible challenge", |replies| answered(replies, 2090));
+        let reply = replies.iter().find(|reply| reply["request_id"] == 2090).unwrap();
+        assert_eq!(reply["type"], "ChallengeActionFailed", "{reply}");
+        frontend.send(json!({"type": "DeclineChallenge", "id": id, "request_id": 2091}));
+        let replies = frontend.read_until("the impossible decline", |replies| answered(replies, 2091));
+        let reply = replies.iter().find(|reply| reply["request_id"] == 2091).unwrap();
+        // As for a challenge Lichess no longer has: the invitation goes.
+        assert_eq!(reply["type"], "ChallengeDeclined", "{reply}");
+    }
+    let sent = lichess.requests()[before..].to_vec();
+    assert!(sent.iter().all(|request| request == "GET /api/challenge"), "only the invitations are refreshed: {sent:#?}");
     drop((frontend, lichess));
 }
 

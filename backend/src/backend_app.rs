@@ -3265,11 +3265,12 @@ impl LichessBackend {
                     status,
                 },
             ),
-            Err(error) => self.send_analysis_failure(
-                replier,
-                request_id,
-                format!("Invalid analysis position: {error}"),
-            ),
+            // The frontend asks only for positions it was shown, so a refusal
+            // is a fault: the log keeps its cause, the screen says what failed.
+            Err(error) => {
+                log::warn!("analysis position {:?} refused: {error:#}", fen.chars().take(100).collect::<String>());
+                self.send_analysis_failure(replier, request_id, "This position can't be explored.".into());
+            }
         }
     }
 
@@ -3296,11 +3297,10 @@ impl LichessBackend {
                     captured_piece: advance.captured_piece,
                 },
             ),
-            Err(error) => self.send_analysis_failure(
-                replier,
-                request_id,
-                format!("Analysis move rejected: {error}"),
-            ),
+            Err(error) => {
+                log::warn!("analysis move {:?} from {:?} refused: {error:#}", format!("{from}{to}").chars().take(12).collect::<String>(), fen.chars().take(100).collect::<String>());
+                self.send_analysis_failure(replier, request_id, "That move can't be played here.".into());
+            }
         }
     }
 
@@ -6773,7 +6773,7 @@ async fn read_game_rules(
     }
     let mut unread = Unread(Some((games.clone(), game_id.clone())));
     let failed = |error: &dyn std::fmt::Display| log::debug!("couldn't read game {game_id}'s rules: {error}");
-    let mut lines = match client.stream_lines(&format!("/api/stream/game/{game_id}")).await {
+    let mut lines = match client.stream_public_game(&game_id).await {
         Ok(lines) => lines,
         Err(error) => return failed(&error),
     };
@@ -6935,7 +6935,7 @@ fn spawn_game_stream(
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             }
             let mut received_for = Duration::ZERO;
-            let response = client.stream_lines(&format!("/api/board/game/stream/{}", game_id)).await;
+            let response = client.stream_game(&game_id).await;
             if let Err(error) = &response {
                 if is_unauthorized(error) {
                     report_account_rejection(&replier, &account.credential_rejected);
