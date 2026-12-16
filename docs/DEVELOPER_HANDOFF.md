@@ -1000,12 +1000,15 @@ Minimum emulator smoke test:
   whose sender stopped pinging for 20 s turns Offline, leaves the list, and
   stays acceptable, and withdrawable, for three hours. The backend keeps one
   whose own connection dropped in `outgoing` itself (`ChallengeList.remembered`,
-  built from the request's terms, so with no rating or title) and withdraws
-  it (`withdraw_lost_challenge`: status read, then cancel, retried with
-  backoff), sending a cached `PendingChallenges` without it once done. The
-  row goes then, or when it is answered, starts, is withdrawn from Home or
-  the three hours pass; it and the withdrawal are in memory only, so a
-  restart of the app loses them. lila lists by
+  as Home's read listed it, or else from the request's terms, so with no
+  rating or title) and withdraws it (`withdraw_lost_challenge`: status read,
+  then cancel, retried with backoff), sending a cached `PendingChallenges`
+  without it once done. The row goes then, or when it is answered, starts,
+  is withdrawn from Home or the three hours pass; it and the withdrawal are
+  in memory only, so a restart of the app loses them. A token without
+  `challenge:read` gets the withdrawal too (lila's `/show` refuses it, so
+  the cancel goes without the status read), but Home shows no sent
+  challenges for it, only the refused read. lila lists by
   `challenger.id`, so a link from New game (`/api/challenge/open`, made with
   no challenger) never shows; a link made on the website does, as `open`.
   They show
