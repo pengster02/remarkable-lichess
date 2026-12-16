@@ -4316,6 +4316,11 @@ Rectangle {
             boardScreen.yourColorUnverified = msg.your_color_unverified === true || !side
             boardScreen.drawOfferedByOpponent = msg.draw_offered_by_opponent || false
             boardScreen.takebackOfferedByOpponent = msg.takeback_offered_by_opponent || false
+            // Our proposal gone, with the wait Lichess starts only after a
+            // decline (lila TakebackState), is the opponent's no.
+            var takebackDeclined = !gameChanged && boardScreen.takebackOfferedByYou &&
+                msg.takeback_offered_by_you !== true && msg.can_offer_takeback !== true &&
+                typeof msg.takeback_available_in_ms === "number" && msg.takeback_available_in_ms > 0
             boardScreen.drawOfferedByYou = msg.draw_offered_by_you || false
             boardScreen.takebackOfferedByYou = msg.takeback_offered_by_you || false
             boardScreen.canAbort = msg.can_abort || false
@@ -4359,6 +4364,11 @@ Rectangle {
             }
             if (promptScopeChanged || (boardScreen.boardNotice !== null && !boardScreen.boardNotice.positionBound)) {
                 boardScreen.boardNotice = null
+            }
+            // Lichess tells the proposer (lila Takebacker.no); the line stays
+            // beside the live one until the position changes.
+            if (takebackDeclined && !msg.outcome) {
+                boardScreen.boardNotice = {text: "Takeback declined", positionBound: true, confirmation: true}
             }
             if (msg.outcome) {
                 if (!repairsFinishedHistory) boardScreen.completeGame(msg.outcome.result, msg.outcome.reason)
