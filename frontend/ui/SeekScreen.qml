@@ -223,8 +223,9 @@ Rectangle {
 
     // Landscape (a Type Folio, or a turned canvas) is wide and short: the
     // mode picker runs four across, and the form splits into two columns
-    // under it, the time control tiles on the left and the rest on the
-    // right, so each mode fits one page on the Paper Pro Move. The two
+    // under it: the time control tiles (four across in every mode) with the
+    // Opponents range on the left, the rest on the right, so each mode fits
+    // one page on the Paper Pro Move. The two
     // columns need about sixteen touch targets across, four tiles and the
     // portrait form's rows; the Move's 1696 px is the narrowest reMarkable
     // that turns, and a narrower wide area keeps one column and pages.
@@ -238,11 +239,13 @@ Rectangle {
 
     function placeFormSections() {
         if (portraitFormOrder.length === 0) return
+        // The Opponents range stays under the rating line it is centred on.
+        var left = [timeControlSection, ratingRangeRow]
         var right = [playerChallengeSection, computerLevelSection, customClockEditor, correspondenceEditor,
-                     timeKeyboardDoneButton, ratingRangeRow, variantControl, preferencesRow,
-                     seekChosenColorNote, seekStartPositionNote]
+                     timeKeyboardDoneButton, variantControl, preferencesRow, seekChosenColorNote,
+                     seekStartPositionNote]
         if (seekScreen.sideBySide) {
-            timeControlSection.parent = formLeftPane
+            for (var j = 0; j < left.length; j++) left[j].parent = formLeftPane
             for (var i = 0; i < right.length; i++) right[i].parent = formRightPane
         } else if (timeControlSection.parent !== seekColumn) {
             seekScreen.reappend(seekColumn, portraitFormOrder)
@@ -1137,8 +1140,8 @@ Rectangle {
                 width: parent.width
                 darkMode: seekScreen.darkMode
                 presets: seekScreen.mode === "seek" ? seekScreen.seekPresets : seekScreen.playerPresets
-                columns: seekScreen.mode === "seek" ? 3 : seekScreen.sideBySide ? 4 : 5
-                daysInline: seekScreen.sideBySide && seekScreen.mode !== "seek"
+                columns: seekScreen.sideBySide ? 4 : seekScreen.mode === "seek" ? 3 : 5
+                daysInline: seekScreen.sideBySide
                 minutes: seekScreen.clockMinutes
                 increment: seekScreen.clockIncrement
                 customSelected: seekScreen.customClock

@@ -199,6 +199,9 @@ TestCase {
         return [
             {tag: "Move, quick pairing with a chosen side", area: move, mode: "seek", color: "white", rating: true},
             {tag: "Move, quick pairing with a custom clock", area: move, mode: "seek", custom: true, rating: true},
+            {tag: "Move, quick pairing with a custom clock and a chosen side", area: move, mode: "seek", custom: true,
+                color: "white", rating: true},
+            {tag: "Move, Chess960 challenge by days", area: move, mode: "challenge", days: true, chess960: true},
             {tag: "Move, quick pairing by days", area: move, mode: "seek", days: true, rating: true},
             {tag: "Move, challenge with a custom clock", area: move, mode: "challenge", custom: true, rating: true},
             {tag: "Move, challenge by days", area: move, mode: "challenge", days: true},
@@ -228,6 +231,7 @@ TestCase {
             if (data.days) chooseDays()
             if (data.color) seek.selectedColor = data.color
             if (data.startFen) seek.startFen = data.startFen
+            if (data.chess960) seek.variant = "chess960"
             verify(waitForRendering(seek))
             compare(pager.pageCount, 1)
             verify(!findChild(pager, "pageBar").visible)
@@ -243,7 +247,6 @@ TestCase {
             if (data.days) right.push("correspondenceEditor")
             if (data.mode === "challenge") right.push("playerChallengeSection")
             if (data.mode === "computer") right.push("computerSection")
-            if (data.mode === "seek") right.push("seekRatingRange")
             if (data.color) right.push("seekChosenColorNote")
             if (data.startFen) right.push("seekStartPositionNote")
             for (var i = 0; i < right.length; i++) {
@@ -252,6 +255,18 @@ TestCase {
                 verify(item.mapToItem(seek, 0, 0).x >= rightEdge - 0.5, right[i])
             }
             if (data.rating && data.mode !== "computer") verify(inPage(findChild(seek, "seekSpeedRating")))
+            // The Opponents range sits under the rating line it is centred on.
+            if (data.mode === "seek") {
+                var range = findChild(seek, "seekRatingRange")
+                verify(inPage(range))
+                compare(range.parent, findChild(seek, "seekFormLeft"))
+                var line = findChild(seek, "seekSpeedRating")
+                verify(range.mapToItem(seek, 0, 0).y >= line.mapToItem(seek, 0, 0).y + line.height - 0.5)
+            }
+            // A Rematch's start note takes the variant's place.
+            var variant = findChild(seek, "variantControl")
+            if (data.startFen) verify(!variant.visible)
+            else verify(inPage(variant))
             compare(truncatedTexts(pager, []), [])
         } finally {
             screenArea.width = 960
