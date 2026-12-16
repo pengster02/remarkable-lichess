@@ -726,25 +726,54 @@ TestCase {
     // Lichess tells the proposer their takeback was declined (lila
     // Takebacker.no). The board reads it from our proposal giving way to the
     // wait Lichess starts only after a decline, and keeps the live line first.
+    // Lichess starts that wait when we withdraw it too, by a cancel or by a
+    // move of ours (lila cancels the mover's own proposal): no decline then.
     function test_aDeclinedTakebackIsSaidOnTheStatusLine_data() {
         return [{tag: "declined", said: true},
                 {tag: "declined, seen with the opponent's next move on a reconnect", said: true, moved: true},
                 {tag: "accepted", accepted: true},
                 {tag: "still standing", standing: true},
                 {tag: "withdrawn, with no wait", withdrawn: true},
-                {tag: "the game ends with it", ended: true}]
+                {tag: "the game ends with it", ended: true},
+                {tag: "your own move withdraws it", ownMove: true},
+                {tag: "your own move and the reply, on a reconnect", ownMove: true, replied: true},
+                {tag: "your own move, predicted with it on, then Lichess drops it", ownMove: true, predicted: true},
+                {tag: "you cancel it, its answer first", cancel: "answerFirst"},
+                {tag: "you cancel it, the board first", cancel: "boardFirst"},
+                {tag: "your cancel refused, then declined", cancel: "refused", said: true}]
     }
 
     function test_aDeclinedTakebackIsSaidOnTheStatusLine(row) {
-        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        var proposing = row.moved
+            ? state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+            : state([start, afterE4, afterE5], ["e4", "e5"], "white")
         proposing.position_id = 5
         proposing.takeback_offered_by_you = true
         endpoint.reply(proposing)
         verify(board.takebackOfferedByYou)
+        if (row.cancel) {
+            board.requestOfferAction("Takeback", "cancel")
+            compare(sentTakebacks().length, 1)
+            compare(sentTakebacks()[0].offer_intent, "cancel")
+            if (row.cancel !== "boardFirst") answerTakeback(row.cancel === "refused")
+        }
         var next = Object.assign({}, proposing, {takeback_offered_by_you: false})
         if (row.moved) {
             next = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
             next.position_id = 7
+        } else if (row.ownMove) {
+            next = row.replied
+                ? state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+                : state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+            next.position_id = 7
+            if (row.predicted) {
+                // The backend's board for the move it played keeps the flag;
+                // Lichess's echo drops it, with the decline's wait.
+                var prediction = Object.assign({}, next, {takeback_offered_by_you: true})
+                endpoint.reply(prediction)
+                verify(board.takebackOfferedByYou)
+                next.from_game_stream = true
+            }
         } else if (row.accepted) {
             next = state([start, afterE4], ["e4"], "black")
             next.position_id = 6
@@ -755,6 +784,7 @@ TestCase {
         }
         if (!row.accepted && !row.standing && !row.withdrawn) next.takeback_available_in_ms = 10000
         endpoint.reply(next)
+        if (row.cancel === "boardFirst") answerTakeback(false)
         if (!row.said) {
             verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
             return
@@ -1958,6 +1988,7 @@ TestCase {
             {tag: "a takeback the board never showed", takeback: true},
             {tag: "a lost move the board never showed"},
             {tag: "a takeback, then a stream board", takeback: true, streamBoard: true},
+            {tag: "a takeback whose wait ran out in a reconnect, then its snapshot", takeback: true, overdue: true},
             {tag: "a lost move, then a stream board", streamBoard: true},
             {tag: "a lost move, then your next move played", moved: true}
         ]
@@ -1978,7 +2009,20 @@ TestCase {
             board.requestOfferAction("Takeback", "offer")
             answerTakeback(false)
             verify(board.takebackAwaitingBoard)
-            findChild(board, "takebackLandingWait").triggered()
+            var landing = findChild(board, "takebackLandingWait")
+            if (row.overdue) {
+                endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
+                landing.triggered()
+                verify(board.takebackAwaitingBoard, "the wait goes on through the reconnect")
+                var back = state([start], [], "white")
+                back.position_id = 1
+                back.game_stream_connected = true
+                back.from_game_stream = true
+                back.legal_moves = moves
+                endpoint.reply(back)
+                verify(!board.streamReconnecting)
+            }
+            landing.triggered()
             verify(!board.takebackAwaitingBoard)
         } else {
             board.onBoardGesture("e2", "e4")
@@ -2010,7 +2054,7 @@ TestCase {
         }
         endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
         verify(board.streamReconnecting)
-        if (row.moved || row.streamBoard) {
+        if (row.moved || row.streamBoard || row.overdue) {
             verify(!board.ownMovesHeld, "a board since showed the stream up")
             if (!row.moved) {
                 board.onBoardGesture("g1", "f3")
