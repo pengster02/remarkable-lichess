@@ -4147,13 +4147,14 @@ impl LichessBackend {
         let write_lock = self.write_lock.clone();
         let cooldown = self.challenge_action_cooldown.clone();
         let details_cooldown = self.challenge_details_cooldown.clone();
+        let export_wait = self.game_export_retry_after.clone();
         let (done, completion) = oneshot::channel();
         let task = tokio::spawn(async move {
             let rematch = list.lock().expect("challenge list lock poisoned").rematch_offers.iter()
                 .any(|(offer, _, _)| offer.id == request.challenge_id);
             let result = match request.action {
                 ChallengeAction::Accept => {
-                    accept_playable_challenge(&client, &list, &games, &request.challenge_id, &details_cooldown).await
+                    accept_playable_challenge(&client, &list, &games, &request.challenge_id, &details_cooldown, &export_wait).await
                 }
                 ChallengeAction::Decline => {
                     let reason = list.lock().expect("challenge list lock poisoned").decline_reason(&request.challenge_id);
@@ -4224,6 +4225,7 @@ async fn accept_playable_challenge(
     games: &AccountGames,
     id: &str,
     details_cooldown: &HeaderRetryCooldown,
+    export_wait: &Mutex<Option<RetryWait>>,
 ) -> Result<(), ChallengeResponseError> {
     // Challenge IDs keep their terms. Reading every invite again adds latency,
     // while trusting the frontend can accept a game the board cannot open.
@@ -4247,7 +4249,7 @@ async fn accept_playable_challenge(
         }
     };
     let board_support = match board_support {
-        BoardSupport::Playable => settle_unseen_rematch(client, list, games, id).await,
+        BoardSupport::Playable => settle_unseen_rematch(client, list, games, id, export_wait).await,
         support => support,
     };
     let result = match board_support {
@@ -4333,6 +4335,7 @@ async fn settle_unseen_rematch(
     list: &std::sync::Mutex<ChallengeList>,
     games: &AccountGames,
     id: &str,
+    export_wait: &Mutex<Option<RetryWait>>,
 ) -> BoardSupport {
     let unseen = {
         let list = list.lock().expect("challenge list lock poisoned");
@@ -4340,9 +4343,15 @@ async fn settle_unseen_rematch(
         unseen_rematch_source(&list, &home, id)
     };
     let Some(game_id) = unseen else { return BoardSupport::Playable };
-    let source = match client.export_game(&game_id).await {
+    // The game export's own wait holds this read too, and a limit it meets
+    // holds the other exports.
+    let source = match request_game_export(export_wait, client.export_game(&game_id)).await {
         Ok(export) => export.source,
-        Err(error) => {
+        Err(GameExportFailure::CoolingDown { remaining, .. }) => {
+            log::debug!("couldn't read how game {game_id} was paired for {remaining:?} more");
+            return BoardSupport::Playable;
+        }
+        Err(GameExportFailure::Request(error)) => {
             log::debug!("couldn't read how game {game_id} was paired: {error}");
             return BoardSupport::Playable;
         }
@@ -5777,6 +5786,9 @@ struct RetryWait {
     // An absolute Instant can overflow on a large hint. A SystemTime
     // deadline can end the wait early after a clock correction.
     started: tokio::time::Instant,
+    // Lichess's windows run on its own clock while the tablet sleeps, and
+    // tokio's Instant stands still then: the boot clock counts the sleep.
+    started_by_boot_clock: Instant,
     duration: Duration,
     reason: ReadWaitReason,
 }
@@ -5784,11 +5796,7 @@ struct RetryWait {
 impl RetryWait {
     fn rate_limited(error: &anyhow::Error) -> Self {
         let hint = http_retry_after(error, reqwest::StatusCode::TOO_MANY_REQUESTS).unwrap_or_default();
-        Self {
-            started: tokio::time::Instant::now(),
-            duration: hint.max(LICHESS_RATE_LIMIT_DELAY),
-            reason: ReadWaitReason::RateLimited,
-        }
+        Self::new(hint.max(LICHESS_RATE_LIMIT_DELAY), ReadWaitReason::RateLimited)
     }
 
     fn after_error(error: &anyhow::Error) -> Option<Self> {
@@ -5796,16 +5804,44 @@ impl RetryWait {
             return Some(Self::rate_limited(error));
         }
         let duration = http_retry_after(error, reqwest::StatusCode::SERVICE_UNAVAILABLE).filter(|delay| !delay.is_zero())?;
-        Some(Self { started: tokio::time::Instant::now(), duration, reason: ReadWaitReason::Unavailable })
+        Some(Self::new(duration, ReadWaitReason::Unavailable))
+    }
+
+    fn new(duration: Duration, reason: ReadWaitReason) -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            started_by_boot_clock: crate::boot_clock::now(),
+            duration,
+            reason,
+        }
     }
 
     fn remaining_duration(&self) -> Option<Duration> {
-        let remaining = self.duration.checked_sub(self.started.elapsed())?;
+        let slept_through = crate::boot_clock::now().saturating_duration_since(self.started_by_boot_clock);
+        let remaining = self.duration.checked_sub(self.started.elapsed().max(slept_through))?;
         (!remaining.is_zero()).then_some(remaining)
     }
 
     fn remaining(&self) -> Option<(Duration, ReadWaitReason)> {
         self.remaining_duration().map(|remaining| (remaining, self.reason))
+    }
+}
+
+#[cfg(test)]
+mod retry_wait_sleep_tests {
+    use super::{ReadWaitReason, RetryWait, LICHESS_RATE_LIMIT_DELAY};
+    use std::time::Duration;
+
+    // A night asleep: tokio's clock stood still, Lichess's window ran out.
+    #[test]
+    fn a_wait_the_tablet_slept_through_is_over() {
+        let mut wait = RetryWait::new(LICHESS_RATE_LIMIT_DELAY, ReadWaitReason::RateLimited);
+        assert!(wait.remaining().is_some_and(|(left, _)| left > Duration::from_secs(59)));
+        wait.started_by_boot_clock -= Duration::from_secs(55);
+        let (left, _) = wait.remaining().unwrap();
+        assert!(left <= Duration::from_secs(5) && left > Duration::from_secs(4), "{left:?}");
+        wait.started_by_boot_clock -= Duration::from_secs(60 * 60);
+        assert!(wait.remaining().is_none());
     }
 }
 
@@ -5836,8 +5872,9 @@ impl HeaderRetryCooldown {
         let mut waited = false;
         while let Some(remaining) = self.remaining() {
             // Adding the full hint to an Instant can overflow. A short
-            // polling interval would repeatedly wake the tablet.
-            tokio::time::sleep(remaining.min(Duration::from_secs(24 * 60 * 60))).await;
+            // polling interval would repeatedly wake the tablet. The wake
+            // timer counts the tablet's sleep, as the wait itself does.
+            crate::wake_timer::sleep(remaining.min(Duration::from_secs(24 * 60 * 60))).await;
             waited = true;
         }
         waited

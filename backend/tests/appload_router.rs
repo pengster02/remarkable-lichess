@@ -4907,6 +4907,26 @@ fn a_blitz_rematch_of_a_game_not_seen_paired_is_read_before_accepting() {
     let taken = accept(&mut frontend, "next0002", 941);
     assert_ne!(taken["type"], "ChallengeActionFailed", "{taken}");
     assert!(lichess.requests().iter().any(|request| request == "POST /api/challenge/next0002/accept"), "{:#?}", lichess.requests());
+
+    // The read keeps to the game export's wait: one limited is accepted
+    // unread, and the next read waits with every other export.
+    lichess.route("GET /game/export/limt0001", 429, json!({"error": "Too many requests. Try again later."}));
+    lichess.route("POST /api/challenge/next0003/accept", 200, json!({"ok": true}));
+    lichess.route("POST /api/challenge/next0004/accept", 200, json!({"ok": true}));
+    lichess.push(EVENTS, offer("next0003", "limt0001"));
+    listed(&mut frontend, "next0003");
+    let taken = accept(&mut frontend, "next0003", 942);
+    assert_ne!(taken["type"], "ChallengeActionFailed", "{taken}");
+    lichess.push(EVENTS, offer("next0004", "limt0002"));
+    listed(&mut frontend, "next0004");
+    let taken = accept(&mut frontend, "next0004", 943);
+    assert_ne!(taken["type"], "ChallengeActionFailed", "{taken}");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with("GET /game/export/limt0002")),
+        "a read during the export wait: {:#?}", lichess.requests());
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "abcd1234", "request_id": 944}));
+    let replies = frontend.read_until("the export held", |replies| answered(replies, 944));
+    let held = replies.iter().find(|reply| reply["request_id"] == 944).unwrap();
+    assert!(held["retry_after_ms"].as_u64().is_some_and(|wait| wait > 50_000), "the limit holds every export: {held}");
 }
 
 /// A saved sign-in whose account is a BOT now: the screen is told why as a
