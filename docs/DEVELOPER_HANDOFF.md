@@ -995,12 +995,15 @@ Minimum emulator smoke test:
   (`HomeChallengeRow` with `sent`), with Withdraw beside the text rather than
   under it and no position board, so a correspondence challenge waiting for
   days keeps the games on the first page. New game's hint for a
-  correspondence challenge points there. Withdraw goes through main.qml's `respondToChallenge("withdraw", id)`
-  (`CancelChallenge`, lila's cancel), one answer at a time with accepts and
-  declines and under the same response wait. Only `ChallengeCancelled` with
-  that request id ends it (`challengeActionRequests` pairs each action with
-  its reply). Cancelled, or failed `gone: true`, it joins
-  `resolvedChallengeIds`, which filters both lists until a read omits it.
+  correspondence challenge points there. Withdraw goes through main.qml's
+  `respondToChallenge("withdraw", id)` (`CancelChallenge`, lila's cancel),
+  one answer at a time with accepts and declines and under the same
+  response wait. Only `ChallengeCancelled` with that request id ends it
+  (`challengeActionRequests` pairs each action with its reply). Cancelled,
+  or failed `gone: true`, it joins `resolvedChallengeIds`, which filters
+  both lists until a read omits it. A failed read keeps the sent rows with
+  "Showing the last loaded challenges."; a refused one (no challenge
+  permission) clears them with the invitations.
   The backend answers `ChallengeCancelled` for one Lichess no longer has,
   and `gone: true` with "This challenge was accepted, and its game has
   started." for one whose game began (a cancel would abort it): Home shows
