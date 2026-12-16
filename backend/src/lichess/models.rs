@@ -941,10 +941,10 @@ const MAX_VARIATION_BYTES: usize = 1024;
 // game::replay::replay_export, confirmed space-separated SAN e.g. "d4 d5 c4
 // c6 Nc3 ...", not UCI, unlike the live board stream's GameState.moves),
 // `clocks` (remaining time in centiseconds after each ply) and `analysis`
-// (per-ply eval/judgment) -- both included by default (`clocks`/`evals` query
-// params both default to `true` per that endpoint's own spec) whenever
-// Lichess actually has that data for this game, so no extra request-side
-// flags are needed to ask for them.
+// (per-ply eval/judgment). lila turns `clocks`/`evals`/`opening` on by
+// default only for a signed-in request (PgnDump.requestPgnFlags), so
+// export_game asks for them outright; each is present whenever Lichess has
+// that data for this game.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct GameExport {
     // The JSON contract requires an ID. An optional ID leaves the replay

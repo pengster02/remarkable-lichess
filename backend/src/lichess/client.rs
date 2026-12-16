@@ -979,7 +979,10 @@ impl LichessClient {
         anyhow::ensure!(PgnGameId::is_valid(game_id), "This game does not have a valid Lichess ID.");
         let resp = self.send_with_service_wait("export_game", self.no_redirect_http
             .get(format!("{}/game/export/{}", self.base_url, game_id))
-            .query(&[("accuracy", "true")])
+            // lila defaults these to on only for a signed-in request
+            // (PgnDump.requestPgnFlags with extended = ctx.isAuth): asked
+            // for outright, review keeps them however the request reads.
+            .query(&[("clocks", "true"), ("evals", "true"), ("opening", "true"), ("accuracy", "true")])
             .header(reqwest::header::ACCEPT, "application/json"))
             .await?;
         const UNREADABLE: &str = "Lichess returned an unreadable game. Try again.";
@@ -2983,6 +2986,9 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/game/export/abcd1234"))
             .and(header("Accept", "application/json"))
+            .and(query_param("clocks", "true"))
+            .and(query_param("evals", "true"))
+            .and(query_param("opening", "true"))
             .and(query_param("accuracy", "true"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "id": "abcd1234",
