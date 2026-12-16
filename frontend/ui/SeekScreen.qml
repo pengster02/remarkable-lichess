@@ -1146,8 +1146,12 @@ Rectangle {
                 width: parent.width
                 darkMode: seekScreen.darkMode
                 presets: seekScreen.mode === "seek" ? seekScreen.seekPresets : seekScreen.playerPresets
-                columns: seekScreen.sideBySide ? 4 : seekScreen.mode === "seek" ? 3 : 5
-                daysInline: seekScreen.sideBySide
+                // Quick pairing's six tiles run four across in portrait too,
+                // Days filling the second row, so its fullest setup keeps
+                // one page with an error under it. Five across leave the
+                // other modes no room on the row, and Days takes its own.
+                columns: seekScreen.sideBySide || seekScreen.mode === "seek" ? 4 : 5
+                daysInline: true
                 minutes: seekScreen.clockMinutes
                 increment: seekScreen.clockIncrement
                 customSelected: seekScreen.customClock

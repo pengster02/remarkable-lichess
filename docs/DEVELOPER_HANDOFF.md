@@ -1042,8 +1042,10 @@ Minimum emulator smoke test:
   an error sits beside it under the time tiles (`errorBesideAction`), so an
   error costs the form no height; above the action, a one-line error once
   pushed the fullest challenge or computer setup onto three pages. In
-  portrait only the fullest Quick pairing (custom clock, chosen side and a
-  range) pages with an error, between whole sections.
+  portrait Quick pairing's six tiles run four across too, Days filling the
+  second row beside Custom (`daysInline`), which saves a row, so every
+  mode's fullest portrait setup also fits one page with a three-line error
+  above the action (`test_theFullestSetupsFitOnePageWithAnError`).
 - Keep cosmetic animation out. Explicitly trigger network-heavy analysis panels.
 - Use `DisplayMethodArea.Fast` only for frequently changing regions such as
   clocks; the PC emulator does not reproduce real e-ink waveform behavior.
@@ -1189,7 +1191,12 @@ Minimum emulator smoke test:
   on load, or other replays' lines that left this one no room on save.
   Replies to another review say nothing; a save's reply says so even when
   a later save has superseded it, as only the save that moved the file
-  carries the flag.
+  carries the flag. The replay whose lines went aside learns it too: the
+  ledger keeps a short `kept_aside` list of those roots' keys (`ply` and
+  `fen`, no lines), and `ReviewVariations` for a replay matching one carries
+  `kept_aside: true`, worded on the same notice. Another replay's save
+  carries the keys forward, the replay's own save clears its own, and the
+  keys are the first thing dropped if a ledger would pass the size limit.
 
 ## Build and deploy to a tablet
 

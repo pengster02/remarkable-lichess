@@ -154,6 +154,9 @@ Rectangle {
         "Earlier saved variations for this game could not be read. They were kept aside in another file, and new lines save afresh."
     readonly property string crowdedSetAsideNotice:
         "Saved variations from other replays of this game left no room. They were kept aside in another file, and this replay's lines are saved."
+    // Said on the replay whose lines went aside when another replay saved.
+    readonly property string keptAsideNotice:
+        "Saved variations for this replay were kept aside in another file when another replay of this game needed the room."
     property bool variationSnapshotFull: false
     readonly property string variationStorageError: variationStoreState === "loading"
         ? "" : variationSnapshotFull || !variationLoadError ? variationSaveError
@@ -2347,6 +2350,7 @@ Rectangle {
                 var hasUnsavedMoves = VariationTree.unsavedPositions(reviewVariations, msg.variations).positions.length > 0
                 savedReviewVariations = msg.variations
                 if (msg.set_aside === true) variationSetAsideNotice = unreadableSetAsideNotice
+                else if (msg.kept_aside === true) variationSetAsideNotice = keptAsideNotice
                 reviewVariations = VariationTree.mergeSaved(reviewVariations, msg.variations)
                 // Saved lines from the shown position add their arrows.
                 gameReviewScreen.refreshOverlay()

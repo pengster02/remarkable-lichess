@@ -184,6 +184,44 @@ TestCase {
         if (rating.visible) verify(inPage(rating))
     }
 
+    // An error sits above the action in portrait and takes height from the
+    // page, so each mode's fullest setup leaves room for the three lines an
+    // error may take and still shows on one page.
+    function test_theFullestSetupsFitOnePageWithAnError_data() {
+        return [
+            {tag: "quick pairing with a custom clock, a chosen side and a range", mode: "seek", custom: true,
+                color: "white", range: 200},
+            {tag: "quick pairing by days with a chosen side", mode: "seek", days: true, color: "black"},
+            {tag: "challenge with a custom clock", mode: "challenge", custom: true},
+            {tag: "challenge by days", mode: "challenge", days: true},
+            {tag: "computer with a custom clock", mode: "computer", custom: true}
+        ]
+    }
+
+    function test_theFullestSetupsFitOnePageWithAnError(data) {
+        var pager = findChild(seek, "seekFlickable")
+        var error = findChild(seek, "seekErrorText")
+        seek.selectMode(data.mode)
+        seek.speedRatings = sampleRatings
+        if (data.custom) findChild(seek, "timeControlCustom").clicked()
+        if (data.days) chooseDays()
+        if (data.color) seek.selectedColor = data.color
+        if (data.range) seek.ratingRangeDelta = data.range
+        seek.formError = "Lichess could not create that game because something went wrong on the way, " +
+            "so try again in a moment or check Home for the game."
+        verify(waitForRendering(seek))
+        verify(!seek.sideBySide)
+        compare(error.lineCount, 3)
+        compare(pager.pageCount, 1)
+        verify(!findChild(pager, "pageBar").visible)
+        verify(docked(primaryButton(data.mode)))
+        verify(error.y >= pager.y + pager.height - 0.5)
+        verify(inPage(findChild(seek, "gamePreferences")))
+        verify(inPage(findChild(seek, "variantControl")))
+        // The note on a chosen side's wait is for real-time pairing only.
+        if (data.color && !data.days) verify(inPage(findChild(seek, "seekChosenColorNote")))
+    }
+
     // Every visible text in item that is cut short.
     function truncatedTexts(item, out) {
         for (var i = 0; i < item.children.length; i++) {
@@ -1282,15 +1320,17 @@ TestCase {
 
     function test_daysTileOnlyWhereTheActionTakesDays_data() {
         return [
-            {tag: "quick pairing", mode: "seek", offered: true},
+            {tag: "quick pairing", mode: "seek", offered: true, inline: true},
             {tag: "challenge", mode: "challenge", offered: true},
             {tag: "computer", mode: "computer", offered: true},
             {tag: "link", mode: "open", offered: false}
         ]
     }
 
-    // The grid's last choice, on a row of its own below the clocks, named
-    // like the other tiles: the choice large, its speed underneath.
+    // The grid's last choice, named like the other tiles: the choice large,
+    // its speed underneath. Quick pairing's six tiles run four across, and
+    // Days fills the rest of their second row beside Custom; the other
+    // modes' last row is full, and Days takes a row of its own below it.
     function test_daysTileOnlyWhereTheActionTakesDays(data) {
         seek.selectMode(data.mode)
         verify(waitForRendering(seek))
@@ -1303,9 +1343,19 @@ TestCase {
         compare(tile.caption, "Correspondence")
         verify(tile.height >= 96)
         var custom = findChild(grid, "timeControlCustom")
-        verify(tile.mapToItem(grid, 0, 0).y >= custom.mapToItem(grid, 0, 0).y + custom.height)
-        compare(tile.mapToItem(grid, 0, 0).x, 0)
-        verify(tile.width >= grid.width - grid.columns, "spans the grid: " + tile.width)
+        var customAt = custom.mapToItem(grid, 0, 0)
+        var at = tile.mapToItem(grid, 0, 0)
+        if (data.inline) {
+            compare(grid.columns, 4)
+            compare(at.y, customAt.y)
+            verify(at.x >= customAt.x + custom.width, "beside Custom")
+            fuzzyCompare(at.x + tile.width, grid.rowWidth, 0.5)
+            verify(tile.width >= custom.width * 2, "fills the row: " + tile.width)
+        } else {
+            verify(at.y >= customAt.y + custom.height)
+            compare(at.x, 0)
+            verify(tile.width >= grid.width - grid.columns, "spans the grid: " + tile.width)
+        }
         var label = tile.contentItem.children[0]
         compare(label.children.length, 2)
         for (var i = 0; i < label.children.length; ++i) {

@@ -15,6 +15,39 @@ pub struct ReviewVariations {
     pub positions: Vec<VariationPosition>,
 }
 
+// The file beside a game: every replay's roots, and the keys of other
+// replays' roots that a save had to keep aside, so each replay can say so
+// when it next opens. It reads as a plain `ReviewVariations` too.
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct Ledger {
+    positions: Vec<VariationPosition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept_aside: Vec<RootKey>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
+struct RootKey {
+    ply: u32,
+    fen: String,
+}
+
+impl RootKey {
+    fn matches_archive(&self, archive_fens: &[String]) -> bool {
+        archive_fens.get(self.ply as usize) == Some(&self.fen)
+    }
+}
+
+/// What `load` found for this replay.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Loaded {
+    pub variations: ReviewVariations,
+    /// An unreadable ledger was set aside to give this replay a fresh start.
+    pub set_aside: bool,
+    /// Lines of this replay were kept aside when another replay's save
+    /// found no room for them.
+    pub kept_aside: bool,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct VariationPosition {
     pub ply: u32,
@@ -97,10 +130,10 @@ fn path(config_dir: &Path, account_id: &str, game_id: &str) -> PathBuf {
     config_dir.join("review-variations-v1").join(format!("{:x}.json", key.finalize()))
 }
 
-fn read_ledger(path: &Path) -> io::Result<ReviewVariations> {
+fn read_ledger(path: &Path) -> io::Result<Ledger> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ReviewVariations::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Ledger::default()),
         Err(error) => return Err(error),
     };
     let mut bytes = Vec::new();
@@ -108,20 +141,46 @@ fn read_ledger(path: &Path) -> io::Result<ReviewVariations> {
     if bytes.len() > MAX_SNAPSHOT_BYTES {
         return Err(invalid("saved variations exceed the supported size"));
     }
-    let mut variations: ReviewVariations = serde_json::from_slice(&bytes)
+    let mut ledger: Ledger = serde_json::from_slice(&bytes)
         .map_err(|_| invalid("saved variations are not a variation ledger"))?;
-    for position in &mut variations.positions {
+    for position in &mut ledger.positions {
         let root = position.parse_root()?;
         position.fen = fen_string(&root);
         position.normalize_nodes(&root)?;
     }
     let mut roots = HashSet::new();
-    for position in &variations.positions {
+    for position in &ledger.positions {
         if !roots.insert((position.ply, &position.fen)) {
             return Err(invalid("duplicate saved variation root"));
         }
     }
-    Ok(variations)
+    // A key only raises a notice, so one that no longer reads is dropped
+    // rather than costing the lines beside it.
+    let mut keys = HashSet::new();
+    ledger.kept_aside.retain_mut(|key| match starting_position(&key.fen) {
+        Ok(root) => {
+            key.fen = fen_string(&root);
+            keys.insert(key.clone())
+        }
+        Err(_) => false,
+    });
+    Ok(ledger)
+}
+
+/// The ledger's bytes within the limit, dropping its keys before any line;
+/// None when its lines alone do not fit.
+fn ledger_bytes(mut ledger: Ledger) -> io::Result<Option<Vec<u8>>> {
+    let bytes = serde_json::to_vec(&ledger)?;
+    if bytes.len() <= MAX_SNAPSHOT_BYTES {
+        return Ok(Some(bytes));
+    }
+    if ledger.kept_aside.is_empty() {
+        return Ok(None);
+    }
+    log::warn!("dropping the record of review variations kept aside to make room");
+    ledger.kept_aside.clear();
+    let bytes = serde_json::to_vec(&ledger)?;
+    Ok((bytes.len() <= MAX_SNAPSHOT_BYTES).then_some(bytes))
 }
 
 // A ledger this game can no longer use whole (unreadable, or too full of
@@ -137,9 +196,9 @@ fn set_aside(file: &Path) -> io::Result<()> {
 
 /// The ledger's content, or None (set aside first) when it cannot be read as
 /// one; an error the file system gives stays an error.
-fn read_or_set_aside(file: &Path) -> io::Result<Option<ReviewVariations>> {
+fn read_or_set_aside(file: &Path) -> io::Result<Option<Ledger>> {
     match read_ledger(file) {
-        Ok(variations) => Ok(Some(variations)),
+        Ok(ledger) => Ok(Some(ledger)),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             log::warn!("setting aside saved review variations: {error}");
             set_aside(file)?;
@@ -149,16 +208,17 @@ fn read_or_set_aside(file: &Path) -> io::Result<Option<ReviewVariations>> {
     }
 }
 
-/// This replay's saved variations, and whether an unreadable ledger was set
-/// aside to give them a fresh start.
+/// This replay's saved variations, and what was set aside on their account.
 pub fn load(
     config_dir: &Path, account_id: &str, game_id: &str, archive_fens: &[String],
-) -> io::Result<(ReviewVariations, bool)> {
-    let Some(mut variations) = read_or_set_aside(&path(config_dir, account_id, game_id))? else {
-        return Ok((ReviewVariations::default(), true));
+) -> io::Result<Loaded> {
+    let Some(ledger) = read_or_set_aside(&path(config_dir, account_id, game_id))? else {
+        return Ok(Loaded { set_aside: true, ..Loaded::default() });
     };
-    variations.positions.retain(|position| position.matches_archive(archive_fens));
-    Ok((variations, false))
+    let kept_aside = ledger.kept_aside.iter().any(|key| key.matches_archive(archive_fens));
+    let mut positions = ledger.positions;
+    positions.retain(|position| position.matches_archive(archive_fens));
+    Ok(Loaded { variations: ReviewVariations { positions }, set_aside: false, kept_aside })
 }
 
 /// Saves this replay's variations; true when the previous ledger was set
@@ -173,23 +233,36 @@ pub fn save(
         return Err(full());
     }
     let file = path(config_dir, account_id, game_id);
-    let previous = read_ledger(&file);
-    let mut set_aside_previous = matches!(&previous, Err(error) if error.kind() == io::ErrorKind::InvalidData);
-    let mut bytes = own.clone();
-    if let Ok(previous) = previous {
-        // Preserve roots if an export changes again. Replay-hash files hide shared
-        // roots, and read-only projection blocks saves on the corrected replay.
-        let mut combined = variations.clone();
-        combined.positions.extend(previous.positions.into_iter()
-            .filter(|position| !position.matches_archive(archive_fens)));
-        bytes = serde_json::to_vec(&combined)?;
-        set_aside_previous = bytes.len() > MAX_SNAPSHOT_BYTES;
-        if set_aside_previous {
-            bytes = own;
+    let (bytes, set_aside_previous) = match read_ledger(&file) {
+        Ok(previous) => {
+            // Preserve roots if an export changes again. Replay-hash files hide shared
+            // roots, and read-only projection blocks saves on the corrected replay.
+            // This replay's own save answers any record of its lines kept aside.
+            let mut kept_aside: Vec<RootKey> = previous.kept_aside.into_iter()
+                .filter(|key| !key.matches_archive(archive_fens)).collect();
+            let others: Vec<VariationPosition> = previous.positions.into_iter()
+                .filter(|position| !position.matches_archive(archive_fens)).collect();
+            let mut positions = variations.positions.clone();
+            positions.extend(others.iter().cloned());
+            match ledger_bytes(Ledger { positions, kept_aside: kept_aside.clone() })? {
+                Some(bytes) => (bytes, false),
+                None => {
+                    // The other replays' roots go aside with the whole file;
+                    // their keys stay so those replays can say so.
+                    for position in others {
+                        let key = RootKey { ply: position.ply, fen: position.fen };
+                        if !kept_aside.contains(&key) {
+                            kept_aside.push(key);
+                        }
+                    }
+                    let ledger = Ledger { positions: variations.positions, kept_aside };
+                    (ledger_bytes(ledger)?.ok_or_else(full)?, true)
+                }
+            }
         }
-    } else if !set_aside_previous {
-        return previous.map(|_| false);
-    }
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => (own, true),
+        Err(error) => return Err(error),
+    };
     fs::create_dir_all(file.parent().expect("variation file has a parent"))?;
     if set_aside_previous {
         log::warn!("setting aside saved review variations this replay cannot keep beside its own");
@@ -207,6 +280,7 @@ mod tests {
     const E4: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
     const E5: &str = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
     const D4: &str = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1";
+    const C4: &str = "rnbqkbnr/pppppppp/8/8/2P5/8/PP1PPPPP/RNBQKBNR b KQkq - 0 1";
 
     fn test_directory() -> PathBuf {
         let mut random = [0; 8];
@@ -237,15 +311,15 @@ mod tests {
         let account = "alice";
         let game = "example";
         let archive = [START.into(), E4.into(), E5.into()];
-        assert_eq!(load(&dir, account, game, &archive).unwrap().0, ReviewVariations::default());
+        assert_eq!(load(&dir, account, game, &archive).unwrap().variations, ReviewVariations::default());
         save(&dir, account, game, &archive, variations.clone()).unwrap();
-        assert_eq!(load(&dir, account, game, &archive).unwrap().0, variations);
-        assert_eq!(load(&dir, "bob", game, &archive).unwrap().0, ReviewVariations::default());
-        assert_eq!(load(&dir, account, "another-game", &archive).unwrap().0, ReviewVariations::default());
+        assert_eq!(load(&dir, account, game, &archive).unwrap().variations, variations);
+        assert_eq!(load(&dir, "bob", game, &archive).unwrap().variations, ReviewVariations::default());
+        assert_eq!(load(&dir, account, "another-game", &archive).unwrap().variations, ReviewVariations::default());
         let mut invalid = variations.clone();
         invalid.positions[0].nodes[0].parent = Some(1);
         assert!(save(&dir, account, game, &archive, invalid).is_err());
-        assert_eq!(load(&dir, account, game, &archive).unwrap().0, variations);
+        assert_eq!(load(&dir, account, game, &archive).unwrap().variations, variations);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -300,21 +374,21 @@ mod tests {
         let file = path(&dir, account, game);
         let before = fs::read(&file).unwrap();
         let projected = ReviewVariations { positions: vec![shared.clone()] };
-        assert_eq!(load(&dir, account, game, &corrected).unwrap().0, projected);
-        assert_eq!(load(&dir, account, game, &shortened).unwrap().0, projected);
+        assert_eq!(load(&dir, account, game, &corrected).unwrap().variations, projected);
+        assert_eq!(load(&dir, account, game, &shortened).unwrap().variations, projected);
         assert_eq!(fs::read(&file).unwrap(), before);
         assert!(save(&dir, account, game, &corrected, initial).is_err());
         assert_eq!(fs::read(&file).unwrap(), before);
 
         let updated = ReviewVariations { positions: vec![shared.clone(), after_d4.clone()] };
         save(&dir, account, game, &corrected, updated.clone()).unwrap();
-        assert_eq!(load(&dir, account, game, &corrected).unwrap().0, updated);
-        assert_eq!(load(&dir, account, game, &original).unwrap().0.positions,
+        assert_eq!(load(&dir, account, game, &corrected).unwrap().variations, updated);
+        assert_eq!(load(&dir, account, game, &original).unwrap().variations.positions,
             [shared, after_e4.clone(), later.clone()]);
 
         save(&dir, account, game, &shortened, ReviewVariations::default()).unwrap();
-        assert_eq!(load(&dir, account, game, &corrected).unwrap().0.positions, [after_d4]);
-        assert_eq!(load(&dir, account, game, &original).unwrap().0.positions, [after_e4, later]);
+        assert_eq!(load(&dir, account, game, &corrected).unwrap().variations.positions, [after_d4]);
+        assert_eq!(load(&dir, account, game, &original).unwrap().variations.positions, [after_e4, later]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -344,16 +418,16 @@ mod tests {
         for (index, bytes) in damaged_files.iter().enumerate() {
             // Opened in Review: kept aside, and the review starts afresh.
             fs::write(&file, bytes).unwrap();
-            assert_eq!(load(&dir, account, game, &archive).unwrap(), (ReviewVariations::default(), true), "{index}");
+            assert_eq!(load(&dir, account, game, &archive).unwrap(), Loaded { set_aside: true, ..Loaded::default() }, "{index}");
             assert!(!file.exists());
             assert_eq!(set_aside_files(&file), std::slice::from_ref(bytes), "{index}");
             assert!(!save(&dir, account, game, &archive, fresh.clone()).unwrap());
-            assert_eq!(load(&dir, account, game, &archive).unwrap(), (fresh.clone(), false));
+            assert_eq!(load(&dir, account, game, &archive).unwrap(), lines(&fresh));
             // Damaged between load and save: kept aside by the save.
             fs::write(&file, bytes).unwrap();
             assert!(save(&dir, account, game, &archive, fresh.clone()).unwrap(), "{index}");
             assert_eq!(set_aside_files(&file).len(), 2, "both kept");
-            assert_eq!(load(&dir, account, game, &archive).unwrap(), (fresh.clone(), false));
+            assert_eq!(load(&dir, account, game, &archive).unwrap(), lines(&fresh));
             for aside in fs::read_dir(file.parent().unwrap()).unwrap() {
                 let aside = aside.unwrap().path();
                 if aside != file {
@@ -380,8 +454,8 @@ mod tests {
         let bytes = fs::read(&file).unwrap();
         assert!(save(&dir, account, game, &corrected, active.clone()).unwrap());
         assert_eq!(set_aside_files(&file), std::slice::from_ref(&bytes), "the whole earlier ledger is kept");
-        assert_eq!(load(&dir, account, game, &corrected).unwrap(), (active.clone(), false));
-        assert_eq!(load(&dir, account, game, &original).unwrap(), (ReviewVariations::default(), false));
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&active));
+        assert_eq!(load(&dir, account, game, &original).unwrap(), Loaded { kept_aside: true, ..Loaded::default() });
         // A replay's own variations past the limit are full, and change nothing.
         let saved = fs::read(&file).unwrap();
         let too_many = ReviewVariations { positions: vec![branch(1, D4, moves.into_iter().cycle().take(1400))] };
@@ -390,6 +464,56 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), saved);
         assert_eq!(set_aside_files(&file).len(), 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_replay_whose_lines_went_aside_says_so_until_it_saves() {
+        let dir = test_directory();
+        let account = "alice";
+        let game = "example";
+        let original = [START.into(), E4.into()];
+        let corrected = [START.into(), D4.into()];
+        let third = [START.into(), C4.into()];
+        let moves = ["Nf6", "Nf3", "Ng8", "Ng1"];
+        let long = |fen| ReviewVariations { positions: vec![branch(1, fen, moves.into_iter().cycle().take(650))] };
+        let short = |fen| ReviewVariations { positions: vec![branch(1, fen, ["Nf6"])] };
+        let file = path(&dir, account, game);
+        assert!(!save(&dir, account, game, &original, long(E4)).unwrap());
+        assert!(save(&dir, account, game, &corrected, long(D4)).unwrap());
+        assert_eq!(load(&dir, account, game, &original).unwrap(), Loaded { kept_aside: true, ..Loaded::default() });
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&long(D4)));
+        // Another replay's save that fits carries the record forward.
+        assert!(!save(&dir, account, game, &third, short(C4)).unwrap());
+        assert!(load(&dir, account, game, &original).unwrap().kept_aside);
+        assert_eq!(load(&dir, account, game, &third).unwrap(), lines(&short(C4)));
+        // The saver taking out its own root raises no notice for itself.
+        assert!(!save(&dir, account, game, &corrected, ReviewVariations::default()).unwrap());
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), Loaded::default());
+        assert!(load(&dir, account, game, &original).unwrap().kept_aside);
+        // The replay's own save answers the record; its old lines stay aside.
+        assert!(!save(&dir, account, game, &original, short(E4)).unwrap());
+        assert_eq!(load(&dir, account, game, &original).unwrap(), lines(&short(E4)));
+        assert_eq!(load(&dir, account, game, &third).unwrap(), lines(&short(C4)));
+        let asides = set_aside_files(&file);
+        assert_eq!(asides.len(), 1);
+        assert_eq!(serde_json::from_slice::<ReviewVariations>(&asides[0]).unwrap(), long(E4));
+
+        // A key that no longer reads is dropped, not the lines beside it, and
+        // one written with a needless en passant square still matches.
+        let shared = ReviewVariations { positions: vec![branch(0, START, ["e4"])] };
+        let ledger = serde_json::json!({"positions": shared.positions, "kept_aside": [
+            {"ply": 1, "fen": "invalid"}, {"ply": 1, "fen": E4.replace(" - 0 1", " e3 0 1")},
+        ]});
+        fs::write(&file, ledger.to_string()).unwrap();
+        assert_eq!(load(&dir, account, game, &original).unwrap(),
+            Loaded { variations: shared.clone(), set_aside: false, kept_aside: true });
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), lines(&shared));
+        assert_eq!(set_aside_files(&file).len(), 1, "the ledger itself is not set aside");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn lines(variations: &ReviewVariations) -> Loaded {
+        Loaded { variations: variations.clone(), ..Loaded::default() }
     }
 
     fn set_aside_files(file: &Path) -> Vec<Vec<u8>> {
