@@ -62,6 +62,8 @@ fn main() {
             a_signed_in_game_is_played_to_the_end,
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_revoked_token_signs_the_board_out_once,
+            a_sign_out_lets_a_move_on_its_way_be_answered_first,
+            switching_accounts_lets_a_move_on_its_way_be_answered,
             a_computer_game_takes_back_but_offers_no_draw,
             an_incoming_challenge_is_accepted_and_starts_a_game,
             a_late_swiss_announcement_reaches_the_open_board,
@@ -91,7 +93,7 @@ fn main() {
             a_saved_sign_in_of_a_bot_account_is_refused,
             a_blitz_rematch_of_a_game_not_seen_paired_is_read_before_accepting,
             closing_after_leaving_still_sends_a_resignation_on_its_way,
-            signing_out_stops_a_resignation_left_on_its_way,
+            signing_out_still_sends_a_resignation_left_on_its_way,
             a_screen_reload_still_sends_a_resignation_on_its_way,
             challenges_to_a_friend_by_link_and_declined,
             a_pasted_token_signs_in_and_settings_survive_a_restart,
@@ -856,6 +858,78 @@ fn a_revoked_token_signs_the_board_out_once() {
     assert_eq!(signed_out["token_revoked"], true, "{signed_out}");
     lichess.wait_for_request("DELETE /api/token");
     assert!(!frontend.config_dir().join("token").exists(), "the saved token is gone");
+}
+
+/// Signing out while a move is on its way: the saved token goes at once,
+/// but the move is answered with it before it is revoked, and the sign-out
+/// is reported after both.
+#[cfg(feature = "test-endpoint")]
+fn a_sign_out_lets_a_move_on_its_way_be_answered_first() {
+    const MOVE: &str = "POST /api/board/game/g1/move/g1f3";
+    const REVOKE: &str = "DELETE /api/token";
+    let (lichess, mut frontend, board) = signed_in_board("sign-out-move", &["e2e4", "e7e5"], human());
+    lichess.route(MOVE, 200, json!({"ok": true}));
+    lichess.hold(MOVE);
+    lichess.route(REVOKE, 204, json!({}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 9201,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(MOVE);
+    frontend.send(json!({"type": "LogOut"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while frontend.config_dir().join("token").exists() {
+        assert!(Instant::now() < deadline, "the saved token was never removed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let settle = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the move still out", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
+    assert!(!lichess.requests().iter().any(|request| request == REVOKE), "revoked before the move was answered: {:#?}", lichess.requests());
+    lichess.release(MOVE);
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+    let signed_out = replies.iter().find(|reply| reply["type"] == "SignedOut").unwrap();
+    assert_eq!(signed_out["token_revoked"], true, "{signed_out}");
+    let requests = lichess.requests();
+    assert_eq!(requests.iter().filter(|request| *request == MOVE).count(), 1, "{requests:#?}");
+    assert!(requests.iter().any(|request| request == REVOKE), "{requests:#?}");
+}
+
+/// Another account signs in while a move and a chat preset are on their way:
+/// the move still goes with the first account's token rather than being cut
+/// off, and neither answer reaches the other account's screen.
+#[cfg(feature = "test-endpoint")]
+fn switching_accounts_lets_a_move_on_its_way_be_answered() {
+    const MOVE: &str = "POST /api/board/game/g1/move/g1f3";
+    const CHAT: &str = "POST /api/board/game/g1/chat";
+    let (lichess, mut frontend, board) = signed_in_board("switch-move", &["e2e4", "e7e5"], human());
+    lichess.route(CHAT, 200, json!({"ok": true}));
+    lichess.hold(CHAT);
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    lichess.wait_for_request(CHAT);
+    lichess.route(MOVE, 200, json!({"ok": true}));
+    lichess.hold(MOVE);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 9211,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(MOVE);
+    lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "other", "scopes": "board:play"}}));
+    lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": 9212}));
+    frontend.read_until("the pasted token", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 9212}));
+    frontend.read_until("the switch", |replies| has_type(replies, "TokenVerified"));
+    std::thread::sleep(Duration::from_millis(300));
+    lichess.release(MOVE);
+    lichess.release(CHAT);
+    let settle = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the move answered", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "ChatSent") && !has_type(&replies, "ChatFailed"), "{replies:#?}");
+    let requests = lichess.requests();
+    assert!(!requests.iter().any(|request| *request == format!("CLOSED {MOVE}")), "the move is cut off: {requests:#?}");
+    assert!(!replies.iter().any(|reply| reply["type"] == "MoveSubmitted" || reply["type"] == "MoveRejected"),
+        "no answer for a board the other account never opened: {replies:#?}");
 }
 
 /// A game against Stockfish: created from New game, then a takeback goes
@@ -6528,10 +6602,11 @@ fn a_screen_reload_still_sends_a_resignation_on_its_way() {
 }
 
 
-/// A resignation left on its way from a board stops at sign-out, as one
-/// from the open board does: nothing of an account outlives its sign-in.
+/// A resignation left on its way from a board still goes at sign-out, as
+/// at exit or a reload: cutting it off would not take back one Lichess has,
+/// only lose one not yet out. The token is revoked once it is answered.
 #[cfg(feature = "test-endpoint")]
-fn signing_out_stops_a_resignation_left_on_its_way() {
+fn signing_out_still_sends_a_resignation_left_on_its_way() {
     const RESIGN: &str = "POST /api/board/game/g1/resign";
     let (lichess, mut frontend, _board) = signed_in_board("signout-left-resign", &["e2e4", "e7e5"], human());
     lichess.route(RESIGN, 200, json!({"ok": true}));
@@ -6540,11 +6615,17 @@ fn signing_out_stops_a_resignation_left_on_its_way() {
     lichess.wait_for_request(RESIGN);
     frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
     wait_for_the_board_stream_closed(&lichess);
+    lichess.route("DELETE /api/token", 204, json!({}));
     frontend.send(json!({"type": "LogOut"}));
-    let until = Instant::now() + Duration::from_millis(1500);
-    frontend.read_until("the sign-out", |_| Instant::now() >= until);
+    let until = Instant::now() + Duration::from_millis(800);
+    let replies = frontend.read_until("the resignation still out", |_| Instant::now() >= until);
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
+    assert!(!lichess.requests().iter().any(|request| request == "DELETE /api/token"), "revoked first: {:#?}", lichess.requests());
+    lichess.release(RESIGN);
+    frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
     let requests = lichess.requests();
-    assert!(requests.iter().any(|request| *request == format!("CLOSED {RESIGN}")), "sign-out did not abort the left resignation");
+    assert!(!requests.iter().any(|request| *request == format!("CLOSED {RESIGN}")), "the resignation is cut off: {requests:#?}");
+    assert!(requests.iter().any(|request| request == "DELETE /api/token"), "{requests:#?}");
 }
 
 /// The app is closed while Lichess is slow to take a resignation. The
