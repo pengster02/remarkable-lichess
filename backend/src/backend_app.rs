@@ -3265,11 +3265,12 @@ impl LichessBackend {
                     status,
                 },
             ),
-            Err(error) => self.send_analysis_failure(
-                replier,
-                request_id,
-                format!("Invalid analysis position: {error}"),
-            ),
+            // The frontend asks only for positions it was shown, so a refusal
+            // is a fault: the log keeps its cause, the screen says what failed.
+            Err(error) => {
+                log::warn!("analysis position {:?} refused: {error:#}", fen.chars().take(100).collect::<String>());
+                self.send_analysis_failure(replier, request_id, "This position can't be explored.".into());
+            }
         }
     }
 
@@ -3296,11 +3297,10 @@ impl LichessBackend {
                     captured_piece: advance.captured_piece,
                 },
             ),
-            Err(error) => self.send_analysis_failure(
-                replier,
-                request_id,
-                format!("Analysis move rejected: {error}"),
-            ),
+            Err(error) => {
+                log::warn!("analysis move {:?} from {:?} refused: {error:#}", format!("{from}{to}").chars().take(12).collect::<String>(), fen.chars().take(100).collect::<String>());
+                self.send_analysis_failure(replier, request_id, "That move can't be played here.".into());
+            }
         }
     }
 

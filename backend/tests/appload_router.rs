@@ -346,7 +346,9 @@ fn signed_out_requests_are_answered_without_the_network() {
     assert_eq!(by_id(20)["type"], "AnalysisPosition");
     assert_eq!(by_id(21)["san"], "e4");
     assert_eq!(by_id(22)["type"], "AnalysisFailed", "an illegal analysis move is refused");
+    assert_eq!(by_id(22)["message"], "That move can't be played here.", "without the parser's words");
     assert_eq!(by_id(23)["type"], "AnalysisFailed", "an unreadable position is refused");
+    assert_eq!(by_id(23)["message"], "This position can't be explored.", "without the parser's words");
     for reply in &replies {
         let text = reply.to_string();
         assert!(!text.contains("http://") && !text.contains("https://"), "no request URLs on screen: {text}");
