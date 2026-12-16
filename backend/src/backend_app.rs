@@ -6218,10 +6218,8 @@ async fn refresh_home_games(
     match client.get_playing_list().await {
         Ok(PlayingResponse { now_playing: games, nb_my_turn }) => {
             let more_on_lichess = games.len() >= PLAYING_LIST_LIMIT;
+            let listed: HashSet<String> = games.iter().map(|game| game.game_id.clone()).collect();
             let listed_my_turn = games.iter().filter(|game| game.is_my_turn).count();
-            let unlisted_my_turn = nb_my_turn
-                .and_then(|all| all.checked_sub(u32::try_from(listed_my_turn).unwrap_or(u32::MAX)))
-                .filter(|&unlisted| unlisted > 0);
             let received_at = crate::boot_clock::now();
             let wifi_connected = wifi_link_state();
             let mut list = game_list.list.lock().expect("home game list lock poisoned");
@@ -6230,6 +6228,13 @@ async fn refresh_home_games(
             }
             let games = games.into_iter().map(ongoing_game_summary).collect();
             let ongoing_games = list.record(request_started_at, received_at, games);
+            // A game the account stream announced shows beside the list: one
+            // on the player's move that the list left out is not unlisted.
+            let shown_my_turn = listed_my_turn + ongoing_games.iter()
+                .filter(|game| game.is_my_turn && !listed.contains(&game.game_id)).count();
+            let unlisted_my_turn = nb_my_turn
+                .map(|all| all.saturating_sub(u32::try_from(shown_my_turn).unwrap_or(u32::MAX)))
+                .filter(|&unlisted| unlisted > 0);
             send_locked(&replier, &write_lock, &BackendMessage::HomeState {
                 request_id, wifi_connected, ongoing_games, more_on_lichess, unlisted_my_turn,
             });

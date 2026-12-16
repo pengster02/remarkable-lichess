@@ -992,6 +992,34 @@ fn a_full_playing_list_says_more_games_are_on_lichess() {
     assert_eq!(home["ongoing_games"].as_array().map(Vec::len), Some(50), "{home}");
     assert_eq!(home["more_on_lichess"], true, "{home}");
     assert_eq!(home["unlisted_my_turn"], 4, "{home}");
+
+    // A game on the player's move that the account stream announces while
+    // the list is read shows beside it, and so is not counted as left out.
+    const PLAYING: &str = "GET /api/account/playing";
+    lichess.hold(PLAYING);
+    let reads = || lichess.requests().iter().filter(|request| request.starts_with(PLAYING)).count();
+    let before = reads();
+    frontend.send(json!({"type": "RequestHome", "request_id": 9222}));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while reads() == before {
+        assert!(Instant::now() < deadline, "Home was not read again: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "zz000001", "gameId": "zz000001", "fullId": "zz000001abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": true, "isMyTurn": true,
+        "lastMove": "", "source": "friend", "speed": "correspondence", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 86_400,
+        "opponent": {"id": "o99", "username": "O99", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    frontend.read_until("the announced game", |replies| has_type(replies, "GameStarted"));
+    lichess.release(PLAYING);
+    let replies = frontend.read_until("the list beside the announced game", |replies| {
+        replies.iter().any(|reply| reply["type"] == "HomeState" && reply["request_id"] == 9222)
+    });
+    let home = replies.into_iter().find(|reply| reply["type"] == "HomeState" && reply["request_id"] == 9222).unwrap();
+    assert_eq!(home["ongoing_games"].as_array().map(Vec::len), Some(51), "{home}");
+    assert_eq!(home["unlisted_my_turn"], 3, "{home}");
 }
 
 /// Another account signs in while a move and a chat preset are on their way:
