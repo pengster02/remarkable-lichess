@@ -218,7 +218,9 @@ TestCase {
                 {id: "s2", opponent: "AnExceptionallyLongUsername", opponent_title: "GM", opponent_rating: 2650,
                  opponent_provisional: true, your_color: "random", time_control: "correspondence",
                  days_per_turn: 14, variant: "fromPosition", rated: false,
-                 initial_placement: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"}]})
+                 initial_placement: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"},
+                {id: "s3", open: true, your_color: "random", time_control: "clock", limit_seconds: 300,
+                 increment_seconds: 3, variant: "standard", rated: false}]})
             home.submitChallengeAction("withdraw", "s1")
         })
     }

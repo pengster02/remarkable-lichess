@@ -2003,13 +2003,16 @@ TestCase {
         verify(findChild(panel, "stopWaitingHint").visible)
         verify(findChild(seek, "cancelMatchButton").visible)
         // Lichess holds a correspondence challenge for two weeks and the
-        // backend leaves it open: leaving only stops waiting.
+        // backend leaves it open: leaving only stops waiting, and Home lists
+        // it with Withdraw.
         compare(findChild(panel, "stopWaitingHint").text,
-                "If you stop waiting, your opponent may still accept. Check Home for the game.")
+                "If you stop waiting, the challenge stays on Home, where you can withdraw it.")
         compare(findChild(seek, "cancelMatchButton").text, "Stop waiting")
         // What was sent decides, not the hidden form changed since.
         seek.correspondence = false
         compare(findChild(seek, "cancelMatchButton").text, "Stop waiting")
+        compare(findChild(panel, "stopWaitingHint").text,
+                "If you stop waiting, the challenge stays on Home, where you can withdraw it.")
     }
 
     // The account stream can announce the challenge's game before the

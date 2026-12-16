@@ -1547,9 +1547,14 @@ Rectangle {
                 objectName: "stopWaitingHint"
                 width: parent.width
                 visible: seekScreen.canCancelMatch && seekScreen.trackingDirectChallenge
+                // A correspondence challenge stays open, and Home lists what
+                // the account sent; after a lost connection it may already
+                // have been taken.
                 text: seekScreen.leavingWithdrawsChallenge
                     ? "Cancelling withdraws the challenge on Lichess."
-                    : "If you stop waiting, your opponent may still accept. Check Home for the game."
+                    : seekScreen.challengeConnectionError
+                    ? "If you stop waiting, your opponent may still accept. Check Home for the game."
+                    : "If you stop waiting, the challenge stays on Home, where you can withdraw it."
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 font.family: theme.fontFamily

@@ -236,6 +236,7 @@ Settings already saved on the tablet are never replaced.
 - Open seeks with auto-pairing, direct challenges, open challenge links
 - Incoming challenges on Home with the challenger's title and rating, the
   side you would play, the terms and any rules, as Lichess shows them
+- Challenges you sent listed on Home under them, each with Withdraw
 - Opponent rating range (±200 or ±400 of your rating) for open seeks
 - Correspondence games (days per move): create, resume, leave between moves,
   and go to the next game awaiting your move
