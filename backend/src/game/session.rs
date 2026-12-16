@@ -1481,6 +1481,12 @@ impl GameSession {
         if self.takeback_ask.take().is_some_and(|(_, shown)| shown) {
             return;
         }
+        // Moves past the ask came after its answer (a move clears a
+        // proposal), so there is nothing left to wait for: a board opened
+        // long after the answer landed holds no move for it.
+        if self.move_history.len() > plies {
+            return;
+        }
         self.takeback_sent = Some((plies, boot_clock::now()));
         self.release_seen_takeback();
     }
@@ -3648,6 +3654,14 @@ mod tests {
         session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", false)).unwrap();
         session.mark_stream_disconnected();
         assert_eq!(session.try_move("d2", "d4", None), Ok("d2d4".into()));
+        // An answer taken up by a board that has since gone past the ask
+        // (one left, opened again later) holds no move.
+        let (mut later, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        later.mark_takeback_sent(2);
+        assert_eq!(later.try_move("d2", "d4", None), Ok("d2d4".into()));
+        let (mut at_ask, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        at_ask.mark_takeback_sent(4);
+        assert_eq!(at_ask.try_move("d2", "d4", None), wait);
         // Nor does one taken back to the count it was asked at, after moves
         // came between the ask and the takeback.
         let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
