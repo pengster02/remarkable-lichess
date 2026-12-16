@@ -8,7 +8,7 @@ use crate::game::session::{ChallengeRules, GameMemory, GameSession};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, starts_from_own_position, supports_variant};
 use crate::lichess::client::{
     board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_missing_challenge_write, lichess_not_found,
-    is_rate_limited, is_too_many_downloads, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
+    is_rate_limited, is_seek_already_open, is_too_many_downloads, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
     outcome_unknown, seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
     TOO_MANY_DOWNLOADS_MESSAGE, TOO_MANY_DOWNLOADS_RETRY,
 };
@@ -79,6 +79,10 @@ const INITIAL_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const CLOUD_QUEUE_CAPACITY: usize = 4;
 const LICHESS_RATE_LIMIT_DELAY: Duration = Duration::from_secs(60);
 const CLOUD_RATE_LIMIT_MESSAGE: &str = "Lichess is limiting cloud evaluations. Try again shortly.";
+const SEEK_STILL_CLOSING: &str = "Lichess is still closing your last seek. Try again in a few seconds.";
+// lila sends a blank line every 10 s on a seek's stream; a hang-up it has
+// not seen by then shows on that write.
+const SEEK_CLOSE_LAG: Duration = Duration::from_secs(15);
 const HISTORY_RATE_LIMIT_MESSAGE: &str = "Lichess limited game history requests.";
 const HISTORY_UNAVAILABLE_MESSAGE: &str = "Lichess game history is temporarily unavailable.";
 const OPENING_RATE_LIMIT_MESSAGE: &str = "Lichess limited opening statistics requests.";
@@ -2107,6 +2111,7 @@ pub struct LichessBackend {
     // Per-method waits let a different creation route submit early. A global
     // gate would also pause live play and invitation responses.
     match_creation_waits: MatchWaits,
+    own_seek_hung_up: SeekHangUps,
     // Lichess limits challenges to a player per user (Limiters.challengeUser),
     // so a rate-limited challenge holds only challenges, and only for the
     // account that met it, through a switch to another.
@@ -2216,6 +2221,7 @@ impl LichessBackend {
             pending_match_posts_seek: false,
             correspondence_post: Arc::new(std::sync::Mutex::new(None)),
             match_creation_waits: MatchWaits::default(),
+            own_seek_hung_up: SeekHangUps::default(),
             challenge_creation_cooldown: AccountWait::default(),
             account_chat_presets: HashMap::new(),
             account_stream: None,
@@ -3370,6 +3376,7 @@ impl LichessBackend {
                 waits: self.match_creation_waits.clone(),
                 challenges: self.challenge_creation_cooldown.clone(),
                 account_id: self.my_id.clone(),
+                seek_hang_ups: self.own_seek_hung_up.clone(),
             },
             credential_rejected,
         ));
@@ -5834,6 +5841,24 @@ impl RetryWait {
     }
 }
 
+#[cfg(all(test, feature = "transport"))]
+mod seek_hang_up_tests {
+    use super::{Duration, Instant, SeekHangUps, SEEK_CLOSE_LAG};
+
+    #[test]
+    fn only_the_same_account_s_recent_hang_up_is_still_closing() {
+        let hang_ups = SeekHangUps::default();
+        assert!(!hang_ups.closing_for(Some("me")), "nothing hung up");
+        *hang_ups.0.lock().unwrap() = Some(("me".into(), Instant::now()));
+        assert!(hang_ups.closing_for(Some("me")));
+        assert!(!hang_ups.closing_for(Some("other")), "another account's seek is its own");
+        assert!(!hang_ups.closing_for(None));
+        let long_ago = Instant::now().checked_sub(SEEK_CLOSE_LAG + Duration::from_secs(1)).unwrap();
+        *hang_ups.0.lock().unwrap() = Some(("me".into(), long_ago));
+        assert!(!hang_ups.closing_for(Some("me")), "lila has seen the hang-up by now");
+    }
+}
+
 #[cfg(test)]
 mod retry_wait_sleep_tests {
     use super::{ReadWaitReason, RetryWait, LICHESS_RATE_LIMIT_DELAY};
@@ -7052,6 +7077,40 @@ struct MatchCooldowns {
     challenges: AccountWait,
     // The account the request is made for.
     account_id: Option<String>,
+    seek_hang_ups: SeekHangUps,
+}
+
+/// When this app last hung up a real-time seek of an account's. lila keeps
+/// one Board API seek per account (boardApiConcurrency) and frees it once it
+/// sees the connection close, which can lag the hang-up; a seek posted
+/// meanwhile is refused as if another app's seek were open.
+#[derive(Clone, Default)]
+struct SeekHangUps(Arc<std::sync::Mutex<Option<(String, Instant)>>>);
+
+impl SeekHangUps {
+    fn closing_for(&self, account_id: Option<&str>) -> bool {
+        let hung_up = self.0.lock().expect("seek hang-up lock poisoned");
+        hung_up.as_ref().is_some_and(|(account, at)| {
+            Some(account.as_str()) == account_id && at.elapsed() < SEEK_CLOSE_LAG
+        })
+    }
+}
+
+/// A seek Lichess holds open for this app: dropping it hangs up, which is
+/// recorded unless Lichess ended the seek itself.
+struct OpenSeek {
+    lines: LineStream,
+    hang_ups: SeekHangUps,
+    account_id: Option<String>,
+    ended_by_lichess: bool,
+}
+
+impl Drop for OpenSeek {
+    fn drop(&mut self) {
+        if let (false, Some(account_id)) = (self.ended_by_lichess, self.account_id.take()) {
+            *self.hang_ups.0.lock().expect("seek hang-up lock poisoned") = Some((account_id, Instant::now()));
+        }
+    }
 }
 
 impl MatchCooldowns {
@@ -7125,7 +7184,11 @@ async fn run_match_request(
                     .create_correspondence_seek(days, *rated, *rating_range, chess960).await
                     .map(|seek_id| Created::CorrespondenceSeek(seek_id, days)),
                 (MatchKind::Seek { rated, color, rating_range }, None) => client
-                    .create_seek(minutes, increment, *rated, color, *rating_range, chess960).await.map(Created::Seek),
+                    .create_seek(minutes, increment, *rated, color, *rating_range, chess960).await
+                    .map(|lines| Created::Seek(OpenSeek {
+                        lines, hang_ups: cooldowns.seek_hang_ups.clone(), account_id: cooldowns.account_id.clone(),
+                        ended_by_lichess: false,
+                    })),
                 (MatchKind::Direct { username, rated, color, fen }, _) => client
                     .create_challenge(username, clock, *rated, color, fen.as_deref(), chess960).await
                     .map(|(game_id, opponent_name, lines)| Created::Challenge(game_id, opponent_name, lines)),
@@ -7158,9 +7221,15 @@ async fn run_match_request(
     };
     let result = match created {
         Ok(Created::CorrespondenceSeek(seek_id, days)) => Ok(BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
-        Ok(Created::Seek(mut lines)) => {
+        Ok(Created::Seek(mut seek)) => {
             send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
-            while let Ok(Some(_)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {}
+            seek.ended_by_lichess = loop {
+                match next_stream_line(&mut seek.lines, STREAM_IDLE_TIMEOUT).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break true,
+                    Err(_) => break false,
+                }
+            };
             Ok(BackendMessage::SeekEnded { request_id })
         }
         Ok(Created::Challenge(game_id, opponent_name, lines)) => {
@@ -7207,6 +7276,8 @@ async fn run_match_request(
             // other way to start a game takes board:play.
             None if matches!(request.kind, MatchKind::Open { .. }) && is_missing_challenge_write(&error) =>
                 request.failure(OPEN_LINK_NEEDS_SCOPE.into()),
+            None if is_seek_already_open(&error) && cooldowns.seek_hang_ups.closing_for(cooldowns.account_id.as_deref()) =>
+                request.failure(SEEK_STILL_CLOSING.into()),
             None => request.failure(user_facing_reason(&error)),
         },
     };
@@ -7223,7 +7294,7 @@ async fn run_match_request(
 // What a creation call made, for run_match_request to follow up.
 enum Created {
     CorrespondenceSeek(String, u32),
-    Seek(LineStream),
+    Seek(OpenSeek),
     Challenge(String, Option<String>, LineStream),
     Computer(String),
     Open(crate::lichess::models::ChallengeOpenJson),

@@ -166,6 +166,11 @@ impl std::fmt::Display for SeekAlreadyOpen {
 
 impl std::error::Error for SeekAlreadyOpen {}
 
+#[cfg(feature = "transport")]
+pub(crate) fn is_seek_already_open(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<SeekAlreadyOpen>().is_some()
+}
+
 /// lila runs two game downloads per account at a time, across every app
 /// (GlobalConcurrencyLimitUser, around the export in Game.apiExportByUser),
 /// and refuses another with 429 "Please only run 2 request(s) at a time".

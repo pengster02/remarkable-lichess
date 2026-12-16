@@ -1182,6 +1182,17 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     frontend.read_until("the ended seek", |replies| {
         replies.iter().any(|reply| reply["type"] == "SeekEnded" && reply["request_id"] == 100)
     });
+    let refused_seek = |frontend: &mut Frontend, request_id: u32| {
+        lichess.end_stream(SEEK, 429, json!({"error": "Please only run 1 request(s) at a time"}));
+        frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": request_id}));
+        let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == request_id;
+        let replies = frontend.read_until("the refused seek", |replies| replies.iter().any(failed));
+        lichess.stream(SEEK);
+        replies.into_iter().find(failed).unwrap()["message"].as_str().unwrap().to_owned()
+    };
+    // Lichess ended that seek itself, so an open one is another app's.
+    assert_eq!(refused_seek(&mut frontend, 1001),
+        "This account already has a seek open, perhaps in another app. Try again once it ends.");
 
     frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 101}));
     frontend.read_until("the second seek", |replies| {
@@ -1198,7 +1209,10 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let replies = frontend.read_until("the cancel to settle", |_| Instant::now() >= settle);
     assert!(!has_type(&replies, "SeekFailed") && !has_type(&replies, "ErrorMsg"), "{replies:#?}");
     let seeks = lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count();
-    assert_eq!(seeks, 2, "each seek posted once: {:#?}", lichess.requests());
+    assert_eq!(seeks, 3, "each seek posted once: {:#?}", lichess.requests());
+    // lila frees its one seek per account once it sees the hang-up, which
+    // can lag: a seek posted meanwhile is told so.
+    assert_eq!(refused_seek(&mut frontend, 1011), "Lichess is still closing your last seek. Try again in a few seconds.");
 
     // A correspondence seek is not held open: Lichess answers with its id.
     // A day count Lichess does not offer is refused on the tablet.
@@ -1207,7 +1221,7 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == 102;
     let replies = frontend.read_until("the refused days", |replies| replies.iter().any(failed));
     assert_eq!(replies.iter().find(|reply| failed(reply)).unwrap()["message"], "Choose 1, 2, 3, 5, 7, 10 or 14 days per move.");
-    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count(), 2, "{:#?}", lichess.requests());
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count(), 4, "{:#?}", lichess.requests());
     frontend.send(json!({"type": "CreateSeek", "days": 3, "rated": true, "color": "random", "rating_range": [1400, 1700], "request_id": 103}));
     let posted = |reply: &Value| reply["type"] == "CorrespondenceSeekPosted" && reply["request_id"] == 103;
     let replies = frontend.read_until("the correspondence seek", |replies| replies.iter().any(posted));
