@@ -1678,11 +1678,20 @@ fn chat_presets_opponent_lines_and_a_claimed_win() {
     // The opponent leaves on their move; Lichess opens the claim at once.
     lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
     let replies = frontend.read_until("the opponent gone", |replies| replies.iter().any(is_gone));
+    let noticed = Instant::now();
     let gone = replies.iter().find(|reply| is_gone(reply)).unwrap();
     assert_eq!(gone["claim_win_in_seconds"], 0, "{gone}");
     lichess.route("POST /api/board/game/g1/claim-victory", 200, json!({"ok": true}));
+    let claims = || lichess.requests().iter().filter(|request| *request == "POST /api/board/game/g1/claim-victory").count();
+    let before = claims();
     frontend.send(json!({"type": "ClaimVictory", "request_id": 140, "expected_game_id": "g1"}));
-    lichess.wait_for_request("POST /api/board/game/g1/claim-victory");
+    // lila rounds its countdown down: a 0 can come up to a second before it
+    // takes the claim, so one tapped at once waits out that second.
+    while claims() == before {
+        assert!(noticed.elapsed() < Duration::from_secs(5), "the claim was never sent: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(noticed.elapsed() >= Duration::from_millis(700), "sent {:?} after the notice", noticed.elapsed());
     lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "timeout", Some("white")));
     let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
     let replies = frontend.read_until("the claimed win", |replies| replies.iter().any(finished));
@@ -5807,6 +5816,15 @@ fn challenges_to_a_friend_by_link_and_declined() {
     let after = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
     assert_eq!(after, posted, "a bad name or position is never posted: {:#?}", lichess.requests());
 
+    // lila's openCreate takes challenge:write alone: a pasted token with
+    // board:play plays every other way, and is told why a link needs more.
+    lichess.route("POST /api/challenge/open", 403, json!({"error": "Missing scope: challenge:write"}));
+    frontend.send(json!({"type": "CreateOpenChallenge", "minutes": 5, "increment": 3, "rated": false, "request_id": 9113}));
+    let replies = frontend.read_until("the link refused for its scope", |replies| {
+        replies.iter().any(|reply| reply["request_id"] == 9113 && reply["message"].is_string())
+    });
+    let refused = replies.iter().find(|reply| reply["request_id"] == 9113 && reply["message"].is_string()).unwrap();
+    assert_eq!(refused["message"], "Sharing a link needs a Lichess token with challenge:write permission.", "{refused}");
     lichess.route("POST /api/challenge/open", 200, json!({
         "id": "open1", "url": "https://lichess.org/open1", "status": "created",
         "urlWhite": "https://lichess.org/open1?color=white", "urlBlack": "https://lichess.org/open1?color=black",
@@ -5820,6 +5838,43 @@ fn challenges_to_a_friend_by_link_and_declined() {
     assert_eq!(open["url_black"], "https://lichess.org/open1?color=black", "{open}");
     for side in ["join", "white", "black"] {
         assert!(open["qr_codes"][side].is_object(), "a QR code to scan for {side}: {open}");
+    }
+
+    // A link or computer game Lichess makes after the player left its
+    // request is withdrawn: the link cancelled, the game aborted.
+    let settle = |frontend: &mut Frontend, what: &str| {
+        let until = Instant::now() + Duration::from_millis(400);
+        frontend.read_until(what, |_| Instant::now() >= until)
+    };
+    lichess.route("POST /api/challenge/open1/cancel", 200, json!({"ok": true}));
+    lichess.route("POST /api/challenge/ai", 201, json!({"id": "ai1", "variant": {"key": "standard"}}));
+    lichess.route("POST /api/board/game/ai1/abort", 200, json!({"ok": true}));
+    for (kind, create, created, withdraw) in [
+        ("link", json!({"type": "CreateOpenChallenge", "minutes": 5, "increment": 3, "rated": false, "request_id": 9118}),
+            "POST /api/challenge/open", "POST /api/challenge/open1/cancel"),
+        ("computer game", json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 9119}),
+            "POST /api/challenge/ai", "POST /api/board/game/ai1/abort"),
+    ] {
+        let request_id = create["request_id"].clone();
+        let posts = || lichess.requests().iter().filter(|request| *request == created).count();
+        let before = posts();
+        lichess.hold(created);
+        frontend.send(create);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while posts() == before {
+            assert!(Instant::now() < deadline, "the {kind} was never posted: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        frontend.send(json!({"type": "CancelMatch", "request_id": request_id}));
+        settle(&mut frontend, "the cancel");
+        lichess.release(created);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !lichess.requests().iter().any(|request| request == withdraw) {
+            assert!(Instant::now() < deadline, "the {kind} made after the cancel was left: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let replies = settle(&mut frontend, "the withdrawal");
+        assert!(!replies.iter().any(|reply| reply["request_id"] == request_id), "nothing reports the {kind}: {replies:#?}");
     }
 
     let incoming = json!({

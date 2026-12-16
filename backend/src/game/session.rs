@@ -47,6 +47,8 @@ pub struct GameSession {
     // cannot stop a queued POST or protect a resumed board.
     awaiting_final_position: bool,
     pub opponent_departure: Option<OpponentDeparture>,
+    // When the departure notice now held came: a claim follows it at once.
+    departure_noticed_at: Option<Instant>,
     prior_moves_before_prediction: Option<String>,
     pending_move: Option<PendingMove>,
     pending_game_action: Option<PendingGameAction>,
@@ -683,6 +685,7 @@ impl GameSession {
             game_stream_connected: true,
             awaiting_final_position: false,
             opponent_departure: None,
+            departure_noticed_at: None,
             prior_moves_before_prediction: None,
             pending_move: None,
             pending_game_action: None,
@@ -984,6 +987,22 @@ impl GameSession {
     pub fn may_carry_challenge_rules(&self) -> bool {
         !self.opponent_is_ai && !self.is_tournament && self.paired_event.is_none() && !self.from_seek
             && self.rules == ChallengeRules::default()
+    }
+
+    /// Takes up the game stream's latest notice of the opponent's departure.
+    pub fn note_departure(&mut self, departure: Option<OpponentDeparture>) {
+        self.opponent_departure = departure;
+        self.departure_noticed_at = departure.map(|_| boot_clock::now());
+    }
+
+    /// How long a claim waits before it is sent. lila rounds the countdown
+    /// down (RoundAsyncActor: millis / 1000), so a notice of 0 seconds can
+    /// come up to a second before Lichess takes the claim (isLongGone), and
+    /// one sent sooner is refused as if the opponent were back.
+    pub fn claim_wait(&self, now: Instant) -> Option<Duration> {
+        let noticed_at = self.departure_noticed_at
+            .filter(|_| self.opponent_departure.is_some_and(|gone| gone.claim_win_in_seconds == Some(0)))?;
+        (noticed_at + Duration::from_secs(1)).checked_duration_since(now).filter(|wait| !wait.is_zero())
     }
 
     pub fn mark_stream_disconnected(&mut self) {
@@ -1479,6 +1498,12 @@ impl GameSession {
     pub fn mark_takeback_sent(&mut self, plies: usize) {
         // Only this ask's own answer marks it: one action is in flight at a time.
         if self.takeback_ask.take().is_some_and(|(_, shown)| shown) {
+            return;
+        }
+        // Moves past the ask came after its answer (a move clears a
+        // proposal), so there is nothing left to wait for: a board opened
+        // long after the answer landed holds no move for it.
+        if self.move_history.len() > plies {
             return;
         }
         self.takeback_sent = Some((plies, boot_clock::now()));
@@ -3648,6 +3673,14 @@ mod tests {
         session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6", false)).unwrap();
         session.mark_stream_disconnected();
         assert_eq!(session.try_move("d2", "d4", None), Ok("d2d4".into()));
+        // An answer taken up by a board that has since gone past the ask
+        // (one left, opened again later) holds no move.
+        let (mut later, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        later.mark_takeback_sent(2);
+        assert_eq!(later.try_move("d2", "d4", None), Ok("d2d4".into()));
+        let (mut at_ask, _) = GameSession::from_game_full(&sample_full("e2e4 e7e5 g1f3 b8c6"), "my-id").unwrap();
+        at_ask.mark_takeback_sent(4);
+        assert_eq!(at_ask.try_move("d2", "d4", None), wait);
         // Nor does one taken back to the count it was asked at, after moves
         // came between the ask and the takeback.
         let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
@@ -4494,6 +4527,23 @@ mod lichess_round_tests {
         assert_eq!(session.claimable_departure(), Some(gone));
         session.apply_state_update(state("e2e4 e7e5 g1f3")).unwrap();
         assert_eq!(session.opponent_departure, Some(gone));
+    }
+
+    // lila's countdown rounds down: a notice of 0 seconds can come up to a
+    // second before Lichess takes the claim.
+    #[test]
+    fn a_claim_waits_out_the_second_a_notice_of_zero_may_round_down() {
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4"), "my-id").unwrap();
+        assert_eq!(session.claim_wait(boot_clock::now()), None, "no departure");
+        session.note_departure(Some(OpponentDeparture { claim_win_in_seconds: Some(0) }));
+        let now = boot_clock::now();
+        let wait = session.claim_wait(now).expect("a notice of 0 just now");
+        assert!(wait <= Duration::from_secs(1) && wait > Duration::from_millis(900), "{wait:?}");
+        assert_eq!(session.claim_wait(now + Duration::from_secs(1)), None, "a second on");
+        session.note_departure(Some(OpponentDeparture { claim_win_in_seconds: Some(4) }));
+        assert_eq!(session.claim_wait(boot_clock::now()), None, "no claim before the countdown ends");
+        session.note_departure(None);
+        assert_eq!(session.claim_wait(boot_clock::now()), None);
     }
 
     #[test]
