@@ -1066,7 +1066,9 @@ impl LichessClient {
         }
         if database == OpeningDatabase::Lichess {
             request = request.query(&[("recentGames", "0")]);
-            // Its Chess960 games are kept apart from Standard (lila explorerXhr).
+            // As lila's explorerXhr sends it. The explorer indexes Chess960
+            // with Standard under one exact-position key (its LilaVariant
+            // maps both to chess), so a 960 position finds its own games.
             if chess960 {
                 request = request.query(&[("variant", "chess960")]);
             }

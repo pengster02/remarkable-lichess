@@ -174,9 +174,9 @@ the archived moves available for choosing a different starting position.
 Choose **Menu → Opening explorer** to look up the displayed position in the
 Masters or Lichess rated database. The panel shows the opening name when
 available and the results for common continuations. Tap a move to try it in
-Explore. Both databases use your Lichess sign-in. A Chess960 game reads
-Lichess's rated Chess960 games, as Lichess keeps them apart and Masters has
-none.
+Explore. Both databases use your Lichess sign-in. A Chess960 game looks up
+its positions in the Lichess database only, as Masters has no Chess960
+games.
 
 Choose **Menu → Export PGN** in Review to save the original Lichess game with
 its clocks and annotations when available. For variants without replay, tap
@@ -541,9 +541,9 @@ lichess.org and its opening explorer:
   Lichess's suggested lines and both players' summaries, cloud evaluations, a
   full evaluation queue and one dropped when another review replaces it, a
   set-position review proven by the board or kept for it, the opening explorer
-  (a Chess960 review reads Lichess's own Chess960 games and no Masters) and
-  saved variations (a damaged file, or other replays' branches that leave no
-  room, kept aside under another name).
+  (a Chess960 review looks its positions up in the Lichess database, as
+  Masters has no Chess960 games) and saved variations (a damaged file, or
+  other replays' branches that leave no room, kept aside under another name).
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`

@@ -227,9 +227,9 @@ lichess.org and its opening explorer:
   Lichess's suggested lines and both players' summaries, cloud evaluations, a
   full evaluation queue and one dropped when another review replaces it, a
   set-position review proven by the board or kept for it, the opening explorer
-  (a Chess960 review reads Lichess's own Chess960 games and no Masters) and
-  saved variations (a damaged file, or other replays' branches that leave no
-  room, kept aside under another name).
+  (a Chess960 review looks its positions up in the Lichess database, as
+  Masters has no Chess960 games) and saved variations (a damaged file, or
+  other replays' branches that leave no room, kept aside under another name).
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`

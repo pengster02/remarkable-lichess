@@ -5907,8 +5907,8 @@ async fn fetch_opening_explorer(
         review_id, request_id, database, fen: fen.clone(), message: message.into(),
         retry_after_ms: delay.map(retry_wait_ms),
     };
-    // Lichess's explorer keeps Chess960 to its own games (lila explorerConfig
-    // offers Masters for Standard only); a standard query finds none.
+    // Masters holds no Chess960 games (lila explorerConfig offers it for
+    // Standard only), so a 960 position would find none there.
     if chess960 && database == OpeningDatabase::Masters {
         return failed(MASTERS_HAS_NO_CHESS960, None);
     }
