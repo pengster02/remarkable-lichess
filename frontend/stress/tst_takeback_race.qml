@@ -16,9 +16,14 @@ import "TakebackRaceSeed.js" as Seed
 // - the app sends a request the backend would refuse by a hold rule;
 // - it answers an offer Lichess already took;
 // - it sends a move while holding moves;
-// - once everything is answered, the board is out of step or stuck.
-// An accept that crosses the opponent's withdrawal proposes your own
-// takeback on Lichess (lila Takebacker): a protocol race, counted only.
+// - once everything is answered, the board is out of step or stuck;
+// - it accepts a proposal our move had declined once the board showed it.
+// Lichess follows lila: a move declines its mover's opponent's proposal in a
+// frame of its own (MovePlayer, Takebacker.no), and an accept goes back to
+// where the proposal named (Takebacker.acceptedPlies). An accept that
+// crosses the opponent's withdrawal, or a lost move's frame later than the
+// backend waits, proposes your own takeback (lila takebackYes): a protocol
+// race, counted only.
 TestCase {
     id: tc
     name: "TakebackRace"
@@ -168,6 +173,8 @@ TestCase {
         if (!matching) return refuse("Offer changed.", "BAD_offerChanged")
         var asks = intent === "offer" || intent === "accept"
         if (asks && bk.pendingMove !== null) return refuse("Wait for your move to be sent.", "BAD_takebackBesideMove")
+        if (asks && bk.moveUnseen !== null && (!bk.connected || Date.now() - bk.moveUnseen < moveWait))
+            return refuse("Wait for the board to show whether your move was played.", "BAD_takebackBeforeLostMoveShown")
         if (bk.pendingAction !== null) return refuse("A board action is already in progress.", "BAD_twoActions")
         bk.pendingAction = {rid: msg.request_id, intent: intent, asks: asks, askedAt: bk.p}
         bk.tbSeen = false
@@ -186,38 +193,60 @@ TestCase {
     function emitFrame() {
         if (lx.streamUp) frames.push({p: lx.p, ourOffer: lx.ourOffer, oppOffer: lx.oppOffer, oppSeq: lx.oppSeq})
     }
-    // A takeback returns the move to its proposer (lila Takebacker).
-    function takebackFor(proposer) {
-        var proposerToMove = (lx.p % 2 === 0) === (proposer === "white")
-        lx.p = Math.max(0, lx.p - (proposerToMove ? 2 : 1))
+    function rewindLichess(plies) {
+        lx.p = Math.max(0, lx.p - plies)
         lx.ourOffer = false
         lx.oppOffer = false
         emitFrame()
     }
+    // lila Takebacker.acceptedPlies: back to where the proposal named, one
+    // ply if its proposer had just moved, two if it was their turn, however
+    // many moves came since.
+    function acceptAtLichess(accepter) {
+        var at = accepter === "white" ? lx.oppAt : lx.ourAt
+        var proposedPlies = (at % 2 === 0) === (accepter === "white") ? 1 : 2
+        rewindLichess(Math.min(Math.max(lx.p - at + proposedPlies, 1), lx.p))
+    }
+    // lila MovePlayer: the move's frame keeps both flags, then the mover's
+    // opponent's proposal is declined in a frame of its own (Takebacker.no
+    // publishes it); the mover's own stands.
     function lichessPlays() {
+        var ours = lx.p % 2 === 0
         lx.p += 1
-        lx.ourOffer = false
-        lx.oppOffer = false
         emitFrame()
+        if (ours && lx.oppOffer) {
+            lx.oppOffer = false
+            lx.declinedSeq = lx.oppSeq
+            lx.declinedAt = lx.p
+            emitFrame()
+        } else if (!ours && lx.ourOffer) {
+            lx.ourOffer = false
+            emitFrame()
+        }
     }
     function lichessAction(a) {
-        if (a.intent === "offer") {
-            if (lx.oppOffer) takebackFor("black")
-            else if (lx.ai && lx.p >= 1) takebackFor("white")
-            else if (canOffer(lx)) { lx.ourOffer = true; emitFrame() }
-        } else if (a.intent === "accept") {
-            if (lx.oppOffer) takebackFor("black")
-            else {
-                // lila takebackYes with none standing proposes one of ours:
-                // the opponent's withdrawal crossed the accept (protocol race).
-                log("accept reached Lichess with no offer standing")
-                bump("race_acceptCrossedWithdrawal")
-                if (canOffer(lx)) { lx.ourOffer = true; emitFrame() }
+        if (a.intent === "offer" || a.intent === "accept") {
+            // lila takebackYes: accepts theirs, rewinds against Stockfish
+            // (one ply on its turn, two on yours), else proposes ours.
+            if (lx.oppOffer) acceptAtLichess("white")
+            else if (lx.ai && lx.p >= 1) rewindLichess(lx.p % 2 === 0 ? 2 : 1)
+            else if (canOffer(lx)) {
+                if (a.intent === "accept") {
+                    log("accept reached Lichess with no offer standing")
+                    // Our move declined it, and the backend had shown that move.
+                    if (a.seq === lx.declinedSeq && a.askedAt >= lx.declinedAt) flag("BAD_acceptOfferOurMoveDeclined")
+                    else bump("race_acceptCrossedWithdrawal")
+                }
+                lx.ourOffer = true
+                lx.ourAt = lx.p
+                emitFrame()
             }
-        } else if (a.intent === "decline") {
-            if (lx.oppOffer) { lx.oppOffer = false; emitFrame() }
         } else if (lx.ourOffer) {
+            // lila takebackNo withdraws ours first, else declines theirs.
             lx.ourOffer = false
+            emitFrame()
+        } else if (lx.oppOffer) {
+            lx.oppOffer = false
             emitFrame()
         }
     }
@@ -257,7 +286,10 @@ TestCase {
             endpoint.reply({type: "MoveSubmitted", game_id: "selected", from: a.from, to: a.to, promotion: null})
             if (bk.p === a.fromPly) {
                 bk.p += 1
-                bk.ourOffer = false
+                // The prediction keeps the flags (session.rs apply_accepted_move):
+                // ours stands through our move, theirs lapses until Lichess's
+                // decline frame (lapsed_takeback_offer).
+                bk.oppLapsedAt = bk.oppRaw ? bk.p : -1
                 bk.oppOffer = false
                 bk.positionId += 1
                 releaseSeenTakeback()
@@ -306,9 +338,16 @@ TestCase {
             bk.pendingMove = null
             // The move's own answer, still on its way, is dropped.
         }
+        // A move of ours declines the opponent's proposal, which its frame
+        // still shows (session.rs lapsed_takeback_offer); a snapshot is a new
+        // session's, with none.
+        if (snapshot) bk.oppLapsedAt = -1
+        else if (changed) bk.oppLapsedAt = f.p > bk.p && f.p % 2 === 1 && bk.oppRaw && f.oppOffer ? f.p : -1
+        if (!f.oppOffer) bk.oppLapsedAt = -1
         bk.p = f.p
         bk.ourOffer = f.ourOffer
-        bk.oppOffer = f.oppOffer
+        bk.oppRaw = f.oppOffer
+        bk.oppOffer = f.oppOffer && bk.oppLapsedAt !== f.p
         if (bk.pendingAction !== null && bk.pendingAction.asks && takebackShows(bk.pendingAction.askedAt))
             bk.tbSeen = true
         bk.oppSeq = f.oppSeq
@@ -350,15 +389,16 @@ TestCase {
         }
         if (lx.ai) return false
         var r = rand()
-        if (r < tc.offerRate && !lx.oppOffer && lx.p >= 2) {
+        if (r < tc.offerRate && !lx.oppOffer && !lx.ourOffer && lx.p >= 2) {
             lx.oppOffer = true
+            lx.oppAt = lx.p
             lx.oppSeq += 1
             log("opponent offers #" + lx.oppSeq)
             emitFrame()
             return true
         }
         if (r < tc.offerRate + 0.15 && lx.oppOffer) { lx.oppOffer = false; log("opponent cancels"); emitFrame(); return true }
-        if (r < tc.offerRate + 0.45 && lx.ourOffer) { log("opponent accepts"); takebackFor("white"); return true }
+        if (r < tc.offerRate + 0.45 && lx.ourOffer) { log("opponent accepts"); acceptAtLichess("black"); return true }
         if (lx.ourOffer) { lx.ourOffer = false; log("opponent declines"); emitFrame(); return true }
         return false
     }
@@ -465,8 +505,9 @@ TestCase {
     function test_races(row) {
         failOnWarning(/TypeError|ReferenceError|Binding loop/)
         rng = row.seed * 7919 + 13
-        lx = {p: 0, ourOffer: false, oppOffer: false, ai: row.ai, streamUp: true, oppSeq: 0}
-        bk = {p: 0, ourOffer: false, oppOffer: false, connected: true, positionId: 1,
+        lx = {p: 0, ourOffer: false, oppOffer: false, ai: row.ai, streamUp: true, oppSeq: 0,
+              ourAt: -1, oppAt: -1, declinedSeq: -1, declinedAt: -1}
+        bk = {p: 0, ourOffer: false, oppOffer: false, oppRaw: false, oppLapsedAt: -1, connected: true, positionId: 1,
              pendingMove: null, pendingAction: null, takebackSent: null, moveUnseen: null, tbSeen: false, oppSeq: 0, answeredSeqs: []}
         net = []
         frames = []
