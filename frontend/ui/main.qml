@@ -1571,8 +1571,10 @@ Rectangle {
                 root.requireAuthentication()
                 if (msg.token_revoked === false && screenLoader.item &&
                         screenLoader.item.hasOwnProperty("signOutNote")) {
-                    screenLoader.item.signOutNote = "Signed out. Lichess could not be reached to revoke " +
-                        "the token — revoke it at lichess.org/account/oauth/token."
+                    // Lichess unreachable, or answering and keeping the
+                    // token (a closed account): either way, unconfirmed.
+                    screenLoader.item.signOutNote = "Signed out. Lichess did not confirm the token was " +
+                        "revoked — revoke it at lichess.org/account/oauth/token."
                 }
             } else if (msg.type === "AppInfo") {
                 if (screenLoader.item && screenLoader.item.handleMessage) screenLoader.item.handleMessage(msg)

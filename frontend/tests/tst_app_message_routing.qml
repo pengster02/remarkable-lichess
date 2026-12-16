@@ -12476,7 +12476,7 @@ TestCase {
         compare(notice.text, unrevokedNote)
     }
 
-    readonly property string unrevokedNote: "Signed out. Lichess could not be reached to revoke the token — " +
+    readonly property string unrevokedNote: "Signed out. Lichess did not confirm the token was revoked — " +
         "revoke it at lichess.org/account/oauth/token."
 
     // With a code to scan, the note heads the page; a new code keeps it.
