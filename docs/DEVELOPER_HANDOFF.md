@@ -1280,6 +1280,12 @@ A pass on 2026-12-16 (Qt 6.4.2, current upstream AppLoad through
   backing out sent nothing.
 - Stopping AppLoad ended the backend.
 
+The same day, `docker/local-pc`'s image built unchanged on Ubuntu 24.04. Its
+entrypoint built AppLoad through `build-appload.sh`, built the backend and
+`resources.rcc`, staged the app and started AppLoad under Xvfb. The app
+launched on AppLoad's socket, the sign-in screen drew, and noVNC answered
+on port 6080.
+
 This does not cover e-ink, xochitl's input or the tablet's own AppLoad
 build.
 
