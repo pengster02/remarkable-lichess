@@ -34,6 +34,12 @@ fn main() {
         run_backend();
         return;
     }
+    // ROUTER_SOAK=<cycles> runs only the long-session soak.
+    #[cfg(feature = "test-endpoint")]
+    if let Some(cycles) = std::env::var("ROUTER_SOAK").ok().and_then(|cycles| cycles.parse().ok()) {
+        a_long_session_keeps_its_memory_flat(cycles);
+        return;
+    }
     let started = Instant::now();
     let signed_out: &[fn()] = &[
         signed_out_requests_are_answered_without_the_network,
@@ -146,6 +152,7 @@ fn run_backend() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     runtime.block_on(async move {
         let mut app = appload_client::AppLoad::new(backend).expect("connect to the test frontend");
+        backend::backend_app::fit_replies_to_appload_socket();
         app.run().await.expect("AppLoad loop");
     });
 }
@@ -5811,6 +5818,56 @@ fn a_takeback_sent_from_a_left_board_holds_moves_there() {
     }
     assert!(!lichess.requests().iter().any(|request| request.contains("/move/")), "{:#?}", lichess.requests());
     frontend.assert_alive("after the held takeback");
+}
+
+/// A long session on the tablet: a game opened, a move played, Home read
+/// and the board left, over and over. The backend's resident memory after
+/// the first cycles stays where it was at the end: nothing grows per game
+/// visited. Run with ROUTER_SOAK=<cycles>; not part of the suite.
+#[cfg(feature = "test-endpoint")]
+fn a_long_session_keeps_its_memory_flat(cycles: usize) {
+    let moves = ["e2e4", "e7e5"];
+    let (lichess, mut frontend) = signed_in("soak");
+    lichess.route("POST /api/board/game/g1/move/g1f3", 200, json!({"ok": true}));
+    let rss_kib = |frontend: &Frontend| {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", frontend.child.id())).unwrap();
+        status.lines().find_map(|line| line.strip_prefix("VmRSS:"))
+            .and_then(|kib| kib.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).unwrap()
+    };
+    let closed = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {GAME}")).count();
+    let warm = cycles.min(50);
+    let mut settled_rss = 0;
+    let started = Instant::now();
+    for cycle in 0..cycles {
+        let mut board = resume(&lichess, &mut frontend, &moves, human());
+        frontend.send(json!({
+            "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 1000 + cycle,
+            "expected_game_id": "g1", "expected_position_id": board.position_id,
+        }));
+        lichess.wait_for_request("POST /api/board/game/g1/move/g1f3");
+        lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "started", None));
+        board.read(&mut frontend, "the move", 3);
+        frontend.send(json!({"type": "RequestHome", "request_id": 900_000 + cycle}));
+        frontend.read_until("Home", |replies| answered(replies, 900_000 + cycle as u64));
+        let closes = closed();
+        frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while closed() == closes {
+            assert!(Instant::now() < deadline, "the stream is closed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if cycle + 1 == warm {
+            settled_rss = rss_kib(&frontend);
+        }
+        if (cycle + 1) % 1000 == 0 {
+            println!("soak: RSS {} KiB after {} cycles", rss_kib(&frontend), cycle + 1);
+        }
+    }
+    let final_rss = rss_kib(&frontend);
+    println!("soak: {cycles} cycles in {:?}; RSS {settled_rss} KiB after {warm}, {final_rss} KiB at the end",
+        started.elapsed());
+    frontend.assert_alive("after the soak");
+    assert!(final_rss < settled_rss + 4 * 1024, "memory grew from {settled_rss} KiB to {final_rss} KiB");
 }
 
 /// The app is closed while Lichess is slow to take a resignation. The
