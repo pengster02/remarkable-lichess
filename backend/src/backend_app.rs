@@ -142,6 +142,37 @@ impl StreamReconnectDelay {
     }
 }
 
+/// What a stream delivered, for the reconnect backoff.
+#[derive(Default)]
+struct StreamDelivery {
+    received_for: Duration,
+    // The last line's arrival on the monotonic clock and on the boot clock.
+    last_line: Option<(Instant, Instant)>,
+}
+
+/// More boot-clock time than monotonic time since a line: the tablet slept.
+const SLEEP_NOTICED: Duration = Duration::from_secs(2);
+
+impl StreamDelivery {
+    fn line(&mut self, connected_at: Instant) {
+        self.received_for = connected_at.elapsed();
+        self.last_line = Some((Instant::now(), crate::boot_clock::now()));
+    }
+
+    /// A stream the tablet slept on after its last line was lost to the
+    /// sleep, not to Lichess, and counts as one that lasted: otherwise each
+    /// short wake doubles the delay, and events after the next wake come
+    /// up to the cap late.
+    fn received_for(&self) -> Duration {
+        match self.last_line {
+            Some((at, by_boot_clock))
+                if crate::boot_clock::now().saturating_duration_since(by_boot_clock) >= at.elapsed() + SLEEP_NOTICED =>
+                self.received_for.max(STREAM_IDLE_TIMEOUT),
+            _ => self.received_for,
+        }
+    }
+}
+
 // Keep the optional lookup's wait across Boards. A per-Board wait lets a switch
 // repeat the 429, and sharing the stream's wait could delay live updates.
 #[derive(Clone, Default)]
@@ -2410,8 +2441,8 @@ impl LichessBackend {
             None if self.pending_match.as_ref().is_some_and(|pending| {
                 pending.request_id == Some(post.request_id) && !pending.task.is_finished()
             }) => vec![announcement],
-            Some((outcome, sent_at)) if sent_at.elapsed() < POSTED_SEEK_REPLAY_WINDOW => {
-                vec![announcement, aged_outcome(outcome, sent_at.elapsed())]
+            Some((outcome, sent_at)) if crate::boot_clock::now().saturating_duration_since(*sent_at) < POSTED_SEEK_REPLAY_WINDOW => {
+                vec![announcement, aged_outcome(outcome, crate::boot_clock::now().saturating_duration_since(*sent_at))]
             }
             _ => Vec::new(),
         }
@@ -2541,7 +2572,7 @@ impl LichessBackend {
             let refused = |error: anyhow::Error| RetryWait::after_error(&error)
                 .map(SignInError::CredentialCoolingDown)
                 .unwrap_or_else(|| SignInError::Qr(error.to_string()));
-            let code = match tokio::time::timeout(oauth::LOGIN_TIMEOUT, pending.wait_for_code()).await {
+            let code = match crate::wake_timer::timeout(oauth::LOGIN_TIMEOUT, pending.wait_for_code()).await {
                 Ok(Ok(code)) => code,
                 Ok(Err(error)) => return Err(refused(error)),
                 Err(_) => return Err(SignInError::Qr("The sign-in code expired. Start again.".into())),
@@ -4601,7 +4632,7 @@ async fn read_account_events(
     let mut reconnecting = false;
     loop {
         reconnecting |= cooldown.wait_until_ready().await;
-        let mut received_for = Duration::ZERO;
+        let mut delivery = StreamDelivery::default();
         let attachment_requested_at = crate::boot_clock::now();
         let response = client.stream_lines("/api/stream/event").await;
         if let Err(error) = &response {
@@ -4617,7 +4648,7 @@ async fn read_account_events(
             let connected_at = Instant::now();
             let mut previewed_games = HashSet::new();
             while let Ok(Some(line)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {
-                received_for = connected_at.elapsed();
+                delivery.line(connected_at);
                 if reconnecting {
                     reconnecting = false;
                     send_locked(replier, write_lock, &BackendMessage::AccountEventsResumed);
@@ -4764,7 +4795,7 @@ async fn read_account_events(
             }
         }
         reconnecting = true;
-        let delay = reconnect.after_attempt(received_for);
+        let delay = reconnect.after_attempt(delivery.received_for());
         log::warn!("account event stream ended; retrying in {delay:?}");
         crate::wake_timer::sleep(delay).await;
     }
@@ -5841,19 +5872,38 @@ impl RetryWait {
     }
 }
 
+#[cfg(test)]
+mod stream_delivery_tests {
+    use super::{Duration, Instant, StreamDelivery, STREAM_IDLE_TIMEOUT};
+
+    #[test]
+    fn a_stream_the_tablet_slept_on_counts_as_one_that_lasted() {
+        let mut delivery = StreamDelivery::default();
+        assert_eq!(delivery.received_for(), Duration::ZERO, "nothing delivered");
+        let connected_at = Instant::now().checked_sub(Duration::from_secs(14)).unwrap();
+        delivery.line(connected_at);
+        let awake = delivery.received_for();
+        assert!(awake >= Duration::from_secs(14) && awake < STREAM_IDLE_TIMEOUT, "{awake:?}");
+        // The tablet slept a minute after that line.
+        let (at, by_boot_clock) = delivery.last_line.unwrap();
+        delivery.last_line = Some((at, by_boot_clock.checked_sub(Duration::from_secs(60)).unwrap()));
+        assert_eq!(delivery.received_for(), STREAM_IDLE_TIMEOUT);
+    }
+}
+
 #[cfg(all(test, feature = "transport"))]
 mod seek_hang_up_tests {
-    use super::{Duration, Instant, SeekHangUps, SEEK_CLOSE_LAG};
+    use super::{Duration, SeekHangUps, SEEK_CLOSE_LAG};
 
     #[test]
     fn only_the_same_account_s_recent_hang_up_is_still_closing() {
         let hang_ups = SeekHangUps::default();
         assert!(!hang_ups.closing_for(Some("me")), "nothing hung up");
-        *hang_ups.0.lock().unwrap() = Some(("me".into(), Instant::now()));
+        *hang_ups.0.lock().unwrap() = Some(("me".into(), crate::boot_clock::now()));
         assert!(hang_ups.closing_for(Some("me")));
         assert!(!hang_ups.closing_for(Some("other")), "another account's seek is its own");
         assert!(!hang_ups.closing_for(None));
-        let long_ago = Instant::now().checked_sub(SEEK_CLOSE_LAG + Duration::from_secs(1)).unwrap();
+        let long_ago = crate::boot_clock::now().checked_sub(SEEK_CLOSE_LAG + Duration::from_secs(1)).unwrap();
         *hang_ups.0.lock().unwrap() = Some(("me".into(), long_ago));
         assert!(!hang_ups.closing_for(Some("me")), "lila has seen the hang-up by now");
     }
@@ -7091,7 +7141,7 @@ impl SeekHangUps {
     fn closing_for(&self, account_id: Option<&str>) -> bool {
         let hung_up = self.0.lock().expect("seek hang-up lock poisoned");
         hung_up.as_ref().is_some_and(|(account, at)| {
-            Some(account.as_str()) == account_id && at.elapsed() < SEEK_CLOSE_LAG
+            Some(account.as_str()) == account_id && crate::boot_clock::now().saturating_duration_since(*at) < SEEK_CLOSE_LAG
         })
     }
 }
@@ -7108,7 +7158,7 @@ struct OpenSeek {
 impl Drop for OpenSeek {
     fn drop(&mut self) {
         if let (false, Some(account_id)) = (self.ended_by_lichess, self.account_id.take()) {
-            *self.hang_ups.0.lock().expect("seek hang-up lock poisoned") = Some((account_id, Instant::now()));
+            *self.hang_ups.0.lock().expect("seek hang-up lock poisoned") = Some((account_id, crate::boot_clock::now()));
         }
     }
 }
@@ -7286,7 +7336,7 @@ async fn run_match_request(
     // announcement, or lets the reload repeat an outcome sent before it.
     let mut post = correspondence_post.lock().expect("correspondence post lock poisoned");
     if let Some(post) = post.as_mut().filter(|post| Some(post.request_id) == request_id) {
-        post.outcome = Some((reply.clone(), Instant::now()));
+        post.outcome = Some((reply.clone(), crate::boot_clock::now()));
     }
     send_locked(&replier, &write_lock, &reply);
 }
@@ -7430,7 +7480,7 @@ async fn probe_silent_clock_start(
     cooldown: HeaderRetryCooldown,
     credential_rejected: Arc<AtomicBool>,
 ) {
-    tokio::time::sleep(SILENT_CLOCK_FIRST_PROBE).await;
+    crate::wake_timer::sleep(SILENT_CLOCK_FIRST_PROBE).await;
     loop {
         let due = session_handle.lock().await.as_ref()
             .is_some_and(|session| session.game_id == game_id && session.needs_clock_start_probe());
@@ -7462,7 +7512,7 @@ async fn probe_silent_clock_start(
                 }
             }
         }
-        tokio::time::sleep(SILENT_CLOCK_PROBE_INTERVAL).await;
+        crate::wake_timer::sleep(SILENT_CLOCK_PROBE_INTERVAL).await;
     }
 }
 
@@ -7500,7 +7550,7 @@ fn spawn_game_stream(
                 cooldowns.stream.wait_until_ready().await;
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             }
-            let mut received_for = Duration::ZERO;
+            let mut delivery = StreamDelivery::default();
             let response = client.stream_game(&game_id).await;
             if let Err(error) = &response {
                 if is_unauthorized(error) {
@@ -7558,7 +7608,8 @@ fn spawn_game_stream(
                             }
                             continue;
                         }
-                        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(departure_expiry.unwrap_or(now))),
+                        _ = crate::wake_timer::sleep(departure_expiry
+                                .map_or(Duration::ZERO, |expiry| expiry.saturating_duration_since(crate::boot_clock::now()))),
                             if departure_expiry.is_some() => {
                             departure_expiry = None;
                             opponent_departure = None;
@@ -7574,7 +7625,7 @@ fn spawn_game_stream(
                         read = next_stream_line(&mut lines, timeout) => read,
                     };
                     let Ok(Some(line)) = read else { break };
-                    received_for = connected_at.elapsed();
+                    delivery.line(connected_at);
                     let parsed = parse_ndjson_line::<GameStreamMessage>(&line);
                     // A board frame not read may hold a move: unless a readable
                     // one follows, a fresh snapshot shows it.
@@ -7741,7 +7792,7 @@ fn spawn_game_stream(
                                     opponent_departure = gone.gone.then_some(OpponentDeparture {
                                         claim_win_in_seconds: gone.claim_win_in_seconds,
                                     });
-                                    departure_expiry = gone.gone.then(|| Instant::now() + DEPARTURE_REFRESH_WINDOW);
+                                    departure_expiry = gone.gone.then(|| crate::boot_clock::now() + DEPARTURE_REFRESH_WINDOW);
                                     guard.as_mut()
                                         .filter(|s| s.game_id == game_id && s.is_stream_connected() && !s.awaiting_final_position())
                                         .map(|s| {
@@ -7802,7 +7853,7 @@ fn spawn_game_stream(
             if stream_finished {
                 break;
             }
-            let delay = reconnect.after_attempt(received_for);
+            let delay = reconnect.after_attempt(delivery.received_for());
             log::warn!("game stream {game_id} ended; retrying in {delay:?}");
             announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             crate::wake_timer::sleep(delay).await;
@@ -9670,9 +9721,9 @@ mod correspondence_post_replay_tests {
         assert!(backend.correspondence_post_replay(Some(&post("alice", None))).is_empty());
 
         // Finished: a recent outcome is repeated after the announcement; an old one is not.
-        let recent = post("alice", Some((posted(), Instant::now())));
+        let recent = post("alice", Some((posted(), crate::boot_clock::now())));
         assert_eq!(backend.correspondence_post_replay(Some(&recent)), [announcement, posted()]);
-        let old = Instant::now().checked_sub(POSTED_SEEK_REPLAY_WINDOW + Duration::from_secs(1)).unwrap();
+        let old = crate::boot_clock::now().checked_sub(POSTED_SEEK_REPLAY_WINDOW + Duration::from_secs(1)).unwrap();
         assert!(backend.correspondence_post_replay(Some(&post("alice", Some((posted(), old))))).is_empty());
     }
 
@@ -9708,7 +9759,7 @@ mod correspondence_post_replay_tests {
 
         let mut backend = LichessBackend::new("unused-token".into());
         backend.my_id = Some("alice".into());
-        let sent = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+        let sent = crate::boot_clock::now().checked_sub(Duration::from_secs(20)).unwrap();
         let replay = backend.correspondence_post_replay(Some(&post("alice", Some((limited, sent)))));
         let BackendMessage::SeekFailed { retry_after_ms: Some(left), .. } = replay[1] else { panic!("{replay:?}") };
         assert!(left <= 40_000, "{left}");

@@ -324,7 +324,8 @@ Notable properties:
   Only Confirm sends the move.
 - One-shot requests have a 20-second deadline. Event and game streams reconnect
   after 30 seconds without a line or keepalive, so a half-open TCP connection
-  cannot silently freeze the board.
+  cannot silently freeze the board. A stream lost to the tablet sleeping
+  reconnects at once on wake; only streams that fail while awake back off.
 
 ---
 
