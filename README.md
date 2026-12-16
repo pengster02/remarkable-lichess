@@ -333,7 +333,10 @@ To run the emulator:
 - Docker
 - Clones of [`rm-appload`](https://github.com/asivery/rm-appload) and
   [`xovi`](https://github.com/asivery/xovi) beside this repository, or
-  `APPLOAD_HOST` / `XOVI_HOST` pointing at them
+  `APPLOAD_HOST` / `XOVI_HOST` pointing at them. The emulator image ships Qt
+  6.4, and current AppLoad needs two lines changed for it; the image builds
+  AppLoad from a copy with those changes (`docker/local-pc/build-appload.sh`)
+  and never edits your clone.
 
 To deploy to hardware:
 

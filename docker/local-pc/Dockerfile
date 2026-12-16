@@ -51,9 +51,10 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 
 WORKDIR /opt
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY build-appload.sh /usr/local/bin/build-appload.sh
 COPY check-display.py /usr/local/bin/check-display.py
 COPY seed-token.sh /usr/local/bin/seed-token.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/build-appload.sh
 
 EXPOSE 6080
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

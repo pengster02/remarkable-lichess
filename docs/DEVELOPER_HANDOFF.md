@@ -104,6 +104,14 @@ the token from standard input and writes it to the private config volume.
 The main emulator mounts the app's `backend/` and `frontend/` directories
 read-only. The checkout root stays on the host. Cargo and RCC output go to the
 emulator's build volume. [README instructions](../README.md#run-locally)
+AppLoad itself is built by `docker/local-pc/build-appload.sh` from an
+update-only copy in that volume, so the clone is never edited. The copy
+makes two of AppLoad's lines safe for the image's Qt 6.4:
+`QQuickItem::setFocusPolicy` (Qt 6.7) is guarded by a version check, and the
+launcher's `for…of` over `library.applications` becomes an index loop.
+Without the second change, launching the app by name stops on a `TypeError`.
+Each change applies only while the original line is there, and a rebuild
+with nothing new compiles nothing.
 
 For a quick frontend-only redeploy into an already running emulator:
 
