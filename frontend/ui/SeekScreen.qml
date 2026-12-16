@@ -57,6 +57,15 @@ Rectangle {
     readonly property bool connectingMatch: (pendingAction === "seek" && postingSeekDays === 0) ||
         pendingAction === "challenge"
     readonly property bool trackingDirectChallenge: pendingAction === "challenge" || waitingChallengeGameId.length > 0
+    // Whether the challenge waited on is by correspondence, captured at
+    // submission: the hidden form can change underneath.
+    property bool waitingChallengeByCorrespondence: false
+    // The backend withdraws a real-time challenge the player leaves before
+    // Lichess settles it: lila would keep it acceptable as Offline for three
+    // hours. A correspondence challenge stays open for Lichess's two weeks,
+    // and so does one whose connection was lost, as its game may have started.
+    readonly property bool leavingWithdrawsChallenge: trackingDirectChallenge &&
+        !waitingChallengeByCorrespondence && !challengeConnectionError
     readonly property bool creatingMatch: pendingAction === "open" || pendingAction === "computer"
     readonly property bool canCancelMatch: matchRequestId > 0 && (connectingMatch || waiting)
     readonly property bool showingSetup: !waiting && !connectingMatch && !seekEnded
@@ -784,6 +793,7 @@ Rectangle {
             (startFenApplies && !chess960 ? " · From Position" : "")
         waitingLabel = "Sending challenge…"
         formError = ""
+        waitingChallengeByCorrespondence = correspondenceActive
         pendingAction = "challenge"
         backendSender(Object.assign({
             type: "CreateChallenge",
@@ -1524,7 +1534,9 @@ Rectangle {
                 objectName: "stopWaitingHint"
                 width: parent.width
                 visible: seekScreen.canCancelMatch && seekScreen.trackingDirectChallenge
-                text: "If you stop waiting, your opponent may still accept. Check Home for the game."
+                text: seekScreen.leavingWithdrawsChallenge
+                    ? "Cancelling withdraws the challenge on Lichess."
+                    : "If you stop waiting, your opponent may still accept. Check Home for the game."
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 font.family: theme.fontFamily
@@ -1567,9 +1579,10 @@ Rectangle {
         AppButton {
             objectName: "cancelMatchButton"
             width: parent.width
-            // Closing the local request leaves a brief acceptance window.
-            // "Cancel" implies server confirmation, and the cancel API can abort a game.
-            text: seekScreen.trackingDirectChallenge ? "Stop waiting" : "Cancel"
+            // Leaving a challenge Lichess keeps open only stops waiting; the
+            // friend may still accept it.
+            text: !seekScreen.trackingDirectChallenge ? "Cancel"
+                : seekScreen.leavingWithdrawsChallenge ? "Cancel challenge" : "Stop waiting"
             visible: seekScreen.canCancelMatch
             onClicked: if (!queuedSendGuard.running) seekScreen.cancelWaiting()
         }

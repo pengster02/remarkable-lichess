@@ -9034,9 +9034,12 @@ TestCase {
         verify(first > 0)
         var cancel = findChild(seek, "cancelMatchButton")
         verify(cancel && cancel.visible && cancel.enabled)
-        compare(cancel.text, data.direct ? "Stop waiting" : "Cancel")
+        // The backend withdraws a real-time challenge left before Lichess
+        // settles it, even one still being sent.
+        compare(cancel.text, data.direct ? "Cancel challenge" : "Cancel")
         var hint = findChild(seek, "stopWaitingHint")
         compare(hint.visible, data.direct)
+        if (data.direct) compare(hint.text, "Cancelling withdraws the challenge on Lichess.")
         verify(!findChild(seek, "findOpponentButton").visible)
         tryVerify(function() {
             return cancel.mapToItem(pager, 0, 0).y >= 0 &&
@@ -9060,7 +9063,7 @@ TestCase {
         compare(seek.formError, "")
         endpoint.reply({type: createdType, game_id: "current", request_id: second})
         verify(seek.waiting)
-        compare(cancel.text, data.direct ? "Stop waiting" : "Cancel")
+        compare(cancel.text, data.direct ? "Cancel challenge" : "Cancel")
         compare(hint.visible, data.direct)
     }
 
@@ -9224,9 +9227,14 @@ TestCase {
         endpoint.reply({type: "ChallengeCreated", game_id: "direct01", request_id: request})
         var lost = {type: "ChallengeResolved", game_id: "direct01", request_id: request,
                     error: "Lost the challenge connection.", connection_lost: true}
-        endpoint.reply(lost)
         var stopWaiting = findChild(screen.item, "cancelMatchButton")
+        compare(stopWaiting.text, "Cancel challenge")
+        // A lost connection leaves the challenge open on Lichess, as its game
+        // may have started: leaving now only stops waiting.
+        endpoint.reply(lost)
         compare(stopWaiting.text, "Stop waiting")
+        compare(findChild(screen.item, "stopWaitingHint").text,
+                "If you stop waiting, your opponent may still accept. Check Home for the game.")
         stopWaiting.clicked()
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
                 {type: "CancelMatch", request_id: request})
