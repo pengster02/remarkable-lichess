@@ -2229,6 +2229,7 @@ fn a_sign_out_during_a_slow_revocation_still_signs_out() {
 /// A sign-out's revocation fails only once the app has reloaded and another
 /// account has signed in: no sign-in screen is left to say so, and the token
 /// is still live at Lichess. The next sign-out says it, and only that one.
+/// A 401 counts as revoked only for "No such token".
 #[cfg(feature = "test-endpoint")]
 fn a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out() {
     const REVOKE: &str = "DELETE /api/token";
@@ -2262,6 +2263,15 @@ fn a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out() {
     assert_eq!(sign_out(&mut frontend), false, "the first token is still live at Lichess");
     sign_in(&mut frontend, 761);
     assert_eq!(sign_out(&mut frontend), true, "told once");
+
+    // A 401 is a revoked token only when Lichess has no such token: a closed
+    // account's keeps its token (OAuthServer.auth), live if it is reopened.
+    lichess.route(REVOKE, 401, json!({"error": "No such user"}));
+    sign_in(&mut frontend, 762);
+    assert_eq!(sign_out(&mut frontend), false, "a closed account's token is kept at Lichess");
+    lichess.route(REVOKE, 401, json!({"error": "No such token"}));
+    sign_in(&mut frontend, 763);
+    assert_eq!(sign_out(&mut frontend), true, "a token Lichess no longer has");
     drop((frontend, lichess));
 }
 

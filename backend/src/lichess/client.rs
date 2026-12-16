@@ -756,16 +756,27 @@ impl LichessClient {
     }
 
     /// DELETE /api/token revokes the bearer token of the request itself, so a
-    /// signed-out tablet leaves no working credential at Lichess. A 401 means
-    /// Lichess already refuses the token, which is the same outcome. Redirects
-    /// are refused: the credential must not travel to another host.
+    /// signed-out tablet leaves no working credential at Lichess. A 401 "No
+    /// such token" means Lichess no longer has it, which is the same outcome.
+    /// Any other 401 keeps it: lila authenticates before deleting, and a
+    /// disabled account ("No such user") or one that must confirm its email
+    /// is refused with the token kept (OAuthServer.auth), to work again if
+    /// the account is reopened. Redirects are refused: the credential must
+    /// not travel to another host.
     pub async fn revoke_token(&self) -> Result<()> {
         let request = self.bearer(self.no_redirect_http.delete(format!("{}/api/token", self.base_url)))
             .timeout(self.request_timeout.min(TOKEN_REVOKE_TIMEOUT));
-        let response = self.send_with_logging("revoke_token", request).await?;
+        let mut response = self.send_with_logging("revoke_token", request).await?;
         let status = response.status();
-        if status.is_success() || status == reqwest::StatusCode::UNAUTHORIZED {
+        if status.is_success() {
             return Ok(());
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            let reason = read_error_reason(&mut response).await;
+            if reason.as_deref() == Some("No such token") {
+                return Ok(());
+            }
+            return Err(http_response_error("revoke_token", status, reason));
         }
         Err(http_response_error("revoke_token", status, None))
     }
@@ -2195,13 +2206,31 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("DELETE"))
             .and(path("/api/token"))
-            .respond_with(ResponseTemplate::new(401).set_body_string("No such token"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({"error": "No such token"})))
             .expect(1)
             .mount(&server)
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         client.revoke_token().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn revoking_a_token_lichess_keeps_for_a_disabled_account_fails() {
+        // lila authenticates the revocation first: a closed account's or an
+        // unconfirmed email's 401 leaves the token stored (OAuthServer.auth).
+        for reason in ["No such user", "Please check your email for a confirmation link"] {
+            let server = MockServer::start().await;
+            Mock::given(method("DELETE"))
+                .and(path("/api/token"))
+                .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({"error": reason})))
+                .mount(&server)
+                .await;
+            let client = LichessClient::with_base_url("test-token".into(), server.uri());
+            let error = client.revoke_token().await.unwrap_err();
+            assert_eq!(error.downcast_ref::<HttpResponseError>().unwrap().status, reqwest::StatusCode::UNAUTHORIZED);
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
+        }
     }
 
     #[tokio::test]

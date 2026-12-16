@@ -149,15 +149,17 @@ lichess.org and its opening explorer:
   revoked before the app closes, a token from a QR trade still under way when
   the app closes revoked, a sign-out during a slow revocation after a reload
   and another sign-in, a revocation that fails after a reload and another
-  sign-in reported at the next sign-out, settings kept across a restart, a
-  first sign-in starting from the account's Lichess preferences, an outage at
-  start-up, a reload during the sign-in check, a revoked token, a rate-limited
-  sign-in or token check (another account still signs in, a wait that holds
-  one account says so and outlasts another account's, a mistyped token is
-  still refused, and a limit answered after a sign-out or a cancelled sign-in
-  still holds), storage that cannot be read or written (at sign-out too), a
-  copy of a token a crash left mid-save removed at start-up, the emulator's
-  token-only sign-in while Lichess is unreachable.
+  sign-in reported at the next sign-out, a closed account's sign-out not told
+  its token is revoked (Lichess keeps it; only "No such token" counts),
+  settings kept across a restart, a first sign-in starting from the account's
+  Lichess preferences, an outage at start-up, a reload during the sign-in
+  check, a revoked token, a rate-limited sign-in or token check (another
+  account still signs in, a wait that holds one account says so and outlasts
+  another account's, a mistyped token is still refused, and a limit answered
+  after a sign-out or a cancelled sign-in still holds), storage that cannot be
+  read or written (at sign-out too), a copy of a token a crash left mid-save
+  removed at start-up, the emulator's token-only sign-in while Lichess is
+  unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once
