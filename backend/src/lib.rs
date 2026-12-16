@@ -19,6 +19,8 @@ mod boot_clock;
 
 #[cfg(any(feature = "transport", test))]
 pub mod credentials;
+#[cfg(any(feature = "transport", test))]
+mod lost_challenges;
 
 #[cfg(feature = "transport")]
 pub mod backend_app;

@@ -424,7 +424,7 @@ impl GameActionRequest {
 
 // Keep the original clock fields for older frontends. A nested replacement
 // would drop them, and formatted strings would make units and localization opaque.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ChallengeTimeControlKind {
     Clock,
@@ -474,8 +474,9 @@ pub struct ChallengeInfo {
     pub rematch_of: Option<String>,
 }
 
-// A challenge the account sent that Lichess still holds open.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+// A challenge the account sent that Lichess still holds open. Read back
+// from disk for a lost one (lost_challenges).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OutgoingChallenge {
     pub id: String,
     // Who it was sent to; absent for an open challenge (a link anyone can
@@ -486,9 +487,9 @@ pub struct OutgoingChallenge {
     pub opponent_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opponent_rating: Option<u32>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opponent_provisional: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
     // The side the account asked for: "white", "black" or "random"; from a
     // position, the side drawn for a random choice.

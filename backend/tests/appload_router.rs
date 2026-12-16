@@ -68,6 +68,7 @@ fn main() {
             signing_out_withdraws_a_challenge_lichess_creates_meanwhile,
             home_lists_and_withdraws_challenges_the_account_sent,
             a_token_without_challenge_read_still_withdraws_a_lost_challenge,
+            a_lost_challenge_is_withdrawn_after_a_restart,
             a_full_playing_list_says_more_games_are_on_lichess,
             switching_accounts_lets_a_move_on_its_way_be_answered,
             switching_accounts_keeps_a_left_action_s_limit_to_its_account,
@@ -1333,6 +1334,80 @@ fn a_token_without_challenge_read_still_withdraws_a_lost_challenge() {
             && replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "nr000002")
     }));
     assert!(!has_type(&replies, "PendingChallenges"), "{replies:#?}");
+}
+
+/// A real-time challenge whose connection drops stays acceptable on Lichess
+/// for three hours. Closed before Lichess could be reached, the app takes
+/// the withdrawal up again at the account's next sign-in, and Home lists the
+/// challenge until then.
+#[cfg(feature = "test-endpoint")]
+fn a_lost_challenge_is_withdrawn_after_a_restart() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const SHOW: &str = "GET /api/challenge/lr000001/show";
+    const CANCEL: &str = "POST /api/challenge/lr000001/cancel";
+    const KEPT: &str = "lost-challenges.json";
+    let (lichess, mut frontend) = signed_in("lost-restart");
+    lichess.route(SHOW, 500, json!({"error": "down"}));
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": true, "color": "black", "request_id": 9295,
+    }));
+    lichess.push(FRIEND, json!({"id": "lr000001", "url": "https://lichess.org/lr000001", "status": "created",
+        "destUser": {"id": "friend", "name": "Friend"}}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "lr000001")
+    });
+    lichess.close(FRIEND);
+    frontend.read_until("the lost challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "lr000001")
+    });
+    lichess.wait_for_request(SHOW);
+    // Its token refused at the next try (signed out elsewhere, say): kept
+    // all the same, for the account's next sign-in.
+    lichess.route(SHOW, 401, json!({"error": "No such token"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lichess.requests().iter().filter(|request| request.as_str() == SHOW).count() < 2 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let saved_dir = frontend.config_dir().to_owned();
+    let kept = std::fs::read_to_string(saved_dir.join(KEPT)).unwrap_or_default();
+    assert!(kept.contains("lr000001") && kept.contains(r#""account":"me""#), "{kept}");
+
+    // Closed before Lichess answered; started again once it can.
+    let url = lichess.url();
+    let mut restarted = Frontend::start_with("lost-restart-again", |dir| {
+        for file in ["token", KEPT] {
+            std::fs::copy(saved_dir.join(file), dir.join(file)).unwrap();
+        }
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    drop(frontend);
+    lichess.route(SHOW, 200, json!({"id": "lr000001", "status": "offline"}));
+    lichess.hold_next(CANCEL);
+    restarted.send_raw(NEW_COORDINATOR, "");
+    restarted.read_until("the saved sign-in after a restart", |replies| has_type(replies, "TokenVerified"));
+    lichess.wait_for_request(CANCEL);
+    restarted.send(json!({"type": "RequestChallenges"}));
+    let listed = |reply: &Value| reply["type"] == "PendingChallenges"
+        && reply["outgoing"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == "lr000001"));
+    let replies = restarted.read_until("the kept challenge on Home", |replies| replies.iter().any(listed));
+    let row = replies.iter().find(|reply| listed(reply)).unwrap()["outgoing"][0].clone();
+    assert_eq!((&row["opponent"], &row["your_color"], &row["rated"]), (&json!("Friend"), &json!("black"), &json!(true)), "{row}");
+    lichess.release(CANCEL);
+    let gone = |reply: &Value| reply["type"] == "PendingChallenges"
+        && !reply["outgoing"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == "lr000001"));
+    restarted.read_until("the withdrawn challenge", |replies| replies.iter().any(gone));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while restarted.config_dir().join(KEPT).exists() {
+        assert!(Instant::now() < deadline, "the withdrawn challenge is no longer kept");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let cancels = lichess.requests().iter().filter(|request| request.as_str() == CANCEL).count();
+    assert_eq!(cancels, 1, "{:#?}", lichess.requests());
 }
 
 /// Lichess lists at most 50 games in progress, with a count of every game on
