@@ -11558,9 +11558,9 @@ TestCase {
         if (stays) verify(findChild(home, "homeWithdrawChallenge").enabled)
     }
 
-    // A withdrawal holds invitation answers back as another answer does, and
-    // a list naming an incoming invitation with the sent id keeps both lists'
-    // filtering apart from the other's rows.
+    // A withdrawal holds invitation answers back as another answer does; its
+    // reply ends only it, and a list read before the cancel brings back the
+    // sent row but leaves the invitation beside it.
     function test_aWithdrawalInFlightHoldsInvitationAnswers() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item

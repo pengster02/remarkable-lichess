@@ -131,7 +131,9 @@ Rectangle {
         : moreGamesOnLichess ? "Lichess lists " + lichessPlayingLimit + " games at a time, so some may not be shown."
         : ""
     property string challengesError: ""
-    readonly property bool showingLastLoadedChallenges: challengesError.length > 0 && pendingChallenges.length > 0
+    // Either list, invitations or what the account sent, still on screen.
+    readonly property bool listingChallenges: pendingChallenges.length > 0 || sentChallenges.length > 0
+    readonly property bool showingLastLoadedChallenges: challengesError.length > 0 && listingChallenges
     property bool challengesRetryable: true
     property bool challengeListCoolingDown: false
     property bool challengeRetryPending: false
@@ -629,7 +631,7 @@ Rectangle {
                         text: homeScreen.challengeRefreshPaused
                             ? (homeScreen.challengeCooldownMessage || "Challenge updates will resume automatically.")
                             : homeScreen.challengeRefreshInFlight
-                                ? (homeScreen.pendingChallenges.length > 0 ? "Showing the last loaded challenges." : "")
+                                ? (homeScreen.listingChallenges ? "Showing the last loaded challenges." : "")
                             : homeScreen.challengesError + (homeScreen.showingLastLoadedChallenges
                                 ? "\nShowing the last loaded challenges." : "")
                         visible: text.length > 0
@@ -1217,7 +1219,12 @@ Rectangle {
                 : null
         } else if (msg.type === "ChallengesLoadFailed") {
             homeScreen.challengesRetryable = msg.retryable !== false
-            if (!homeScreen.challengesRetryable) homeScreen.pendingChallenges = []
+            // A read Lichess refuses (no challenge permission) leaves the
+            // backend no list, and Home none to act on.
+            if (!homeScreen.challengesRetryable) {
+                homeScreen.pendingChallenges = []
+                homeScreen.sentChallenges = []
+            }
             homeScreen.challengesError = msg.retry_after_ms > 0
                 ? ""
                 : msg.message || "Couldn't load challenges."

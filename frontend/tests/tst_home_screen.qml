@@ -47,6 +47,7 @@ TestCase {
         home.actionError = ""
         home.pendingInvitation = null
         home.pendingChallenges = []
+        home.sentChallenges = []
         home.ongoingGames = []
         home.ratings = []
         home.ratingsLoadPending = false
@@ -320,6 +321,28 @@ TestCase {
         home.handleMessage({type: "PendingChallenges", challenges: []})
         home.challengesLoading = false
         verify(!status.visible)
+    }
+
+    // Challenges the account sent are a listed challenge too: a failed read
+    // keeps them with the note, and a refused one takes them away.
+    function test_sentChallengesFollowTheChallengeReads() {
+        home.handleMessage({type: "PendingChallenges", challenges: [], outgoing: [{id: "sent01", opponent: "Owl"}]})
+        var error = "Couldn't load challenges. Retry when connected."
+        home.handleMessage({type: "ChallengesLoadFailed", message: error})
+        var status = findChild(home, "challengeListStatusCard")
+        var message = findChild(status, "challengeListWaitMessage")
+        compare(status.title, "Challenge refresh failed")
+        compare(message.text, error + "\nShowing the last loaded challenges.")
+        home.challengeRetryPending = true
+        compare(status.title, "Refreshing challenges")
+        compare(message.text, "Showing the last loaded challenges.")
+        home.challengeRetryPending = false
+        verify(findChild(home, "homeWithdrawChallenge").enabled)
+        home.handleMessage({type: "ChallengesLoadFailed", retryable: false,
+                            message: "Sign in with Read challenges permission."})
+        compare(home.sentChallenges.length, 0)
+        verify(!findChild(home, "homeSentChallengesSection").visible)
+        compare(status.title, "Challenges unavailable")
     }
 
     function test_missingChallengePermissionKeepsGameRefreshAvailable() {
