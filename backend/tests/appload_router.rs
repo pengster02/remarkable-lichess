@@ -5970,6 +5970,10 @@ fn a_long_session_keeps_its_memory_flat(cycles: usize) {
     let closed = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {GAME}")).count();
     let warm = cycles.min(50);
     let mut settled_rss = 0;
+    let mut settled_fds = 0;
+    let open_fds = |frontend: &Frontend| {
+        std::fs::read_dir(format!("/proc/{}/fd", frontend.child.id())).map_or(0, |entries| entries.count())
+    };
     let started = Instant::now();
     for cycle in 0..cycles {
         let mut board = resume(&lichess, &mut frontend, &moves, human());
@@ -5991,16 +5995,19 @@ fn a_long_session_keeps_its_memory_flat(cycles: usize) {
         }
         if cycle + 1 == warm {
             settled_rss = rss_kib(&frontend);
+            settled_fds = open_fds(&frontend);
         }
         if (cycle + 1) % 1000 == 0 {
-            println!("soak: RSS {} KiB after {} cycles", rss_kib(&frontend), cycle + 1);
+            println!("soak: RSS {} KiB, {} open files after {} cycles", rss_kib(&frontend), open_fds(&frontend), cycle + 1);
         }
     }
-    let final_rss = rss_kib(&frontend);
-    println!("soak: {cycles} cycles in {:?}; RSS {settled_rss} KiB after {warm}, {final_rss} KiB at the end",
-        started.elapsed());
+    let (final_rss, final_fds) = (rss_kib(&frontend), open_fds(&frontend));
+    println!("soak: {cycles} cycles in {:?}; RSS {settled_rss} KiB after {warm}, {final_rss} KiB at the end; \
+        {settled_fds} then {final_fds} open files", started.elapsed());
     frontend.assert_alive("after the soak");
     assert!(final_rss < settled_rss + 4 * 1024, "memory grew from {settled_rss} KiB to {final_rss} KiB");
+    // Each stream wait opens a timer (wake_timer): none may be left open.
+    assert!(final_fds <= settled_fds + 8, "open files grew from {settled_fds} to {final_fds}");
 }
 
 #[cfg(feature = "test-endpoint")]

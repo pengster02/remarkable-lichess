@@ -263,7 +263,8 @@ SCENARIO_FROM=30001 SCENARIO_CASES=50000 cargo test --release --lib scenarios
 A long session on the tablet has its own run, outside the suite:
 `ROUTER_SOAK=<cycles>` makes the router opening a game, playing a move,
 reading Home and leaving, over and over, then compares the backend's
-resident memory after the first 50 cycles with the end. A 12,000-cycle run
+resident memory and open files after the first 50 cycles with the end (each
+stream wait opens a timer, so a leak shows there). A 12,000-cycle run
 grew about 0.8 MiB, levelling off: allocator settling, not a game kept per
 visit (with `MALLOC_ARENA_MAX=1` it is flat from 6,000 cycles on).
 
