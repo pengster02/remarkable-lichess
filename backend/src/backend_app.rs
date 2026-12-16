@@ -146,7 +146,8 @@ impl StreamReconnectDelay {
 #[derive(Default)]
 struct StreamDelivery {
     received_for: Duration,
-    // The last line's arrival on the monotonic clock and on the boot clock.
+    // The connection or its last line, on the monotonic clock and on the
+    // boot clock: a sleep before the first line counts too.
     last_line: Option<(Instant, Instant)>,
 }
 
@@ -154,6 +155,10 @@ struct StreamDelivery {
 const SLEEP_NOTICED: Duration = Duration::from_secs(2);
 
 impl StreamDelivery {
+    fn connected() -> Self {
+        Self { received_for: Duration::ZERO, last_line: Some((Instant::now(), crate::boot_clock::now())) }
+    }
+
     fn line(&mut self, connected_at: Instant) {
         self.received_for = connected_at.elapsed();
         self.last_line = Some((Instant::now(), crate::boot_clock::now()));
@@ -1695,8 +1700,25 @@ fn revocation_out() -> Option<RevocationOut> {
     REVOCATIONS_OUT.clone().try_read_owned().ok()
 }
 
+// What a creation leaves to withdraw at Lichess (a real-time challenge
+// dropped unresolved, a computer game or link no one claimed) holds a read
+// guard from the creation's start until the withdrawal is answered: a
+// sign-out or switch revokes the token only after, or the withdrawal would
+// meet a revoked token and leave the challenge open; exit waits for it too.
+static WITHDRAWALS_OUT: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> = std::sync::LazyLock::new(Default::default);
+type WithdrawalOut = tokio::sync::OwnedRwLockReadGuard<()>;
+
+fn withdrawal_out() -> Option<WithdrawalOut> {
+    WITHDRAWALS_OUT.clone().try_read_owned().ok()
+}
+
+async fn withdrawals_answered() {
+    drop(WITHDRAWALS_OUT.write().await);
+}
+
 async fn wait_for_revocations() {
-    if tokio::time::timeout(REVOCATION_EXIT_WAIT, REVOCATIONS_OUT.write()).await.is_err() {
+    // A sign-out may first wait for what its board had sent.
+    if tokio::time::timeout(REVOCATION_EXIT_WAIT + SENT_BOARD_REQUEST_WAIT, REVOCATIONS_OUT.write()).await.is_err() {
         log::warn!("exiting before a token revocation finished");
     }
 }
@@ -1941,6 +1963,7 @@ struct MoveSubmission {
     // Where the answer goes for a board of this game opened after this one
     // is left, by account.
     memories: Option<(String, GameMemories)>,
+    signed_in: SignedInAccount,
 }
 
 // Keep the typed HTTP failure until the worker decides its scope. Formatting
@@ -2220,6 +2243,7 @@ pub struct LichessBackend {
     // What the board had sent when its account was signed out, for the
     // sign-out to see answered before it revokes the token.
     sent_at_sign_out: Vec<tokio::task::JoinHandle<()>>,
+    signed_in: SignedInAccount,
     // Switching actions or games can repeat a wait scoped to one operation.
     // Sharing the wait with moves would interfere with play during the pause.
     game_action_cooldown: HeaderRetryCooldown,
@@ -2291,6 +2315,7 @@ impl LichessBackend {
             game_action: None,
             left_requests: Vec::new(),
             sent_at_sign_out: Vec::new(),
+            signed_in: SignedInAccount::default(),
             game_action_cooldown: HeaderRetryCooldown::default(),
             game_stream: None,
             chat_presets: SentPresets::default(),
@@ -2402,6 +2427,7 @@ impl LichessBackend {
         // account settles that account's log, not this one.
         self.chat_presets = self.account_chat_presets.entry(my_id.clone()).or_default().clone();
         self.client = Some(client);
+        self.signed_in.set(Some(my_id.clone()));
         self.my_id = Some(my_id);
         self.username = Some(username.clone());
         self.send(replier, &BackendMessage::TokenVerified {
@@ -3607,6 +3633,7 @@ impl LichessBackend {
     async fn clear_authenticated_account(&mut self) {
         self.stop_account_activity().await;
         self.client = None;
+        self.signed_in.set(None);
         self.my_id = None;
         self.username = None;
     }
@@ -3714,20 +3741,16 @@ impl LichessBackend {
         let presets = self.chat_presets.clone();
         let replier = replier.clone();
         let write_lock = self.write_lock.clone();
+        let (signed_in, account_id) = (self.signed_in.clone(), self.my_id.clone());
         // Not tied to the board: a preset tapped just before leaving still
         // goes, within the one-shot request deadline.
         tokio::spawn(async move {
             match settle_chat(&client, game_id, preset, &presets).await {
-                Some(reply) => {
-                    // The answer settles the account's own log either way;
-                    // on screen it would be filed under an account signed in since.
-                    let backend = replier.backend.lock().await;
-                    if backend.account_stream.as_ref()
-                        .is_some_and(|account| Arc::ptr_eq(&account.credential_rejected, &credential_rejected))
-                    {
-                        send_locked(&replier, &write_lock, &reply);
-                    }
-                }
+                // The answer settles the account's own log either way; on
+                // screen it would be filed under another account signed in since.
+                Some(reply) => if signed_in.is(account_id.as_deref()) {
+                    send_locked(&replier, &write_lock, &reply);
+                },
                 None => report_account_rejection(&replier, &credential_rejected),
             }
         });
@@ -3821,12 +3844,13 @@ impl LichessBackend {
         let cooldown = self.game_action_cooldown.clone();
         let memories = self.game_memory.clone();
         let account_id = self.my_id.clone();
+        let signed_in = self.signed_in.clone();
         self.game_action = Some(tokio::spawn(async move {
             // A settled or abandoned action still runs to Lichess's answer:
             // aborting a sent request would not unsend it, only lose word of it.
             let result = async {
                 if let Some(wait) = claim_wait {
-                    tokio::time::sleep(wait).await;
+                    crate::wake_timer::sleep(wait).await;
                 }
                 if let Some(offer) = offer {
                     // Recheck at dispatch after yielding to the stream.
@@ -3841,7 +3865,8 @@ impl LichessBackend {
                     return Err(GameActionFailure::CoolingDown(remaining, reason, true));
                 }
                 post(client, game_id.clone()).await.map_err(|error| {
-                    if let Some((remaining, reason)) = cooldown.start_wait(&error) {
+                    let still_signed_in = signed_in.is(account_id.as_deref());
+                    if let Some((remaining, reason)) = cooldown.start_wait(&error).filter(|_| still_signed_in) {
                         // Record and publish before the Board can settle this action.
                         send_locked(&replier, &write_lock, &game_action_wait(remaining, reason));
                         GameActionFailure::CoolingDown(remaining, reason, false)
@@ -3996,6 +4021,7 @@ impl LichessBackend {
                 request,
                 canceled,
                 memories: self.my_id.clone().map(|account_id| (account_id, self.game_memory.clone())),
+                signed_in: self.signed_in.clone(),
             }
         };
         // Only a settled request can reach here with an earlier task still present.
@@ -4632,11 +4658,14 @@ async fn verify_sign_in(
 /// second before it posts.
 const SENT_BOARD_REQUEST_WAIT: Duration = Duration::from_secs(22);
 
+/// Waits for what the account's board had sent, and for what its game
+/// creation left to withdraw, before its token is revoked.
 async fn finish_sent_board_requests(mut sent: Vec<tokio::task::JoinHandle<()>>) {
     let answered = async {
         for task in &mut sent {
             let _ = task.await;
         }
+        withdrawals_answered().await;
     };
     if crate::wake_timer::timeout(SENT_BOARD_REQUEST_WAIT, answered).await.is_err() {
         log::warn!("a move or board action sent before a sign-out was not answered in time");
@@ -4696,6 +4725,7 @@ async fn read_account_events(
         }
         if let Ok(mut lines) = response {
             let connected_at = Instant::now();
+            delivery = StreamDelivery::connected();
             let mut previewed_games = HashSet::new();
             while let Ok(Some(line)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {
                 delivery.line(connected_at);
@@ -5934,8 +5964,14 @@ mod stream_delivery_tests {
 
     #[test]
     fn a_stream_the_tablet_slept_on_counts_as_one_that_lasted() {
-        let mut delivery = StreamDelivery::default();
+        // A sleep before the first line counts too.
+        let mut delivery = StreamDelivery::connected();
         assert_eq!(delivery.received_for(), Duration::ZERO, "nothing delivered");
+        let (at, by_boot_clock) = delivery.last_line.unwrap();
+        delivery.last_line = Some((at, by_boot_clock.checked_sub(Duration::from_secs(60)).unwrap()));
+        assert_eq!(delivery.received_for(), STREAM_IDLE_TIMEOUT);
+        let mut delivery = StreamDelivery::default();
+        assert_eq!(delivery.received_for(), Duration::ZERO, "no connection");
         let connected_at = Instant::now().checked_sub(Duration::from_secs(14)).unwrap();
         delivery.line(connected_at);
         let awake = delivery.received_for();
@@ -7001,7 +7037,7 @@ async fn submit_move(
     cooldown: HeaderRetryCooldown,
     credential_rejected: Arc<AtomicBool>,
 ) {
-    let MoveSubmission { game_id, expected_moves, uci, request, mut canceled, memories } = submission;
+    let MoveSubmission { game_id, expected_moves, uci, request, mut canceled, memories, signed_in } = submission;
     let MoveRequest { request_id, from, to, promotion, .. } = request;
     let rejection = if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
         // A settled worker may have received a wait while the new move was being queued.
@@ -7016,8 +7052,9 @@ async fn submit_move(
             return;
         }
         let elapsed = submitted_at.elapsed();
+        let still_signed_in = signed_in.is(memories.as_ref().map(|(account_id, _)| account_id.as_str()));
         let rejection = response.err().map(|error| {
-            if let Some((remaining, reason)) = cooldown.start_wait(&error) {
+            if let Some((remaining, reason)) = cooldown.start_wait(&error).filter(|_| still_signed_in) {
                 // The Board can settle the move or close before this reply takes the session lock.
                 send_locked(&replier, &write_lock, &move_submission_wait(remaining, reason));
                 move_cooling_down(&game_id, request_id, remaining, reason, false)
@@ -7076,6 +7113,23 @@ async fn submit_move(
             session.cancel_move();
             log::warn!("couldn't apply accepted move locally: {error}");
         }
+    }
+}
+
+/// The signed-in account, readable without the backend's lock: a request
+/// still on its way when its account signed out or switched publishes and
+/// records no wait for the account after it. (Exit awaits such requests
+/// under that lock, so they cannot take it.)
+#[derive(Clone, Default)]
+struct SignedInAccount(Arc<std::sync::Mutex<Option<String>>>);
+
+impl SignedInAccount {
+    fn set(&self, account_id: Option<String>) {
+        *self.0.lock().expect("signed-in account lock poisoned") = account_id;
+    }
+
+    fn is(&self, account_id: Option<&str>) -> bool {
+        account_id.is_some() && self.0.lock().expect("signed-in account lock poisoned").as_deref() == account_id
     }
 }
 
@@ -7292,6 +7346,7 @@ async fn run_match_request(
     {
         let (client, kind, days, cooldowns) = (client.clone(), request.kind.clone(), request.days, cooldowns.clone());
         tokio::spawn(async move {
+            let _out = withdrawal_out();
             let created = match (&kind, days) {
                 (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
                     .create_correspondence_seek(days, *rated, *rating_range, chess960).await
@@ -7305,7 +7360,7 @@ async fn run_match_request(
                 (MatchKind::Direct { username, rated, color, fen }, days) => client
                     .create_challenge(username, clock, *rated, color, fen.as_deref(), chess960).await
                     .map(|(game_id, opponent_name, lines)| Created::Challenge(game_id.clone(), opponent_name, PendingChallenge {
-                        lines, id: game_id, withdraw_with: days.is_none().then(|| client.clone()),
+                        lines, id: game_id, withdraw_with: days.is_none().then(|| (client.clone(), withdrawal_out())),
                     })),
                 (MatchKind::Computer { level, color, fen }, _) => client
                     .challenge_ai(*level, clock, color, fen.as_deref(), chess960).await.map(Created::Computer),
@@ -7425,18 +7480,19 @@ enum Created {
 struct PendingChallenge {
     lines: LineStream,
     id: String,
-    withdraw_with: Option<LichessClient>,
+    withdraw_with: Option<(LichessClient, Option<WithdrawalOut>)>,
 }
 
 impl Drop for PendingChallenge {
     fn drop(&mut self) {
-        let Some(client) = self.withdraw_with.take() else { return };
+        let Some((client, out)) = self.withdraw_with.take() else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let id = std::mem::take(&mut self.id);
         runtime.spawn(async move {
             if let Err(error) = client.cancel_challenge(&id).await {
                 log::warn!("could not withdraw challenge {id}: {error:#}");
             }
+            drop(out);
         });
     }
 }
@@ -7680,6 +7736,7 @@ fn spawn_game_stream(
             }
             if let Ok(mut lines) = response {
                 let connected_at = Instant::now();
+                delivery = StreamDelivery::connected();
                 let mut readiness = GameStreamReadiness::AwaitingSnapshot(connected_at + STREAM_IDLE_TIMEOUT);
                 let mut opponent_departure = None;
                 let mut departure_expiry: Option<Instant> = None;
@@ -8180,7 +8237,13 @@ impl AppLoadBackend for LichessBackend {
                     let _ = task.await;
                 }
             };
-            let (board, ()) = tokio::join!(tokio::time::timeout(REVOCATION_EXIT_WAIT, board), wait_for_revocations());
+            let (board, (), withdrawn) = tokio::join!(
+                tokio::time::timeout(REVOCATION_EXIT_WAIT, board), wait_for_revocations(),
+                tokio::time::timeout(REVOCATION_EXIT_WAIT, withdrawals_answered()),
+            );
+            if withdrawn.is_err() {
+                log::warn!("exiting before a challenge or game was withdrawn at Lichess");
+            }
             if board.is_err() {
                 log::warn!("exiting before a move or board action was answered");
             }

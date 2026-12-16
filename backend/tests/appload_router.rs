@@ -63,6 +63,7 @@ fn main() {
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
+            signing_out_withdraws_a_challenge_before_revoking,
             a_full_playing_list_says_more_games_are_on_lichess,
             switching_accounts_lets_a_move_on_its_way_be_answered,
             a_computer_game_takes_back_but_offers_no_draw,
@@ -897,6 +898,42 @@ fn a_sign_out_lets_a_move_on_its_way_be_answered_first() {
     assert!(requests.iter().any(|request| request == REVOKE), "{requests:#?}");
 }
 
+/// Signing out while a real-time challenge waits: the challenge is withdrawn
+/// with the account's token before that token is revoked, so the withdrawal
+/// is not refused and the challenge left open for lila's three hours.
+#[cfg(feature = "test-endpoint")]
+fn signing_out_withdraws_a_challenge_before_revoking() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const CANCEL: &str = "POST /api/challenge/so1/cancel";
+    const REVOKE: &str = "DELETE /api/token";
+    let (lichess, mut frontend) = signed_in("sign-out-challenge");
+    lichess.stream(FRIEND);
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    lichess.hold(CANCEL);
+    lichess.route(REVOKE, 204, json!({}));
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 0,
+        "rated": false, "color": "random", "request_id": 9231,
+    }));
+    lichess.push(FRIEND, json!({"id": "so1", "url": "https://lichess.org/so1", "status": "created"}));
+    frontend.read_until("the challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "so1")
+    });
+    frontend.send(json!({"type": "LogOut"}));
+    lichess.wait_for_request(CANCEL);
+    let settle = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the withdrawal still out", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
+    assert!(!lichess.requests().iter().any(|request| request == REVOKE), "revoked before the withdrawal: {:#?}", lichess.requests());
+    lichess.release(CANCEL);
+    let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+    let signed_out = replies.iter().find(|reply| reply["type"] == "SignedOut").unwrap();
+    assert_eq!(signed_out["token_revoked"], true, "{signed_out}");
+    let requests = lichess.requests();
+    let at = |wanted: &str| requests.iter().position(|request| request == wanted).unwrap();
+    assert!(at(CANCEL) < at(REVOKE), "{requests:#?}");
+}
+
 /// Lichess lists at most 50 games in progress, with a count of every game on
 /// the player's move: a full list says more may be on Lichess, and how many
 /// on the player's move it left out.
@@ -923,7 +960,8 @@ fn a_full_playing_list_says_more_games_are_on_lichess() {
 
 /// Another account signs in while a move and a chat preset are on their way:
 /// the move still goes with the first account's token rather than being cut
-/// off, and neither answer reaches the other account's screen.
+/// off, and neither answer reaches the other account's screen, nor does the
+/// rate limit Lichess answered the move with.
 #[cfg(feature = "test-endpoint")]
 fn switching_accounts_lets_a_move_on_its_way_be_answered() {
     const MOVE: &str = "POST /api/board/game/g1/move/g1f3";
@@ -933,7 +971,7 @@ fn switching_accounts_lets_a_move_on_its_way_be_answered() {
     lichess.hold(CHAT);
     frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
     lichess.wait_for_request(CHAT);
-    lichess.route(MOVE, 200, json!({"ok": true}));
+    lichess.route(MOVE, 429, json!({"error": "Too many requests"}));
     lichess.hold(MOVE);
     frontend.send(json!({
         "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 9211,
@@ -952,6 +990,7 @@ fn switching_accounts_lets_a_move_on_its_way_be_answered() {
     let settle = Instant::now() + Duration::from_millis(500);
     let replies = frontend.read_until("the move answered", |_| Instant::now() >= settle);
     assert!(!has_type(&replies, "ChatSent") && !has_type(&replies, "ChatFailed"), "{replies:#?}");
+    assert!(!has_type(&replies, "MoveSubmissionCooldown"), "the first account's limit: {replies:#?}");
     let requests = lichess.requests();
     assert!(!requests.iter().any(|request| *request == format!("CLOSED {MOVE}")), "the move is cut off: {requests:#?}");
     assert!(!replies.iter().any(|reply| reply["type"] == "MoveSubmitted" || reply["type"] == "MoveRejected"),
@@ -5247,7 +5286,8 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     assert_eq!(posted(&lichess, FRIEND), 2, "{:#?}", lichess.requests());
     drop(frontend);
 
-    // A sign-out while the creation is out still keeps the limit Lichess
+    // A sign-out while the creation is out waits for its answer, as what it
+    // created is withdrawn with the token, and still keeps the limit Lichess
     // answers it with.
     let (lichess, mut frontend) = signed_in("creation-sign-out");
     lichess.route(AI, 429, json!({"error": "Too many requests"}));
@@ -5256,9 +5296,11 @@ fn game_creation_waits_out_maintenance_and_rate_limits() {
     lichess.wait_for_request(AI);
     lichess.route("DELETE /api/token", 204, json!({}));
     frontend.send(json!({"type": "LogOut"}));
-    frontend.read_until("the sign-out mid-creation", |replies| has_type(replies, "SignedOut"));
+    let settle = Instant::now() + Duration::from_millis(400);
+    let replies = frontend.read_until("the creation still out", |_| Instant::now() >= settle);
+    assert!(!has_type(&replies, "SignedOut"), "{replies:#?}");
     lichess.release(AI);
-    std::thread::sleep(Duration::from_millis(300));
+    frontend.read_until("the sign-out mid-creation", |replies| has_type(replies, "SignedOut"));
     frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 133}));
     reply_to(&mut frontend, "SignInReady", 133);
     frontend.send(json!({"type": "CompleteSignIn", "request_id": 133}));
