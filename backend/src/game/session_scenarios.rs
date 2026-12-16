@@ -506,8 +506,10 @@ fn alternate_spellings(fen: &str) -> Vec<String> {
 
 #[test]
 fn random_streams_keep_the_session_and_client_in_step() {
-    let cases: u64 = std::env::var("SCENARIO_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(120);
-    for seed in 1..=cases {
+    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(default);
+    // SCENARIO_FROM starts later, so a long run tries seeds the default never does.
+    let (first, cases) = (number("SCENARIO_FROM", 1), number("SCENARIO_CASES", 120));
+    for seed in first..first.saturating_add(cases) {
         run_case(seed);
     }
 }

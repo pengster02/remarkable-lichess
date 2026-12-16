@@ -200,6 +200,8 @@ pub struct GameState {
     pub wtakeback: bool,
     #[serde(default)]
     pub btakeback: bool,
+    // Only a deadline: a value the board cannot read costs it, not the frame.
+    #[serde(default, deserialize_with = "deserialize_optional_metadata")]
     pub expiration: Option<GameExpiration>,
 }
 
@@ -217,7 +219,9 @@ impl GameState {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct GameExpiration {
-    #[serde(rename = "idleMillis")]
+    // lila writes now minus the last move's time unclamped (JsonView
+    // expiration), so a clock step there can make it negative: just moved.
+    #[serde(rename = "idleMillis", deserialize_with = "deserialize_elapsed_millis")]
     pub idle_millis: u64,
     #[serde(rename = "millisToMove")]
     pub millis_to_move: u64,
@@ -1227,6 +1231,10 @@ where
     })
 }
 
+fn deserialize_elapsed_millis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    Ok(u64::try_from(i64::deserialize(deserializer)?).unwrap_or(0))
+}
+
 fn deserialize_optional_named_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1359,6 +1367,28 @@ pub struct ChallengeOpenJson {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expiration_lichess_dates_ahead_or_garbles_costs_only_the_deadline() {
+        let full = |expiration: &str| format!(
+            r#"{{"type":"gameFull","id":"abcd1234","variant":{{"key":"standard","name":"Standard"}},"speed":"rapid","rated":false,"initialFen":"startpos","clock":{{"initial":600000,"increment":0}},"white":{{"id":"myid"}},"black":{{"id":"oppid"}},"state":{{"type":"gameState","moves":"","wtime":600000,"btime":600000,"winc":0,"binc":0,"status":"started","expiration":{expiration}}}}}"#
+        );
+        let expiration_of = |expiration: &str| match crate::lichess::stream::parse_ndjson_line::<GameStreamMessage>(&full(expiration)) {
+            Some(GameStreamMessage::Full(full)) => full.state.expiration,
+            other => panic!("the snapshot was dropped for {expiration}: {other:?}"),
+        };
+        // lila's clock stepped back between the move and the frame.
+        assert_eq!(expiration_of(r#"{"idleMillis":-12,"millisToMove":30000}"#),
+            Some(GameExpiration { idle_millis: 0, millis_to_move: 30000 }));
+        assert_eq!(expiration_of(r#"{"idleMillis":7,"millisToMove":30000}"#),
+            Some(GameExpiration { idle_millis: 7, millis_to_move: 30000 }));
+        assert_eq!(expiration_of(r#"{"idleMillis":7,"millisToMove":-1}"#), None);
+        assert_eq!(expiration_of(r#""soon""#), None);
+        assert_eq!(expiration_of("null"), None);
+        let state = r#"{"type":"gameState","moves":"e2e4","wtime":598000,"btime":600000,"winc":0,"binc":0,"status":"started","expiration":{"idleMillis":-3,"millisToMove":30000}}"#;
+        assert!(matches!(crate::lichess::stream::parse_ndjson_line::<GameStreamMessage>(state),
+            Some(GameStreamMessage::State(GameState { expiration: Some(GameExpiration { idle_millis: 0, .. }), .. }))));
+    }
 
     #[test]
     fn parses_game_full_then_game_state() {

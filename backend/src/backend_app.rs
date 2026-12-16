@@ -1189,6 +1189,11 @@ impl MatchRequest {
             return Err("Lichess rates a Chess960 challenge only with a clock.");
         }
         if let Some(fen) = self.kind.start_fen() {
+            // lila starts a computer game from a sent position only in From
+            // Position (Config.fenGame): a Chess960 one it would swap unsaid.
+            if self.chess960() && matches!(self.kind, MatchKind::Computer { .. }) {
+                return Err("Lichess picks the computer's Chess960 start itself.");
+            }
             if self.chess960() {
                 // lila Variant.isValidInitialFen: one of the 960 starts, as
                 // Lichess writes it.
@@ -1421,6 +1426,8 @@ mod match_clock_tests {
         assert_eq!(seek.validate(), Ok(()));
         let mut computer = correspondence(MatchKind::Computer { level: 2, color: "white".into(), fen: Some(START.into()) }, 3);
         computer.variant = Some("chess960".into());
+        assert_eq!(computer.validate(), Err("Lichess picks the computer's Chess960 start itself."));
+        computer.kind = MatchKind::Computer { level: 2, color: "white".into(), fen: None };
         assert_eq!(computer.validate(), Ok(()));
     }
 
@@ -3210,7 +3217,7 @@ impl LichessBackend {
         let challenge_wait = matches!(request.kind, MatchKind::Direct { .. })
             .then(|| self.challenge_creation_cooldown.remaining_for(self.my_id.as_deref())).flatten()
             .map(|(remaining, reason)| (remaining, reason, None));
-        let wait = self.match_creation_waits.remaining_for(&request.kind).into_iter().chain(challenge_wait)
+        let wait = self.match_creation_waits.remaining_for(&request).into_iter().chain(challenge_wait)
             .max_by_key(|(remaining, ..)| *remaining);
         if let Some((remaining, reason, held_routes)) = wait {
             self.send(replier, &request.cooling_down(remaining, reason, held_routes));
@@ -6566,6 +6573,11 @@ async fn abort_task(task: &mut tokio::task::JoinHandle<()>) {
     let _ = task.await;
 }
 
+fn is_board_frame(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line)
+        .is_ok_and(|frame| matches!(frame["type"].as_str(), Some("gameState" | "gameFull")))
+}
+
 async fn next_stream_line(
     lines: &mut LineStream,
     idle_timeout: Duration,
@@ -6575,8 +6587,11 @@ async fn next_stream_line(
 }
 
 // The address-wide creation waits. An outage holds every route; a rate
-// limit holds the routes Lichess counts together: seeks and computer games
-// share setupPost, challenges and open links challenge.create.ip.
+// limit holds the routes Lichess counts together: real-time seeks and
+// computer games share setupPost, challenges and open links
+// challenge.create.ip. A correspondence seek counts in neither (lila
+// Setup.boardApiHook), so only a wait on every route holds it, and its own
+// rate limit, from no group's, is one.
 #[derive(Clone, Default)]
 struct MatchWaits {
     all: HeaderRetryCooldown,
@@ -6585,24 +6600,27 @@ struct MatchWaits {
 }
 
 impl MatchWaits {
-    fn routes_of(kind: &MatchKind) -> CreationRoutes {
+    fn routes_of(kind: &MatchKind, days: Option<u32>) -> Option<CreationRoutes> {
         match kind {
-            MatchKind::Seek { .. } | MatchKind::Computer { .. } => CreationRoutes::SeeksAndComputer,
-            MatchKind::Direct { .. } | MatchKind::Open { .. } => CreationRoutes::ChallengesAndLinks,
+            MatchKind::Seek { .. } if days.is_some() => None,
+            MatchKind::Seek { .. } | MatchKind::Computer { .. } => Some(CreationRoutes::SeeksAndComputer),
+            MatchKind::Direct { .. } | MatchKind::Open { .. } => Some(CreationRoutes::ChallengesAndLinks),
         }
     }
 
-    fn route(&self, kind: &MatchKind) -> &HeaderRetryCooldown {
-        match Self::routes_of(kind) {
-            CreationRoutes::SeeksAndComputer => &self.setups,
-            CreationRoutes::ChallengesAndLinks => &self.links,
+    fn route(&self, routes: Option<CreationRoutes>) -> &HeaderRetryCooldown {
+        match routes {
+            None => &self.all,
+            Some(CreationRoutes::SeeksAndComputer) => &self.setups,
+            Some(CreationRoutes::ChallengesAndLinks) => &self.links,
         }
     }
 
-    // The longest wait that holds this kind, with the routes it holds when it
-    // is a group's rather than an outage's.
-    fn remaining_for(&self, kind: &MatchKind) -> Option<(Duration, ReadWaitReason, Option<CreationRoutes>)> {
-        [(&self.all, None), (self.route(kind), Some(Self::routes_of(kind)))].into_iter()
+    // The longest wait that holds this request, with the routes it holds
+    // when it is a group's rather than every route's.
+    fn remaining_for(&self, request: &MatchRequest) -> Option<(Duration, ReadWaitReason, Option<CreationRoutes>)> {
+        let routes = Self::routes_of(&request.kind, request.days);
+        [(&self.all, None), (self.route(routes), routes)].into_iter()
             .filter_map(|(wait, routes)| wait.remaining_with_reason().map(|(remaining, reason)| (remaining, reason, routes)))
             .max_by_key(|(remaining, ..)| *remaining)
     }
@@ -6628,7 +6646,7 @@ struct MatchCooldowns {
 impl MatchCooldowns {
     // A challenge's rate limit is the challenger's own.
     fn start_wait(
-        &self, kind: &MatchKind, error: &anyhow::Error,
+        &self, kind: &MatchKind, days: Option<u32>, error: &anyhow::Error,
     ) -> Option<(Duration, ReadWaitReason, Option<CreationRoutes>)> {
         let wait = RetryWait::after_error(error)?;
         let held_routes = match (wait.reason, kind, self.account_id.clone()) {
@@ -6641,8 +6659,9 @@ impl MatchCooldowns {
                 None
             }
             (ReadWaitReason::RateLimited, ..) => {
-                self.waits.route(kind).set(wait);
-                Some(MatchWaits::routes_of(kind))
+                let routes = MatchWaits::routes_of(kind, days);
+                self.waits.route(routes).set(wait);
+                routes
             }
         };
         Some((wait.duration, wait.reason, held_routes))
@@ -6702,7 +6721,7 @@ async fn run_match_request(
                     .create_open_challenge(minutes, increment, *rated, chess960).await.map(Created::Open),
             };
             created.map_err(|error| {
-                let wait = if is_unauthorized(&error) { None } else { cooldowns.start_wait(&kind, &error) };
+                let wait = if is_unauthorized(&error) { None } else { cooldowns.start_wait(&kind, days, &error) };
                 (error, wait)
             })
         })
@@ -7058,7 +7077,13 @@ fn spawn_game_stream(
                     };
                     let Ok(Some(line)) = read else { break };
                     received_for = connected_at.elapsed();
-                    if let Some(msg) = parse_ndjson_line::<GameStreamMessage>(&line) {
+                    let parsed = parse_ndjson_line::<GameStreamMessage>(&line);
+                    // A board frame not read may hold a move: unless a readable
+                    // one follows, a fresh snapshot shows it.
+                    if parsed.is_none() && is_board_frame(&line) {
+                        readiness.schedule_resync(Instant::now());
+                    }
+                    if let Some(msg) = parsed {
                             let mut request_statuses = false;
                             let mut read_rules = false;
                             let mut guard = session_handle.lock().await;

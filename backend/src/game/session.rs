@@ -272,9 +272,12 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
     let fen = (full.variant.key == "fromPosition" && full.initial_fen != "startpos").then(|| full.initial_fen.clone());
     // A Chess960 rematch repeats the start with the sides swapped, as
     // Lichess's own first one does (lila Rematcher); one Lichess would not
-    // take as a Chess960 start is left for it to pick.
+    // take as a Chess960 start is left for it to pick. So is the computer's:
+    // lila starts a computer game from a sent position only in From Position
+    // (Config.fenGame), and picks a Chess960 one itself.
     let chess960 = full.variant.key == "chess960";
-    let chess960_start = chess960.then(|| full.initial_fen.clone()).filter(|fen| is_chess960_start(fen));
+    let chess960_start = chess960.then(|| full.initial_fen.clone())
+        .filter(|fen| is_chess960_start(fen) && opponent.ai_level.is_none());
     // lila's API challenge forms take increments up to 180 s, as its lobby
     // does (SetupForm.api.clockMapping, HookConfig.validateIncrement).
     let challengeable = increment.is_none_or(|seconds| seconds <= MAX_INCREMENT_SECONDS);
@@ -4445,6 +4448,20 @@ mod rematch_tests {
         let full = finished(json!({"rated": false, "black": {"aiLevel": 3}}));
         assert_eq!(rematch(&full, false),
             json!({"level": 3, "minutes": 10, "increment": 5, "rated": false, "color": "black"}));
+        // Lichess picks a computer game's Chess960 start whatever is sent.
+        let start = "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1";
+        let chess960 = finished(json!({
+            "rated": false, "black": {"aiLevel": 3}, "variant": {"key": "chess960", "name": "Chess960"}, "initialFen": start,
+        }));
+        assert_eq!(rematch(&chess960, false), json!({
+            "level": 3, "minutes": 10, "increment": 5, "rated": false, "color": "black", "variant": "chess960",
+        }));
+        // From Position it keeps.
+        let odds = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN1 w Qkq - 0 1";
+        let from_position = finished(json!({
+            "rated": false, "black": {"aiLevel": 3}, "variant": {"key": "fromPosition", "name": "From Position"}, "initialFen": odds,
+        }));
+        assert_eq!(rematch(&from_position, false)["fen"], odds);
     }
 
     #[test]
