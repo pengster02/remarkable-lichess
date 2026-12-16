@@ -397,7 +397,8 @@ Rectangle {
 
     function invitationTimeText(challenge) {
         var kind = challenge.time_control
-        if (kind === "unlimited") return "Untimed"
+        // Lichess's word, as on its challenge page and in Settings.
+        if (kind === "unlimited") return "Unlimited"
         if (kind === "correspondence") {
             var days = challenge.days_per_turn
             if (typeof days !== "number" || days <= 0) return "Correspondence"

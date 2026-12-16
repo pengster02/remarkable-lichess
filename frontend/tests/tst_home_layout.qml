@@ -522,7 +522,7 @@ TestCase {
         verify(rating.visible)
         var rowRight = second.mapToItem(home, second.width, 0).x
         verify(rating.mapToItem(home, rating.width, 0).x <= rowRight)
-        compare(findChild(second, "homeChallengeDetails").text, "Random side · Untimed · Casual")
+        compare(findChild(second, "homeChallengeDetails").text, "Random side · Unlimited · Casual")
         // Without a rating, the name has the line.
         home.handleMessage({type: "PendingChallenges", challenges: [
             {id: "c3", challenger: "Visitor", your_color: "white", time_control: "unlimited", board_supported: true}
@@ -531,7 +531,7 @@ TestCase {
         var row = findChild(home, "homeDeclineChallenge").parent.parent
         verify(!findChild(row, "homeChallengeRating").visible)
         compare(findChild(row, "homeChallengeName").text, "Visitor")
-        compare(findChild(row, "homeChallengeDetails").text, "You play White · Untimed")
+        compare(findChild(row, "homeChallengeDetails").text, "You play White · Unlimited")
     }
 
     // A From Position invitation shows its start, turned to the side you

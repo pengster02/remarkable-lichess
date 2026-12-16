@@ -40,7 +40,8 @@ QtObject {
         return String(Math.round(seconds / 60 * 100) / 100)
     }
 
-    // "3+2", "½+0", "1 day", "3 days"; empty when the row has no usable terms.
+    // "3+2", "½+0", "1 day", "3 days", "Unlimited"; empty when the row has no
+    // usable terms.
     function timeControlLabel(game) {
         if (!game) return ""
         var initial = game.clock_initial_seconds
@@ -50,11 +51,15 @@ QtObject {
         var days = game.days_per_turn
         if (typeof days === "number" && Number.isInteger(days) && days > 0)
             return days === 1 ? "1 day" : days + " days"
+        // lila files a game with neither a clock nor days per move under
+        // Correspondence, and its export then carries neither term (the
+        // backend drops a zero). Lichess names it Unlimited.
+        if (game.speed === "correspondence") return "Unlimited"
         return ""
     }
 
-    // "Blitz 3+2", "Correspondence · 3 days", or the speed alone when an older
-    // backend or an unlimited game sends no terms.
+    // "Blitz 3+2", "Correspondence · 3 days", "Correspondence · Unlimited", or
+    // the speed alone when the row's terms are unusable.
     function speedWithTimeControl(game) {
         if (!game) return ""
         var speed = game.speed ? chessDisplay.speedLabel(game.speed) : ""

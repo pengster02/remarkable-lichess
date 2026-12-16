@@ -1434,6 +1434,15 @@ Minimum emulator smoke test:
   The open screen is closed before those resets, so New game's teardown cannot
   leave the old account's closed seek to open a game for the new one. Link or
   QR code mode stays real-time.
+- A direct challenge's leave button follows what the backend does with it
+  (`SeekScreen.leavingWithdrawsChallenge`). A real-time one left before
+  Lichess settles it is withdrawn (lila would keep it acceptable as Offline
+  for three hours), so the button says "Cancel challenge" and the hint says
+  so, from "Sending challenge…" on. A correspondence one (captured at
+  submission in `waitingChallengeByCorrespondence`, as the hidden form can
+  change) stays open for Lichess's two weeks, and so does one whose
+  connection was lost, as its game may have started: those say "Stop
+  waiting", and that the friend may still accept.
 - Rematch and New opponent (on the result card, and in Actions after a finish)
   read the terminal `BoardState.rematch` (`RematchTerms` in `protocol.rs`,
   built by `GameSession::rematch_terms`). Personal tokens have no rematch
@@ -1471,7 +1480,7 @@ Minimum emulator smoke test:
   BoardScreen queues the request in `SeekMemory.js` and opens New game, which
   takes it once (after `main.qml` connects the screen) and submits it through
   its own form; during Lichess's game-creation cooldown it only fills the
-  form, which waits for the player's tap. Waiting, Stop waiting, a decline and
+  form, which waits for the player's tap. Waiting, cancelling, a decline and
   a retry then work as for
   Challenge a friend. A kept position start shows as a note, and another mode
   or Rated drops it. The card's two rows go three-up at `fontSmall` instead of

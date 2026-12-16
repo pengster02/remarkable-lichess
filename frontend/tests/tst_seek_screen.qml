@@ -2002,6 +2002,41 @@ TestCase {
         compare(findChild(panel, "matchStatusText").text, "Challenge sent, waiting for a reply…")
         verify(findChild(panel, "stopWaitingHint").visible)
         verify(findChild(seek, "cancelMatchButton").visible)
+        // Lichess holds a correspondence challenge for two weeks and the
+        // backend leaves it open: leaving only stops waiting.
+        compare(findChild(panel, "stopWaitingHint").text,
+                "If you stop waiting, your opponent may still accept. Check Home for the game.")
+        compare(findChild(seek, "cancelMatchButton").text, "Stop waiting")
+        // What was sent decides, not the hidden form changed since.
+        seek.correspondence = false
+        compare(findChild(seek, "cancelMatchButton").text, "Stop waiting")
+    }
+
+    // The backend withdraws a real-time challenge left unsettled, which lila
+    // would otherwise keep acceptable as Offline for three hours.
+    function test_realTimeChallengeCancelWithdrawsIt() {
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "Friend_1"
+        findChild(seek, "timeControl_15+10").clicked()
+        seek.submitChallenge()
+        var panel = findChild(seek, "matchStatusPanel")
+        var hint = findChild(panel, "stopWaitingHint")
+        var cancel = findChild(seek, "cancelMatchButton")
+        compare(hint.text, "Cancelling withdraws the challenge on Lichess.")
+        compare(cancel.text, "Cancel challenge")
+        seek.handleMessage({type: "ChallengeCreated", game_id: "live01", request_id: seek.matchRequestId})
+        verify(hint.visible)
+        compare(hint.text, "Cancelling withdraws the challenge on Lichess.")
+        compare(cancel.text, "Cancel challenge")
+        seek.correspondence = true
+        compare(cancel.text, "Cancel challenge")
+        cancel.clicked()
+        compare(sentMessages[sentMessages.length - 1].type, "CancelMatch")
+        verify(seek.showingSetup)
+        // A correspondence challenge sent next is worded as one.
+        seek.submitChallenge()
+        compare(sentMessages[sentMessages.length - 1].days, seek.clockDays)
+        compare(cancel.text, "Stop waiting")
     }
 
     function test_nextVisitRemembersDaysPerMove() {
