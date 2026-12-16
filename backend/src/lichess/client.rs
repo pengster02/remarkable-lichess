@@ -591,6 +591,12 @@ impl LichessClient {
         Self::with_base_url(token, LICHESS_BASE_URL.to_string())
     }
 
+    /// Whether this client signs its requests with `token`.
+    #[cfg(feature = "transport")]
+    pub(crate) fn uses_token(&self, token: &str) -> bool {
+        self.token.trim() == token.trim()
+    }
+
     #[cfg(feature = "transport")]
     pub(crate) fn for_router(token: String) -> Self {
         let mut client = Self::with_base_url(token, router_base_url());

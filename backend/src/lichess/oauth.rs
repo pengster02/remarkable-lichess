@@ -301,7 +301,9 @@ fn lan_address() -> Option<IpAddr> {
 async fn read_request_target(stream: impl AsyncRead + Unpin) -> Option<String> {
     let mut reader = BufReader::new(stream.take(MAX_REQUEST_BYTES as u64));
     let mut line = Vec::new();
-    // Per-read timers restart on each fragment. A full HTTP parser would also wait for unused headers.
+    // One timer for the whole request line: a timer per read would restart
+    // with each fragment a slow sender trickles in. Only the request line is
+    // read; a full HTTP parser would also wait for headers this has no use for.
     tokio::time::timeout(CALLBACK_READ_TIMEOUT, reader.read_until(b'\n', &mut line))
         .await
         .ok()?

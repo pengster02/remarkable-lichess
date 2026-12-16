@@ -3618,6 +3618,7 @@ impl LichessBackend {
     /// saved token when no account was installed.
     async fn remove_sign_in(&mut self) -> Result<Option<LichessClient>, String> {
         self.stop_sign_in(None).await;
+        let orphan = orphaned_minted_token(&self.token_path, self.client.as_ref());
         let revocation = self.client.clone().or_else(|| {
             let saved = std::fs::read_to_string(&self.token_path).ok()?;
             let token = saved.trim();
@@ -3629,6 +3630,7 @@ impl LichessBackend {
         }
         // A marker left behind is removed by the next pasted sign-in.
         let _ = credentials::mark(&self.token_path, &[]);
+        drop(MintedToken::new(orphan));
         self.sent_at_sign_out = self.take_sent_board_requests().await;
         self.clear_authenticated_account().await;
         Ok(revocation)
@@ -4668,6 +4670,15 @@ async fn verify_sign_in(
 /// A move or action's request times out within this; a claim waits up to a
 /// second before it posts.
 const SENT_BOARD_REQUEST_WAIT: Duration = Duration::from_secs(22);
+
+/// A token this app minted that stays saved under the signed-in one: a
+/// pasted token whose save failed (from a frontend that sent no request id)
+/// is used unsaved. Removed with the sign-in, it is to be revoked too, or it
+/// would stay live at Lichess for its year.
+fn orphaned_minted_token(token_path: &Path, signed_in: Option<&LichessClient>) -> Option<String> {
+    let client = signed_in?;
+    credentials::saved_minted(token_path).filter(|saved| !client.uses_token(saved))
+}
 
 /// Waits for what the account's board had sent, and for what its game
 /// creation left to withdraw, before its token is revoked.
@@ -10045,6 +10056,23 @@ mod sign_out_tests {
         assert!(backend.client.is_some());
         assert_eq!(backend.username.as_deref(), Some("Alice"));
         assert!(server.received_requests().await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_minted_token_saved_under_another_sign_in_is_orphaned() {
+        let dir = config_dir("orphan");
+        let path = dir.join("token");
+        let client = |token: &str| LichessClient::with_base_url(token.into(), "http://127.0.0.1:9".into());
+        std::fs::write(&path, "minted-token\n").unwrap();
+        crate::credentials::mark(&path, &["minted-token"]).unwrap();
+        assert_eq!(super::orphaned_minted_token(&path, Some(&client("pasted-token"))).as_deref(), Some("minted-token"));
+        // The one signed in is revoked as such, and nothing is without a sign-in.
+        assert_eq!(super::orphaned_minted_token(&path, Some(&client(" minted-token "))), None);
+        assert_eq!(super::orphaned_minted_token(&path, None), None);
+        // A pasted token saved is no one's to revoke.
+        crate::credentials::mark(&path, &[]).unwrap();
+        assert_eq!(super::orphaned_minted_token(&path, Some(&client("pasted-token"))), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
