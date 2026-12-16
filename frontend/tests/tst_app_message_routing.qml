@@ -6326,6 +6326,56 @@ TestCase {
         verify(!recover.visible)
     }
 
+    // The backend renames an unusable ledger aside, never deleting it, and
+    // says so: a damaged file on load, or other replays' lines that left no
+    // room on save. The board says what became of the earlier lines.
+    function test_aLedgerSetAsideIsSaidOnTheBoard_data() {
+        return [{tag: "unreadable on load", on: "load"}, {tag: "crowded on save", on: "save"}]
+    }
+
+    function test_aLedgerSetAsideIsSaidOnTheBoard(data) {
+        var game = "aside-" + data.on
+        var reviewId = choose(game)
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        endpoint.reply({type: "GameMoves", request_id: reviewId, game_id: game,
+                        moves: ["e4"], fens: [startFen, e4], variation_storage: true})
+        var review = screen.item
+        var notice = findChild(review, "variationSetAsideNotice")
+        var unreadable = "Earlier saved variations for this game could not be read. " +
+            "They were kept aside in another file, and new lines save afresh."
+        var crowded = "Saved variations from other replays of this game left no room. " +
+            "They were kept aside in another file, and this replay's lines are saved."
+        verify(!notice.visible)
+        endpoint.reply({type: "ReviewVariations", review_id: reviewId + 1, variations: {positions: []},
+                        set_aside: true})
+        verify(!notice.visible, "another review's ledger says nothing here")
+        endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: []},
+                        set_aside: data.on === "load"})
+        compare(review.variationStoreState, "ready")
+        compare(notice.visible, data.on === "load")
+        if (data.on === "load") compare(notice.text, unreadable)
+
+        var root = {ply: 1, fen: e4, nodes: [{parent: null, san: "e5", fen: e5}]}
+        review.reviewVariations = {positions: [root]}
+        review.saveVariations()
+        var save = endpoint.sentMessages.slice(-1)[0]
+        compare(save.type, "SaveReviewVariations")
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: save.request_id + 1,
+                        set_aside: true})
+        compare(notice.visible, data.on === "load", "a reply to another save says nothing")
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: save.request_id,
+                        set_aside: data.on === "save"})
+        // A later save with nothing set aside keeps the notice: the earlier
+        // lines are still in that other file.
+        verify(notice.visible)
+        compare(notice.text, data.on === "load" ? unreadable : crowded)
+        compare(review.savedReviewVariations, {positions: [root]})
+        compare(review.variationStorageError, "")
+        verify(waitForRendering(review))
+        verify(notice.height > 0 && notice.lineCount >= 1)
+    }
+
     function test_variationRecoveryAcknowledgesOnlyMatchingDraftPositions() {
         var game = "archive1"
         var reviewId = choose(game)

@@ -402,6 +402,35 @@ TestCase {
         for (var i = 1; i < cells.length; ++i) compare(topOf(cells[i]), topOf(cells[0]))
     }
 
+    // The backend lists the Chess960 rating after correspondence once one is
+    // played (lila rates Chess960 at every speed on one perf): it reads
+    // "Chess960" in its own cell, in the same columns, on each width.
+    function test_aChess960RatingTakesItsOwnCell_data() {
+        return [{tag: "Paper Pro Move", width: 954}, {tag: "Paper Pro", width: 1620}]
+    }
+
+    function test_aChess960RatingTakesItsOwnCell(data) {
+        width = data.width
+        home.ratings = [{speed: "ultraBullet", rating: 1702}, {speed: "bullet", rating: 2104},
+                        {speed: "blitz", rating: 2220}, {speed: "rapid", rating: 2284},
+                        {speed: "classical", rating: 2150}, {speed: "correspondence", rating: 1990},
+                        {speed: "chess960", rating: 1875, provisional: true}]
+        verify(waitForRendering(home))
+        var label = findChild(home, "homeRatingLabel_chess960")
+        var cell = findChild(home, "homeRating_chess960")
+        compare(label.text, "Chess960")
+        verify(!label.truncated)
+        compare(cell.text, "1875?")
+        var first = findChild(home, "homeRating_ultraBullet")
+        var columns = label.parent.parent.columns
+        verify(columns >= 3)
+        var index = 6
+        compare(cell.mapToItem(home, 0, 0).x,
+                findChild(home, "homeRating_" + home.ratings[index % columns].speed).mapToItem(home, 0, 0).x)
+        verify(cell.mapToItem(home, cell.width, 0).x <= home.width + 0.5)
+        verify(topOf(cell) >= topOf(first))
+    }
+
     function test_fullRefreshFollowsTheContentItReloads() {
         loadGames([{game_id: "mine", opponent_name: "MagnusFan", is_my_turn: true}])
         // Answer the ratings read too: Refresh all leaves one still in flight alone.

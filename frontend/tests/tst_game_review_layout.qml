@@ -417,6 +417,40 @@ TestCase {
         }
     }
 
+    // The notice that earlier saved variations were kept aside wraps in the
+    // position panel, shown whole, with the board in place and the sheet
+    // still paging whole lines, upright and turned.
+    function test_aSetAsideNoticeShowsWhole_data() {
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1696},
+            {tag: "Paper Pro Move turned", width: 1696, height: 954},
+            {tag: "reMarkable 2 turned", width: 1872, height: 1404}
+        ]
+    }
+
+    function test_aSetAsideNoticeShowsWhole(data) {
+        width = data.width
+        height = data.height
+        var review = openReview({game_id: "aside", opponent_name: "Owl"}, longGame(80))
+        var square = findChild(review, "boardSquare-a8")
+        var origin = square.mapToItem(review, 0, 0)
+        var size = square.width
+        var notice = findChild(review, "variationSetAsideNotice")
+        verify(!notice.visible)
+        review.variationSetAsideNotice = review.crowdedSetAsideNotice
+        verify(waitForRendering(review))
+        verify(notice.visible && notice.lineCount >= 2)
+        fuzzyCompare(shownHeight(notice), notice.height, 0.5)
+        var bottom = notice.mapToItem(review, 0, notice.height).y
+        verify(bottom <= review.height, "the notice ends at " + bottom)
+        compare(square.mapToItem(review, 0, 0), origin)
+        compare(square.width, size)
+        var pager = findChild(review, "reviewMoveList")
+        verify(pager.mapToItem(review, 0, 0).y >= bottom - 0.5)
+        verify(pager.mapToItem(review, 0, pager.height).y <= review.height + 0.5)
+        verifyWholeLinePages(review)
+    }
+
     function test_headerSummarizesWithoutWrapping() {
         var review = openReview({game_id: "header", opponent_name: "a_very_long_username_indeed",
                                  opponent_rating: 1988, your_color: "white", result: "draw", rating_diff: -12,
