@@ -406,8 +406,11 @@ to 40, so rare boards such as a Swiss deadline stay in. It runs the seeds in
 parallel and fails on any exception or warning other than the app's log of an
 injected backend error. Each tap on a control that nothing covers must reach
 it, after the layouts a frame would run first; one that does not names the
-row a positioner left culled and ends the run (only Qt 6.9 and later cull, so
-run a few seeds with a newer Qt as the next section describes). A failing seed replays exactly with the same seed,
+row a positioner left culled and ends the run. After each turn it also lays a
+throwaway touch area over up to six shown, uncovered texts and QR codes, since
+a culled row is drawn nowhere and passes touches by; one the tap misses ends
+the run the same way. Only Qt 6.9 and later cull, so run a few seeds with a
+newer Qt as the next section describes. A failing seed replays exactly with the same seed,
 `STEPS` and harvest; turn what it finds into a test in `frontend/tests`.
 
 Move and takeback races, also outside the suite:
