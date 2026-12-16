@@ -67,6 +67,7 @@ fn main() {
             signing_out_withdraws_a_challenge_before_revoking,
             signing_out_withdraws_a_challenge_lichess_creates_meanwhile,
             home_lists_and_withdraws_challenges_the_account_sent,
+            a_token_without_challenge_read_still_withdraws_a_lost_challenge,
             a_full_playing_list_says_more_games_are_on_lichess,
             switching_accounts_lets_a_move_on_its_way_be_answered,
             switching_accounts_keeps_a_left_action_s_limit_to_its_account,
@@ -1269,6 +1270,69 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     let settled = |reply: &Value| reply["type"] == "PendingChallenges"
         && !outgoing(reply).is_some_and(|ids| ids.contains(&json!("wd000013")));
     frontend.read_until("the listed lost challenge withdrawn", |replies| replies.iter().any(settled));
+}
+
+/// A pasted board:play token can challenge and cancel but not read where a
+/// challenge stands, nor list challenges. A real-time challenge whose
+/// connection drops is withdrawn all the same, as before the status read,
+/// and Home, which cannot list challenges, is not sent one.
+#[cfg(feature = "test-endpoint")]
+fn a_token_without_challenge_read_still_withdraws_a_lost_challenge() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const SHOW: &str = "GET /api/challenge/nr000001/show";
+    const CANCEL: &str = "POST /api/challenge/nr000001/cancel";
+    let denied = json!({"error": "Missing scope: challenge:read"});
+    let (lichess, mut frontend) = signed_in("no-challenge-read");
+    lichess.route(SHOW, 403, denied.clone());
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    // The tablet's own status read is held until the denial has come.
+    lichess.hold_next(SHOW);
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9290,
+    }));
+    lichess.push(FRIEND, json!({"id": "nr000001", "url": "https://lichess.org/nr000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "nr000001")
+    });
+    lichess.close(FRIEND);
+    frontend.read_until("the lost challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "nr000001")
+    });
+    lichess.wait_for_request(SHOW);
+    lichess.route("GET /api/challenge", 403, denied);
+    frontend.send(json!({"type": "RequestChallenges"}));
+    frontend.read_until("the denial", |replies| has_type(replies, "ChallengesLoadFailed"));
+    lichess.release(SHOW);
+    lichess.wait_for_request(CANCEL);
+    std::thread::sleep(Duration::from_millis(300));
+    let cancels = lichess.requests().iter().filter(|request| request.as_str() == CANCEL).count();
+    assert_eq!(cancels, 1, "{:#?}", lichess.requests());
+    // One lost once Home knows the denial is withdrawn too, and no list
+    // reaches Home meanwhile.
+    const SHOW2: &str = "GET /api/challenge/nr000002/show";
+    const CANCEL2: &str = "POST /api/challenge/nr000002/cancel";
+    lichess.route(SHOW2, 403, json!({"error": "Missing scope: challenge:read"}));
+    lichess.route(CANCEL2, 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9291,
+    }));
+    lichess.push(FRIEND, json!({"id": "nr000002", "url": "https://lichess.org/nr000002", "status": "created"}));
+    let mut replies = frontend.read_until("the second waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "nr000002")
+    });
+    lichess.close(FRIEND);
+    lichess.wait_for_request(CANCEL2);
+    std::thread::sleep(Duration::from_millis(300));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    replies.extend(frontend.read_until("the denial again", |replies| {
+        has_type(replies, "ChallengesLoadFailed")
+            && replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "nr000002")
+    }));
+    assert!(!has_type(&replies, "PendingChallenges"), "{replies:#?}");
 }
 
 /// Lichess lists at most 50 games in progress, with a count of every game on

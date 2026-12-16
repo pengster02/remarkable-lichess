@@ -965,6 +965,9 @@ struct ChallengeList {
     // ChallengeRepo.offline). Kept here for that long, from when it was lost
     // (a boot clock reading, which counts the tablet's sleep).
     remembered: Vec<(OutgoingChallenge, Instant)>,
+    // Lichess refused the last read for want of challenge:read: Home shows
+    // that, not a list, while lost challenges are still withdrawn.
+    read_denied: bool,
 }
 
 /// How long Lichess keeps a real-time challenge whose sender left.
@@ -982,6 +985,7 @@ impl ChallengeList {
         }
         match self.outgoing.iter().find(|sent| sent.id == row.id) {
             Some(listed) => self.remembered.push((listed.clone(), now)),
+            None if self.read_denied => self.remembered.push((row, now)),
             None => {
                 self.remembered.push((row.clone(), now));
                 self.outgoing.push(row);
@@ -4391,19 +4395,11 @@ impl LichessBackend {
                         // Lichess's cancel aborts the game of a challenge the friend
                         // just accepted, before the account stream says so; reading
                         // its status first leaves that game alone.
-                        let result = match client.get_challenge_status(&request.challenge_id).await {
-                            Ok(status) if matches!(status.as_str(), "created" | "offline") => {
-                                match client.cancel_challenge(&request.challenge_id).await {
-                                    // One Lichess no longer has is as good as withdrawn.
-                                    Err(error) if challenge_gone(&error) => Ok(()),
-                                    Err(error) if lichess_bad_request(&error) => Err(ChallengeResponseError::GameStarted),
-                                    result => result.map_err(ChallengeResponseError::Request),
-                                }
-                            }
-                            Ok(status) if status == "accepted" => Err(ChallengeResponseError::GameStarted),
-                            // Declined or canceled already: nothing left to withdraw.
-                            Ok(_) => Ok(()),
-                            Err(error) if challenge_gone(&error) => Ok(()),
+                        let result = match sent_challenge_open(&client, &request.challenge_id).await {
+                            Ok(SentChallenge::Open) => withdraw_sent_challenge(&client, &request.challenge_id).await,
+                            Ok(SentChallenge::Started) => Err(ChallengeResponseError::GameStarted),
+                            // Declined, canceled or gone already: nothing left to withdraw.
+                            Ok(SentChallenge::Settled) => Ok(()),
                             Err(error) => Err(ChallengeResponseError::Request(error)),
                         };
                         if result.is_err() {
@@ -5355,6 +5351,40 @@ struct LostChallenge {
 const LOST_CHALLENGE_RETRY: Duration = Duration::from_secs(2);
 const LOST_CHALLENGE_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 
+/// Where a challenge the account sent stands, from Lichess.
+enum SentChallenge {
+    /// Created or Offline: a cancel withdraws it.
+    Open,
+    /// Accepted: a cancel would abort its game.
+    Started,
+    /// Declined, canceled, or no longer held.
+    Settled,
+}
+
+/// Reads where a sent challenge stands. A token without challenge:read
+/// (a pasted board:play one can still challenge and cancel) cannot ask, so
+/// such a challenge counts as open and is withdrawn as before the read.
+async fn sent_challenge_open(client: &LichessClient, id: &str) -> anyhow::Result<SentChallenge> {
+    match client.get_challenge_status(id).await {
+        Ok(status) if matches!(status.as_str(), "created" | "offline") => Ok(SentChallenge::Open),
+        Ok(status) if status == "accepted" => Ok(SentChallenge::Started),
+        Ok(_) => Ok(SentChallenge::Settled),
+        Err(error) if challenge_gone(&error) => Ok(SentChallenge::Settled),
+        Err(error) if is_challenge_read_denial(&error) => Ok(SentChallenge::Open),
+        Err(error) => Err(error),
+    }
+}
+
+/// Cancels a sent challenge: one Lichess no longer has is as good as
+/// withdrawn, and a refusal (400) means its game is under way past aborting.
+async fn withdraw_sent_challenge(client: &LichessClient, id: &str) -> Result<(), ChallengeResponseError> {
+    match client.cancel_challenge(id).await {
+        Err(error) if challenge_gone(&error) => Ok(()),
+        Err(error) if lichess_bad_request(&error) => Err(ChallengeResponseError::GameStarted),
+        result => result.map_err(ChallengeResponseError::Request),
+    }
+}
+
 /// Withdraws a real-time challenge whose connection dropped, once Lichess
 /// can be reached: the player has left New game by then, and Lichess would
 /// let the friend accept it for three hours, starting a game nobody is at
@@ -5380,23 +5410,21 @@ async fn withdraw_lost_challenge(lost: LostChallenge) {
         let done = {
             // A sign-out revokes the token once an attempt under way is answered.
             let _out = withdrawal_out();
-            match client.get_challenge_status(&id).await {
-                Ok(status) if matches!(status.as_str(), "created" | "offline") && still_kept() => {
-                    match client.cancel_challenge(&id).await {
-                        Ok(()) => Some(true),
-                        Err(error) if challenge_gone(&error) => Some(true),
-                        // Started past aborting: the account stream brings the game.
-                        Err(error) if lichess_bad_request(&error) || is_unauthorized(&error) => Some(false),
-                        Err(error) => {
-                            log::warn!("could not withdraw lost challenge {id}: {error:#}");
-                            None
-                        }
+            match sent_challenge_open(&client, &id).await {
+                Ok(SentChallenge::Open) if still_kept() => match withdraw_sent_challenge(&client, &id).await {
+                    Ok(()) => Some(true),
+                    // Started past aborting: the account stream brings the game.
+                    Err(ChallengeResponseError::GameStarted) => Some(false),
+                    Err(ChallengeResponseError::Request(error)) if is_unauthorized(&error) => Some(false),
+                    Err(ChallengeResponseError::Request(error)) => {
+                        log::warn!("could not withdraw lost challenge {id}: {error:#}");
+                        None
                     }
-                }
-                Ok(status) if matches!(status.as_str(), "created" | "offline") => return,
+                    Err(ChallengeResponseError::DetailsCoolingDown(..)) => None,
+                },
+                Ok(SentChallenge::Open) => return,
                 // Accepted, declined or canceled: nothing left to withdraw.
-                Ok(_) => Some(true),
-                Err(error) if challenge_gone(&error) => Some(true),
+                Ok(SentChallenge::Started | SentChallenge::Settled) => Some(true),
                 Err(error) if is_unauthorized(&error) => Some(false),
                 Err(error) => {
                     log::warn!("could not read lost challenge {id}: {error:#}");
@@ -5506,6 +5534,7 @@ fn challenge_list_reply(
             known_support.retain(|id, _| pending(id));
             list.support = known_support;
             list.snapshot = Some(challenges.clone());
+            list.read_denied = false;
             list.outgoing = outgoing;
             let kept: Vec<_> = list.remembered.iter().map(|(sent, _)| sent.clone())
                 .filter(|sent| !list.outgoing.iter().any(|listed| listed.id == sent.id)).collect();
@@ -5516,7 +5545,8 @@ fn challenge_list_reply(
         Err(error) if is_challenge_read_denial(&error) => {
             list.snapshot = None;
             list.outgoing.clear();
-            list.remembered.clear();
+            // Still withdrawn by the tablet, though Home cannot list them.
+            list.read_denied = true;
             list.support.clear();
             list.resolved.clear();
             challenge_read_denial()
@@ -7816,7 +7846,9 @@ async fn run_match_request(
                     let row = lost_challenge_row(&request, &game_id, opponent_name.as_deref().unwrap_or(username));
                     let mut list = list.lock().expect("challenge list lock poisoned");
                     if let Some(challenges) = list.remember_sent(row, crate::boot_clock::now()) {
-                        send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
+                        if !list.read_denied {
+                            send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
+                        }
                         tokio::spawn(withdraw_lost_challenge(LostChallenge {
                             client: client.clone(), id: game_id.clone(), list: list_handle(&challenge_list),
                             replier: replier.clone(), write_lock: write_lock.clone(),
