@@ -1672,9 +1672,22 @@ pub enum BackendMessage {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         archive_retained: bool,
     },
-    ReviewVariations { review_id: u32, variations: ReviewVariations },
+    // `set_aside`: this game's saved variations could not be used whole (an
+    // unreadable file, or other replays' roots that left this one no room)
+    // and were kept under another name; these start afresh or stand alone.
+    ReviewVariations {
+        review_id: u32,
+        variations: ReviewVariations,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        set_aside: bool,
+    },
     ReviewVariationsLoadFailed { review_id: u32, message: String },
-    ReviewVariationsSaved { review_id: u32, request_id: u32 },
+    ReviewVariationsSaved {
+        review_id: u32,
+        request_id: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        set_aside: bool,
+    },
     ReviewVariationsSaveFailed {
         review_id: u32,
         request_id: u32,

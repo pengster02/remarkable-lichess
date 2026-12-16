@@ -27,6 +27,8 @@ pub struct Perfs {
     pub rapid: Option<Perf>,
     pub classical: Option<Perf>,
     pub correspondence: Option<Perf>,
+    // lila rates every Chess960 game, at any speed, on this one perf.
+    pub chess960: Option<Perf>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -1635,6 +1637,7 @@ mod tests {
             "ultraBullet":{"games":3,"rating":1688,"rd":364,"prov":true},
             "blitz":{"games":44,"rating":1510,"rd":65,"prov":false},
             "rapid":{"games":42,"rating":1600,"rd":45,"prog":12},
+            "chess960":{"games":5,"rating":1450,"rd":120,"prog":0,"prov":true},
             "puzzle":{"games":1,"rating":1000,"rd":300,"prog":0}
         }}"#;
         let account: Account = serde_json::from_str(json).unwrap();
@@ -1646,6 +1649,7 @@ mod tests {
         let rapid = perfs.rapid.unwrap();
         assert_eq!(rapid.rating, 1600);
         assert_eq!(rapid.provisional, None);
+        assert_eq!(perfs.chess960.unwrap().rating, 1450);
         // bullet wasn't in the payload at all -- must default to None, not error.
         assert_eq!(perfs.bullet, None);
     }

@@ -108,7 +108,8 @@ fn read_ledger(path: &Path) -> io::Result<ReviewVariations> {
     if bytes.len() > MAX_SNAPSHOT_BYTES {
         return Err(invalid("saved variations exceed the supported size"));
     }
-    let mut variations: ReviewVariations = serde_json::from_slice(&bytes)?;
+    let mut variations: ReviewVariations = serde_json::from_slice(&bytes)
+        .map_err(|_| invalid("saved variations are not a variation ledger"))?;
     for position in &mut variations.positions {
         let root = position.parse_root()?;
         position.fen = fen_string(&root);
@@ -123,30 +124,79 @@ fn read_ledger(path: &Path) -> io::Result<ReviewVariations> {
     Ok(variations)
 }
 
-pub fn load(
-    config_dir: &Path, account_id: &str, game_id: &str, archive_fens: &[String],
-) -> io::Result<ReviewVariations> {
-    let mut variations = read_ledger(&path(config_dir, account_id, game_id))?;
-    variations.positions.retain(|position| position.matches_archive(archive_fens));
-    Ok(variations)
+// A ledger this game can no longer use whole (unreadable, or too full of
+// another replay's roots to take this one's) is kept beside it under a new
+// name rather than deleted or left to block every save.
+fn set_aside(file: &Path) -> io::Result<()> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let mut aside = file.as_os_str().to_owned();
+    aside.push(format!(".{stamp}.set-aside"));
+    fs::rename(file, aside)
 }
 
+/// The ledger's content, or None (set aside first) when it cannot be read as
+/// one; an error the file system gives stays an error.
+fn read_or_set_aside(file: &Path) -> io::Result<Option<ReviewVariations>> {
+    match read_ledger(file) {
+        Ok(variations) => Ok(Some(variations)),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            log::warn!("setting aside saved review variations: {error}");
+            set_aside(file)?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// This replay's saved variations, and whether an unreadable ledger was set
+/// aside to give them a fresh start.
+pub fn load(
+    config_dir: &Path, account_id: &str, game_id: &str, archive_fens: &[String],
+) -> io::Result<(ReviewVariations, bool)> {
+    let Some(mut variations) = read_or_set_aside(&path(config_dir, account_id, game_id))? else {
+        return Ok((ReviewVariations::default(), true));
+    };
+    variations.positions.retain(|position| position.matches_archive(archive_fens));
+    Ok((variations, false))
+}
+
+/// Saves this replay's variations; true when the previous ledger was set
+/// aside, unreadable or too full of other replays' roots to keep beside them.
 pub fn save(
     config_dir: &Path, account_id: &str, game_id: &str, archive_fens: &[String], mut variations: ReviewVariations,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     variations.normalize_against(archive_fens)?;
+    let full = || io::Error::new(io::ErrorKind::FileTooLarge, "saved variations exceed the supported size");
+    let own = serde_json::to_vec(&variations)?;
+    if own.len() > MAX_SNAPSHOT_BYTES {
+        return Err(full());
+    }
     let file = path(config_dir, account_id, game_id);
-    let previous = read_ledger(&file)?;
-    // Preserve roots if an export changes again. Replay-hash files hide shared
-    // roots, and read-only projection blocks saves on the corrected replay.
-    variations.positions.extend(previous.positions.into_iter()
-        .filter(|position| !position.matches_archive(archive_fens)));
-    let bytes = serde_json::to_vec(&variations)?;
-    if bytes.len() > MAX_SNAPSHOT_BYTES {
-        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "saved variations exceed the supported size"));
+    let previous = read_ledger(&file);
+    let mut set_aside_previous = matches!(&previous, Err(error) if error.kind() == io::ErrorKind::InvalidData);
+    let mut bytes = own.clone();
+    if let Ok(previous) = previous {
+        // Preserve roots if an export changes again. Replay-hash files hide shared
+        // roots, and read-only projection blocks saves on the corrected replay.
+        let mut combined = variations.clone();
+        combined.positions.extend(previous.positions.into_iter()
+            .filter(|position| !position.matches_archive(archive_fens)));
+        bytes = serde_json::to_vec(&combined)?;
+        set_aside_previous = bytes.len() > MAX_SNAPSHOT_BYTES;
+        if set_aside_previous {
+            bytes = own;
+        }
+    } else if !set_aside_previous {
+        return previous.map(|_| false);
     }
     fs::create_dir_all(file.parent().expect("variation file has a parent"))?;
-    crate::storage::replace(&file, &bytes)
+    if set_aside_previous {
+        log::warn!("setting aside saved review variations this replay cannot keep beside its own");
+        set_aside(&file)?;
+    }
+    crate::storage::replace(&file, &bytes)?;
+    Ok(set_aside_previous)
 }
 
 #[cfg(test)]
@@ -187,15 +237,15 @@ mod tests {
         let account = "alice";
         let game = "example";
         let archive = [START.into(), E4.into(), E5.into()];
-        assert_eq!(load(&dir, account, game, &archive).unwrap(), ReviewVariations::default());
+        assert_eq!(load(&dir, account, game, &archive).unwrap().0, ReviewVariations::default());
         save(&dir, account, game, &archive, variations.clone()).unwrap();
-        assert_eq!(load(&dir, account, game, &archive).unwrap(), variations);
-        assert_eq!(load(&dir, "bob", game, &archive).unwrap(), ReviewVariations::default());
-        assert_eq!(load(&dir, account, "another-game", &archive).unwrap(), ReviewVariations::default());
+        assert_eq!(load(&dir, account, game, &archive).unwrap().0, variations);
+        assert_eq!(load(&dir, "bob", game, &archive).unwrap().0, ReviewVariations::default());
+        assert_eq!(load(&dir, account, "another-game", &archive).unwrap().0, ReviewVariations::default());
         let mut invalid = variations.clone();
         invalid.positions[0].nodes[0].parent = Some(1);
         assert!(save(&dir, account, game, &archive, invalid).is_err());
-        assert_eq!(load(&dir, account, game, &archive).unwrap(), variations);
+        assert_eq!(load(&dir, account, game, &archive).unwrap().0, variations);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -250,26 +300,26 @@ mod tests {
         let file = path(&dir, account, game);
         let before = fs::read(&file).unwrap();
         let projected = ReviewVariations { positions: vec![shared.clone()] };
-        assert_eq!(load(&dir, account, game, &corrected).unwrap(), projected);
-        assert_eq!(load(&dir, account, game, &shortened).unwrap(), projected);
+        assert_eq!(load(&dir, account, game, &corrected).unwrap().0, projected);
+        assert_eq!(load(&dir, account, game, &shortened).unwrap().0, projected);
         assert_eq!(fs::read(&file).unwrap(), before);
         assert!(save(&dir, account, game, &corrected, initial).is_err());
         assert_eq!(fs::read(&file).unwrap(), before);
 
         let updated = ReviewVariations { positions: vec![shared.clone(), after_d4.clone()] };
         save(&dir, account, game, &corrected, updated.clone()).unwrap();
-        assert_eq!(load(&dir, account, game, &corrected).unwrap(), updated);
-        assert_eq!(load(&dir, account, game, &original).unwrap().positions,
+        assert_eq!(load(&dir, account, game, &corrected).unwrap().0, updated);
+        assert_eq!(load(&dir, account, game, &original).unwrap().0.positions,
             [shared, after_e4.clone(), later.clone()]);
 
         save(&dir, account, game, &shortened, ReviewVariations::default()).unwrap();
-        assert_eq!(load(&dir, account, game, &corrected).unwrap().positions, [after_d4]);
-        assert_eq!(load(&dir, account, game, &original).unwrap().positions, [after_e4, later]);
+        assert_eq!(load(&dir, account, game, &corrected).unwrap().0.positions, [after_d4]);
+        assert_eq!(load(&dir, account, game, &original).unwrap().0.positions, [after_e4, later]);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn rejects_corrupt_dormant_positions_without_overwriting_them() {
+    fn corrupt_ledgers_are_set_aside_and_a_fresh_one_starts() {
         let dir = test_directory();
         let account = "alice";
         let game = "example";
@@ -284,19 +334,38 @@ mod tests {
         invalid_fen.fen = "invalid".into();
         let mut invalid_parent = dormant.clone();
         invalid_parent.nodes[0].parent = Some(0);
-        for damaged in [duplicate, invalid_fen, invalid_parent] {
-            let stored = ReviewVariations { positions: vec![shared.clone(), dormant.clone(), damaged] };
-            let bytes = serde_json::to_vec(&stored).unwrap();
-            fs::write(&file, &bytes).unwrap();
-            assert_eq!(load(&dir, account, game, &archive).unwrap_err().kind(), io::ErrorKind::InvalidData);
-            assert!(save(&dir, account, game, &archive, ReviewVariations::default()).is_err());
-            assert_eq!(fs::read(&file).unwrap(), bytes);
+        let mut damaged_files: Vec<Vec<u8>> = [duplicate, invalid_fen, invalid_parent].into_iter()
+            .map(|damaged| serde_json::to_vec(&ReviewVariations { positions: vec![shared.clone(), dormant.clone(), damaged] }).unwrap())
+            .collect();
+        let whole = serde_json::to_vec(&ReviewVariations { positions: vec![shared.clone()] }).unwrap();
+        damaged_files.push(whole[..whole.len() - 2].to_vec());
+        damaged_files.push(vec![b' '; MAX_SNAPSHOT_BYTES + 1]);
+        let fresh = ReviewVariations { positions: vec![branch(1, D4, ["d5"])] };
+        for (index, bytes) in damaged_files.iter().enumerate() {
+            // Opened in Review: kept aside, and the review starts afresh.
+            fs::write(&file, bytes).unwrap();
+            assert_eq!(load(&dir, account, game, &archive).unwrap(), (ReviewVariations::default(), true), "{index}");
+            assert!(!file.exists());
+            assert_eq!(set_aside_files(&file), std::slice::from_ref(bytes), "{index}");
+            assert!(!save(&dir, account, game, &archive, fresh.clone()).unwrap());
+            assert_eq!(load(&dir, account, game, &archive).unwrap(), (fresh.clone(), false));
+            // Damaged between load and save: kept aside by the save.
+            fs::write(&file, bytes).unwrap();
+            assert!(save(&dir, account, game, &archive, fresh.clone()).unwrap(), "{index}");
+            assert_eq!(set_aside_files(&file).len(), 2, "both kept");
+            assert_eq!(load(&dir, account, game, &archive).unwrap(), (fresh.clone(), false));
+            for aside in fs::read_dir(file.parent().unwrap()).unwrap() {
+                let aside = aside.unwrap().path();
+                if aside != file {
+                    fs::remove_file(aside).unwrap();
+                }
+            }
         }
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn combined_size_limit_keeps_the_last_good_ledger() {
+    fn other_replays_roots_that_leave_no_room_are_set_aside() {
         let dir = test_directory();
         let account = "alice";
         let game = "example";
@@ -306,32 +375,44 @@ mod tests {
         let dormant = ReviewVariations { positions: vec![branch(1, E4, moves.into_iter().cycle().take(650))] };
         let active = ReviewVariations { positions: vec![branch(1, D4, moves.into_iter().cycle().take(650))] };
         assert!(serde_json::to_vec(&active).unwrap().len() <= MAX_SNAPSHOT_BYTES);
-        save(&dir, account, game, &original, dormant.clone()).unwrap();
+        assert!(!save(&dir, account, game, &original, dormant.clone()).unwrap());
         let file = path(&dir, account, game);
         let bytes = fs::read(&file).unwrap();
-        let error = save(&dir, account, game, &corrected, active).unwrap_err();
+        assert!(save(&dir, account, game, &corrected, active.clone()).unwrap());
+        assert_eq!(set_aside_files(&file), std::slice::from_ref(&bytes), "the whole earlier ledger is kept");
+        assert_eq!(load(&dir, account, game, &corrected).unwrap(), (active.clone(), false));
+        assert_eq!(load(&dir, account, game, &original).unwrap(), (ReviewVariations::default(), false));
+        // A replay's own variations past the limit are full, and change nothing.
+        let saved = fs::read(&file).unwrap();
+        let too_many = ReviewVariations { positions: vec![branch(1, D4, moves.into_iter().cycle().take(1400))] };
+        let error = save(&dir, account, game, &corrected, too_many).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
-        assert_eq!(fs::read(&file).unwrap(), bytes);
-        assert_eq!(load(&dir, account, game, &original).unwrap(), dormant);
-        assert_eq!(load(&dir, account, game, &corrected).unwrap(), ReviewVariations::default());
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        assert_eq!(set_aside_files(&file).len(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 
+    fn set_aside_files(file: &Path) -> Vec<Vec<u8>> {
+        let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+        let mut asides: Vec<_> = fs::read_dir(file.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name().unwrap().to_str().unwrap().strip_prefix(&name)
+                .is_some_and(|rest| rest.ends_with(".set-aside")))
+            .collect();
+        asides.sort();
+        asides.into_iter().map(|path| fs::read(path).unwrap()).collect()
+    }
+
     #[test]
-    fn an_oversized_or_unopenable_ledger_is_refused_and_kept() {
+    fn an_unopenable_ledger_is_refused_and_kept() {
         let dir = test_directory();
         let archive = [START.into(), E4.into()];
         let file = path(&dir, "alice", "example");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let oversized = vec![b' '; MAX_SNAPSHOT_BYTES + 1];
-        fs::write(&file, &oversized).unwrap();
-        assert_eq!(load(&dir, "alice", "example", &archive).unwrap_err().kind(), io::ErrorKind::InvalidData);
-        assert!(save(&dir, "alice", "example", &archive, ReviewVariations::default()).is_err());
-        assert_eq!(fs::read(&file).unwrap(), oversized, "the file is left for a later look");
-        // A ledger that cannot be read at all is an error, not an empty one.
-        fs::remove_file(&file).unwrap();
-        fs::create_dir(&file).unwrap();
+        fs::create_dir_all(&file).unwrap();
+        // A ledger the file system cannot open is an error, not an empty one,
+        // and it is not set aside.
         assert!(load(&dir, "alice", "example", &archive).is_err());
+        assert!(save(&dir, "alice", "example", &archive, ReviewVariations::default()).is_err());
+        assert!(file.is_dir() && set_aside_files(&file).is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 }

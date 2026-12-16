@@ -2185,14 +2185,12 @@ impl LichessBackend {
         let replacing = std::fs::read_to_string(&self.token_path).ok().is_none_or(|saved| saved.trim() != token);
         let unmarked = replacing && minted.is_none() && credentials::is_marked_minted(&self.token_path);
         let replaced = credentials::saved_minted(&self.token_path).filter(|_| replacing);
-        if unmarked {
-            credentials::mark_minted(&self.token_path, false);
-        }
-        let saved = credentials::save(&self.token_path, &token);
+        let unmarking = if unmarked { credentials::mark_minted(&self.token_path, false) } else { Ok(()) };
+        let saved = unmarking.and_then(|()| credentials::save(&self.token_path, &token));
         if let Err(error) = &saved {
             log::warn!("could not persist verified sign-in: {error}");
             if unmarked {
-                credentials::mark_minted(&self.token_path, true);
+                let _ = credentials::mark_minted(&self.token_path, true);
             }
             if request.request_id.is_some() {
                 self.send(replier, &BackendMessage::LoginFailed {
@@ -2206,7 +2204,7 @@ impl LichessBackend {
         if let Some(minted) = minted {
             minted.keep();
             if saved.is_ok() {
-                credentials::mark_minted(&self.token_path, true);
+                let _ = credentials::mark_minted(&self.token_path, true);
             }
         }
         drop(MintedToken::new(replaced.filter(|_| saved.is_ok())));
@@ -2943,9 +2941,9 @@ impl LichessBackend {
             });
         };
         Some(match variations::load(config_dir, account_id, &scope.game_id, &archive_line.fens) {
-            Ok(variations) => {
+            Ok((variations, set_aside)) => {
                 scope.loaded_variations = true;
-                BackendMessage::ReviewVariations { review_id, variations }
+                BackendMessage::ReviewVariations { review_id, variations, set_aside }
             }
             Err(error) => {
                 scope.loaded_variations = false;
@@ -2978,7 +2976,7 @@ impl LichessBackend {
         }
         Some(match scope.archive_line.get().filter(|_| scope.loaded_variations) {
             Some(archive_line) => match variations::save(config_dir, account_id, &scope.game_id, &archive_line.fens, variations) {
-                Ok(()) => BackendMessage::ReviewVariationsSaved { review_id, request_id },
+                Ok(set_aside) => BackendMessage::ReviewVariationsSaved { review_id, request_id, set_aside },
                 Err(error) => {
                     log::warn!("could not save review variations: {error}");
                     let full = error.kind() == std::io::ErrorKind::FileTooLarge;
@@ -3391,7 +3389,8 @@ impl LichessBackend {
                 return Err(sign_in_removal_failure(error.kind()).into());
             }
         }
-        credentials::mark_minted(&self.token_path, false);
+        // A marker left behind is removed by the next pasted sign-in.
+        let _ = credentials::mark_minted(&self.token_path, false);
         self.clear_authenticated_account().await;
         Ok(revocation)
     }
@@ -7791,6 +7790,7 @@ fn ratings_from_perfs(perfs: Option<Perfs>) -> Vec<RatingSummary> {
         ("rapid", perfs.rapid),
         ("classical", perfs.classical),
         ("correspondence", perfs.correspondence),
+        ("chess960", perfs.chess960),
     ]
     .into_iter()
     .filter_map(|(speed, perf)| {
@@ -8957,23 +8957,40 @@ mod review_variation_reply_tests {
     }
 
     #[test]
-    fn an_unreadable_ledger_is_reported_and_never_overwritten() {
+    fn an_unreadable_ledger_is_set_aside_and_one_unopenable_is_reported() {
         let dir = std::env::temp_dir().join(format!("rm-lichess-review-unreadable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut backend = backend_with_review(&dir, true);
         assert!(matches!(backend.save_variations_reply(7, 1, knight_shuffle(2)).unwrap(),
             BackendMessage::ReviewVariationsSaved { .. }));
-        let ledger = std::fs::read_dir(dir.join("review-variations-v1")).unwrap()
+        let folder = dir.join("review-variations-v1");
+        let ledger = std::fs::read_dir(&folder).unwrap()
             .map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|ext| ext == "json")).unwrap();
         std::fs::write(&ledger, b"{\"positions\": [").unwrap();
 
+        // The review starts afresh and says so; the damaged file is kept.
+        let reply = backend.load_variations_reply(7).unwrap();
+        assert!(matches!(&reply, BackendMessage::ReviewVariations { review_id: 7, variations, set_aside: true }
+            if variations.positions.is_empty()), "{reply:?}");
+        assert!(serde_json::to_string(&reply).unwrap().contains("\"set_aside\":true"));
+        let saved = backend.save_variations_reply(7, 2, knight_shuffle(4)).unwrap();
+        assert!(matches!(saved, BackendMessage::ReviewVariationsSaved { request_id: 2, set_aside: false, .. }));
+        assert!(!serde_json::to_string(&saved).unwrap().contains("set_aside"));
+        let kept: Vec<Vec<u8>> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().ends_with(".set-aside"))
+            .map(|path| std::fs::read(path).unwrap()).collect();
+        assert_eq!(kept, [b"{\"positions\": [".to_vec()], "the damaged file is kept for a later look");
+
+        // One the file system cannot open is reported, and saves wait for a load.
+        std::fs::remove_file(&ledger).unwrap();
+        std::fs::create_dir(&ledger).unwrap();
         let reply = backend.load_variations_reply(7).unwrap();
         assert!(matches!(&reply, BackendMessage::ReviewVariationsLoadFailed { review_id: 7, message }
             if message == "Could not load saved variations."), "{reply:?}");
-        let refused = backend.save_variations_reply(7, 2, knight_shuffle(4)).unwrap();
-        assert!(matches!(&refused, BackendMessage::ReviewVariationsSaveFailed { request_id: 2, message, full: false, .. }
+        let refused = backend.save_variations_reply(7, 3, knight_shuffle(4)).unwrap();
+        assert!(matches!(&refused, BackendMessage::ReviewVariationsSaveFailed { request_id: 3, message, full: false, .. }
             if message == "Reload the review before saving variations."), "{refused:?}");
-        assert_eq!(std::fs::read(&ledger).unwrap(), b"{\"positions\": [", "the damaged file is kept for a later reload");
+        assert!(ledger.is_dir());
         let _ = std::fs::remove_dir_all(dir);
     }
 
