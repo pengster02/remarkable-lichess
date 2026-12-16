@@ -1947,6 +1947,99 @@ TestCase {
         }
     }
 
+    // A takeback's wait or a lost move's can end with the stream up and no
+    // board since. The backend's wait ends too, but only a board shows the
+    // stream was up after it, so at a stream drop before one comes it holds
+    // moves again until the reconnect's snapshot: the board holds them too,
+    // and the reconnect's line says why. A stream board since, or your move
+    // played since, ends that.
+    function test_aWaitEndedWithNoBoardHoldsMovesThroughTheNextReconnect_data() {
+        return [
+            {tag: "a takeback the board never showed", takeback: true},
+            {tag: "a lost move the board never showed"},
+            {tag: "a takeback, then a stream board", takeback: true, streamBoard: true},
+            {tag: "a lost move, then a stream board", streamBoard: true},
+            {tag: "a lost move, then your next move played", moved: true}
+        ]
+    }
+
+    function test_aWaitEndedWithNoBoardHoldsMovesThroughTheNextReconnect(row) {
+        var afterD4 = "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+        var moves = [{from: "e2", to: "e4", promotion: null, san: "e4"},
+                     {from: "g1", to: "f3", promotion: null, san: "Nf3"},
+                     {from: "d2", to: "d4", promotion: null, san: "d4"}]
+        var before = state([start], [], "white")
+        before.position_id = 1
+        before.game_stream_connected = true
+        before.can_offer_takeback = row.takeback === true
+        before.legal_moves = moves
+        endpoint.reply(before)
+        if (row.takeback) {
+            board.requestOfferAction("Takeback", "offer")
+            answerTakeback(false)
+            verify(board.takebackAwaitingBoard)
+            findChild(board, "takebackLandingWait").triggered()
+            verify(!board.takebackAwaitingBoard)
+        } else {
+            board.onBoardGesture("e2", "e4")
+            compare(sentMoves().length, 1)
+            endpoint.reply({type: "MoveRejected", game_id: "selected", request_id: sentMoves()[0].request_id,
+                            reason: "Lichess didn't answer in time. Try again.", outcome_unknown: true})
+            findChild(board, "moveOutcomeWait").triggered()
+            verify(board.lostMoveWatch === null)
+        }
+        verify(!board.ownMovesHeld, "the stream up, moves go")
+        var sent = sentMoves().length
+        if (row.moved) {
+            board.onBoardGesture("d2", "d4")
+            compare(sentMoves().length, sent + 1)
+            var played = state([start, afterD4], ["d4"], "black")
+            played.position_id = 2
+            played.game_stream_connected = true
+            played.resolved_move_request_id = sentMoves()[sent].request_id
+            endpoint.reply(played)
+            sent += 1
+        } else if (row.streamBoard) {
+            var same = state([start], [], "white")
+            same.position_id = 1
+            same.game_stream_connected = true
+            same.from_game_stream = true
+            same.white_time_ms = 290000
+            same.legal_moves = moves
+            endpoint.reply(same)
+        }
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
+        verify(board.streamReconnecting)
+        if (row.moved || row.streamBoard) {
+            verify(!board.ownMovesHeld, "a board since showed the stream up")
+            if (!row.moved) {
+                board.onBoardGesture("g1", "f3")
+                compare(sentMoves().length, sent + 1)
+            }
+            return
+        }
+        verify(board.ownMovesHeld)
+        verify(board.topStatusText().indexOf("Reconnecting · ") === 0, board.topStatusText())
+        verify(board.topStatusText().endsWith(row.takeback ? " · Waiting for the takeback…" : " · Waiting for the board…"),
+               board.topStatusText())
+        board.onBoardGesture("g1", "f3")
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        compare(sentMoves().length, sent, "no move while the backend would hold it")
+        var snapshot = state([start], [], "white")
+        snapshot.position_id = 1
+        snapshot.game_stream_connected = true
+        snapshot.from_game_stream = true
+        snapshot.legal_moves = moves
+        endpoint.reply(snapshot)
+        verify(!board.streamReconnecting)
+        verify(!board.ownMovesHeld, "the snapshot ends the hold")
+        compare(board.topStatusText().indexOf("Waiting"), -1, board.topStatusText())
+        board.onBoardGesture("g1", "f3")
+        compare(sentMoves().length, sent + 1)
+        compare([sentMoves()[sent].from, sentMoves()[sent].to], ["g1", "f3"])
+    }
+
     // A resumed takeback says whether it asks (`accept`): an offer or accept
     // is watched and named; a decline or a cancel holds nothing past its
     // answer.

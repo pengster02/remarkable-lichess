@@ -261,6 +261,7 @@ TestCase {
                 bk.oppOffer = false
                 bk.positionId += 1
                 releaseSeenTakeback()
+                bk.moveUnseen = null
                 endpoint.reply(boardMsg({resolved_move_request_id: a.rid}))
             }
         } else if (a.lost) {
