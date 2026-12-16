@@ -82,6 +82,9 @@ Rectangle {
     // The row or tile the user changed last. A failed save restores the saved
     // value, so the notice brings this control back into view to show it.
     property var lastChangedControl: null
+    // Queued reveals return once the screen is let go (SeekScreen.discarded).
+    property bool discarded: false
+    Component.onDestruction: discarded = true
     // Compact 96 px buttons for every AppButton on this screen, including the
     // shared ConfirmAction's, which defaults to the 144 px page action size.
     readonly property bool denseActions: true
@@ -165,10 +168,12 @@ Rectangle {
     }
 
     function revealLastChange() {
+        if (settingsScreen.discarded) return
         settingsScreen.showControl(settingsScreen.lastChangedControl)
     }
 
     function revealAccount() {
+        if (settingsScreen.discarded) return
         settingsScreen.showControl(accountGroup)
     }
 

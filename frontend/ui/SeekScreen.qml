@@ -252,12 +252,26 @@ Rectangle {
                      timeKeyboardDoneButton, variantControl, preferencesRow, seekChosenColorNote,
                      seekStartPositionNote]
         if (seekScreen.sideBySide) {
+            seekScreen.settleColumns([seekColumn])
             for (var j = 0; j < left.length; j++) left[j].parent = formLeftPane
             for (var i = 0; i < right.length; i++) right[i].parent = formRightPane
+            seekScreen.settleColumns([formLeftPane, formRightPane])
         } else if (timeControlSection.parent !== seekColumn) {
+            seekScreen.settleColumns([formLeftPane, formRightPane, timeControlSection])
             seekScreen.reappend(seekColumn, portraitFormOrder)
             seekScreen.reappend(timeControlSection, portraitTimeOrder)
+            seekScreen.settleColumns([seekColumn, timeControlSection])
         }
+    }
+
+    // From Qt 6.9 a column stops drawing a hidden or empty row and passes
+    // touches by it, and undoes that only when the same column lays the row
+    // out shown. A row hidden in one column and shown before the next one
+    // lays it out stayed blank and dead (the variant choice after a turned
+    // rematch from a position). Lay out the columns rows leave before they
+    // go, and those they join as they arrive, so each sees them as they are.
+    function settleColumns(columns) {
+        for (var i = 0; i < columns.length; i++) columns[i].forceLayout()
     }
 
     // Through a holder rather than null, whose missing width the
@@ -284,7 +298,13 @@ Rectangle {
     // already have it, and the app records its answer for Home's notice.
     // A real-time seek left this way may have been paired already: main.qml
     // opens a matching start that follows (SeekMemory.closedSeek).
+    // Set once main.qml's Loader lets the screen go. A call queued with
+    // Qt.callLater still runs after that, on Qt 6.4 to its end (a replay
+    // sent from a screen no one sees) and on 6.12 to its first method call,
+    // so queued work returns first.
+    property bool discarded: false
     Component.onDestruction: {
+        seekScreen.discarded = true
         if (seekScreen.matchRequestId > 0 && seekScreen.postingSeekDays === 0 && seekScreen.backendSender) {
             seekScreen.rememberClosedSeek()
             seekScreen.backendSender({type: "CancelMatch", request_id: seekScreen.matchRequestId})
@@ -713,6 +733,7 @@ Rectangle {
     }
 
     function revealSetupRetry() {
+        if (seekScreen.discarded) return
         var retry = setupRetryItem
         setupRetryItem = null
         if (!retry || !seekScreen.showingSetup || !seekScreen.canSubmitKind(seekScreen.mode) || !seekScreen.formError ||
@@ -725,7 +746,7 @@ Rectangle {
     }
 
     function revealOpenChallenge() {
-        if (!openChallengeShare.visible) return
+        if (seekScreen.discarded || !openChallengeShare.visible) return
         seekColumn.forceLayout()
         seekPager.showPageContaining(openChallengeShare.y, openChallengeShare.height)
     }
@@ -792,6 +813,7 @@ Rectangle {
     // on screen and the docked button sends them once Lichess allows it,
     // instead of the queued game being dropped for the last visit's setup.
     function startQueuedGame() {
+        if (seekScreen.discarded) return
         var request = queuedGame
         queuedGame = null
         if (!request || !showingSetup) return
@@ -887,16 +909,17 @@ Rectangle {
     component GroupLabel: Text {
         id: groupLabel
         property bool darkMode: false
-        readonly property Theme style: Theme { darkMode: groupLabel.darkMode }
+        // Not `style`: Text has one (outline or raised text).
+        readonly property Theme labelTheme: Theme { darkMode: groupLabel.darkMode }
         width: parent ? parent.width : implicitWidth
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        font.family: style.fontFamily
-        font.pixelSize: style.fontSmall
+        font.family: labelTheme.fontFamily
+        font.pixelSize: labelTheme.fontSmall
         font.bold: true
         font.capitalization: Font.AllUppercase
         font.letterSpacing: 1.5
-        color: style.textMuted
+        color: labelTheme.textMuted
     }
 
     // Top bar (main.qml): title and Back, which also ends a pending search.

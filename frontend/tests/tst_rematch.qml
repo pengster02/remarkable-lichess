@@ -39,6 +39,14 @@ TestCase {
         height: 1600
     }
 
+    // Where main.qml shows a screen: one Loader, whose next screen discards
+    // the last.
+    Loader {
+        id: screenSlot
+        width: 954
+        height: 1600
+    }
+
     Component {
         id: seekComponent
         SeekScreen {
@@ -267,6 +275,20 @@ TestCase {
         SeekMemory.reset()
         verify(!SeekMemory.hasQueuedGame())
         compare(SeekMemory.takeQueuedGame(), null)
+    }
+
+    // New game opened with a replay and left in the same moment, as when a
+    // game starts with the tap, sends nothing. Its queued send ran on the
+    // discarded screen, and a challenge no screen showed or would cancel
+    // went to Lichess.
+    function test_aReplayLeftAsItOpensSendsNothing() {
+        SeekMemory.queueGame({kind: "challenge", username: "Rival", minutes: 5, increment: 3, rated: true,
+                              color: "black"})
+        screenSlot.sourceComponent = seekComponent
+        verify(screenSlot.item)
+        screenSlot.sourceComponent = null
+        wait(50)
+        compare(sentMessages.length, 0, JSON.stringify(sentMessages))
     }
 
     // A Rematch tapped while Lichess's game-creation cooldown runs used to be
@@ -590,9 +612,9 @@ TestCase {
         var state = finished(terms)
         if (data.gameRated !== undefined) {
             state.rated = data.gameRated
-            delete state.white_time_ms
-            delete state.black_time_ms
-            delete state.initial_clock_ms
+            // As the backend sends a game by days: no starting clock.
+            state.initial_clock_ms = null
+            state.speed = "correspondence"
             state.game_description = (data.gameRated ? "Rated" : "Casual") + " Correspondence"
         }
         endpoint.reply(state)
