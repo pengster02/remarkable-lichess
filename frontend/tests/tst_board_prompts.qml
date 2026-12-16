@@ -743,7 +743,10 @@ TestCase {
                  ownMove: true, stands: true, replyFrame: true},
                 {tag: "you cancel it, its answer first", cancel: "answerFirst"},
                 {tag: "you cancel it, the board first", cancel: "boardFirst"},
-                {tag: "your cancel refused, then declined", cancel: "refused", said: true}]
+                {tag: "your cancel refused, then declined", cancel: "refused", said: true},
+                // The decline's board comes first; the backend then refuses
+                // the cancel, which had nothing left to cancel.
+                {tag: "declined, then your cancel refused", cancel: "boardFirstRefused", said: true}]
     }
 
     function test_aDeclinedTakebackIsSaidOnTheStatusLine(row) {
@@ -758,7 +761,7 @@ TestCase {
             board.requestOfferAction("Takeback", "cancel")
             compare(sentTakebacks().length, 1)
             compare(sentTakebacks()[0].offer_intent, "cancel")
-            if (row.cancel !== "boardFirst") answerTakeback(row.cancel === "refused")
+            if (row.cancel === "answerFirst" || row.cancel === "refused") answerTakeback(row.cancel === "refused")
         }
         var next = Object.assign({}, proposing, {takeback_offered_by_you: false})
         if (row.moved) {
@@ -798,6 +801,10 @@ TestCase {
         }
         endpoint.reply(next)
         if (row.cancel === "boardFirst") answerTakeback(false)
+        if (row.cancel === "boardFirstRefused") {
+            verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+            answerTakeback(true)
+        }
         if (!row.said) {
             verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
             return
@@ -816,6 +823,35 @@ TestCase {
         moved.takeback_available_in_ms = 8000
         endpoint.reply(moved)
         verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+    }
+
+    // A cancel refused once the position has moved on, or one whose answer
+    // was lost, says no decline: the refusal's own words stand.
+    function test_aLateCancelRefusalSaysNoDecline_data() {
+        return [{tag: "after the position moved", moved: true, notice: "Offer changed."},
+                {tag: "its answer lost", lost: true, notice: "Lichess didn't answer in time."}]
+    }
+
+    function test_aLateCancelRefusalSaysNoDecline(row) {
+        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, 1)
+        endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false, takeback_available_in_ms: 10000}))
+        verify(!board.takebackOfferedByYou)
+        if (row.moved) {
+            var moved = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+            moved.position_id = 6
+            moved.takeback_available_in_ms = 9000
+            endpoint.reply(moved)
+        }
+        var sent = sentTakebacks()
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Takeback",
+                        request_id: sent[0].request_id, message: row.notice, outcome_unknown: row.lost === true})
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+        compare(board.takebackGoneBeforeCancel, null)
     }
 
     // A move the opponent's reply does not continue closes the picker.

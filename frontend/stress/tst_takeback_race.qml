@@ -10,7 +10,9 @@ import "TakebackRaceSeed.js" as Seed
 // - your moves, premoves, and takeback offers and answers;
 // - Lichess's answers: completed, refused or lost;
 // - the opponent's moves and offers;
-// - stream frames, stream drops and reconnects;
+// - stream frames, stream drops and reconnects (frames keep their order,
+//   but an answer can overtake them: the backend then drops a frame with
+//   the moves before its predicted move, as session.rs does);
 // - time.
 // Waits are scaled down tenfold on both sides. A seed fails when:
 // - the app sends a request the backend would refuse by a hold rule;
@@ -285,6 +287,9 @@ TestCase {
             log("backend: move #" + a.rid + " submitted")
             endpoint.reply({type: "MoveSubmitted", game_id: "selected", from: a.from, to: a.to, promotion: null})
             if (bk.p === a.fromPly) {
+                // Frames with the moves before ours are dropped until a
+                // frame comes (prior_moves_before_prediction).
+                bk.priorP = bk.p
                 bk.p += 1
                 // The prediction keeps the flags (session.rs apply_accepted_move):
                 // ours stands through our move, theirs lapses until Lichess's
@@ -329,6 +334,13 @@ TestCase {
     }
 
     function applyAtBackend(f, snapshot) {
+        if (!snapshot && bk.priorP >= 0 && f.p === bk.priorP) {
+            log("backend: frame p" + f.p + " held back by the prediction")
+            bump("heldBack")
+            return
+        }
+        var afterPrediction = !snapshot && bk.priorP >= 0
+        bk.priorP = -1
         // The backend renews position_id when the moves change, not the offers.
         var changed = f.p !== bk.p
         var resolved = undefined
@@ -343,6 +355,12 @@ TestCase {
         // session's, with none.
         if (snapshot) bk.oppLapsedAt = -1
         else if (changed) bk.oppLapsedAt = f.p > bk.p && f.p % 2 === 1 && bk.oppRaw && f.oppOffer ? f.p : -1
+        // Our predicted move's own frame lapses theirs too when the frame
+        // that first showed it was held back (session.rs update_state).
+        else if (afterPrediction && f.p % 2 === 1 && f.oppOffer) {
+            if (bk.oppLapsedAt !== f.p) bump("lapsedAfterHeldBack")
+            bk.oppLapsedAt = f.p
+        }
         if (!f.oppOffer) bk.oppLapsedAt = -1
         bk.p = f.p
         bk.ourOffer = f.ourOffer
@@ -507,7 +525,7 @@ TestCase {
         rng = row.seed * 7919 + 13
         lx = {p: 0, ourOffer: false, oppOffer: false, ai: row.ai, streamUp: true, oppSeq: 0,
               ourAt: -1, oppAt: -1, declinedSeq: -1, declinedAt: -1}
-        bk = {p: 0, ourOffer: false, oppOffer: false, oppRaw: false, oppLapsedAt: -1, connected: true, positionId: 1,
+        bk = {p: 0, ourOffer: false, oppOffer: false, oppRaw: false, oppLapsedAt: -1, priorP: -1, connected: true, positionId: 1,
              pendingMove: null, pendingAction: null, takebackSent: null, moveUnseen: null, tbSeen: false, oppSeq: 0, answeredSeqs: []}
         net = []
         frames = []
