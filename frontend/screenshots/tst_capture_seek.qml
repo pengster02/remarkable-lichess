@@ -443,8 +443,8 @@ TestCase {
         seek.submitChallenge()
         endpoint.reply({type: "ChallengeCreated", game_id: "outgoing", request_id: seek.matchRequestId})
         endpoint.reply({type: "ChallengeResolved", game_id: "outgoing", request_id: seek.matchRequestId,
-                        error: "Lost the challenge connection. The challenge is withdrawn as soon as Lichess "
-                               + "can be reached; if your friend accepted first, the game appears on Home.",
+                        error: "Lost the challenge connection. It is withdrawn once Lichess can be reached, "
+                               + "unless the game started.",
                         connection_lost: true})
         compare(seek.waitingLabel, "Checking if the game started…")
         verify(findChild(seek, "stopWaitingHint").visible)

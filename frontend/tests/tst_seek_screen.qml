@@ -2045,6 +2045,48 @@ TestCase {
         seek.correspondence = false
     }
 
+    // The backend's message after a lost connection ends the wait and stays
+    // as New game's error, which takes at most three lines: each fits whole
+    // on every canvas, the narrowest being the 715 px column beside the
+    // action on the Move turned sideways. The texts are the backend's
+    // challenge_connection_lost_message, which keeps them to 100 characters.
+    function test_lostConnectionMessagesFitTheError_data() {
+        var messages = [
+            {kind: "real time", text: "Lost the challenge connection. It is withdrawn once Lichess can be reached, "
+                + "unless the game started."},
+            {kind: "correspondence", text: "Lost the connection. The challenge stays open on Lichess; Home lists it, "
+                + "where you can withdraw it."}
+        ]
+        var areas = [{w: 954, h: 1600}, {w: 1404, h: 1776}, {w: 1620, h: 2064},
+                     {w: 1696, h: 858}, {w: 1872, h: 1308}, {w: 2160, h: 1524}]
+        var rows = []
+        for (var i = 0; i < messages.length; i++) {
+            for (var j = 0; j < areas.length; j++) {
+                rows.push({tag: messages[i].kind + ", " + areas[j].w + "x" + areas[j].h,
+                           text: messages[i].text, area: areas[j]})
+            }
+        }
+        return rows
+    }
+
+    function test_lostConnectionMessagesFitTheError(data) {
+        try {
+            screenArea.width = data.area.w
+            screenArea.height = data.area.h
+            seek.selectMode("challenge")
+            seek.formError = data.text
+            verify(waitForRendering(seek))
+            var error = findChild(seek, "seekErrorText")
+            verify(error.visible)
+            compare(error.text, data.text)
+            verify(!error.truncated, "cut short at " + error.width + " px")
+        } finally {
+            seek.formError = ""
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
+
     // The account stream can announce the challenge's game before the
     // challenge stream's accept. Leaving then opens it: a cancel would abort
     // it, or leave it unopened once the backend has read the accept.
