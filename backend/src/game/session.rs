@@ -1165,6 +1165,8 @@ impl GameSession {
         let previous_position_id = self.position_id;
         let previous_plies = self.move_history.len();
         let offering_before = self.own_draw_flag();
+        // Our predicted move's frame has not come yet.
+        let after_prediction = self.prior_moves_before_prediction.is_some();
         enum Change {
             Appended(String),
             Rebuilt(String, Chess),
@@ -1251,6 +1253,22 @@ impl GameSession {
             self.position_id = next_position_id();
             self.legal = variant_legal_moves(&self.position, self.chess960);
             self.last_move = last_move_from_uci_list(moves);
+        }
+        // A frame that only confirms our predicted move is that move's own
+        // frame, which keeps the opponent's flags (lila Game.applyMove). An
+        // offer or proposal of theirs in it stood when the move landed, so
+        // the move declined it (MovePlayer), although the frame that showed
+        // it first matched the moves before the prediction and was dropped.
+        if after_prediction && !moved {
+            let to_move = self.position.turn();
+            if to_move.fold_wb("white", "black") != self.your_color {
+                if to_move.fold_wb(state.wdraw, state.bdraw) {
+                    self.lapsed_draw_offer = Some((self.state.moves.clone(), to_move));
+                }
+                if to_move.fold_wb(state.wtakeback, state.btakeback) {
+                    self.lapsed_takeback_offer = Some((self.state.moves.clone(), to_move));
+                }
+            }
         }
         if self.lapsed_takeback_offer.as_ref().is_some_and(|(_, side)| !side.fold_wb(state.wtakeback, state.btakeback)) {
             self.lapsed_takeback_offer = None;
@@ -4194,6 +4212,50 @@ mod lichess_round_tests {
         proposed.moves.push_str(" b8c6");
         session.apply_stream_update(proposed).unwrap();
         assert!(theirs(&session));
+    }
+
+    // The opponent's proposal or draw offer can reach Lichess just before our
+    // move does, and its frame reach us after our move's answer: the
+    // prediction drops that frame, and our move's own frame, which keeps
+    // their flag, is the first to show it. Our move declined it there too.
+    #[test]
+    fn our_moves_frame_lapses_what_a_dropped_frame_offered_before_it() {
+        let flags = |session: &GameSession| match session.board_state() {
+            BackendMessage::BoardState { takeback_offered_by_opponent, draw_offered_by_opponent, .. } =>
+                (takeback_offered_by_opponent, draw_offered_by_opponent),
+            other => panic!("{other:?}"),
+        };
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
+        let mut offered = state("e2e4 e7e5");
+        offered.btakeback = true;
+        offered.bdraw = true;
+        assert!(session.apply_stream_update(offered.clone()).unwrap().is_none(), "held back by the prediction");
+        offered.moves.push_str(" g1f3");
+        session.apply_stream_update(offered.clone()).unwrap().unwrap();
+        assert_eq!(flags(&session), (false, false));
+        assert_eq!(session.validate_offer(GameAction::Takeback, offer(&session, OfferIntent::Accept)),
+            Err("Offer changed."));
+        assert_eq!(session.validate_offer(GameAction::Draw, offer(&session, OfferIntent::Accept)),
+            Err("Offer changed."));
+
+        // Lichess's takeback decline frame; then a proposal made after our
+        // move, on a later frame, shows.
+        let mut declined = offered.clone();
+        declined.btakeback = false;
+        session.apply_stream_update(declined).unwrap();
+        session.apply_stream_update(offered).unwrap();
+        assert_eq!(flags(&session), (true, false));
+
+        // Once our move's own frame has come, a later frame with a new
+        // proposal of theirs shows: only that first frame is the move's.
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
+        let mut moved = state("e2e4 e7e5 g1f3");
+        session.apply_stream_update(moved.clone()).unwrap().unwrap();
+        moved.btakeback = true;
+        session.apply_stream_update(moved).unwrap().unwrap();
+        assert_eq!(flags(&session), (true, false));
     }
 
     // Only the opponent's proposal our move declined is hidden, and only on
