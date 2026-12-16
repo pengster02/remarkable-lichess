@@ -144,6 +144,10 @@ pub struct PlayingGame {
 pub struct PlayingResponse {
     #[serde(rename = "nowPlaying")]
     pub now_playing: Vec<PlayingGame>,
+    // Counted over every game of the account, listed or not
+    // (Account.doNowPlaying).
+    #[serde(rename = "nbMyTurn", default)]
+    pub nb_my_turn: Option<u32>,
 }
 
 // One row from GET /api/users/status. Presence booleans are omitted when false;

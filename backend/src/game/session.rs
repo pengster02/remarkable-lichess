@@ -438,6 +438,9 @@ fn board_speed(full: &GameFull) -> &'static str {
 
 fn game_details(full: &GameFull) -> String {
     let speed = match full.speed.as_deref() {
+        // lila files a game with neither clock nor days under correspondence;
+        // lichess.org names it unlimited (∞).
+        Some("correspondence") if full.clock.is_none() && full.days_per_turn.is_none() => "Unlimited",
         Some("ultraBullet") => "UltraBullet",
         Some("bullet") => "Bullet",
         Some("blitz") => "Blitz",
@@ -1794,11 +1797,11 @@ mod tests {
 
     #[test]
     fn correspondence_details_name_one_day_in_the_singular() {
-        for (days, expected) in [(1, "Correspondence • 1 day/move"), (3, "Correspondence • 3 days/move")] {
+        for (days, expected) in [(Some(1), "Correspondence • 1 day/move"), (Some(3), "Correspondence • 3 days/move"), (None, "Unlimited")] {
             let mut full = sample_full("");
             full.speed = Some("correspondence".into());
             full.clock = None;
-            full.days_per_turn = Some(days);
+            full.days_per_turn = days;
             let (_, message) = GameSession::from_game_full(&full, "my-id").unwrap();
             let BackendMessage::BoardState { game_details, .. } = message else { panic!("expected a board") };
             assert_eq!(&*game_details, expected);

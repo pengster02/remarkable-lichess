@@ -1015,6 +1015,12 @@ pub enum BackendMessage {
         request_id: Option<u32>,
         ongoing_games: Vec<OngoingGameSummary>,
         wifi_connected: Option<bool>,
+        // Lichess lists at most 50 games in progress: a full list may leave
+        // some out, and this counts those on the player's move it left out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more_on_lichess: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unlisted_my_turn: Option<u32>,
     },
     // A cache replay is scoped to the open read. HomeState would settle it,
     // and an unscoped snapshot could replace a newer screen's data.
