@@ -69,6 +69,7 @@ fn main() {
             home_lists_and_withdraws_challenges_the_account_sent,
             a_token_without_challenge_read_still_withdraws_a_lost_challenge,
             a_lost_challenge_is_withdrawn_after_a_restart,
+            a_lost_challenge_is_tried_again_at_a_switch_and_its_old_list_stays_put,
             a_full_playing_list_says_more_games_are_on_lichess,
             switching_accounts_lets_a_move_on_its_way_be_answered,
             switching_accounts_keeps_a_left_action_s_limit_to_its_account,
@@ -1268,7 +1269,8 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
     lichess.close(FRIEND);
     lichess.wait_for_request("POST /api/challenge/wd000013/cancel");
-    let settled = |reply: &Value| reply["type"] == "PendingChallenges"
+    // The withdrawal's own update (cached), not a read that came meanwhile.
+    let settled = |reply: &Value| reply["type"] == "PendingChallenges" && reply["cached"] == true
         && !outgoing(reply).is_some_and(|ids| ids.contains(&json!("wd000013")));
     frontend.read_until("the listed lost challenge withdrawn", |replies| replies.iter().any(settled));
 }
@@ -1334,6 +1336,39 @@ fn a_token_without_challenge_read_still_withdraws_a_lost_challenge() {
             && replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "nr000002")
     }));
     assert!(!has_type(&replies, "PendingChallenges"), "{replies:#?}");
+
+    // Accepted meanwhile: its game is among those in progress, which any
+    // token can read, and a cancel would abort it, so none is sent.
+    const SHOW3: &str = "GET /api/challenge/nr000003/show";
+    const CANCEL3: &str = "POST /api/challenge/nr000003/cancel";
+    lichess.route(SHOW3, 403, json!({"error": "Missing scope: challenge:read"}));
+    lichess.route(CANCEL3, 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9292,
+    }));
+    lichess.push(FRIEND, json!({"id": "nr000003", "url": "https://lichess.org/nr000003", "status": "created"}));
+    frontend.read_until("the third waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "nr000003")
+    });
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": [{
+        "gameId": "nr000003", "fullId": "nr000003abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "perf": "blitz", "speed": "blitz", "rated": false, "secondsLeft": 300, "source": "friend",
+        "variant": {"key": "standard", "name": "Standard"}, "opponent": {"id": "friend", "username": "Friend", "rating": 1600},
+    }]}));
+    let playing_reads = || lichess.requests().iter().filter(|request| request.starts_with("GET /api/account/playing")).count();
+    let before = playing_reads();
+    lichess.close(FRIEND);
+    lichess.wait_for_request(SHOW3);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while playing_reads() == before {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!lichess.requests().iter().any(|request| request == CANCEL3), "{:#?}", lichess.requests());
 }
 
 /// A real-time challenge whose connection drops stays acceptable on Lichess
@@ -1408,6 +1443,76 @@ fn a_lost_challenge_is_withdrawn_after_a_restart() {
     }
     let cancels = lichess.requests().iter().filter(|request| request.as_str() == CANCEL).count();
     assert_eq!(cancels, 1, "{:#?}", lichess.requests());
+}
+
+/// A lost challenge's withdrawal waiting out a retry tries again at once
+/// when its account is switched away (a sign-out would revoke the token
+/// next). Signed in again, the account's old list stays put: the earlier
+/// sign-in's withdrawal, finishing then, shows Home nothing of it.
+#[cfg(feature = "test-endpoint")]
+fn a_lost_challenge_is_tried_again_at_a_switch_and_its_old_list_stays_put() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const SHOW: &str = "GET /api/challenge/ls000001/show";
+    const CANCEL: &str = "POST /api/challenge/ls000001/cancel";
+    let (lichess, mut frontend) = signed_in("lost-switch");
+    let invitation = json!({
+        "id": "st000001", "url": "https://lichess.org/st000001", "status": "created",
+        "challenger": {"id": "friend", "name": "Friend", "rating": 1600}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "correspondence",
+        "timeControl": {"type": "correspondence", "daysPerTurn": 3}, "color": "white", "finalColor": "white",
+        "direction": "in",
+    });
+    let has_old = |reply: &Value| reply["type"] == "PendingChallenges"
+        && reply["challenges"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == "st000001"));
+    lichess.route("GET /api/challenge", 200, json!({"in": [invitation], "out": []}));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    frontend.read_until("the first sign-in's list", |replies| replies.iter().any(has_old));
+
+    lichess.route(SHOW, 500, json!({"error": "down"}));
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9300,
+    }));
+    lichess.push(FRIEND, json!({"id": "ls000001", "url": "https://lichess.org/ls000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "ls000001")
+    });
+    lichess.close(FRIEND);
+    let shows = || lichess.requests().iter().filter(|request| request.as_str() == SHOW).count();
+    let wait_for_shows = |count: usize, within: Duration| {
+        let deadline = Instant::now() + within;
+        while shows() < count {
+            assert!(Instant::now() < deadline, "{count} status reads: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // Two tries fail; the next waits four seconds.
+    wait_for_shows(2, Duration::from_secs(10));
+    switch_to_other_account(&lichess, &mut frontend, 9301);
+    wait_for_shows(3, Duration::from_millis(1500));
+
+    // Back to the first account, whose old list held an invitation that is
+    // gone now. Its earlier withdrawal is woken again by the switch, and its
+    // cancel answered only once the account is back.
+    lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    lichess.route(SHOW, 200, json!({"id": "ls000001", "status": "offline"}));
+    lichess.hold(CANCEL);
+    lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 9302}));
+    frontend.read_until("the pasted token", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 9302}));
+    let mut replies = frontend.read_until("the account back", |replies| has_type(replies, "TokenVerified"));
+    lichess.wait_for_request(CANCEL);
+    lichess.release(CANCEL);
+    std::thread::sleep(Duration::from_millis(500));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    replies.extend(frontend.read_until("the account's own list", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply.get("cached").is_none())
+    }));
+    assert!(!replies.iter().any(has_old), "the old sign-in's list reached Home: {replies:#?}");
 }
 
 /// Lichess lists at most 50 games in progress, with a count of every game on
