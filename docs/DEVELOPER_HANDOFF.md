@@ -1059,9 +1059,13 @@ Minimum emulator smoke test:
   the status line says "Takeback declined" beside the live line until the
   position changes, as lila tells the proposer (`Takebacker.no`); the
   backend forwards no system chat lines, which is where Lichess says it.
-  A premove that fires on the declining move's board would take it away
-  before it is drawn, so it stays through that premove's own board until
-  the opponent's next move (`throughOwnMove`); a move made by hand ends it.
+  A move of ours would take it away before it is seen, so told while one
+  is out, or before a premove fires on the declining move's board, it stays
+  through that move's own board until the opponent's next move
+  (`throughOwnMove`): the premove can go on the declining move's frame
+  before Lichess's decline frame, or as a refused cancel settles. Only a
+  board with our side known counts, and a move made by hand after it was
+  told ends it.
   The opponent's move declines it too (lila `MovePlayer.postHumanOrBotPlay`
   says no to the mover's opponent's proposal and draw offer); our own move
   leaves it standing. The move's frame still carries the declined proposal
@@ -1078,7 +1082,12 @@ Minimum emulator smoke test:
   backend then refuses the cancel (nothing left to cancel, "Offer
   changed."), Lichess never had it and the opponent's no came first: the
   line says "Takeback declined" then, while the position is the one that
-  board showed (`takebackGoneBeforeCancel`). A cancel whose answer was lost
+  board showed (`takebackGoneBeforeCancel`), set only while that cancel
+  was still waiting for its answer. Once a withdrawal's answer says done
+  (`takebackWithdrawalAnswered`), Lichess has withdrawn ours: the board
+  that shows it gone is its own, and Cancel waits for that board, since a
+  second cancel has nothing to cancel. A cancel resumed on a board opened
+  while it was out counts as ours too. A cancel whose answer was lost
   says nothing either way. The
   correspondence gift waits on `give_time_available_in_ms` (the opponent's
   first hour, lila Moretimer) in `giveTimeWait`, but the board does not turn

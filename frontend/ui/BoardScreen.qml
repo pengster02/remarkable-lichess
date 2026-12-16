@@ -328,12 +328,16 @@ Rectangle {
     // gone. Lichess starts the decline's wait for that too (lila
     // Takebacker.no), so the board does not call it declined.
     property bool takebackWithdrawnByYou: false
+    // That withdrawal answered as done: Lichess has withdrawn our proposal,
+    // so the board that shows it gone is the withdrawal's own, and a second
+    // cancel has nothing to cancel. Until that board, as above.
+    property bool takebackWithdrawalAnswered: false
     // The live position at which a board showed our proposal gone, with a
-    // decline's wait, while our cancel was still waiting for its answer (not
-    // once its answer came: the board then is the cancel's own); null
-    // otherwise. A refusal
-    // of that cancel shows Lichess never had it, so the opponent's no
-    // came first (the backend refuses a cancel with nothing to cancel).
+    // decline's wait, while our first cancel was still waiting for its
+    // answer (not once a withdrawal's answer came: the board then is its
+    // own); null otherwise. A refusal of that cancel shows Lichess never had
+    // it, so the opponent's no came first (the backend refuses a cancel with
+    // nothing to cancel).
     property var takebackGoneBeforeCancel: null
     // A lost answer's message (outcome_unknown), shown only if the wait ends
     // with no board showing the takeback: until then it may have landed.
@@ -466,6 +470,7 @@ Rectangle {
 
     function watchTakeback(fen, resumed) {
         boardScreen.takebackWithdrawnByYou = false
+        boardScreen.takebackWithdrawalAnswered = false
         boardScreen.takebackWatchPly = boardScreen.fenPly(fen)
         boardScreen.takebackWatchResumed = resumed === true
         boardScreen.takebackLanded = false
@@ -481,6 +486,7 @@ Rectangle {
         boardScreen.stopTakebackWatch()
         boardScreen.takebackUnconfirmed = false
         boardScreen.takebackWithdrawnByYou = false
+        boardScreen.takebackWithdrawalAnswered = false
         boardScreen.takebackGoneBeforeCancel = null
         boardScreen.answeredOfferWatch = null
     }
@@ -522,8 +528,11 @@ Rectangle {
         if (offer !== null)
             boardScreen.answeredOfferWatch = completed ? {ply: offer.ply, answered: true} : null
         var lost = !completed && msg.outcome_unknown === true && asks
-        // A cancel Lichess refused left our proposal standing.
-        if (!completed && msg.outcome_unknown !== true && !asks) boardScreen.takebackWithdrawnByYou = false
+        // A cancel Lichess refused left our proposal standing, unless an
+        // earlier withdrawal was answered as done.
+        if (!completed && msg.outcome_unknown !== true && !asks && !boardScreen.takebackWithdrawalAnswered)
+            boardScreen.takebackWithdrawnByYou = false
+        if (completed && !asks && boardScreen.takebackWithdrawnByYou) boardScreen.takebackWithdrawalAnswered = true
         if ((completed || lost) && !boardScreen.takebackLanded && asks) {
             boardScreen.takebackAwaitingBoard = true
             takebackLandingWait.restart()
@@ -1496,6 +1505,8 @@ Rectangle {
     function requestOfferAction(action, intent) {
         if (!boardScreen.offerActionsAvailable) return
         if (action === "Takeback" && boardScreen.takebackAnswersHeld) return
+        // Lichess has withdrawn it already; only its board is still to come.
+        if (action === "Takeback" && intent === "cancel" && boardScreen.takebackWithdrawalAnswered) return
         var asks = boardScreen.asksTakeback(action, intent)
         if (asks && (boardScreen.moveSending || boardScreen.takebackAsksHeld)) return
         var sent = boardScreen.requestGameAction({
@@ -1848,6 +1859,15 @@ Rectangle {
         var piece = boardScreen.pieceAt(boardScreen.selectedSquare)
         return boardScreen.isOwnPiece(piece) &&
             boardScreen.buildPieceMap(nextFen)[boardScreen.selectedSquare] === piece
+    }
+
+    // "Takeback declined". Told while a move of ours is still out (a premove
+    // that went on the declining move, or one sent before the decline was
+    // told), it stays through that move's own board, which would otherwise
+    // take it before it is seen, and goes with the opponent's reply.
+    function takebackDeclinedNotice(ownMoveOut) {
+        return {text: "Takeback declined", positionBound: true, confirmation: true, takebackDeclined: true,
+                throughOwnMove: ownMoveOut === true}
     }
 
     function executePendingPremove() {
@@ -3066,7 +3086,8 @@ Rectangle {
             objectName: "cancelTakebackButton"
             width: parent.width
             text: "Cancel takeback offer"
-            enabled: !boardScreen.gameActionCoolingDown && !boardScreen.takebackAwaitingBoard
+            enabled: !boardScreen.gameActionCoolingDown && !boardScreen.takebackAwaitingBoard &&
+                !boardScreen.takebackWithdrawalAnswered
             visible: boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByYou
             onClicked: boardScreen.requestOfferAction("Takeback", "cancel")
         }
@@ -4397,9 +4418,13 @@ Rectangle {
                 msg.takeback_offered_by_you !== true && msg.can_offer_takeback !== true &&
                 typeof msg.takeback_available_in_ms === "number" && msg.takeback_available_in_ms > 0
             var takebackDeclined = takebackGone && !boardScreen.takebackWithdrawnByYou
-            if (takebackGone && boardScreen.takebackWithdrawnByYou && boardScreen.withdrawalOut())
+            if (takebackGone && boardScreen.takebackWithdrawnByYou && boardScreen.withdrawalOut() &&
+                    !boardScreen.takebackWithdrawalAnswered)
                 boardScreen.takebackGoneBeforeCancel = boardScreen.livePositionId
-            if (msg.takeback_offered_by_you !== true) boardScreen.takebackWithdrawnByYou = false
+            if (msg.takeback_offered_by_you !== true) {
+                boardScreen.takebackWithdrawnByYou = false
+                boardScreen.takebackWithdrawalAnswered = false
+            }
             boardScreen.drawOfferedByYou = msg.draw_offered_by_you || false
             boardScreen.takebackOfferedByYou = msg.takeback_offered_by_you || false
             boardScreen.canAbort = msg.can_abort || false
@@ -4442,8 +4467,9 @@ Rectangle {
                 legacy: msg.game_description || ""
             }
             var keptNotice = boardScreen.boardNotice
+            // Only a known side tells our move's board from the opponent's.
             if (keptNotice !== null && keptNotice.throughOwnMove === true && promptScopeChanged && !gameChanged &&
-                    msg.turn !== chessDisplay.verifiedSide(msg.your_color)) {
+                    !boardScreen.yourColorUnverified && msg.turn !== side) {
                 // Our premove's own board: the decline stays until theirs.
                 boardScreen.boardNotice = Object.assign({}, keptNotice, {throughOwnMove: false})
             } else if (promptScopeChanged || (keptNotice !== null && !keptNotice.positionBound)) {
@@ -4452,8 +4478,8 @@ Rectangle {
             // Lichess tells the proposer (lila Takebacker.no); the line stays
             // beside the live one until the position changes.
             if (takebackDeclined && !msg.outcome) {
-                boardScreen.boardNotice = {text: "Takeback declined", positionBound: true,
-                                           confirmation: true, takebackDeclined: true}
+                boardScreen.boardNotice = boardScreen.takebackDeclinedNotice(moveRequestGate.pending !== null &&
+                    !moveRequestGate.matches(boardScreen.gameId, msg.resolved_move_request_id))
             }
             if (msg.outcome) {
                 if (!repairsFinishedHistory) boardScreen.completeGame(msg.outcome.result, msg.outcome.reason)
@@ -4491,6 +4517,10 @@ Rectangle {
                         // This board is past noteTakebackLanding: an offer of
                         // ours it shows is already the one to wait for.
                         if (msg.takeback_offered_by_you === true) boardScreen.takebackLanded = true
+                    } else if (msg.takeback_offered_by_you === true) {
+                        // A cancel (or a decline, which cancels ours first)
+                        // withdraws our proposal: its board is no decline.
+                        boardScreen.takebackWithdrawnByYou = true
                     }
                     // Over the opponent's offer, it can only be an answer to it.
                     if (msg.takeback_offered_by_opponent === true) boardScreen.watchAnsweredOffer(msg.fen)
@@ -4547,8 +4577,8 @@ Rectangle {
                 boardScreen.takebackGoneBeforeCancel === boardScreen.livePositionId
             if (msg.action === "Takeback") boardScreen.takebackGoneBeforeCancel = null
             if (declinedFirst) {
-                boardScreen.boardNotice = {text: "Takeback declined", positionBound: true,
-                                           confirmation: true, takebackDeclined: true}
+                // A premove may have gone as the cancel settled.
+                boardScreen.boardNotice = boardScreen.takebackDeclinedNotice(moveRequestGate.pending !== null)
             } else if (msg.type === "GameActionFailed") {
                 // A wait says why where it is shown; a notice set since the
                 // request went (a premove canceled as it came due) stays. A
