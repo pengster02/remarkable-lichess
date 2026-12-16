@@ -615,6 +615,18 @@ mod tests {
         assert!(save(&dir, account, game, &original, long(E4, 650)).unwrap(), "crowded by the corrected lines");
         assert_eq!(load(&dir, account, game, &original).unwrap(), lines(&long(E4, 650)));
         assert_eq!(fs::read(record.join("inside")).unwrap(), b"kept");
+
+        // A link to itself cannot be opened, yet a save that read it as no
+        // keys would write the record over it: it is left as it is too.
+        #[cfg(unix)]
+        {
+            fs::remove_dir_all(&record).unwrap();
+            std::os::unix::fs::symlink(record.file_name().unwrap(), &record).unwrap();
+            assert!(read_kept_aside(&file).is_err());
+            assert!(!load(&dir, account, game, &corrected).unwrap().kept_aside);
+            assert!(save(&dir, account, game, &corrected, long(D4, 650)).unwrap(), "crowded by the original lines");
+            assert!(fs::symlink_metadata(&record).unwrap().file_type().is_symlink(), "the record is not rewritten");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
