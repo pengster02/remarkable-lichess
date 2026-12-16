@@ -886,6 +886,13 @@ Minimum emulator smoke test:
   or the silent wait's end, tells "e4 wasn't played." with the reason. A
   lost answer after a board already showed the move (the turn passed) holds
   nothing. A plain refusal still reads "Move rejected: …".
+  Either wait can end with the stream up and no board since. The backend's
+  ends then too, but only a board shows the stream was up after it, so a
+  stream drop before one comes holds moves there again until the
+  reconnect's snapshot. The board does the same (`takebackUnconfirmed`,
+  `lostMoveUnconfirmed`, part of `ownMovesHeld` while it reconnects): its
+  line reads "Reconnecting · … · Waiting for the takeback…" (or "Waiting for
+  the board…"), and a stream board, or one with your move played, ends it.
   While your move is sent
   (`moveSending`), Offer takeback and Accept takeback are off, in Game actions
   and on the status line; Decline, Cancel and a draw's answer are not held.

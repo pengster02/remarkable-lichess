@@ -349,6 +349,7 @@ Rectangle {
             }
             var lost = boardScreen.takebackLostMessage
             boardScreen.stopTakebackWatch()
+            boardScreen.takebackUnconfirmed = true
             if (lost.length > 0) boardScreen.boardNotice = {text: lost, positionBound: true}
             boardScreen.executePendingPremove()
         }
@@ -366,8 +367,18 @@ Rectangle {
     // wait no more than this one. {label, ply, reason} while waiting, else
     // null.
     property var lostMoveWatch: null
+    // A takeback's wait or a lost move's that ended with no board from Lichess
+    // since. The backend's ended too, but only a board shows the stream was up
+    // after it, so at a stream drop it holds moves again until one comes: a
+    // reconnect holds them here too, until its snapshot. Any stream board, or
+    // one with your move played, ends this.
+    property bool takebackUnconfirmed: false
+    property bool lostMoveUnconfirmed: false
+    readonly property bool unconfirmedWaitHeld: boardScreen.streamReconnecting &&
+        (boardScreen.takebackUnconfirmed || boardScreen.lostMoveUnconfirmed)
     // What your own moves wait on: a takeback request or a lost move's answer.
-    readonly property bool ownMovesHeld: boardScreen.takebackPosting || boardScreen.lostMoveWatch !== null
+    readonly property bool ownMovesHeld: boardScreen.takebackPosting || boardScreen.lostMoveWatch !== null ||
+        boardScreen.unconfirmedWaitHeld
     Timer {
         id: moveOutcomeWait
         objectName: "moveOutcomeWait"
@@ -378,6 +389,7 @@ Rectangle {
                 return
             }
             boardScreen.settleLostMove(false)
+            boardScreen.lostMoveUnconfirmed = true
             boardScreen.executePendingPremove()
         }
     }
@@ -389,6 +401,7 @@ Rectangle {
 
     function forgetLostMove() {
         boardScreen.lostMoveWatch = null
+        boardScreen.lostMoveUnconfirmed = false
         moveOutcomeWait.stop()
     }
 
@@ -408,6 +421,10 @@ Rectangle {
     // Lichess's game stream settles the wait. It is your turn on the board
     // the move was rolled back to, so a later ply is the move.
     function noteLostMoveBoard(msg) {
+        if (msg.from_game_stream === true || Number.isInteger(msg.resolved_move_request_id)) {
+            boardScreen.takebackUnconfirmed = false
+            boardScreen.lostMoveUnconfirmed = false
+        }
         if (boardScreen.lostMoveWatch !== null && msg.from_game_stream === true)
             boardScreen.settleLostMove(boardScreen.fenPly(msg.fen) > boardScreen.lostMoveWatch.ply)
     }
@@ -436,6 +453,7 @@ Rectangle {
     // wait.
     function forgetTakebackRequest() {
         boardScreen.stopTakebackWatch()
+        boardScreen.takebackUnconfirmed = false
         boardScreen.answeredOfferWatch = null
     }
 
@@ -1293,7 +1311,10 @@ Rectangle {
         // A takeback's wait, or a lost move's, goes on through a reconnect, so
         // its line says so.
         var takebackWait = !boardScreen.streamReconnecting ? ""
-            : boardScreen.lostMoveWatch !== null ? boardScreen.lostMoveWaitText() : boardScreen.takebackWaitText()
+            : boardScreen.lostMoveWatch !== null ? boardScreen.lostMoveWaitText()
+            : boardScreen.takebackWaitText().length > 0 ? boardScreen.takebackWaitText()
+            : boardScreen.takebackUnconfirmed ? "Waiting for the takeback…"
+            : boardScreen.lostMoveUnconfirmed ? "Waiting for the board…" : ""
         var withTakebackWait = function(line) { return takebackWait.length > 0 ? line + " · " + takebackWait : line }
         if (boardScreen.streamReconnecting && boardScreen.streamWaitReason === "unavailable")
             return withTakebackWait("Lichess game updates temporarily unavailable")
