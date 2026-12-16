@@ -910,6 +910,175 @@ TestCase {
         verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
     }
 
+    // A decline told while a move of ours is still out stays through that
+    // move's own board, until the opponent's reply: lila sends the declining
+    // move's frame first and its decline frame after it, a premove can go on
+    // the first; a cancel refused after the opponent's no settles (and fires
+    // a held premove) before the decline is told; a move made by hand can go
+    // before the decline frame. Told on our move's own board, it goes with
+    // their reply.
+    function test_aDeclineToldWhileOurMoveIsOutStaysThroughIt_data() {
+        return [{tag: "decline frame after the premove went", premove: true},
+                {tag: "cancel refused after the opponent's no", premove: true, cancel: true},
+                {tag: "decline frame after a move made by hand"},
+                {tag: "decline told on our move's own board", onOwnBoard: true}]
+    }
+
+    function test_aDeclineToldWhileOurMoveIsOutStaysThroughIt(row) {
+        var afterD4 = "r1bqkbnr/pppp1ppp/2n5/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq - 0 3"
+        var afterExd4 = "r1bqkbnr/pppp1ppp/2n5/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4"
+        var proposing = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        if (row.premove) {
+            board.premovesEnabled = true
+            board.onBoardGesture("d2", "d4")
+            verify(board.pendingPremove !== null)
+        }
+        if (row.cancel) {
+            board.requestOfferAction("Takeback", "cancel")
+            compare(sentTakebacks().length, 1)
+        }
+        var moveFrame = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+        moveFrame.position_id = 6
+        moveFrame.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        if (row.cancel) {
+            // The opponent's move declined ours; the cancel is still out.
+            moveFrame.takeback_available_in_ms = 10000
+            endpoint.reply(moveFrame)
+            compare(sentMoves().length, 0)
+            endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Takeback",
+                            request_id: sentTakebacks()[0].request_id, message: "Board changed."})
+            compare(sentMoves().length, 1)
+        } else {
+            moveFrame.takeback_offered_by_you = true
+            endpoint.reply(moveFrame)
+            if (!row.premove) verify(board.submitMove("d2", "d4", null))
+            compare(sentMoves().length, 1)
+            verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+            if (!row.onOwnBoard)
+                endpoint.reply(Object.assign({}, moveFrame, {takeback_offered_by_you: false,
+                                                             takeback_available_in_ms: 10000}))
+        }
+        if (!row.onOwnBoard)
+            verify(board.topStatusText().indexOf("Takeback declined") >= 0, board.topStatusText())
+
+        var played = state([start, afterE4, afterE5, afterNf3, afterNc6, afterD4], ["e4", "e5", "Nf3", "Nc6", "d4"],
+                           "black")
+        played.position_id = 7
+        played.takeback_available_in_ms = row.onOwnBoard ? 10000 : 9000
+        played.resolved_move_request_id = sentMoves()[0].request_id
+        endpoint.reply(played)
+        compare(board.topStatusText(), "Waiting for opponent · Takeback declined")
+        if (row.onOwnBoard) {
+            // Bound to that position as any notice: a new identity for it
+            // (a reconnect's snapshot) takes it.
+            endpoint.reply(Object.assign({}, played, {position_id: 8, resolved_move_request_id: undefined}))
+            verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+            return
+        }
+
+        var replied = state([start, afterE4, afterE5, afterNf3, afterNc6, afterD4, afterExd4],
+                            ["e4", "e5", "Nf3", "Nc6", "d4", "exd4"], "white")
+        replied.position_id = 8
+        replied.takeback_available_in_ms = 8000
+        endpoint.reply(replied)
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+    }
+
+    // A snapshot that names no side of ours cannot tell our move's board
+    // from the opponent's: a decline kept through our move goes with it.
+    function test_aKeptDeclineGoesWithABoardOfNoKnownSide() {
+        var afterD4 = "r1bqkbnr/pppp1ppp/2n5/4p3/3PP3/5N2/PPP2PPP/RNBQKB1R b KQkq - 0 3"
+        var afterExd4 = "r1bqkbnr/pppp1ppp/2n5/8/3pP3/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 4"
+        var proposing = state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        board.premovesEnabled = true
+        board.onBoardGesture("d2", "d4")
+        var declined = state([start, afterE4, afterE5, afterNf3, afterNc6], ["e4", "e5", "Nf3", "Nc6"], "white")
+        declined.position_id = 6
+        declined.takeback_available_in_ms = 10000
+        declined.legal_moves = [{from: "d2", to: "d4", promotion: null}]
+        endpoint.reply(declined)
+        compare(sentMoves().length, 1)
+        verify(board.topStatusText().indexOf("Takeback declined") >= 0, board.topStatusText())
+        var snapshot = state([start, afterE4, afterE5, afterNf3, afterNc6, afterD4, afterExd4],
+                             ["e4", "e5", "Nf3", "Nc6", "d4", "exd4"], "black")
+        snapshot.position_id = 8
+        snapshot.your_color = undefined
+        snapshot.takeback_available_in_ms = 8000
+        snapshot.resolved_move_request_id = sentMoves()[0].request_id
+        endpoint.reply(snapshot)
+        compare(board.boardNotice, null)
+    }
+
+    // A cancel answered as done: Lichess has withdrawn our proposal, and
+    // only its board is still to come. Cancel is not offered again (a
+    // second one has nothing to cancel), and that board is no decline.
+    function test_aDoneCancelIsNotOfferedAgainBeforeItsBoard() {
+        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        var cancelButton = openCancelButton()
+        verify(cancelButton.visible && cancelButton.enabled)
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, 1)
+        endpoint.reply({type: "GameActionCompleted", game_id: "selected", action: "Takeback",
+                        request_id: sentTakebacks()[0].request_id})
+        compare(board.pendingActionRequest, null)
+        cancelButton = openCancelButton()
+        verify(cancelButton.visible)
+        verify(!cancelButton.enabled)
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, 1)
+        // A board from before the cancel landed still shows ours.
+        endpoint.reply(Object.assign({}, proposing, {takeback_available_in_ms: undefined}))
+        verify(!cancelButton.enabled)
+        endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false, takeback_available_in_ms: 10000}))
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+        compare(board.takebackGoneBeforeCancel, null)
+        verify(!board.takebackWithdrawalAnswered)
+        // A new proposal can be canceled again.
+        endpoint.reply(Object.assign({}, proposing, {position_id: 6, takeback_offered_by_you: true}))
+        verify(cancelButton.visible && cancelButton.enabled)
+        board.showGameActions = false
+    }
+
+    function openCancelButton() {
+        board.showGameActions = true
+        var loader = findChild(board, "gameActionsLoader")
+        tryVerify(function() { return loader.item !== null })
+        return findChild(loader.item, "cancelTakebackButton")
+    }
+
+    // A cancel resumed on a board opened while it was out (no intent told,
+    // `accept: false`) withdraws our proposal: its board is no decline. If
+    // Lichess then refuses it, the opponent's no came first, as for a cancel
+    // sent from this board.
+    function test_aResumedCancelIsNoDecline_data() {
+        return [{tag: "its board"}, {tag: "refused after the opponent's no", refused: true}]
+    }
+
+    function test_aResumedCancelIsNoDecline(row) {
+        var resumed = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        resumed.position_id = 5
+        resumed.takeback_offered_by_you = true
+        resumed.pending_game_action = {action: "Takeback", request_id: 4, accept: false}
+        endpoint.reply(resumed)
+        verify(board.takebackWithdrawnByYou)
+        endpoint.reply(Object.assign({}, resumed, {pending_game_action: undefined, takeback_offered_by_you: false,
+                                                   takeback_available_in_ms: 10000}))
+        verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+        if (!row.refused) return
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Takeback", request_id: 4,
+                        message: "Offer changed."})
+        compare(board.topStatusText(), "Your move · Takeback declined")
+    }
+
     // Our cancel's answer comes first (completed, or lost), then Lichess's
     // board for it: ours gone, with the wait it starts. A later Takeback
     // request at that position, refused for its own reason, says no decline.
