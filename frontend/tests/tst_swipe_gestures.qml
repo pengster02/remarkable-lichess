@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import QtTest 1.2
+import "../ui/SwipeGesture.js" as SwipeGesture
 
 // Swipes and the manual refresh outside live games, driven through main.qml
 // like tst_game_review_layout.qml: the score sheet pages by swipe while its
@@ -225,5 +226,124 @@ TestCase {
             verify(!findChild(review, "reviewScreenRefresh").refreshing)
             compare(review.currentIndex, 3)
         }
+    }
+
+    // The thresholds at their exact edges (Theme: a 100 px edge band, 160 px
+    // of travel, a ratio of 2). A press on the band's inner line is inside the
+    // screen; a page swipe needs more than twice as far across as down; a
+    // diagonal swipe takes exactly twice either way.
+    function test_swipeRulesAtTheirEdges() {
+        var screen = {width: 1000, height: 2000}
+        verify(!SwipeGesture.inEdgeBand(screen, 100, 1000, 100))
+        verify(SwipeGesture.inEdgeBand(screen, 99.5, 1000, 100))
+        verify(!SwipeGesture.inEdgeBand(screen, 500, 100, 100))
+        verify(SwipeGesture.inEdgeBand(screen, 500, 99.5, 100))
+        verify(!SwipeGesture.inEdgeBand(screen, 900, 1000, 100))
+        verify(SwipeGesture.inEdgeBand(screen, 900.5, 1000, 100))
+        verify(!SwipeGesture.inEdgeBand(screen, 500, 1900, 100))
+        verify(SwipeGesture.inEdgeBand(screen, 500, 1900.5, 100))
+        verify(SwipeGesture.inEdgeBand(null, 500, 1000, 100))
+
+        compare(SwipeGesture.pageSwipeDirection(-160, 0, 160, 2), -1)
+        compare(SwipeGesture.pageSwipeDirection(160, 0, 160, 2), 1)
+        compare(SwipeGesture.pageSwipeDirection(159.5, 0, 160, 2), 0)
+        compare(SwipeGesture.pageSwipeDirection(400, 200, 160, 2), 0)
+        compare(SwipeGesture.pageSwipeDirection(-401, 200, 160, 2), -1)
+        compare(SwipeGesture.pageSwipeDirection(100, 10, 160, 2), 0, "short, however straight")
+
+        verify(SwipeGesture.isDiagonalSwipe(160, 160, 160, 2))
+        verify(SwipeGesture.isDiagonalSwipe(-320, 160, 160, 2))
+        verify(SwipeGesture.isDiagonalSwipe(160, -320, 160, 2))
+        verify(!SwipeGesture.isDiagonalSwipe(159.5, 300, 160, 2))
+        verify(!SwipeGesture.isDiagonalSwipe(300, 159.5, 160, 2))
+        verify(!SwipeGesture.isDiagonalSwipe(321, 160, 160, 2))
+        verify(!SwipeGesture.isDiagonalSwipe(160, 321, 160, 2))
+    }
+
+    // One row of 100 px cells, each a case of pressTarget's search.
+    Component {
+        id: pressTree
+
+        Item {
+            width: 1000
+            height: 100
+
+            // A disabled panel: its area takes no press, its board still blocks.
+            Item {
+                x: 0
+                width: 200
+                height: 100
+                enabled: false
+                MouseArea { objectName: "disabledArea"; width: 100; height: 100 }
+                Item { objectName: "disabledBoard"; x: 100; width: 100; height: 100; readonly property bool blocksSwipes: true }
+            }
+            // An area below its parent (z < 0), the parent's first child.
+            Item {
+                x: 200
+                width: 100
+                height: 100
+                MouseArea { objectName: "belowArea"; z: -1; anchors.fill: parent }
+            }
+            // Wrappers with no width or no height are searched, so their
+            // children carry the geometry.
+            Item {
+                x: 300
+                width: 0
+                height: 100
+                MouseArea { objectName: "narrowWrapped"; width: 100; height: 100 }
+            }
+            Item {
+                x: 400
+                width: 100
+                height: 0
+                MouseArea { objectName: "flatWrapped"; width: 100; height: 100 }
+            }
+            // An item with a size that misses the point is not searched,
+            // however thin; nor is a clipped one, even with no size.
+            Item {
+                x: 500
+                width: 1
+                height: 100
+                MouseArea { objectName: "pastThinItem"; x: 1; width: 99; height: 100 }
+            }
+            Item {
+                x: 600
+                width: 100
+                height: 1
+                MouseArea { objectName: "belowFlatItem"; y: 1; width: 100; height: 99 }
+            }
+            Item {
+                x: 700
+                width: 0
+                height: 0
+                clip: true
+                MouseArea { objectName: "clippedAway"; width: 100; height: 100 }
+            }
+            Item {
+                x: 800
+                width: 50
+                height: 50
+                MouseArea { objectName: "overflowing"; y: 50; width: 100; height: 50 }
+            }
+        }
+    }
+
+    function test_pressTargetSearchesTheWayItsRuleSays() {
+        var tree = createTemporaryObject(pressTree, testCase)
+        verify(tree)
+        function target(x, y) {
+            var scene = tree.mapToItem(null, x, y)
+            var found = SwipeGesture.pressTarget(tree, scene.x, scene.y)
+            return found ? found.kind + ":" + found.item.objectName : "none"
+        }
+        compare(target(50, 50), "none", "a disabled panel's area takes no press")
+        compare(target(150, 50), "exempt:disabledBoard", "a board blocks swipes even when disabled")
+        compare(target(250, 50), "input:belowArea", "the lowest child below its parent is searched")
+        compare(target(350, 50), "input:narrowWrapped")
+        compare(target(450, 50), "input:flatWrapped")
+        compare(target(550, 50), "none")
+        compare(target(650, 50), "none")
+        compare(target(750, 50), "none")
+        compare(target(825, 75), "none")
     }
 }

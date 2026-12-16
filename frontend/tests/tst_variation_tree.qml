@@ -51,6 +51,8 @@ TestCase {
         var saved = {positions: [{ply: 0, fen: startFen, nodes: [node(null, "c4")]},
                                  {ply: 1, fen: e4, nodes: [node(null, "e5")]}]}
         compare(VariationTree.savedPart(kept, saved), {positions: [saved.positions[0]]})
+        var sharingPly = {positions: [{ply: 0, fen: blackStart, nodes: [node(null, "e6")]}]}
+        compare(VariationTree.savedPart(kept, sharingPly), {positions: []}, "the same ply from another start")
         compare(VariationTree.savedPart({positions: []}, saved), {positions: []})
     }
 
@@ -88,6 +90,76 @@ TestCase {
         compare(VariationTree.subtreeSize(root, 1), 2)
         compare(VariationTree.subtreeSize(root, 0), 3)
         compare(VariationTree.subtreeSize(root, 4), 1)
+
+        var samePly = {ply: 0, fen: blackStart, nodes: [node(null, "e6")]}
+        compare(VariationTree.removeNode({positions: [samePly, root]}, root, 0).variations.positions[0], samePly,
+                "a root at the same ply from another start stays")
+    }
+
+    // Explore reuses a move already in the tree only when it is the same move
+    // (SAN and position) from the same parent.
+    function test_addMoveReusesOnlyTheSameMoveFromTheSameParent() {
+        var empty = {positions: []}
+        var root = VariationTree.position(empty, 0, startFen)
+        compare(root, {ply: 0, fen: startFen, nodes: []})
+        var first = VariationTree.addMove(empty, root, null, "e4", e4)
+        compare(first.nodeIndex, 0)
+        compare(first.variations, {positions: [{ply: 0, fen: startFen, nodes: [node(null, "e4", e4)]}]})
+        compare(empty.positions, [], "the original snapshot stays unchanged")
+
+        root = VariationTree.position(first.variations, 0, startFen)
+        var again = VariationTree.addMove(first.variations, root, null, "e4", e4)
+        compare(again.nodeIndex, 0)
+        verify(again.variations === first.variations, "the first move is found, not added again")
+
+        var reply = VariationTree.addMove(first.variations, root, 0, "e5", e5)
+        compare(reply.nodeIndex, 1)
+        root = VariationTree.position(reply.variations, 0, startFen)
+        compare(VariationTree.addMove(reply.variations, root, 0, "e5", e5).nodeIndex, 1)
+        compare(VariationTree.addMove(reply.variations, root, null, "e5", e5).nodeIndex, 2, "another parent")
+        compare(VariationTree.addMove(reply.variations, root, 0, "e6", e5).nodeIndex, 2, "another move")
+        compare(VariationTree.addMove(reply.variations, root, 0, "e5", nf3).nodeIndex, 2, "another position")
+    }
+
+    // A root is its ply and its position: a custom start can reach a game's
+    // position at another ply, and another start can share its ply.
+    function test_rootsAreKeyedByPlyAndPosition() {
+        var variations = {positions: [{ply: 1, fen: e4, nodes: [node(null, "e5", e5)]}]}
+        compare(VariationTree.position(variations, 1, e4), variations.positions[0])
+        compare(VariationTree.position(variations, 3, e4), {ply: 3, fen: e4, nodes: []})
+        compare(VariationTree.position(variations, 1, d4), {ply: 1, fen: d4, nodes: []})
+        var added = VariationTree.addMove(variations, VariationTree.position(variations, 3, e4), null, "d5", "x")
+        compare(added.variations.positions, [variations.positions[0], {ply: 3, fen: e4, nodes: [node(null, "d5", "x")]}])
+    }
+
+    // Saved moves join the local tree by move, parents mapped to local
+    // indices; local moves stay, and saved roots the tree lacks are added.
+    function test_mergeSavedKeepsLocalMovesAndMapsSavedParents() {
+        var local = {positions: [{ply: 0, fen: startFen, nodes: [node(null, "d4", d4)]},
+                                 {ply: 1, fen: e4, nodes: [node(null, "c5")]}]}
+        var saved = {positions: [{ply: 0, fen: startFen, nodes: [node(null, "e4", e4), node(0, "e5", e5),
+                                                                   node(null, "d4", d4)]},
+                                 {ply: 1, fen: d4, nodes: [node(null, "d5")]},
+                                 {ply: 2, fen: e5, nodes: [node(null, "Nf3", nf3)]}]}
+        compare(VariationTree.mergeSaved(local, saved), {positions: [
+            {ply: 0, fen: startFen, nodes: [node(null, "d4", d4), node(null, "e4", e4), node(1, "e5", e5)]},
+            {ply: 1, fen: e4, nodes: [node(null, "c5")]},
+            {ply: 1, fen: d4, nodes: [node(null, "d5")]},
+            {ply: 2, fen: e5, nodes: [node(null, "Nf3", nf3)]}
+        ]})
+        compare(VariationTree.mergeSaved({positions: []}, saved), saved)
+    }
+
+    function test_notationNumbersFromTheRootPosition() {
+        compare(VariationTree.notation(["O-O", "c3"], "r1bqk2r/pppp1ppp/2n2n2/4p3/1bB1P3/2N2N2/PPPP1PPP/R1BQ1RK1 b kq - 7 7"),
+                "7… O-O 8. c3")
+        compare(VariationTree.notation(["e4", "e5"], undefined), "1. e4 e5")
+    }
+
+    // The backend refuses a variations snapshot over this many bytes
+    // (MAX_SNAPSHOT_BYTES in backend/src/variations.rs).
+    function test_theSavedBudgetMatchesTheBackend() {
+        compare(VariationTree.maximumSavedBytes, 96 * 1024)
     }
 
     function test_savedLinesListEveryRootInGameOrder() {

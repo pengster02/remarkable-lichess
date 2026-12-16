@@ -28,6 +28,29 @@ TestCase {
         for (var y = 0; y < expected.size; ++y) compare(actual.rows[y], expected.rows[y], "row " + y)
     }
 
+    function compareSymbol(actual, expected, label) {
+        verify(actual !== null, label)
+        compare(actual.version, expected.version, label)
+        compare(actual.mask, expected.mask, label)
+        for (var y = 0; y < expected.size; ++y) compare(actual.rows[y], expected.rows[y], label + ", row " + y)
+    }
+
+    // Each of the eight mask patterns, forced, module for module.
+    function test_eachMaskMatchesTheReference() {
+        for (var i = 0; i < Reference.forcedMasks.length; ++i) {
+            var expected = Reference.forcedMasks[i]
+            compareSymbol(QrEncode.encode(expected.text, "M", expected.mask), expected, "mask " + expected.mask)
+        }
+    }
+
+    // The penalty rules pick the reference's mask, whichever of the eight it is.
+    function test_theMaskChoiceMatchesTheReference() {
+        for (var i = 0; i < Reference.automaticMasks.length; ++i) {
+            var expected = Reference.automaticMasks[i]
+            compareSymbol(QrEncode.encode(expected.text), expected, expected.text)
+        }
+    }
+
     // The shape QrCode.qml draws, same as the backend's qr::QrMatrix.
     function test_rowsAreSquareStringsOfModules() {
         var matrix = QrEncode.encode("https://lichess.org")

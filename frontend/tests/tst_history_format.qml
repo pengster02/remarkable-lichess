@@ -16,12 +16,15 @@ TestCase {
         return [
             {tag: "seconds ago", at: now - 30000, label: "Just now"},
             {tag: "small clock skew", at: now + 20000, label: "Just now"},
+            {tag: "a minute to the millisecond", at: now - minute, label: "1 min ago"},
             {tag: "minutes", at: now - 12 * minute, label: "12 min ago"},
             {tag: "one hour", at: now - hour, label: "1 hour ago"},
             {tag: "hours today", at: now - 5 * hour, label: "5 hours ago"},
             {tag: "yesterday evening", at: new Date(2026, 10, 28, 23, 0).getTime(), label: "Yesterday"},
             {tag: "days", at: new Date(2026, 10, 26, 9, 0).getTime(), label: "3 days ago"},
             {tag: "last day of the week", at: new Date(2026, 10, 23, 9, 0).getTime(), label: "6 days ago"},
+            {tag: "a week ago", at: new Date(2026, 10, 22, 9, 0).getTime(),
+                label: Qt.formatDate(new Date(2026, 10, 22), "d MMM")},
             {tag: "earlier this year", at: new Date(2026, 9, 12, 9, 0).getTime(),
                 label: Qt.formatDate(new Date(2026, 9, 12), "d MMM")},
             {tag: "an earlier year", at: new Date(2025, 2, 3, 9, 0).getTime(),
@@ -123,6 +126,8 @@ TestCase {
             {tag: "text clock", game: {speed: "blitz", clock_initial_seconds: "180", clock_increment_seconds: 2},
                 label: "Blitz"},
             {tag: "zero days", game: {speed: "correspondence", days_per_turn: 0}, label: "Correspondence"},
+            {tag: "days beside half a clock", game: {speed: "correspondence", clock_initial_seconds: 180,
+                days_per_turn: 3}, label: "Correspondence · 3 days"},
             {tag: "nothing known", game: {}, label: ""}
         ]
     }
@@ -140,6 +145,7 @@ TestCase {
         verify(format.fitsLines("aaa bbb ccc", 110, 1, charWidths))
         // A word wider than the line cannot wrap.
         verify(!format.fitsLines("aaaaaaaa bb", 70, 3, charWidths))
+        verify(!format.fitsLines("bb aaaaaaaa", 70, 3, charWidths))
         verify(format.fitsLines("", 70, 1, charWidths))
     }
 

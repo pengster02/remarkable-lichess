@@ -115,7 +115,39 @@ TestCase {
             {tag: "pawn diagonal recaptures on an attacked own piece", fen: "4k3/8/8/2b5/8/4N3/3P4/4K3",
                 castling: "-", from: "d2", targets: "c3 d3 d4 e3"},
             {tag: "black recaptures against a white pawn", fen: "4k3/8/2p5/3n4/4P3/8/8/4K3", castling: "-",
-                from: "c6", targets: "b5 c5 d5"}
+                from: "c6", targets: "b5 c5 d5"},
+            {tag: "rook on an open board", fen: "8/8/8/8/3R4/8/8/8", castling: "-", from: "d4",
+                targets: "a4 b4 c4 e4 f4 g4 h4 d1 d2 d3 d5 d6 d7 d8"},
+            {tag: "an own piece between black's king and rook blocks that castle", fen: "rn2k2r/8/8/8/8/8/8/4K3",
+                castling: "kq", from: "e8", targets: "d7 d8 e7 f7 f8 g8 h8"},
+            {tag: "a black inner rook castles by its file letter", fen: "r1r1k3/8/8/8/8/8/8/4K3", castling: "c",
+                from: "e8", chess960: true, targets: "c8 d8 d7 e7 f7 f8"},
+            {tag: "q names black's outermost rook, here blocked", fen: "r1r1k3/8/8/8/8/8/8/4K3", castling: "q",
+                from: "e8", chess960: true, targets: "d8 d7 e7 f7 f8"},
+            {tag: "Q names the outermost rook, here the only one", fen: "4k3/8/8/8/8/8/8/1R2K3", castling: "Q",
+                from: "e1", chess960: true, targets: "b1 d1 d2 e2 f2 f1"},
+            // The way is every square the king and the rook cross or land on.
+            {tag: "an own piece on the rook's landing square blocks", fen: "4k3/8/8/8/8/8/8/RK1B4", castling: "Q",
+                from: "b1", chess960: true, targets: "a2 b2 c1 c2"},
+            {tag: "an own piece past both landing squares does not block", fen: "4k3/8/8/8/8/8/8/RK2N3",
+                castling: "Q", from: "b1", chess960: true, targets: "a1 a2 b2 c1 c2"},
+            {tag: "the king's landing square past its rook blocks", fen: "4k3/8/8/8/8/8/8/2B1RK2", castling: "Q",
+                from: "f1", chess960: true, targets: "e2 f2 g1 g2"},
+            {tag: "an own piece past the king's kingside landing does not block", fen: "4k3/8/8/8/8/8/8/1KR4N",
+                castling: "K", from: "b1", chess960: true, targets: "a1 a2 b2 c1 c2"},
+            {tag: "the rook's landing square before the king blocks", fen: "4k3/8/8/8/8/8/8/5BKR", castling: "K",
+                from: "g1", chess960: true, targets: "f2 g2 h2"},
+            // An anticipated recapture needs the square attacked now, by any piece.
+            {tag: "recapture where a black pawn attacks", fen: "4k3/8/8/8/8/3p4/4P3/4K1N1", castling: "-",
+                from: "g1", targets: "e2 f3 h3"},
+            {tag: "recapture where a knight attacks", fen: "4k3/8/8/8/8/4n3/6P1/4KB2", castling: "-",
+                from: "f1", targets: "a6 b5 c4 d3 e2 g2 h3"},
+            {tag: "recapture where the king attacks", fen: "8/8/8/8/8/7k/6P1/K5R1", castling: "-",
+                from: "g1", targets: "b1 c1 d1 e1 f1 g2 g3 g4 g5 g6 g7 g8 h1"},
+            {tag: "a far king attacks nothing", fen: "6k1/8/8/8/8/8/6P1/K5R1", castling: "-",
+                from: "g1", targets: "b1 c1 d1 e1 f1 g3 g4 g5 g6 g7 g8 h1"},
+            {tag: "recapture along a file where a far rook attacks", fen: "4k3/8/8/8/8/8/r5P1/4K1R1", castling: "-",
+                from: "g1", targets: "a1 b1 c1 d1 f1 g2 g3 g4 g5 g6 g7 g8 h1"}
         ]
     }
 

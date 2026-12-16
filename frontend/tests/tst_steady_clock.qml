@@ -35,6 +35,22 @@ TestCase {
         SteadyClock.reset()
     }
 
+    // Readings are the wall clock's own until it runs back, then move on with
+    // it from the last reading; a reset starts over from the wall clock.
+    function test_readingsFollowTheWallClockExactly() {
+        var wall = 1000000
+        SteadyClock.reset(function() { return wall })
+        compare(SteadyClock.now(), 1000000)
+        wall = 1000250
+        compare(SteadyClock.now(), 1000250)
+        wall = 900000
+        compare(SteadyClock.now(), 1000250)
+        wall = 900100
+        compare(SteadyClock.now(), 1000350)
+        SteadyClock.reset(function() { return wall })
+        compare(SteadyClock.now(), 900100)
+    }
+
     function test_readingsNeverRunBack() {
         var first = SteadyClock.now()
         wallOffset = -600000
