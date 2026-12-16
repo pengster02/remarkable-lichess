@@ -560,6 +560,12 @@ fn signed_in_board(name: &str, moves: &[&str], black: Value) -> (mock_lichess::M
 /// Signs in with a saved token against a mock Lichess and opens Home.
 #[cfg(feature = "test-endpoint")]
 fn signed_in(name: &str) -> (mock_lichess::MockLichess, Frontend) {
+    signed_in_with(name, |_| {})
+}
+
+/// As [`signed_in`], with `prepare` run on the mock before the backend starts.
+#[cfg(feature = "test-endpoint")]
+fn signed_in_with(name: &str, prepare: impl FnOnce(&mock_lichess::MockLichess)) -> (mock_lichess::MockLichess, Frontend) {
     let lichess = mock_lichess::MockLichess::start();
     lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
     lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
@@ -575,6 +581,7 @@ fn signed_in(name: &str) -> (mock_lichess::MockLichess, Frontend) {
     lichess.route("GET /api/account/preferences", 200, json!({"prefs": {"takeback": 3, "moretime": 2}, "language": "en-GB"}));
     lichess.stream("/api/stream/event");
     lichess.stream(GAME);
+    prepare(&lichess);
 
     let url = lichess.url();
     let mut frontend = Frontend::start_with(name, |dir| {
@@ -4138,11 +4145,29 @@ fn rated_takebacks_follow_the_account_preference() {
     let mut full = game_full(&["e2e4", "e7e5"], human());
     full["id"] = json!("rt000001");
     full["rated"] = json!(true);
-    lichess.push(RATED, full);
+    lichess.push(RATED, full.clone());
     let at = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "rt000001";
     let replies = frontend.read_until("the rated board", |replies| replies.iter().any(at));
     let board = replies.iter().rfind(|reply| at(reply)).unwrap();
     assert_eq!((&board["rated"], &board["can_offer_takeback"]), (&json!(true), &json!(true)), "{board}");
+    drop((frontend, lichess));
+
+    // Read late, after a rated board opened: unread, the board allows casual
+    // takebacks only, and the preference reaches the open board once read.
+    const PREFERENCES: &str = "GET /api/account/preferences";
+    let (lichess, mut frontend) = signed_in_with("rated-takeback-late", |lichess| lichess.hold(PREFERENCES));
+    lichess.wait_for_request(PREFERENCES);
+    lichess.stream(RATED);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "rt000001"}));
+    lichess.push(RATED, full);
+    let replies = frontend.read_until("the rated board, preferences unread", |replies| replies.iter().any(at));
+    let board = replies.iter().rfind(|reply| at(reply)).unwrap();
+    assert_eq!(board["can_offer_takeback"], false, "unread, a rated game takes none: {board}");
+    lichess.release(PREFERENCES);
+    let replies = frontend.read_until("the preference on the open board", |replies| {
+        replies.iter().any(|reply| at(reply) && reply["can_offer_takeback"] == true)
+    });
+    assert!(replies.iter().any(at), "{replies:#?}");
     drop((frontend, lichess));
 }
 
