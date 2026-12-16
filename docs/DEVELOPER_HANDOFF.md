@@ -145,16 +145,18 @@ lichess.org and its opening explorer:
   refuses or grants to another account, a token Lichess has not confirmed yet,
   a QR token revoked when it goes unused (one Lichess issues after a cancel
   included) or is replaced by another sign-in, while a pasted one is left
-  alone, a sign-out revoked before the app closes, a sign-out during a slow
-  revocation after a reload and another sign-in, settings kept across a
-  restart, a first sign-in starting from the account's Lichess preferences, an
-  outage at start-up, a reload during the sign-in check, a revoked token, a
-  rate-limited sign-in or token check (another account still signs in, a wait
-  that holds one account says so and outlasts another account's, a mistyped
-  token is still refused, and a limit answered after a sign-out or a cancelled
-  sign-in still holds), storage that cannot be read or written (at sign-out
-  too), a copy of a token a crash left mid-save removed at start-up, the
-  emulator's token-only sign-in while Lichess is unreachable.
+  alone, a sign-out revoked before the app closes, a token from a QR trade
+  still under way when the app closes revoked, a sign-out during a slow
+  revocation after a reload and another sign-in, a revocation that fails after
+  a reload and another sign-in reported at the next sign-out, settings kept
+  across a restart, a first sign-in starting from the account's Lichess
+  preferences, an outage at start-up, a reload during the sign-in check, a
+  revoked token, a rate-limited sign-in or token check (another account still
+  signs in, a wait that holds one account says so and outlasts another
+  account's, a mistyped token is still refused, and a limit answered after a
+  sign-out or a cancelled sign-in still holds), storage that cannot be read or
+  written (at sign-out too), a copy of a token a crash left mid-save removed
+  at start-up, the emulator's token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once
@@ -202,16 +204,17 @@ lichess.org and its opening explorer:
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload or answered after a sign-out (a challenge's
   limit is its account's own).
-- History and review: history paging and filters, a game drawn on time named
-  from its final position and one drawn by repetition from its moves, a
-  provisional opponent rating, a game Lichess no longer has, a page or a game
-  too large to send, PGN export, failed and rate-limited loads, cancelled
-  loads, review with Lichess's suggested lines and both players' summaries,
-  cloud evaluations, a full evaluation queue and one dropped when another
-  review replaces it, a set-position review proven by the board or kept for
-  it, the opening explorer (a Chess960 review reads Lichess's own Chess960
-  games and no Masters) and saved variations (a damaged file, or other
-  replays' branches that leave no room, kept aside under another name).
+- History and review: history paging and filters (a filtered page lila cut a
+  row short goes on to older games), a game drawn on time named from its final
+  position and one drawn by repetition from its moves, a provisional opponent
+  rating, a game Lichess no longer has, a page or a game too large to send,
+  PGN export, failed and rate-limited loads, cancelled loads, review with
+  Lichess's suggested lines and both players' summaries, cloud evaluations, a
+  full evaluation queue and one dropped when another review replaces it, a
+  set-position review proven by the board or kept for it, the opening explorer
+  (a Chess960 review reads Lichess's own Chess960 games and no Masters) and
+  saved variations (a damaged file, or other replays' branches that leave no
+  room, kept aside under another name).
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`
