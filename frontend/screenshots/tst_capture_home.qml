@@ -176,6 +176,23 @@ TestCase {
         })
     }
 
+    // Lichess's full playing list, with games on your move it left out.
+    function test_09_unlisted() {
+        both("09-unlisted", function(home) {
+            var full = []
+            var boards = games()
+            for (var i = 1; i <= 50; ++i) {
+                var board = boards[i % boards.length]
+                full.push({game_id: "u" + i, opponent_name: "Opponent " + i, opponent_rating: 1500 + i * 7,
+                           is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 3600 * i,
+                           fen: board.fen, color: board.color, last_move: board.last_move})
+            }
+            endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: full,
+                            more_on_lichess: true, unlisted_my_turn: 3})
+            homeRatings(home)
+        })
+    }
+
     // The larger Paper Pro canvas, to check the header, grid and rows scale.
     function test_10_paper_pro() {
         width = 1620

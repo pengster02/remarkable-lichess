@@ -63,7 +63,8 @@ saved sign-in or choose a different account.
 
 Your ratings and ongoing games on one screen, each game with a small board of
 the current position, whose move it is, and the time left (Lichess lists up to
-50 games, its most urgent first; a full list counts as "50+"). New games can be an auto-paired
+50 games, its most urgent first; a full list counts as "50+", and a note says
+so, with how many games on your move it left out). New games can be an auto-paired
 open seek, a direct challenge by username, a shareable open challenge link, or
 a game against Stockfish levels 1–8. Choose **Days** for a correspondence
 game (1–14 days per move) as a seek, a challenge or against Stockfish; a
