@@ -29,6 +29,10 @@ struct State {
     stream_types: HashMap<String, String>,
     /// Routes ("METHOD /path") that answer only once released: a slow reply.
     held: HashSet<String>,
+    /// Routes whose next request alone is held, until `release`.
+    hold_next: HashSet<String>,
+    /// Routes with a request held by `hold_next`.
+    held_one: HashSet<String>,
     /// Routes ("METHOD /path") that close the connection unanswered.
     hung_up: HashSet<String>,
     /// "METHOD /path?query" to the body it carried, for requests that had one.
@@ -143,6 +147,12 @@ impl MockLichess {
         self.state.lock().unwrap().held.insert(method_and_path.to_owned());
     }
 
+    /// Holds back the answer to the route's next request alone, until
+    /// `release`: later ones are answered as they come.
+    pub fn hold_next(&self, method_and_path: &str) {
+        self.state.lock().unwrap().hold_next.insert(method_and_path.to_owned());
+    }
+
     /// Closes each request's connection unanswered, as a dropped network
     /// would once the request is out.
     pub fn hang_up(&self, method_and_path: &str) {
@@ -151,7 +161,10 @@ impl MockLichess {
 
     /// Sends the held answer, as the route then stands.
     pub fn release(&self, method_and_path: &str) {
-        self.state.lock().unwrap().held.remove(method_and_path);
+        let mut state = self.state.lock().unwrap();
+        state.held.remove(method_and_path);
+        state.hold_next.remove(method_and_path);
+        state.held_one.remove(method_and_path);
     }
 
     pub fn requests(&self) -> Vec<String> {
@@ -217,20 +230,25 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
         }
         let path = target.split('?').next().unwrap_or_default();
         let key = format!("{method} {path}");
-        let (route, is_stream) = {
+        let (route, is_stream, held_alone) = {
             let mut state = state.lock().unwrap();
+            let held_alone = state.hold_next.remove(&key);
+            if held_alone {
+                state.held_one.insert(key.clone());
+            }
             state.requests.push(format!("{method} {target}"));
             if !body.is_empty() {
                 state.bodies.push((format!("{method} {target}"), String::from_utf8_lossy(&body).into_owned()));
             }
-            (state.routes.get(&key).cloned(), state.streams.contains_key(&key))
+            (state.routes.get(&key).cloned(), state.streams.contains_key(&key), held_alone)
         };
         if is_stream {
             stream(reader.into_inner(), &key, state).await;
             return;
         }
         let mut route = route;
-        while state.lock().unwrap().held.contains(&key) {
+        let still_held = |state: &State| state.held.contains(&key) || (held_alone && state.held_one.contains(&key));
+        while still_held(&state.lock().unwrap()) {
             // A request given up while held is logged as closed, as a stream is.
             let gone = tokio::select! {
                 read = reader.fill_buf() => matches!(read, Ok([]) | Err(_)),
