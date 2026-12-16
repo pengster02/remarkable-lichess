@@ -1252,7 +1252,7 @@ impl LichessClient {
                 .form(&form))
             .await?;
         let mut lines = response_to_lines(resp);
-        let first_line = tokio::time::timeout(self.request_timeout, async {
+        let first_line = crate::wake_timer::timeout(self.request_timeout, async {
             while let Some(line) = lines.next().await {
                 if !line.trim().is_empty() {
                     return Ok(line);

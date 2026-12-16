@@ -31,8 +31,11 @@ pub async fn sleep(duration: Duration) {
 }
 
 /// `future`'s output, or [`TimedOut`] once [`sleep`] of `duration` ends first.
+/// The future is polled first, as `tokio::time::timeout` does, so an answer
+/// already in wins over a timer that ran out in the same wake.
 pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, TimedOut> {
     tokio::select! {
+        biased;
         output = future => Ok(output),
         () = sleep(duration) => Err(TimedOut),
     }
@@ -158,5 +161,17 @@ mod tests {
     #[tokio::test]
     async fn a_future_done_in_time_is_not_cut_short() {
         assert_eq!(timeout(Duration::from_secs(5), async { 7 }).await, Ok(7));
+    }
+
+    // An answer due on the same tick as the wait's end wins, every time.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_due_with_the_wait_wins() {
+        for _ in 0..64 {
+            let answer = async {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                7
+            };
+            assert_eq!(timeout(Duration::from_millis(1), answer).await, Ok(7));
+        }
     }
 }
