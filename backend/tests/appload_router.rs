@@ -6534,7 +6534,7 @@ fn challenges_to_a_friend_by_link_and_declined() {
     lichess.close(FRIEND);
     let (_, lost) = resolved(&mut frontend, "the lost challenge", 112);
     assert_eq!(lost["connection_lost"], true, "{lost}");
-    assert_eq!(lost["error"], "Lost the challenge connection. The challenge is withdrawn as soon as Lichess can be reached; if your friend accepted first, the game appears on Home.", "{lost}");
+    assert_eq!(lost["error"], "Lost the challenge connection. It is withdrawn once Lichess can be reached, unless the game started.", "{lost}");
 
     // Lichess keeps a correspondence challenge open without its stream.
     lichess.stream(FRIEND);
@@ -6549,7 +6549,7 @@ fn challenges_to_a_friend_by_link_and_declined() {
     lichess.close(FRIEND);
     let (_, lost) = resolved(&mut frontend, "the lost correspondence challenge", 119);
     assert_eq!((&lost["connection_lost"], &lost["error"]), (&json!(true),
-        &json!("Lost the connection, but the challenge stays open on Lichess: Home lists it, where you can withdraw it. If accepted, the game appears on Home.")), "{lost}");
+        &json!("Lost the connection. The challenge stays open on Lichess; Home lists it, where you can withdraw it.")), "{lost}");
 
     // lila keeps a real-time challenge whose wait stopped acceptable for
     // three hours: one the player stops waiting for is withdrawn.

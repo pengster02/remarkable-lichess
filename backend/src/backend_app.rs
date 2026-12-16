@@ -440,9 +440,9 @@ fn declined_message(username: &str, reason: Option<String>) -> String {
 // closes, still acceptable, so the tablet withdraws it (withdraw_lost_challenge).
 fn challenge_connection_lost_message(correspondence: bool) -> &'static str {
     if correspondence {
-        "Lost the connection, but the challenge stays open on Lichess: Home lists it, where you can withdraw it. If accepted, the game appears on Home."
+        "Lost the connection. The challenge stays open on Lichess; Home lists it, where you can withdraw it."
     } else {
-        "Lost the challenge connection. The challenge is withdrawn as soon as Lichess can be reached; if your friend accepted first, the game appears on Home."
+        "Lost the challenge connection. It is withdrawn once Lichess can be reached, unless the game started."
     }
 }
 
@@ -6235,6 +6235,11 @@ mod challenge_decline_tests {
         assert_eq!(declined_message("Friend", Some("Later, please.".into())), "Declined: \u{201c}Later, please.\u{201d}");
         assert!(challenge_connection_lost_message(true).contains("stays open"));
         assert!(challenge_connection_lost_message(false).starts_with("Lost the challenge connection."));
+        // New game shows it as a three-line error: about 100 characters fit
+        // in its narrowest column (715 px, the Paper Pro Move in landscape).
+        for correspondence in [false, true] {
+            assert!(challenge_connection_lost_message(correspondence).chars().count() <= 100, "{correspondence}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
