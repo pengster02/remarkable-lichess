@@ -2384,4 +2384,87 @@ TestCase {
         compare(seek.ratingRangeNote, "Any: no Chess960 rating yet.")
         compare(line.text, "")
     }
+
+    function postedIds() {
+        return SeekMemory.postedSeeks().map(function(seek) { return seek.id })
+    }
+
+    // Lichess's gameStart names no days per move: the joined seek is the one
+    // with the fewest days whose time, and a minute of slack, holds the new
+    // game's clock; the oldest of those.
+    function test_aJoinRetiresTheFewestDaysThatHoldTheClock() {
+        SeekMemory.reset()
+        compare(SeekMemory.retireJoinedSeek(86400), false, "nothing posted")
+        SeekMemory.rememberPostedSeek({id: "seven", days: 7})
+        SeekMemory.rememberPostedSeek({id: "one", days: 1})
+        SeekMemory.rememberPostedSeek({id: "three", days: 3})
+        compare(SeekMemory.retireJoinedSeek(86400 + 60), true, "a day and its minute")
+        compare(postedIds(), ["seven", "three"])
+        compare(SeekMemory.retireJoinedSeek(3 * 86400 + 61), true, "past three days and a minute")
+        compare(postedIds(), ["three"])
+        compare(SeekMemory.retireJoinedSeek(10 * 86400), false, "no seek holds ten days")
+        compare(postedIds(), ["three"])
+        SeekMemory.reset()
+    }
+
+    // Without a clock (the poster got Black and the joiner has not moved), a
+    // join is matched only when every seek offers the same days.
+    function test_aJoinWithoutAClockRetiresOnlyAmongEqualDays() {
+        SeekMemory.reset()
+        SeekMemory.rememberPostedSeek({id: "two", days: 2})
+        SeekMemory.rememberPostedSeek({id: "three", days: 3})
+        compare(SeekMemory.retireJoinedSeek(undefined), false)
+        compare(SeekMemory.retireJoinedSeek(0), false)
+        compare(SeekMemory.retireJoinedSeek(-5), false)
+        compare(postedIds(), ["two", "three"])
+        compare(SeekMemory.retireJoinedSeek(1), true, "a one-second clock is a clock")
+        compare(postedIds(), ["three"])
+        SeekMemory.rememberPostedSeek({id: "another three", days: 3})
+        compare(SeekMemory.retireJoinedSeek(undefined), true, "every seek offers three days")
+        compare(postedIds(), ["another three"], "the oldest goes")
+        SeekMemory.reset()
+    }
+
+    // A seek joined while still being sent records nothing when Lichess's
+    // answer comes; days Lichess does not offer keep the days sent.
+    function test_aPostsAnswerRecordsItOnce() {
+        SeekMemory.reset()
+        SeekMemory.rememberPostingSeek(41, 3, 1000)
+        compare(SeekMemory.retireJoinedSeek(3 * 86400), true)
+        compare(SeekMemory.recordPostedSeek(41, "joined", 3), true)
+        compare(SeekMemory.postedSeeks(), [])
+        SeekMemory.rememberPostingSeek(42, 3, 1000)
+        compare(SeekMemory.recordPostedSeek(42, "unoffered", 4), true)
+        SeekMemory.rememberPostingSeek(43, 5, 1000)
+        compare(SeekMemory.recordPostedSeek(43, "offered", 7), true)
+        compare(SeekMemory.postedSeeks(), [{id: "unoffered", days: 3}, {id: "offered", days: 7}])
+        compare(SeekMemory.recordPostedSeek(43, "again", 7), false, "taken once")
+        compare(SeekMemory.recordPostedSeek(99, "unknown", 3), false)
+        SeekMemory.reset()
+    }
+
+    // A post holds New game back for 45 s (the backend's 20 s POST timeout
+    // and slack), and only the last eight posts are kept for their answers.
+    function test_aPostHoldsNewGameForItsLifetime() {
+        SeekMemory.reset()
+        compare(SeekMemory.postingHoldRemainingMs(5000), 0)
+        SeekMemory.rememberPostingSeek(1, 3, 10000)
+        compare(SeekMemory.postingHoldRemainingMs(20000), 35000)
+        compare(SeekMemory.postingHoldRemainingMs(10000 + 45000), 0)
+        for (var id = 2; id <= 9; ++id) SeekMemory.rememberPostingSeek(id, 3, 10000)
+        compare(SeekMemory.takePostingSeek(1), null, "the ninth post drops the first")
+        compare(SeekMemory.takePostingSeek(2), {requestId: 2, days: 3})
+        SeekMemory.reset()
+    }
+
+    // A stopped real-time seek's start is taken up to the end of its window.
+    function test_aClosedSeeksWindowIncludesItsLastMoment() {
+        SeekMemory.reset()
+        var preferences = {rated: true, color: "random", speed: "blitz"}
+        SeekMemory.rememberClosedSeek(preferences, 1000)
+        verify(SeekMemory.takeClosedSeekMatch({rated: true, speed: "blitz"}, 1000 + 20000))
+        SeekMemory.rememberClosedSeek(preferences, 1000)
+        verify(!SeekMemory.takeClosedSeekMatch({rated: true, speed: "blitz"}, 1000 + 20001))
+        SeekMemory.reset()
+    }
 }

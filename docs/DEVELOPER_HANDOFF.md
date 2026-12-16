@@ -439,6 +439,35 @@ JavaScript loop) keeps every closed screen until the loop yields, about
 1.4 GB after 50 rounds: that is the test's doing, not the app's. The backend's
 own soak is `ROUTER_SOAK` (backend/tests/appload_router.rs).
 
+How much of a file its tests pin down, also outside the suite:
+
+```bash
+scripts/mutation-sweep.py frontend/ui/Premove.js frontend/tests/tst_premove.qml
+```
+
+It makes one small change at a time (a comparison flipped or loosened, `&&`
+and `||` swapped, a number moved by one), runs the named test files on each
+copy, and lists the changes no test noticed. Read each survivor before acting:
+many change nothing (a branch no input reaches, a check repeated elsewhere, a
+shortcut that only saves time); the rest are gaps. A sweep of the helper
+scripts and HistoryFormat added tests for:
+- Explore reusing a move only from the same parent;
+- roots keyed by ply and position;
+- saved lines merged with their parents;
+- premoves on Black's castling and Chess960 castling paths;
+- recaptures onto squares a pawn, knight, king or far rook attacks;
+- every QR mask pattern and mask choice, against qrcodegen;
+- correspondence seek retirement by clock;
+- the post hold's lifetime;
+- the swipe thresholds at their exact edges;
+- which items the swipe target search looks into (disabled panels, items
+  below their parent, wrappers with no size, clipped items).
+
+What still survives there is of the first kind: the QR tables for versions
+the sign-in link never reaches, item-kind checks that only real Qt items
+reach (a text field has both properties, a button all three), and
+boundaries no input can hit.
+
 Always also run:
 
 ```bash
