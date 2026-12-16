@@ -58,9 +58,10 @@ TestCase {
         return topOf(item) + item.height
     }
 
-    function loadGames(games) {
+    function loadGames(games, extra) {
         home.refresh()
-        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: games})
+        home.handleMessage(Object.assign({type: "HomeState", request_id: home.homeRequestId, ongoing_games: games},
+                                         extra || {}))
         verify(waitForRendering(home))
     }
 
@@ -90,6 +91,46 @@ TestCase {
         compare(findChild(section, "homeSectionCount").text, "50+")
         loadGames([])
         verify(!findChild(section, "homeSectionCount").visible)
+    }
+
+    // The backend says when Lichess's list was full, and counts the games on
+    // your move it left out (lila's nbMyTurn counts every game). The note
+    // sits above the rows, where a long list does not page it away.
+    function test_gamesLichessLeftOutAreNamed_data() {
+        return [
+            {tag: "full list", extra: {more_on_lichess: true},
+             text: "Lichess lists 50 games at a time, so some may not be shown."},
+            {tag: "games on your move left out", extra: {more_on_lichess: true, unlisted_my_turn: 3},
+             text: "Lichess lists 50 games at a time: 3 more games on your move are not shown."},
+            {tag: "one game on your move left out", extra: {more_on_lichess: true, unlisted_my_turn: 1},
+             text: "Lichess lists 50 games at a time: 1 more game on your move is not shown."},
+            {tag: "count as text", extra: {more_on_lichess: true, unlisted_my_turn: "3"},
+             text: "Lichess lists 50 games at a time, so some may not be shown."},
+            {tag: "fractional count", extra: {more_on_lichess: true, unlisted_my_turn: 2.5},
+             text: "Lichess lists 50 games at a time, so some may not be shown."},
+            {tag: "negative count", extra: {more_on_lichess: true, unlisted_my_turn: -1},
+             text: "Lichess lists 50 games at a time, so some may not be shown."},
+            {tag: "flag as text", extra: {more_on_lichess: "true"}, text: ""},
+            {tag: "nothing left out", extra: {}, text: ""}
+        ]
+    }
+
+    function test_gamesLichessLeftOutAreNamed(data) {
+        var list = []
+        for (var i = 0; i < 50; ++i) list.push({game_id: "g" + i, opponent: "P" + i, is_my_turn: i < 2, color: "white"})
+        var notice = findChild(home, "unlistedGamesNotice")
+        loadGames(list, data.extra)
+        compare(notice.visible, data.text.length > 0)
+        compare(notice.text, data.text)
+        if (notice.visible) {
+            var rows = gameRows()
+            verify(rows.length > 0)
+            var section = findChild(home, "homeGamesSection")
+            verify(notice.mapToItem(section, 0, notice.height).y <= rows[0].mapToItem(section, 0, 0).y + 0.5)
+        }
+        // The next read that lists everything takes the note away.
+        loadGames(list.slice(0, 10))
+        verify(!notice.visible)
     }
 
     function test_primaryActionLeadsTheHeaderRow() {

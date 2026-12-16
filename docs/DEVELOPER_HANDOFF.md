@@ -931,7 +931,10 @@ Minimum emulator smoke test:
   the children's bindings would read (`test_turningPutsTheFormBack`).
   Portrait New game captures are pixel-identical.
 - Home lists games in Lichess's order (`/api/account/playing`, `nb=50`, the
-  most lila allows; a full list's count reads "50+"). A game a
+  most lila allows; a full list's count reads "50+", and `HomeState`'s
+  `more_on_lichess` and `unlisted_my_turn` put `unlistedGamesNotice` above
+  the rows, naming the games on your move left out; a cached list carries
+  neither, so only its "50+" shows until the read lands). A game a
   start event adds before the next read goes where lila's `Pov.priority`
   would put it: real-time before correspondence, your turn first. Among your
   turns a game with under 30 seconds left (aged to now) stays ahead of it,

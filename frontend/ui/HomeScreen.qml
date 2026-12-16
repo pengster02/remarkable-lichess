@@ -113,6 +113,17 @@ Rectangle {
     readonly property int lichessPlayingLimit: 50
     readonly property string gamesCount: ongoingGames.length >= lichessPlayingLimit ? lichessPlayingLimit + "+" :
         ongoingGames.length > 0 ? String(ongoingGames.length) : ""
+    // From the newest read (HomeState.more_on_lichess, unlisted_my_turn): a
+    // full list may leave games out, and the backend counts those on your
+    // move from Lichess's own count over every game. A cached list says
+    // neither, so only its "50+" shows until the read lands.
+    property bool moreGamesOnLichess: false
+    property int unlistedMyTurn: 0
+    readonly property string unlistedGamesText: unlistedMyTurn > 0
+        ? "Lichess lists " + lichessPlayingLimit + " games at a time: " + unlistedMyTurn +
+          (unlistedMyTurn === 1 ? " more game on your move is" : " more games on your move are") + " not shown."
+        : moreGamesOnLichess ? "Lichess lists " + lichessPlayingLimit + " games at a time, so some may not be shown."
+        : ""
     property string challengesError: ""
     readonly property bool showingLastLoadedChallenges: challengesError.length > 0 && pendingChallenges.length > 0
     property bool challengesRetryable: true
@@ -822,6 +833,13 @@ Rectangle {
                     bodyColor: theme.textMuted
                 }
                 HomeNotice {
+                    objectName: "unlistedGamesNotice"
+                    darkMode: homeScreen.darkMode
+                    visible: text.length > 0 && homeScreen.ongoingGames.length > 0
+                    text: homeScreen.unlistedGamesText
+                    bodyColor: homeScreen.unlistedMyTurn > 0 ? theme.text : theme.textMuted
+                }
+                HomeNotice {
                     objectName: "homeGamesEmpty"
                     darkMode: homeScreen.darkMode
                     visible: homeScreen.loadedOnce && !homeScreen.loadError && homeScreen.ongoingGames.length === 0
@@ -1003,6 +1021,9 @@ Rectangle {
             homeScreen.readState.gamesHold.retryAt = 0
             homeScreen.readState.gamesWait = null
             var games = msg.ongoing_games || []
+            homeScreen.moreGamesOnLichess = msg.more_on_lichess === true
+            homeScreen.unlistedMyTurn = Number.isInteger(msg.unlisted_my_turn) && msg.unlisted_my_turn > 0
+                ? msg.unlisted_my_turn : 0
             homeScreen.updateGames(games, 0)
             if (homeScreen.gamesRefreshQueued) {
                 homeScreen.queueGamesRefresh()
