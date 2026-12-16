@@ -391,6 +391,15 @@ docker exec remarkable-lichess-local sh -lc \
    -input frontend/tests -import frontend/ui -import frontend/tests/imports'
 ```
 
+Prefer `scripts/qml-tests.sh`: it runs the same suite and also fails on a
+script error (ReferenceError, TypeError, ...), a binding loop or a failed
+assignment. qmltestrunner only prints those, and a handler that reads a
+variable that was removed leaves every test passing (it happened while
+the dead `GameOver` handling was taken out). Arguments go to qmltestrunner;
+`QMLTESTRUNNER` picks another runner, such as the `run` that
+`scripts/newer-qt-tests.sh` leaves in its work folder
+(`QMLTESTRUNNER=/tmp/qt-wheel-6.12.1/run scripts/qml-tests.sh`).
+
 `tst_real_game_replay.qml` replays seven real Lichess games from
 `frontend/tests/RealGames.js` through the live board, its history view and
 Review, and compares each position's marks with python-chess's reading of it.
