@@ -115,10 +115,10 @@ Rectangle {
     // The History visit Review's Back returns to, for onLoaded to hand over:
     // set just before GameReviewScreen loads and cleared just after, so no
     // later visit reads it. Functions in setSource's property map outlive the
-    // screen on newer Qt (6.8 on; not 6.4), with all their scope: made in the
-    // GameMoves handler, each opening kept that reply's moves and positions
-    // and the History screen, about 40 KB, without end. Assigned once loaded,
-    // they go with the screen.
+    // screen on newer Qt (6.8.3, 6.9.3 and 6.12.1; not 6.4.2), with all their
+    // scope: made in the GameMoves handler, each opening kept that reply's
+    // moves and positions and the History screen, about 40 KB, without end.
+    // Assigned once loaded, they go with the screen.
     property var reviewReturnVisit: null
     property bool reviewInitialInCheck: false
     // Aligned with reviewMoves (not reviewFens), and each may be shorter than
