@@ -36,7 +36,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
@@ -87,6 +87,28 @@ const GAME_EXPORT_UNAVAILABLE_MESSAGE: &str = "Lichess game exports are temporar
 // 10 MiB protocol limit exceeds the measured Linux socket capacity (208 KiB).
 // Reject before sending the header, since a failed body cannot be retried in place.
 const MAX_APPLOAD_REPLY_BYTES: usize = 192 * 1024;
+// Lowered at start when the socket's send buffer cannot hold that much.
+static APPLOAD_REPLY_LIMIT: AtomicUsize = AtomicUsize::new(MAX_APPLOAD_REPLY_BYTES);
+
+/// Widens the AppLoad socket's send buffer for the largest reply, and fits
+/// the reply limit to the record the kernel then allows: on a 32-bit kernel
+/// the default buffer is smaller than that reply. Call once AppLoad has
+/// connected.
+pub fn fit_replies_to_appload_socket() {
+    let sockets = crate::appload_socket::seqpacket_sockets();
+    let fits = sockets.iter()
+        .map(|&fd| crate::appload_socket::widen_send_buffer(fd, MAX_APPLOAD_REPLY_BYTES))
+        .collect::<std::io::Result<Vec<_>>>();
+    match fits.map(|fits| fits.into_iter().min()) {
+        Ok(Some(fits)) if fits < MAX_APPLOAD_REPLY_BYTES => {
+            log::warn!("the AppLoad socket holds replies of {fits} bytes at most");
+            APPLOAD_REPLY_LIMIT.store(fits, Ordering::Relaxed);
+        }
+        Ok(Some(_)) => {}
+        Ok(None) => log::warn!("no AppLoad socket found to fit replies to"),
+        Err(error) => log::warn!("could not read the AppLoad socket's send buffer: {error}"),
+    }
+}
 const MOVE_RATE_LIMIT_MESSAGE: &str = "Lichess is limiting moves. Wait before trying again.";
 const GAME_ACTION_RATE_LIMIT_MESSAGE: &str = "Lichess is limiting game actions. Wait before trying again.";
 const BOARD_BLITZ_MIN_ESTIMATE_SECONDS: u64 = 180;
@@ -4601,7 +4623,7 @@ fn send_json_locked(replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sy
 
 fn encode_bounded_reply(reply: &BackendMessage) -> Option<String> {
     let json = serde_json::to_string(reply).expect("BackendMessage always serializes");
-    (json.len() <= MAX_APPLOAD_REPLY_BYTES).then_some(json)
+    (json.len() <= APPLOAD_REPLY_LIMIT.load(Ordering::Relaxed)).then_some(json)
 }
 
 fn retain_finished_board(cache: &OnceLock<Box<str>>, reply: &BackendMessage) {
