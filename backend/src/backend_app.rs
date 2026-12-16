@@ -1543,9 +1543,13 @@ type RevocationOut = tokio::sync::OwnedRwLockReadGuard<()>;
 
 // Revocations still out at Lichess each hold a read guard; the backend's exit
 // takes the write side, so an app closed right after a sign-out or a dropped
-// QR sign-in still revokes the token, for as long as a revocation may take.
+// QR sign-in still revokes the token. A QR code's trade holds one too, since
+// the token Lichess issues for it is revoked unused: the wait covers that
+// trade and the revocation after it.
 static REVOCATIONS_OUT: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> = std::sync::LazyLock::new(Default::default);
-const REVOCATION_EXIT_WAIT: Duration = Duration::from_secs(11);
+const REVOCATION_EXIT_WAIT: Duration = Duration::from_secs(
+    oauth::TOKEN_EXCHANGE_TIMEOUT.as_secs() + crate::lichess::client::TOKEN_REVOKE_TIMEOUT.as_secs() + 1,
+);
 
 fn revocation_out() -> Option<RevocationOut> {
     REVOCATIONS_OUT.clone().try_read_owned().ok()
@@ -2042,6 +2046,9 @@ pub struct LichessBackend {
     // and its number: a later one takes over its reply.
     sign_out: Option<tokio::task::JoinHandle<bool>>,
     sign_out_generation: u64,
+    // A revocation that failed once another account had signed in, with no
+    // sign-in screen to say so: the next sign-out reports it.
+    revocation_unreported: bool,
     move_submission: Option<tokio::task::JoinHandle<()>>,
     // Per-game waits let a Board change repeat the limit. Sharing this wait
     // with streams or other actions would block updates or leaving the game.
@@ -2113,6 +2120,7 @@ impl LichessBackend {
             pending_sign_in: None,
             sign_out: None,
             sign_out_generation: 0,
+            revocation_unreported: false,
             move_submission: None,
             move_submission_cooldown: HeaderRetryCooldown::default(),
             game_action: None,
@@ -3360,10 +3368,11 @@ impl LichessBackend {
         };
         self.sign_out_generation += 1;
         let generation = self.sign_out_generation;
+        let unreported = std::mem::take(&mut self.revocation_unreported);
         let replier = replier.clone();
         let out = revocation.as_ref().and_then(|_| revocation_out());
         self.sign_out = Some(tokio::spawn(async move {
-            let mut token_revoked = revoke_signed_out_token(revocation).await;
+            let mut token_revoked = revoke_signed_out_token(revocation).await && !unreported;
             drop(out);
             if let Some(earlier) = earlier {
                 token_revoked &= earlier.await.unwrap_or(false);
@@ -3377,6 +3386,8 @@ impl LichessBackend {
             // the screen; returning to sign-in would discard it.
             if backend.client.is_none() {
                 backend.send(&replier, &BackendMessage::SignedOut { token_revoked });
+            } else {
+                backend.revocation_unreported |= !token_revoked;
             }
             token_revoked
         }));

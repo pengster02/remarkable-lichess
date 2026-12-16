@@ -50,6 +50,8 @@ pub const SCOPES: [&str; 4] = [
 /// enough to find a phone and log into Lichess on it, short enough that a
 /// forgotten sign-in screen doesn't hold a port open indefinitely.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+// The whole trade of a sign-in code for a token, connecting included.
+pub const TOKEN_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(20);
 
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CALLBACK_CONNECTIONS: usize = 4;
@@ -206,7 +208,7 @@ async fn exchange_code(
     // replay the form, and stripping auth headers leaves that form intact.
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(20))
+        .timeout(TOKEN_EXCHANGE_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(LICHESS_USER_AGENT)
         .build()

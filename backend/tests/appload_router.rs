@@ -103,8 +103,10 @@ fn main() {
             a_boards_rules_are_read_from_the_game_stream,
             a_move_whose_answer_is_lost_holds_the_next,
             a_sign_out_during_a_slow_revocation_still_signs_out,
+            a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out,
             a_replaced_qr_token_is_revoked_but_not_a_pasted_one,
             closing_the_app_waits_for_a_sign_outs_revocation,
+            closing_the_app_during_a_slow_qr_trade_revokes_its_token,
             a_clock_started_without_a_frame_runs_on_the_board,
             an_account_stream_wait_holds_only_that_account,
             a_limited_challenge_details_read_leaves_declining_open,
@@ -270,7 +272,8 @@ impl Drop for Frontend {
     /// still ends the process cleanly.
     fn drop(&mut self) {
         unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // As long as the backend stays for a QR trade and its revocation.
+        let deadline = Instant::now() + Duration::from_secs(35);
         let status = loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => break Some(status),
@@ -2122,9 +2125,6 @@ fn a_boards_rules_are_read_from_the_game_stream() {
     drop((frontend, lichess));
 }
 
-/// A move whose answer is lost may have been played. The board rolls it
-/// back, but the next move, which names no ply, waits for Lichess to show
-/// the board: posted now it could land after an opponent's reply not seen.
 /// Lichess is slow to revoke a signed-out token. Meanwhile the app reloads
 /// and another account signs in and out: that sign-out still forgets and
 /// revokes its token, and one SignedOut answers once both are revoked.
@@ -2164,6 +2164,45 @@ fn a_sign_out_during_a_slow_revocation_still_signs_out() {
     let signed_out = replies.iter().filter(|reply| reply["type"] == "SignedOut").collect::<Vec<_>>();
     assert_eq!(signed_out.len(), 1, "{replies:#?}");
     assert_eq!(signed_out[0]["token_revoked"], true, "{replies:#?}");
+}
+
+/// A sign-out's revocation fails only once the app has reloaded and another
+/// account has signed in: no sign-in screen is left to say so, and the token
+/// is still live at Lichess. The next sign-out says it, and only that one.
+#[cfg(feature = "test-endpoint")]
+fn a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out() {
+    const REVOKE: &str = "DELETE /api/token";
+    let (lichess, mut frontend) = signed_in("lost-revoke");
+    let sign_in = |frontend: &mut Frontend, request_id: u32| {
+        frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": request_id}));
+        frontend.read_until("the other account's token", |replies| has_type(replies, "SignInReady"));
+        frontend.send(json!({"type": "CompleteSignIn", "request_id": request_id}));
+        frontend.read_until("the other account", |replies| has_type(replies, "TokenVerified"));
+    };
+    let sign_out = |frontend: &mut Frontend| {
+        frontend.send(json!({"type": "LogOut"}));
+        let replies = frontend.read_until("the sign-out", |replies| has_type(replies, "SignedOut"));
+        replies.into_iter().find(|reply| reply["type"] == "SignedOut").unwrap()["token_revoked"].clone()
+    };
+    lichess.route(REVOKE, 503, json!({}));
+    lichess.hold(REVOKE);
+    frontend.send(json!({"type": "LogOut"}));
+    lichess.wait_for_request(REVOKE);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the reloaded sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "other", "scopes": "board:play"}}));
+    lichess.route("GET /api/account", 200, json!({"id": "other", "username": "Other", "perfs": {}}));
+    sign_in(&mut frontend, 760);
+    lichess.release(REVOKE);
+    let settle = Instant::now() + Duration::from_millis(500);
+    let after = frontend.read_until("the failed revocation", |_| Instant::now() >= settle);
+    assert!(!has_type(&after, "SignedOut"), "the other account keeps the screen: {after:#?}");
+
+    lichess.route(REVOKE, 204, json!({}));
+    assert_eq!(sign_out(&mut frontend), false, "the first token is still live at Lichess");
+    sign_in(&mut frontend, 761);
+    assert_eq!(sign_out(&mut frontend), true, "told once");
+    drop((frontend, lichess));
 }
 
 /// A QR sign-in's token lives a year at Lichess and only the tablet holds
@@ -2250,6 +2289,48 @@ fn closing_the_app_waits_for_a_sign_outs_revocation() {
     assert!(closed >= answer_after - Duration::from_millis(100), "the backend left after {closed:?}");
 }
 
+/// The player approves a QR sign-in on the phone and closes the app while
+/// Lichess is slow to trade the code: the token it then issues is one only
+/// the tablet would know of. The backend stays for the trade, revokes that
+/// token, and leaves once Lichess answers.
+#[cfg(feature = "test-endpoint")]
+fn closing_the_app_during_a_slow_qr_trade_revokes_its_token() {
+    const TRADE: &str = "POST /api/token";
+    const REVOKE: &str = "DELETE /api/token";
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route(TRADE, 200, json!({"token_type": "Bearer", "access_token": "lio_qr", "expires_in": 31_536_000}));
+    lichess.route(REVOKE, 204, json!({}));
+    lichess.hold(TRADE);
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("exit-during-trade", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
+    frontend.send(json!({"type": "StartLogin", "request_id": 1}));
+    let replies = frontend.read_until("the code", |replies| has_type(replies, "LoginChallenge"));
+    let challenge = replies.into_iter().find(|reply| reply["type"] == "LoginChallenge").unwrap();
+    let authorize = challenge["authorize_url"].as_str().unwrap().to_owned();
+    let (redirect, state) = (query_value(&authorize, "redirect_uri"), query_value(&authorize, "state"));
+    assert!(phone_visits(&redirect, &format!("code=abc&state={state}")).starts_with("HTTP/1.1 200"));
+    lichess.wait_for_request(TRADE);
+    // Longer than a revocation may take, and shorter than the trade's own limit.
+    let answer_after = Duration::from_secs(12);
+    let closed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(answer_after);
+            lichess.release(TRADE);
+        });
+        let started = Instant::now();
+        drop(frontend);
+        started.elapsed()
+    });
+    assert!(lichess.requests().iter().any(|request| request == REVOKE), "the issued token is revoked: {:#?}", lichess.requests());
+    assert!(closed < answer_after + Duration::from_secs(5), "the backend leaves once revoked: {closed:?}");
+    drop(lichess);
+}
+
+/// A move whose answer is lost may have been played. The board rolls it
+/// back, but the next move, which names no ply, waits for Lichess to show
+/// the board: posted now it could land after an opponent's reply not seen.
 #[cfg(feature = "test-endpoint")]
 fn a_move_whose_answer_is_lost_holds_the_next() {
     const LOST: &str = "POST /api/board/game/g1/move/e2e4";

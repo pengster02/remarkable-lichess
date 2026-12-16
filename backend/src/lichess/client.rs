@@ -36,7 +36,7 @@ pub struct LichessClient {
 const ONE_SHOT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 // Signing out waits for this answer before leaving Settings. The saved sign-in
 // is already gone by then, so a slow network only delays the revocation note.
-const TOKEN_REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub const TOKEN_REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const HISTORY_PAGE_SIZE: usize = 20;
 const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
 const HTTP_ERROR_REASON_LIMIT: usize = 240;
