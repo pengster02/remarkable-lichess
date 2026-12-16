@@ -40,6 +40,13 @@ fn main() {
         a_long_session_keeps_its_memory_flat(cycles);
         return;
     }
+    // PROTOCOL_FUZZ=<messages> runs only the random-message fuzz.
+    #[cfg(feature = "test-endpoint")]
+    if let Some(count) = std::env::var("PROTOCOL_FUZZ").ok().and_then(|count| count.parse().ok()) {
+        let seed = std::env::var("PROTOCOL_FUZZ_SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(1);
+        random_messages_never_stop_the_backend(count, seed);
+        return;
+    }
     let started = Instant::now();
     let signed_out: &[fn()] = &[
         signed_out_requests_are_answered_without_the_network,
@@ -6702,4 +6709,257 @@ fn recv_record(fd: &OwnedFd, timeout: Duration) -> Option<Vec<u8>> {
     }
     buffer.truncate(received as usize);
     Some(buffer)
+}
+
+/// Well-formed messages of every type with extreme or nonsensical values
+/// (zero and maximal numbers, empty, huge and path-like ids, broken FENs),
+/// sent to a signed-in backend with a board open, while Lichess's endpoints
+/// one by one answer errors, waits and bodies of the wrong shape. The backend keeps
+/// answering, and no task panics: the test backend aborts on a panic. Run
+/// with PROTOCOL_FUZZ=<messages> [PROTOCOL_FUZZ_SEED=<n>]; not part of the
+/// suite. Timing decides which replies a step sees, so a seed replays
+/// closely rather than exactly.
+#[cfg(feature = "test-endpoint")]
+const LICHESS_ROUTES: &[&str] = &[
+    "GET /api/account", "GET /api/account/preferences", "POST /api/token/test", "DELETE /api/token",
+    "GET /api/account/playing", "GET /api/challenge", "GET /api/users/status", "POST /api/board/seek",
+    "POST /api/challenge/ai", "POST /api/challenge/open", "POST /api/challenge/abcdefgh",
+    "POST /api/challenge/abcdefgh/accept", "POST /api/challenge/abcdefgh/decline", "POST /api/challenge/lobby001/accept",
+    "GET /api/games/user/me", "GET /game/export/abcdefgh", "GET /game/export/g1", "GET /api/cloud-eval",
+    "POST /api/board/game/g1/move/e2e4", "POST /api/board/game/g1/resign", "POST /api/board/game/g1/abort",
+    "POST /api/board/game/g1/berserk", "POST /api/board/game/g1/draw/true", "POST /api/board/game/g1/draw/false",
+    "POST /api/board/game/g1/takeback/true", "POST /api/board/game/g1/takeback/false",
+    "POST /api/board/game/g1/claim-victory", "POST /api/board/game/g1/claim-draw", "POST /api/board/game/g1/chat",
+    "POST /api/round/g1/add-time/15",
+];
+
+#[cfg(feature = "test-endpoint")]
+fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
+    struct Random(std::cell::Cell<u64>);
+    impl Random {
+        fn next(&self) -> u64 {
+            let mut state = self.0.get();
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            self.0.set(state);
+            state
+        }
+        fn pick<T: Clone>(&self, items: &[T]) -> T {
+            items[(self.next() % items.len() as u64) as usize].clone()
+        }
+        fn chance(&self, percent: u64) -> bool {
+            self.next() % 100 < percent
+        }
+        fn number(&self) -> Value {
+            let random = self.next() as u32;
+            json!(self.pick(&[0, 1, 2, 3, 7, 59, 60, 180, 181, 10_000, u32::MAX - 1, u32::MAX, random]))
+        }
+        fn maybe(&self, value: Value) -> Value {
+            if self.chance(20) { Value::Null } else { value }
+        }
+        fn id(&self) -> Value {
+            let long = "x".repeat(4_000);
+            json!(self.pick(&["", "g1", "g1abcd", "abcdefgh", "../../account", "a?b", "é", "\u{0}", "lobby001", long.as_str()]))
+        }
+        fn fen(&self) -> Value {
+            json!(self.pick(&[
+                "startpos", "", "8/8/8/8/8/8/8/8 w - - 0 1",
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "k7/8/8/8/8/8/8/K7 b - - 99 200", "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+                "kkkkkkkk/8/8/8/8/8/8/KKKKKKKK w - - 0 1", "not a fen", "8/8/8/8/8/8/8/8 w KQkq - 0 4294967295",
+            ]))
+        }
+        fn square(&self) -> Value {
+            json!(self.pick(&["e2", "e4", "g1", "f3", "a7", "a8", "h8", "z9", "", "e2e4"]))
+        }
+        fn text(&self) -> Value {
+            let long = "word ".repeat(2_000);
+            json!(self.pick(&["", "Hello!", "gg", "\u{301}\u{301}\u{301}", "\u{200b}", "<b>x</b>", long.as_str()]))
+        }
+    }
+    let random = Random(std::cell::Cell::new(seed.max(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1));
+    let (lichess, mut frontend) = signed_in("fuzz");
+    lichess.route("POST /api/board/game/g1/move/e2e4", 200, json!({"ok": true}));
+    let _board = resume(&lichess, &mut frontend, &[], human());
+    let started = Instant::now();
+    let (mut signed_out, mut sign_ins) = (false, 0);
+    for sent in 0..count {
+        let r = &random;
+        let request_id = r.maybe(r.number());
+        let message = match r.next() % 36 {
+            0 => json!({"type": "StartLogin", "request_id": request_id}),
+            1 => json!({"type": "CancelLogin", "request_id": request_id}),
+            2 => json!({"type": "CompleteSignIn", "request_id": r.number()}),
+            3 => json!({"type": "RetryAuthentication"}),
+            4 => json!({"type": "SaveToken", "token": r.id(), "request_id": request_id}),
+            5 => json!({"type": "RequestHome", "request_id": request_id, "games_only": r.chance(50), "replay_cached": r.chance(50)}),
+            6 => json!({"type": "RequestHomeRatings", "request_id": r.number(), "replay_cached": r.chance(50)}),
+            7 => json!({"type": r.pick(&["ResumeGame", "RequestBoardSnapshot", "LeaveGame"]), "game_id": r.id()}),
+            8 => json!({
+                "type": "CreateSeek", "minutes": r.number(), "increment": r.number(), "days": r.maybe(r.number()),
+                "rated": r.chance(50), "color": r.pick(&["white", "black", "random", "", "purple"]),
+                "rating_range": r.maybe(json!({"min": r.number(), "max": r.number()})),
+                "variant": r.maybe(json!(r.pick(&["standard", "chess960", "fromPosition", "atomic", ""]))), "request_id": request_id,
+            }),
+            9 => json!({
+                "type": "CreateChallenge", "username": r.id(), "minutes": r.number(), "increment": r.number(),
+                "days": r.maybe(r.number()), "rated": r.chance(50), "color": r.pick(&["white", "black", "random", ""]),
+                "fen": r.maybe(r.fen()), "variant": r.maybe(json!(r.pick(&["standard", "chess960", "fromPosition"]))),
+                "request_id": request_id,
+            }),
+            10 => json!({
+                "type": "ChallengeAi", "level": r.pick(&[0, 1, 4, 8, 9, 255]), "minutes": r.number(), "increment": r.number(),
+                "days": r.maybe(r.number()), "color": r.maybe(json!(r.pick(&["white", "black", "random"]))),
+                "fen": r.maybe(r.fen()), "variant": r.maybe(json!("chess960")), "request_id": request_id,
+            }),
+            11 => json!({"type": r.pick(&["CancelMatch", "CancelSeek"]), "request_id": request_id}),
+            12 => json!({
+                "type": "MakeMove", "from": r.square(), "to": r.square(),
+                "promotion": r.maybe(json!(r.pick(&["q", "n", "k", "x", ""]))), "request_id": request_id,
+                "expected_game_id": r.id(), "expected_position_id": r.maybe(r.number()),
+            }),
+            13 => json!({"type": r.pick(&["Resign", "Abort", "Berserk", "ClaimVictory", "ClaimDraw"]), "request_id": request_id}),
+            14 => json!({
+                "type": r.pick(&["DrawAction", "TakebackAction"]), "accept": r.chance(50), "request_id": request_id,
+                "offer_intent": r.maybe(json!(r.pick(&["offer", "accept", "decline", "cancel"]))),
+                "expected_position_id": r.maybe(r.number()),
+            }),
+            15 => json!({"type": "AddTime", "seconds": r.number(), "request_id": request_id}),
+            16 => json!({"type": "SendChat", "game_id": r.id(), "text": r.text()}),
+            17 => json!({"type": "RequestChallenges", "replay_cached": r.chance(50)}),
+            18 => json!({"type": r.pick(&["AcceptChallenge", "DeclineChallenge"]), "id": r.id(), "request_id": request_id}),
+            19 => json!({"type": "RequestSettings"}),
+            20 => json!({
+                "type": "SaveSettings", "request_id": request_id, "dark_mode": r.maybe(json!(r.chance(50))),
+                "auto_queen": r.maybe(json!(r.pick(&["always", "never", "premove", "x"]))),
+                "confirm_moves": r.maybe(json!(r.pick(&["always", "never", "correspondence", ""]))),
+                "board_theme": r.pick(&["brown", "", "../../etc"]), "piece_set": r.pick(&["cburnett", "", "x".repeat(300).as_str()]),
+            }),
+            21 => json!({"type": "LogOut"}),
+            22 => json!({"type": "RequestAppInfo"}),
+            23 => json!({
+                "type": "RequestGameHistory", "request_id": request_id, "rated": r.maybe(json!(r.chance(50))),
+                "speed": r.maybe(json!(r.pick(&["blitz", "rapid", "classical", "correspondence", "ultraBullet", "x"]))),
+                "color": r.maybe(json!(r.pick(&["white", "black", "x"]))),
+                "cursor": r.maybe(json!({
+                    "until_ms": r.pick(&[i64::MIN, -1, 0, 1, 1_700_000_000_000, i64::MAX]),
+                    "seen_at_cutoff": [r.id(), r.id()], "extra_rows_at_cutoff": r.maybe(json!(r.pick(&[1, 2, 50]))),
+                })),
+            }),
+            24 => json!({"type": r.pick(&["CancelGameHistory", "CancelPgnExport"]), "request_id": r.number()}),
+            25 => json!({"type": "RequestPgnExport", "game_id": r.id(), "request_id": r.number()}),
+            26 => json!({
+                "type": "CreateOpenChallenge", "minutes": r.number(), "increment": r.number(), "rated": r.chance(50),
+                "variant": r.maybe(json!("chess960")), "request_id": request_id,
+            }),
+            27 => json!({
+                "type": "RequestGameMoves", "game_id": r.id(), "request_id": request_id,
+                "requires_initial_fen": r.chance(50), "expected_initial_fen": r.maybe(r.fen()),
+                "expected_line_hash": r.maybe(r.id()), "retry_from_request_id": r.maybe(r.number()),
+                "local_archive_only": r.chance(50),
+            }),
+            28 => json!({"type": "CancelGameReview", "request_id": r.number(), "retain_archive": r.chance(50)}),
+            29 => json!({"type": r.pick(&["RequestReviewVariations", "CancelCloudEvaluations", "CancelOpeningExplorer"]), "review_id": r.number()}),
+            30 => json!({
+                "type": "SaveReviewVariations", "review_id": r.number(), "request_id": r.number(),
+                "variations": {"positions": [{
+                    "ply": r.number(), "fen": r.fen(),
+                    "nodes": [{"parent": r.maybe(r.number()), "san": r.pick(&["e4", "Nf3", "O-O", "zz", ""]), "fen": r.fen()}],
+                }]},
+            }),
+            31 => json!({"type": "RequestCloudEvaluation", "fen": r.fen(), "request_id": request_id, "review_id": r.maybe(r.number())}),
+            32 => json!({
+                "type": "RequestOpeningExplorer", "request_id": r.number(), "review_id": r.number(),
+                "database": r.pick(&["masters", "lichess", "x"]), "fen": r.fen(), "root_fen": r.fen(),
+                "played_san": [r.pick(&["e4", "e5", "Nf3", "zz"]), r.pick(&["e4", "d5", ""])],
+            }),
+            33 => json!({"type": "RequestAnalysisPosition", "fen": r.fen(), "request_id": request_id}),
+            34 => json!({
+                "type": "MakeAnalysisMove", "fen": r.fen(), "from": r.square(), "to": r.square(),
+                "promotion": r.maybe(json!(r.pick(&["q", "x"]))), "request_id": request_id,
+            }),
+            _ => json!({"type": "RequestHome", "request_id": Value::Null}),
+        };
+        let kind = message["type"].as_str().unwrap_or_default().to_owned();
+        let sent_at = Instant::now();
+        frontend.send(message);
+        if sent % 50 == 49 {
+            // Lichess turns odd too: an endpoint at a time answers an error,
+            // a wait, a body that is no JSON or not the expected shape.
+            for _ in 0..4 {
+                let route = r.pick(LICHESS_ROUTES);
+                let status = r.pick(&[200, 200, 201, 204, 400, 401, 403, 404, 429, 500, 503]);
+                let body = r.pick(&[
+                    "{}", "[]", "null", "\"\"", "{\"error\":\"No such thing\"}", "{\"ok\":true}", "not json",
+                    "<!doctype html><title>x</title>", "{\"id\":\"g1\"}", "{\"nowPlaying\":\"x\"}",
+                    "{\"in\":[{\"id\":7}],\"out\":null}", "{\"id\":\"me\",\"username\":\"Me\",\"perfs\":[]}",
+                    "{\"saved-token\":{\"userId\":\"me\",\"scopes\":\"\"}}", "{\"error\":{\"global\":[\"Bad form\"]}}",
+                ]);
+                let content_type = if body.starts_with('<') { "text/html" } else { "application/json" };
+                let retry_after = r.pick(&["0", "1", "90", "99999999", "Wed, 21 Oct 2015 07:28:00 GMT", "x"]);
+                if r.chance(30) {
+                    lichess.route_raw(route, status, body.to_owned(), &[("content-type", content_type), ("retry-after", retry_after)]);
+                } else {
+                    lichess.route_raw(route, status, body.to_owned(), &[("content-type", content_type)]);
+                }
+            }
+        }
+        if std::env::var_os("PROTOCOL_FUZZ_TRACE").is_some() {
+            eprintln!("fuzz {sent} {kind} send {:?}", sent_at.elapsed());
+        }
+        // The tablet reads every reply as it comes: replies left unread
+        // fill the socket, and a backend blocked replying reads no more.
+        while let Some(header) = recv_record(&frontend.socket, Duration::ZERO) {
+            if u32::from_ne_bytes(header[4..8].try_into().unwrap()) > 0 {
+                let body = recv_record(&frontend.socket, Duration::from_secs(5)).expect("a reply body follows its header");
+                let reply: Value = serde_json::from_slice(&body).expect("every reply is JSON");
+                if ["SignedOut", "TokenInvalid", "AuthenticationRequired"].contains(&reply["type"].as_str().unwrap_or_default()) {
+                    signed_out = true;
+                }
+            }
+        }
+        if sent % 25 == 24 || sent + 1 == count {
+            if signed_out {
+                // Signed in again, as the player would, so the rest of the
+                // run reaches Lichess; a wait Lichess named may refuse it.
+                lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+                lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
+                frontend.send(json!({"type": "SaveToken", "token": "saved-token", "request_id": 4_000_000_000u32}));
+                // Only this attempt's answer: a random SaveToken's may land too.
+                const MINE: u32 = 4_000_000_000;
+                let ready = |reply: &Value| reply["type"] == "SignInReady" && reply["request_id"] == MINE;
+                let replies = frontend.read_until("the token checked again", |replies| {
+                    replies.iter().any(|reply| ready(reply) || (reply["type"] == "LoginFailed" && reply["request_id"] == MINE)
+                        || matches!(reply["type"].as_str(), Some("TokenInvalid" | "SignInCooldown")))
+                });
+                if std::env::var_os("PROTOCOL_FUZZ_TRACE").is_some() {
+                    let kinds = replies.iter().filter_map(|reply| reply["type"].as_str()).collect::<Vec<_>>();
+                    eprintln!("fuzz {sent} sign-in again: {kinds:?} {}", replies.last().map(Value::to_string).unwrap_or_default());
+                }
+                if replies.iter().any(ready) {
+                    frontend.send(json!({"type": "CompleteSignIn", "request_id": 4_000_000_000u32}));
+                    let replies = frontend.read_until("signed in again", |replies| {
+                        replies.iter().any(|reply| matches!(reply["type"].as_str(), Some("TokenVerified" | "LoginFailed" | "TokenInvalid")))
+                    });
+                    if has_type(&replies, "TokenVerified") {
+                        signed_out = false;
+                        sign_ins += 1;
+                    }
+                }
+            }
+            let asked = Instant::now();
+            frontend.send(json!({"type": "RequestAppInfo"}));
+            frontend.read_until("the backend still answering", |replies| has_type(replies, "AppInfo"));
+            if std::env::var_os("PROTOCOL_FUZZ_TRACE").is_some() {
+                eprintln!("fuzz {sent} checkpoint {:?}", asked.elapsed());
+            }
+        }
+    }
+    let requests = lichess.requests();
+    let distinct = requests.iter().map(|request| request.split('?').next().unwrap_or_default()).collect::<std::collections::BTreeSet<_>>();
+    println!("protocol fuzz: {count} messages from seed {seed} answered in {:?}; Lichess asked {} times at {} routes",
+             started.elapsed(), requests.len(), distinct.len());
+    println!("protocol fuzz: signed in again {sign_ins} times");
+    drop((frontend, lichess));
 }
