@@ -514,18 +514,20 @@ lichess.org and its opening explorer:
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
   or accepted on the phone, an opponent's rematch offer (listed, withdrawn and
-  accepted, and refused when it is a Blitz rematch of a pool game), rating
-  changes after a rated finish, an invitation Lichess no longer has (accepting
-  fails, declining succeeds), invitations checked before accepting (terms
-  gone, unreadable or too vague included, and a limit on reading them that
-  leaves declining open), declines that say why in both directions, a token
-  without challenge permission (rematch offers still listed from the stream,
-  after a reload too, and dropped after Lichess forgets them), real-time and
-  correspondence seeks, and game creation that waits out maintenance and rate
-  limits, even across a reload or answered after a sign-out (a challenge's
-  limit is its account's own, and a correspondence seek is outside the
-  real-time seek limit), and a seek refused for a playban or a game on, shown
-  in Lichess's words with the sign-in kept.
+  accepted, and refused when it is a Blitz rematch of a pool game, read from
+  Lichess first when the tablet never saw that game paired, while a stored
+  rematch challenge, which Lichess joins as a friend game, plays at Blitz),
+  rating changes after a rated finish, an invitation Lichess no longer has
+  (accepting fails, declining succeeds), invitations checked before accepting
+  (terms gone, unreadable or too vague included, and a limit on reading them
+  that leaves declining open), declines that say why in both directions, a
+  token without challenge permission (rematch offers still listed from the
+  stream, after a reload too, and dropped after Lichess forgets them),
+  real-time and correspondence seeks, and game creation that waits out
+  maintenance and rate limits, even across a reload or answered after a
+  sign-out (a challenge's limit is its account's own, and a correspondence
+  seek is outside the real-time seek limit), and a seek refused for a playban
+  or a game on, shown in Lichess's words with the sign-in kept.
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent

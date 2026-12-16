@@ -82,6 +82,7 @@ fn main() {
             a_left_move_answered_before_the_snapshot_still_holds_the_next,
             a_playban_refuses_the_seek_and_keeps_the_sign_in,
             a_saved_sign_in_of_a_bot_account_is_refused,
+            a_blitz_rematch_of_a_game_not_seen_paired_is_read_before_accepting,
             closing_after_leaving_still_sends_a_resignation_on_its_way,
             signing_out_stops_a_resignation_left_on_its_way,
             a_screen_reload_still_sends_a_resignation_on_its_way,
@@ -4794,6 +4795,55 @@ fn a_revoked_token_signs_out_from_any_request() {
         assert_eq!(all.iter().filter(|reply| reply["type"] == "TokenInvalid").count(), 1, "{name}: signed out once: {all:#?}");
         drop((frontend, lichess));
     }
+}
+
+/// A game's own Blitz rematch offer, for a game this sign-in never saw paired
+/// (played elsewhere, or before the app started): lila makes the rematch
+/// under that game's source (Rematcher.rematch) and keeps a Blitz lobby or
+/// pool game off the Board API, so the game is read before accepting. A
+/// lobby game's rematch is refused on the tablet; a friend game's is taken.
+#[cfg(feature = "test-endpoint")]
+fn a_blitz_rematch_of_a_game_not_seen_paired_is_read_before_accepting() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, mut frontend) = signed_in("unseen-rematch");
+    let offer = |id: &str, rematch_of: &str| json!({"type": "challenge", "challenge": {
+        "id": id, "url": format!("https://lichess.org/{id}"), "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "blitz",
+        "timeControl": {"type": "clock", "limit": 180, "increment": 2, "show": "3+2"},
+        "color": "random", "perf": {"icon": "#", "name": "Blitz"}, "rematchOf": rematch_of,
+    }, "compat": {"bot": false, "board": true}});
+    let export = |id: &str, source: &str| json!({
+        "id": id, "rated": false, "variant": "standard", "speed": "blitz", "source": source,
+        "status": "resign", "moves": "e4 e5", "players": {"white": {}, "black": {}},
+    });
+    lichess.route("GET /game/export/lobby001", 200, export("lobby001", "lobby"));
+    lichess.route("GET /game/export/frnd0001", 200, export("frnd0001", "friend"));
+    lichess.route("POST /api/challenge/next0001/accept", 200, json!({"ok": true}));
+    lichess.route("POST /api/challenge/next0002/accept", 200, json!({"ok": true}));
+    let accept = |frontend: &mut Frontend, id: &str, request_id: u64| {
+        frontend.send(json!({"type": "AcceptChallenge", "id": id, "request_id": request_id}));
+        let replies = frontend.read_until("the accept", |replies| answered(replies, request_id));
+        replies.into_iter().find(|reply| reply["request_id"] == request_id).unwrap()
+    };
+    let listed = |frontend: &mut Frontend, id: &str| {
+        frontend.read_until("the offer listed", |replies| replies.iter().any(|reply| {
+            reply["type"] == "PendingChallenges" && reply.to_string().contains(id)
+        }));
+    };
+    lichess.push(EVENTS, offer("next0001", "lobby001"));
+    listed(&mut frontend, "next0001");
+    let refused = accept(&mut frontend, "next0001", 940);
+    assert_eq!(refused["type"], "ChallengeActionFailed", "{refused}");
+    assert_eq!(refused["message"], "Lichess allows Rapid or slower for a rematch of a lobby game on the tablet.", "{refused}");
+    assert!(lichess.requests().iter().any(|request| request.starts_with("GET /game/export/lobby001")), "{:#?}", lichess.requests());
+    assert!(!lichess.requests().iter().any(|request| request == "POST /api/challenge/next0001/accept"), "{:#?}", lichess.requests());
+
+    lichess.push(EVENTS, offer("next0002", "frnd0001"));
+    listed(&mut frontend, "next0002");
+    let taken = accept(&mut frontend, "next0002", 941);
+    assert_ne!(taken["type"], "ChallengeActionFailed", "{taken}");
+    assert!(lichess.requests().iter().any(|request| request == "POST /api/challenge/next0002/accept"), "{:#?}", lichess.requests());
 }
 
 /// A saved sign-in whose account is a BOT now: the screen is told why as a
