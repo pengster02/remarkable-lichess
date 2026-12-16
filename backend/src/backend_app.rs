@@ -1189,6 +1189,11 @@ impl MatchRequest {
             return Err("Lichess rates a Chess960 challenge only with a clock.");
         }
         if let Some(fen) = self.kind.start_fen() {
+            // lila starts a computer game from a sent position only in From
+            // Position (Config.fenGame): a Chess960 one it would swap unsaid.
+            if self.chess960() && matches!(self.kind, MatchKind::Computer { .. }) {
+                return Err("Lichess picks the computer's Chess960 start itself.");
+            }
             if self.chess960() {
                 // lila Variant.isValidInitialFen: one of the 960 starts, as
                 // Lichess writes it.
@@ -1421,6 +1426,8 @@ mod match_clock_tests {
         assert_eq!(seek.validate(), Ok(()));
         let mut computer = correspondence(MatchKind::Computer { level: 2, color: "white".into(), fen: Some(START.into()) }, 3);
         computer.variant = Some("chess960".into());
+        assert_eq!(computer.validate(), Err("Lichess picks the computer's Chess960 start itself."));
+        computer.kind = MatchKind::Computer { level: 2, color: "white".into(), fen: None };
         assert_eq!(computer.validate(), Ok(()));
     }
 

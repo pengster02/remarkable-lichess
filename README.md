@@ -124,8 +124,9 @@ is replaced by resign, and draw and takeback become available.
 
 When a game ends, the result card under the board also offers **Rematch**: the
 same opponent, clock or days per move, rated or casual, and starting position
-(a Chess960 game keeps its start), with the colors swapped (against Stockfish,
-the same level). Personal tokens
+(a Chess960 game keeps its start, except against Stockfish, where Lichess deals
+a new one), with the colors swapped (against Stockfish, the same level).
+Personal tokens
 have no rematch offer, so it is sent as a fresh challenge and waits for the
 answer in New game like **Challenge a friend**. A game paired from an open seek
 adds **New opponent**, which seeks again with the same clock, mode and variant
