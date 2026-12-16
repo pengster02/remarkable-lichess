@@ -541,20 +541,21 @@ lichess.org and its opening explorer:
   real-time challenge the player stops waiting for withdrawn (a correspondence
   one is left open for Lichess's two weeks), challenges the account sent
   listed on Home and withdrawn from there (a real-time one whose connection
-  dropped kept there for the three hours Lichess keeps it, though Lichess
-  lists it no more, one Lichess no longer has counts as withdrawn, one whose
-  game has started is left to it, since a cancel would abort that game, and
-  New game's wait for one withdrawn says so), a token without challenge
-  permission (rematch offers still listed from the stream, after a reload too,
-  and dropped after Lichess forgets them), real-time and correspondence seeks,
-  and game creation that waits out maintenance and rate limits (counting the
-  time the tablet slept), even across a reload or answered after a sign-out (a
-  challenge's limit is its account's own, and a correspondence seek is outside
-  the real-time seek limit), and a seek refused for a playban or a game on,
-  shown in Lichess's words with the sign-in kept, or for a seek still open
-  from another app, or the tablet's own just cancelled one Lichess is still
-  closing (lila's one seek per account, a 429 that holds neither the next seek
-  nor a computer game).
+  dropped kept there, though Lichess lists it no more, and withdrawn by the
+  tablet once Lichess can be reached, unless the friend has accepted it, one
+  Lichess no longer has counts as withdrawn, one whose game has started is
+  left to it, since a cancel would abort that game, and New game's wait for
+  one withdrawn says so), a token without challenge permission (rematch offers
+  still listed from the stream, after a reload too, and dropped after Lichess
+  forgets them), real-time and correspondence seeks, and game creation that
+  waits out maintenance and rate limits (counting the time the tablet slept),
+  even across a reload or answered after a sign-out (a challenge's limit is
+  its account's own, and a correspondence seek is outside the real-time seek
+  limit), and a seek refused for a playban or a game on, shown in Lichess's
+  words with the sign-in kept, or for a seek still open from another app, or
+  the tablet's own just cancelled one Lichess is still closing (lila's one
+  seek per account, a 429 that holds neither the next seek nor a computer
+  game).
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent

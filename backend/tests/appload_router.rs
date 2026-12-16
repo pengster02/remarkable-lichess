@@ -1124,6 +1124,10 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     // A real-time challenge whose connection drops is left open, and Lichess
     // lists it no more once it goes Offline: Home keeps it, to withdraw.
     lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
+    // The tablet then reads where the challenge stands, to withdraw it: held
+    // here, so the player's own withdrawal on Home comes first.
+    lichess.route("GET /api/challenge/wd000006/show", 200, json!({"id": "wd000006", "status": "offline"}));
+    lichess.hold("GET /api/challenge/wd000006/show");
     lichess.stream(FRIEND);
     frontend.send(json!({
         "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
@@ -1160,6 +1164,58 @@ fn home_lists_and_withdraws_challenges_the_account_sent() {
     frontend.send(json!({"type": "RequestChallenges"}));
     let replies = frontend.read_until("a read after the withdrawal", |replies| replies.iter().any(read));
     assert!(!replies.iter().any(kept), "{replies:#?}");
+    // The tablet's own attempt finds it withdrawn already and sends nothing more.
+    lichess.release("GET /api/challenge/wd000006/show");
+    std::thread::sleep(Duration::from_millis(300));
+    let cancels = lichess.requests().iter().filter(|request| request.as_str() == "POST /api/challenge/wd000006/cancel").count();
+    assert_eq!(cancels, 1, "withdrawn once: {:#?}", lichess.requests());
+
+    // Left to the tablet, a lost challenge Lichess still holds is withdrawn
+    // (the player has left New game, and a friend could otherwise start a game
+    // hours later), while one the friend has accepted is left to start.
+    for (id, status, request_id) in [("wd000007", "offline", 9269), ("wd000008", "accepted", 9270)] {
+        lichess.route(&format!("GET /api/challenge/{id}/show"), 200, json!({"id": id, "status": status}));
+        lichess.route(&format!("POST /api/challenge/{id}/cancel"), 200, json!({"ok": true}));
+        lichess.stream(FRIEND);
+        frontend.send(json!({
+            "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+            "rated": false, "color": "white", "request_id": request_id,
+        }));
+        lichess.push(FRIEND, json!({"id": id, "url": format!("https://lichess.org/{id}"), "status": "created"}));
+        frontend.read_until("the challenge to lose", |replies| {
+            replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == id)
+        });
+        lichess.close(FRIEND);
+        let listed = |reply: &Value| reply["type"] == "PendingChallenges" && outgoing(reply).is_some_and(|ids| ids.contains(&json!(id)));
+        let replies = frontend.read_until("the lost challenge settled", |replies| {
+            replies.iter().rposition(|reply| reply["type"] == "PendingChallenges")
+                .is_some_and(|last| replies.iter().position(listed).is_some_and(|first| first < last) && !listed(&replies[last]))
+        });
+        assert!(replies.iter().any(listed), "{replies:#?}");
+        let cancels = lichess.requests().iter().filter(|request| *request == &format!("POST /api/challenge/{id}/cancel")).count();
+        assert_eq!(cancels, usize::from(status == "offline"), "{status}: {:#?}", lichess.requests());
+    }
+
+    // Lichess out of reach at first: the tablet tries again.
+    const SHOW: &str = "GET /api/challenge/wd000009/show";
+    const CANCEL: &str = "POST /api/challenge/wd000009/cancel";
+    lichess.route(SHOW, 500, json!({"error": "down"}));
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9276,
+    }));
+    lichess.push(FRIEND, json!({"id": "wd000009", "url": "https://lichess.org/wd000009", "status": "created"}));
+    frontend.read_until("the challenge to lose", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "wd000009")
+    });
+    lichess.close(FRIEND);
+    lichess.wait_for_request(SHOW);
+    lichess.route(SHOW, 200, json!({"id": "wd000009", "status": "offline"}));
+    lichess.wait_for_request(CANCEL);
+    let reads = lichess.requests().iter().filter(|request| request.as_str() == SHOW).count();
+    assert_eq!(reads, 2, "{:#?}", lichess.requests());
 }
 
 /// Lichess lists at most 50 games in progress, with a count of every game on

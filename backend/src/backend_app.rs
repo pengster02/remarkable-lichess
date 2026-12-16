@@ -1143,6 +1143,8 @@ struct MatchCompletion {
     // Where a real-time challenge whose connection dropped is kept, to be
     // listed and withdrawn on Home.
     challenge_list: Option<Arc<std::sync::Mutex<ChallengeList>>>,
+    // Whose list it is: a withdrawal finishing after a switch shows nothing.
+    signed_in: SignedInAccount,
 }
 
 struct GameRequest {
@@ -3525,6 +3527,7 @@ impl LichessBackend {
                 creation_done, correspondence_post: self.correspondence_post.clone(),
                 challenge_declines: self.account_stream.as_ref().map(|account| account.challenge_declines.clone()),
                 challenge_list: self.account_stream.as_ref().map(|account| account.challenge_list.clone()),
+                signed_in: self.signed_in.clone(),
             },
             MatchCooldowns {
                 waits: self.match_creation_waits.clone(),
@@ -5311,6 +5314,86 @@ fn outgoing_challenge(c: IncomingChallenge) -> OutgoingChallenge {
         days_per_turn: info.days_per_turn,
         variant: info.variant,
         rated: info.rated,
+    }
+}
+
+fn list_handle(list: &Option<Arc<std::sync::Mutex<ChallengeList>>>) -> Arc<std::sync::Mutex<ChallengeList>> {
+    list.clone().expect("a kept challenge has its list")
+}
+
+struct LostChallenge {
+    client: LichessClient,
+    id: String,
+    list: Arc<std::sync::Mutex<ChallengeList>>,
+    replier: BackendReplier<LichessBackend>,
+    write_lock: Arc<std::sync::Mutex<()>>,
+    account: (SignedInAccount, Option<String>),
+}
+
+/// The first wait before trying again to withdraw a lost challenge, doubled
+/// each time up to the last.
+const LOST_CHALLENGE_RETRY: Duration = Duration::from_secs(2);
+const LOST_CHALLENGE_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+
+/// Withdraws a real-time challenge whose connection dropped, once Lichess
+/// can be reached: the player has left New game by then, and Lichess would
+/// let the friend accept it for three hours, starting a game nobody is at
+/// the board for. Its status is read first, since a cancel would abort a
+/// game the friend just accepted. Stops once the row is gone some other way
+/// (withdrawn on Home, answered, started), or after those three hours.
+async fn withdraw_lost_challenge(lost: LostChallenge) {
+    let LostChallenge { client, id, list, replier, write_lock, account: (signed_in, account_id) } = lost;
+    let lost_at = crate::boot_clock::now();
+    let mut wait = LOST_CHALLENGE_RETRY;
+    let still_kept = || list.lock().expect("challenge list lock poisoned").remembered.iter().any(|(sent, _)| sent.id == id);
+    let settle = || {
+        let mut list = list.lock().expect("challenge list lock poisoned");
+        if list.resolve(&id) && signed_in.is(account_id.as_deref()) {
+            let challenges = list.snapshot.clone().unwrap_or_default();
+            send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
+        }
+    };
+    loop {
+        if !still_kept() {
+            return;
+        }
+        let done = {
+            // A sign-out revokes the token once an attempt under way is answered.
+            let _out = withdrawal_out();
+            match client.get_challenge_status(&id).await {
+                Ok(status) if matches!(status.as_str(), "created" | "offline") && still_kept() => {
+                    match client.cancel_challenge(&id).await {
+                        Ok(()) => Some(true),
+                        Err(error) if challenge_gone(&error) => Some(true),
+                        // Started past aborting: the account stream brings the game.
+                        Err(error) if lichess_bad_request(&error) || is_unauthorized(&error) => Some(false),
+                        Err(error) => {
+                            log::warn!("could not withdraw lost challenge {id}: {error:#}");
+                            None
+                        }
+                    }
+                }
+                Ok(status) if matches!(status.as_str(), "created" | "offline") => return,
+                // Accepted, declined or canceled: nothing left to withdraw.
+                Ok(_) => Some(true),
+                Err(error) if challenge_gone(&error) => Some(true),
+                Err(error) if is_unauthorized(&error) => Some(false),
+                Err(error) => {
+                    log::warn!("could not read lost challenge {id}: {error:#}");
+                    None
+                }
+            }
+        };
+        match done {
+            Some(true) => return settle(),
+            Some(false) => return,
+            None => {}
+        }
+        if crate::boot_clock::now().saturating_duration_since(lost_at) >= OFFLINE_CHALLENGE_LIFETIME {
+            return;
+        }
+        crate::wake_timer::sleep(wait).await;
+        wait = (wait * 2).min(LOST_CHALLENGE_RETRY_MAX);
     }
 }
 
@@ -7612,7 +7695,7 @@ async fn run_match_request(
     cooldowns: MatchCooldowns,
     credential_rejected: Arc<AtomicBool>,
 ) {
-    let MatchCompletion { creation_done, correspondence_post, challenge_declines, challenge_list } = completion;
+    let MatchCompletion { creation_done, correspondence_post, challenge_declines, challenge_list, signed_in } = completion;
     let MatchRequest { minutes, increment, request_id, .. } = request;
     let clock = request.clock();
     let chess960 = request.chess960();
@@ -7706,6 +7789,11 @@ async fn run_match_request(
                     let mut list = list.lock().expect("challenge list lock poisoned");
                     if let Some(challenges) = list.remember_sent(row, crate::boot_clock::now()) {
                         send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
+                        tokio::spawn(withdraw_lost_challenge(LostChallenge {
+                            client: client.clone(), id: game_id.clone(), list: list_handle(&challenge_list),
+                            replier: replier.clone(), write_lock: write_lock.clone(),
+                            account: (signed_in.clone(), cooldowns.account_id.clone()),
+                        }));
                     }
                 }
             }

@@ -1247,6 +1247,24 @@ impl LichessClient {
         Ok(detail.terms)
     }
 
+    /// A challenge's status as Lichess holds it: "created", "offline",
+    /// "canceled", "declined" or "accepted" (lila Challenge.Status).
+    pub async fn get_challenge_status(&self, id: &str) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Shown {
+            id: String,
+            status: String,
+        }
+        let id = lichess_id("get_challenge_status", id)?;
+        let mut url = reqwest::Url::parse(&self.base_url)?;
+        url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
+            .pop_if_empty().extend(["api", "challenge", id, "show"]);
+        let resp = self.send_with_service_wait("get_challenge_status", self.no_redirect_http.get(url)).await?;
+        let shown = resp.json::<Shown>().await?;
+        anyhow::ensure!(shown.id == id, "Lichess returned another challenge");
+        Ok(shown.status)
+    }
+
     /// Whether an arena allows berserk. lila's tournament view writes
     /// `berserkable` only when true (Tournament.berserkable: no noBerserk and
     /// a clock that allows it).
