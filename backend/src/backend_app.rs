@@ -2610,7 +2610,7 @@ impl LichessBackend {
         }) {
             return;
         }
-        self.stop_game_stream().await;
+        self.leave_game_stream().await;
         self.game_stream = Some(spawn_game_stream(
             client, game_id, replier.clone(), self.session.clone(), account, self.write_lock.clone(),
             self.board_read_cooldowns.clone(),
@@ -3420,11 +3420,9 @@ impl LichessBackend {
             let token = saved.trim();
             (!token.is_empty()).then(|| LichessClient::for_router(token.to_owned()))
         });
-        if let Err(error) = std::fs::remove_file(&self.token_path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                log::warn!("could not remove the saved sign-in: {error}");
-                return Err(sign_in_removal_failure(error.kind()).into());
-            }
+        if let Err(error) = crate::storage::remove(&self.token_path) {
+            log::warn!("could not remove the saved sign-in: {error}");
+            return Err(sign_in_removal_failure(error.kind()).into());
         }
         // A marker left behind is removed by the next pasted sign-in.
         let _ = credentials::mark_minted(&self.token_path, false);
@@ -3469,6 +3467,19 @@ impl LichessBackend {
     async fn stop_game_stream(&mut self) {
         stop_task(&mut self.move_submission).await;
         stop_task(&mut self.game_action).await;
+        self.drop_game_stream().await;
+    }
+
+    /// Leaves the board but not what was asked on it: a move, offer or
+    /// resignation already handed over still reaches Lichess, as a chat preset
+    /// does, and only its reply to this board is dropped.
+    async fn leave_game_stream(&mut self) {
+        drop(self.move_submission.take());
+        drop(self.game_action.take());
+        self.drop_game_stream().await;
+    }
+
+    async fn drop_game_stream(&mut self) {
         if let Some(stream) = self.game_stream.as_mut() {
             abort_task(&mut stream.task).await;
             self.game_stream = None;
@@ -3590,33 +3601,31 @@ impl LichessBackend {
         let session = self.session.clone();
         let cooldown = self.game_action_cooldown.clone();
         self.game_action = Some(tokio::spawn(async move {
-            let result = tokio::select! {
-                biased;
-                _ = &mut canceled => return,
-                result = async {
-                    if let Some(offer) = offer {
-                        // Recheck at dispatch after yielding to the stream.
-                        // An enqueue-only check goes stale, and locking through
-                        // HTTP would block authoritative board updates.
-                        let guard = session.lock().await;
-                        let game = game_for_request(guard.as_ref(), Some(&game_id))
-                            .map_err(rejected)?;
-                        game.validate_offer(request.action, offer).map_err(rejected)?;
+            // A settled or abandoned action still runs to Lichess's answer:
+            // aborting a sent request would not unsend it, only lose word of it.
+            let result = async {
+                if let Some(offer) = offer {
+                    // Recheck at dispatch after yielding to the stream.
+                    // An enqueue-only check goes stale, and locking through
+                    // HTTP would block authoritative board updates.
+                    let guard = session.lock().await;
+                    let game = game_for_request(guard.as_ref(), Some(&game_id))
+                        .map_err(rejected)?;
+                    game.validate_offer(request.action, offer).map_err(rejected)?;
+                }
+                if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
+                    return Err(GameActionFailure::CoolingDown(remaining, reason));
+                }
+                post(client, game_id.clone()).await.map_err(|error| {
+                    if let Some((remaining, reason)) = cooldown.start_wait(&error) {
+                        // Record and publish before the Board can settle this action.
+                        send_locked(&replier, &write_lock, &game_action_wait(remaining, reason));
+                        GameActionFailure::CoolingDown(remaining, reason)
+                    } else {
+                        GameActionFailure::Rejected(error)
                     }
-                    if let Some((remaining, reason)) = cooldown.remaining_with_reason() {
-                        return Err(GameActionFailure::CoolingDown(remaining, reason));
-                    }
-                    post(client, game_id.clone()).await.map_err(|error| {
-                        if let Some((remaining, reason)) = cooldown.start_wait(&error) {
-                            // Record and publish before the Board can settle this action.
-                            send_locked(&replier, &write_lock, &game_action_wait(remaining, reason));
-                            GameActionFailure::CoolingDown(remaining, reason)
-                        } else {
-                            GameActionFailure::Rejected(error)
-                        }
-                    })
-                } => result,
-            };
+                })
+            }.await;
             if matches!(&result, Err(GameActionFailure::Rejected(error)) if is_unauthorized(error)) {
                 report_account_rejection(&replier, &credential_rejected);
                 return;
@@ -6507,11 +6516,9 @@ async fn submit_move(
         Some(move_cooling_down(&game_id, request_id, remaining, reason))
     } else {
         let submitted_at = Instant::now();
-        let response = tokio::select! {
-            biased;
-            _ = &mut canceled => return,
-            response = client.make_move(&game_id, &uci) => response,
-        };
+        // Run to Lichess's answer even once the board has settled or been
+        // left: an abort would not unplay a move already sent.
+        let response = client.make_move(&game_id, &uci).await;
         if response.as_ref().err().is_some_and(is_unauthorized) {
             report_account_rejection(&replier, &credential_rejected);
             return;
@@ -7530,9 +7537,20 @@ mod stream_watchdog_tests {
 impl AppLoadBackend for LichessBackend {
     async fn handle_message(&mut self, replier: &BackendReplier<Self>, message: Message) {
         if message.msg_type == MSG_SYSTEM_TERMINATE {
+            // A move, offer or resignation already sent still goes, as from a
+            // board left, within the wait a revocation is given.
+            let sent = [self.move_submission.take(), self.game_action.take()];
             self.stop_sign_in(None).await;
             self.stop_account_activity().await;
-            wait_for_revocations().await;
+            let board = async {
+                for task in sent.into_iter().flatten() {
+                    let _ = task.await;
+                }
+            };
+            let (board, ()) = tokio::join!(tokio::time::timeout(REVOCATION_EXIT_WAIT, board), wait_for_revocations());
+            if board.is_err() {
+                log::warn!("exiting before a move or board action was answered");
+            }
             return;
         }
         if message.msg_type == MSG_SYSTEM_NEW_COORDINATOR {
@@ -7674,7 +7692,7 @@ impl AppLoadBackend for LichessBackend {
             }
             FrontendMessage::LeaveGame { game_id } => {
                 if self.game_stream.as_ref().is_some_and(|stream| stream.game_id == game_id) {
-                    self.stop_game_stream().await;
+                    self.leave_game_stream().await;
                 }
             }
             FrontendMessage::CreateSeek { minutes, increment, days, rated, color, rating_range, variant, request_id } => {

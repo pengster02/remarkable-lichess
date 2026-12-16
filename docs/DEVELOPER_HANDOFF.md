@@ -182,14 +182,16 @@ lichess.org and its opening explorer:
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for Lichess to show the board),
   replies that overtake a slow move or resignation, garbled stream lines, a
-  move in a board frame not read (the stream is opened again), an unknown
-  ending, Home and game-stream outages that are waited out, an account-stream
-  outage, a limit on that stream that holds only its own account, and a token
-  revoked while it reconnects or before a move or any other request, an
-  aborted game Lichess has since removed, a game or challenge id Lichess could
-  not have made (refused unsent), a game that ended while the board was away
-  or that the account stream reported as over while the board reconnects, and
-  action and Home waits that a reloaded screen is told about.
+  move in a board frame not read (the stream is opened again), a move or offer
+  still on its way when the board is left or the app closed (it still reaches
+  Lichess), an unknown ending, Home and game-stream outages that are waited
+  out, an account-stream outage, a limit on that stream that holds only its
+  own account, and a token revoked while it reconnects or before a move or any
+  other request, an aborted game Lichess has since removed, a game or
+  challenge id Lichess could not have made (refused unsent), a game that ended
+  while the board was away or that the account stream reported as over while
+  the board reconnects, and action and Home waits that a reloaded screen is
+  told about.
 - Home and challenges: several games in progress at once, rating and challenge
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
@@ -301,7 +303,13 @@ Lichess's monthly archives at `https://database.lichess.org` hold the same
 PGN, clocks and some evals included, without the `GameId` header the API
 adds: the start of one is enough (`curl -r 0-8388607`, then `zstd -dc`, which
 stops at the cut), with the last, cut game dropped and a `[GameId "…"]` line
-taken from each game's `Site` added after it.
+taken from each game's `Site` added after it. The same folder checks Review's
+replay: every game, standard or Chess960, must replay, and each move come
+back spelled as Lichess spelled it:
+
+```bash
+REAL_PGNS=/path/to/pgns cargo test --release --lib real_pgn_moves -- --ignored
+```
 
 Check the lockfile against the RustSec advisory database before a release
 (install the tool once with `cargo install cargo-audit --locked`):

@@ -611,4 +611,56 @@ mod conformance_tests {
         let chess960 = OpeningExplorerPosition::from_replay(start, &replay.moves, shown, true).unwrap();
         assert_eq!(chess960.play, ["e1h1", "e8a8"]);
     }
+
+    /// Real Lichess PGN, standard and Chess960, replays as Review replays an
+    /// export, and every move comes back spelled as Lichess spelled it
+    /// (checks and mates included, annotation marks aside). REAL_PGNS names a folder of .pgn files,
+    /// as for pgn_export's real_lichess_exports_are_kept.
+    #[test]
+    #[ignore = "needs REAL_PGNS"]
+    fn real_pgn_moves_replay_as_lichess_wrote_them() {
+        let folder = std::env::var("REAL_PGNS").expect("REAL_PGNS");
+        let header = |game: &str, name: &str| game.lines()
+            .find_map(|line| line.strip_prefix(&format!("[{name} \"")[..])?.strip_suffix("\"]").map(str::to_owned));
+        let (mut games, mut plies, mut refused) = (0, 0, Vec::new());
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "pgn") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for game in text.split("\n\n[Event ").filter(|game| !game.trim().is_empty()) {
+                let variant = header(game, "Variant").unwrap_or_else(|| "Standard".into());
+                let variant = match variant.as_str() {
+                    "Standard" => None,
+                    "Chess960" => Some("chess960"),
+                    "From Position" => Some("fromPosition"),
+                    _ => continue,
+                };
+                let fen = header(game, "FEN");
+                let movetext = game.split("\n\n").nth(1).unwrap_or_default();
+                let mut comment = false;
+                let sans: Vec<&str> = movetext.split_whitespace().filter(|token| {
+                    if comment { comment = !token.ends_with('}'); return false; }
+                    if token.starts_with('{') { comment = !token.ends_with('}'); return false; }
+                    !(token.ends_with('.') || ["1-0", "0-1", "1/2-1/2", "*"].contains(token))
+                // An analysed game's PGN marks moves (?!, ??); the JSON export
+                // Review reads has none.
+                }).map(|token| token.trim_end_matches(['!', '?'])).collect();
+                games += 1;
+                plies += sans.len();
+                match replay_export(variant, fen.as_deref(), &sans) {
+                    Ok(replay) if replay.moves == sans => {}
+                    Ok(replay) => {
+                        let at = replay.moves.iter().zip(&sans).position(|(ours, theirs)| ours != theirs);
+                        refused.push(format!("{:?}: spelled differently at {at:?}", header(game, "Site")));
+                    }
+                    Err(error) => refused.push(format!("{:?}: {error:#}", header(game, "Site"))),
+                }
+            }
+        }
+        println!("{games} real games, {plies} plies replayed, {} refused", refused.len());
+        assert!(refused.is_empty(), "{}", refused[..refused.len().min(5)].join("\n"));
+        assert!(games > 0);
+    }
 }

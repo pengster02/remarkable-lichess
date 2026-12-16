@@ -231,6 +231,15 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
         }
         let mut route = route;
         while state.lock().unwrap().held.contains(&key) {
+            // A request given up while held is logged as closed, as a stream is.
+            let gone = tokio::select! {
+                read = reader.fill_buf() => matches!(read, Ok([]) | Err(_)),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => false,
+            };
+            if gone {
+                state.lock().unwrap().requests.push(format!("CLOSED {key}"));
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
             route = state.lock().unwrap().routes.get(&key).cloned();
         }

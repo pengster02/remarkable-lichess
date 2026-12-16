@@ -38,6 +38,21 @@ fn sync_parent(path: &Path) {
     let _ = path;
 }
 
+/// Removes the file, if there is one, and puts the removal on disk: a power
+/// cut right after a sign-out must not bring the token back. A file already
+/// gone is no error.
+#[cfg(any(feature = "transport", test))]
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            sync_parent(path);
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Writes the file only if none exists yet, all at once: false when one does.
 /// The contents go to a private sibling first and are linked into place, so
 /// a reader never sees part of them and a file saved meanwhile is never
@@ -110,6 +125,20 @@ mod tests {
         assert!(strays.iter().all(|stray| !stray.exists()), "{strays:?}");
         assert!(kept.iter().all(|file| file.exists()), "{kept:?}");
         assert!(dir.join(".remarkable-lichess-folder.tmp").is_dir(), "only files are removed");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn remove_takes_the_file_and_a_missing_one_is_no_error() {
+        let dir = std::env::temp_dir().join(format!("storage-remove-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("token");
+        fs::write(&path, "lip_x").unwrap();
+        remove(&path).unwrap();
+        assert!(!path.exists());
+        remove(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(remove(&path).is_err(), "a folder in its place is not removed");
         fs::remove_dir_all(&dir).unwrap();
     }
 
