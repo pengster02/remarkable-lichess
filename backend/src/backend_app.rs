@@ -968,10 +968,19 @@ struct ChallengeList {
     // Lichess refused the last read for want of challenge:read: Home shows
     // that, not a list, while lost challenges are still withdrawn.
     read_denied: bool,
+    // Its sign-in has ended: a withdrawal finishing later shows nothing,
+    // even once the same account signs in again with a list of its own.
+    retired: bool,
 }
 
 /// How long Lichess keeps a real-time challenge whose sender left.
 const OFFLINE_CHALLENGE_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
+
+/// How long a lost challenge is kept on disk: past Lichess's three hours by
+/// the wall clock, which a tablet can have wrong until it syncs, so that one
+/// lost under a clock far behind is still asked about. Lichess's answer (it
+/// no longer has an expired one) settles it.
+const LOST_CHALLENGE_DISK_LIFETIME: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 
 impl ChallengeList {
     /// Keeps a sent challenge Lichess's list will not show, and lists it:
@@ -1799,6 +1808,20 @@ impl Drop for WithdrawalOut {
 fn withdrawal_out() -> WithdrawalOut {
     WITHDRAWALS_OUT.send_modify(|out| *out += 1);
     WithdrawalOut(())
+}
+
+/// Lost challenges waiting out a retry: each gets one more attempt, counted
+/// as out from the moment it is woken.
+static LOST_CHALLENGE_SLEEPERS: std::sync::Mutex<Vec<oneshot::Sender<WithdrawalOut>>> = std::sync::Mutex::new(Vec::new());
+
+/// Has every lost challenge waiting out a retry try again now, before a
+/// sign-out revokes the token or the app exits: the network may be back.
+fn wake_lost_challenges() {
+    let sleepers = std::mem::take(&mut *LOST_CHALLENGE_SLEEPERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    for sleeper in sleepers {
+        // One already awake drops the count it was handed.
+        let _ = sleeper.send(withdrawal_out());
+    }
 }
 
 async fn withdrawals_answered() {
@@ -3759,6 +3782,7 @@ impl LichessBackend {
         stop_game_request(&mut self.pending_challenge_action).await;
         if let Some(account) = self.account_stream.as_mut() {
             abort_task(&mut account.task).await;
+            account.challenge_list.lock().expect("challenge list lock poisoned").retired = true;
             self.account_stream = None;
         }
         self.stop_game_stream().await;
@@ -4319,9 +4343,12 @@ impl LichessBackend {
         let Some(account) = self.my_id.clone() else { return };
         let config_dir = self.token_path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
         let now = crate::boot_clock::now();
-        for (row, ago) in crate::lost_challenges::of_account(&config_dir, &account, OFFLINE_CHALLENGE_LIFETIME) {
-            // A boot clock younger than the loss (the tablet restarted) counts from now.
-            let lost_at = now.checked_sub(ago).unwrap_or(now);
+        for (row, ago) in crate::lost_challenges::of_account(&config_dir, &account, LOST_CHALLENGE_DISK_LIFETIME) {
+            // A boot clock younger than the loss (the tablet restarted) counts
+            // from now, as does a loss past Lichess's three hours by a wall
+            // clock that may have been wrong: Lichess's answer settles it.
+            let lost_at = Some(ago).filter(|ago| *ago < OFFLINE_CHALLENGE_LIFETIME)
+                .and_then(|ago| now.checked_sub(ago)).unwrap_or(now);
             let id = row.id.clone();
             if challenge_list.lock().expect("challenge list lock poisoned").remember_sent(row, lost_at).is_some() {
                 tokio::spawn(withdraw_lost_challenge(LostChallenge {
@@ -4840,6 +4867,7 @@ fn orphaned_minted_token(token_path: &Path, signed_in: Option<&LichessClient>) -
 /// Waits for what the account's board had sent, and for what its game
 /// creation left to withdraw, before its token is revoked.
 async fn finish_sent_board_requests(mut sent: Vec<tokio::task::JoinHandle<()>>) {
+    wake_lost_challenges();
     let answered = async {
         for task in &mut sent {
             let _ = task.await;
@@ -5394,15 +5422,20 @@ enum SentChallenge {
 }
 
 /// Reads where a sent challenge stands. A token without challenge:read
-/// (a pasted board:play one can still challenge and cancel) cannot ask, so
-/// such a challenge counts as open and is withdrawn as before the read.
+/// (a pasted board:play one can still challenge and cancel) cannot ask;
+/// the games in progress, which any token can read, show whether it was
+/// accepted (an accepted challenge's game has its id), and otherwise it
+/// counts as open.
 async fn sent_challenge_open(client: &LichessClient, id: &str) -> anyhow::Result<SentChallenge> {
     match client.get_challenge_status(id).await {
         Ok(status) if matches!(status.as_str(), "created" | "offline") => Ok(SentChallenge::Open),
         Ok(status) if status == "accepted" => Ok(SentChallenge::Started),
         Ok(_) => Ok(SentChallenge::Settled),
         Err(error) if challenge_gone(&error) => Ok(SentChallenge::Settled),
-        Err(error) if is_challenge_read_denial(&error) => Ok(SentChallenge::Open),
+        Err(error) if is_challenge_read_denial(&error) => {
+            let playing = client.get_playing().await?;
+            Ok(if playing.iter().any(|game| game.game_id == id) { SentChallenge::Started } else { SentChallenge::Open })
+        }
         Err(error) => Err(error),
     }
 }
@@ -5437,10 +5470,12 @@ async fn withdraw_lost_challenge(lost: LostChallenge) {
 async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
     let LostChallenge { client, id, list, replier, write_lock, account: (signed_in, account_id), lost_at, .. } = lost;
     let mut wait = LOST_CHALLENGE_RETRY;
+    // Handed over when a sign-out or exit wakes it from a retry's wait.
+    let mut woken: Option<WithdrawalOut> = None;
     let still_kept = || list.lock().expect("challenge list lock poisoned").remembered.iter().any(|(sent, _)| sent.id == id);
     let settle = || {
         let mut list = list.lock().expect("challenge list lock poisoned");
-        if list.resolve(&id) && signed_in.is(account_id.as_deref()) {
+        if list.resolve(&id) && !list.retired && signed_in.is(account_id.as_deref()) {
             let challenges = list.snapshot.clone().unwrap_or_default();
             send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
         }
@@ -5451,7 +5486,7 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
         }
         let done = {
             // A sign-out revokes the token once an attempt under way is answered.
-            let _out = withdrawal_out();
+            let _out = woken.take().unwrap_or_else(withdrawal_out);
             match sent_challenge_open(&client, &id).await {
                 Ok(SentChallenge::Open) if still_kept() => match withdraw_sent_challenge(&client, &id).await {
                     Ok(()) => Some(Ok(true)),
@@ -5487,7 +5522,16 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
         if crate::boot_clock::now().saturating_duration_since(lost_at) >= OFFLINE_CHALLENGE_LIFETIME {
             return false;
         }
-        crate::wake_timer::sleep(wait).await;
+        let (wake, woke) = oneshot::channel();
+        {
+            let mut sleepers = LOST_CHALLENGE_SLEEPERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            sleepers.retain(|sleeper| !sleeper.is_closed());
+            sleepers.push(wake);
+        }
+        tokio::select! {
+            () = crate::wake_timer::sleep(wait) => {}
+            out = woke => woken = out.ok(),
+        }
         wait = (wait * 2).min(LOST_CHALLENGE_RETRY_MAX);
     }
 }
@@ -7902,8 +7946,11 @@ async fn run_match_request(
                         if !list.read_denied {
                             send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
                         }
-                        if let (Some(account), Some((kept, _))) = (&cooldowns.account_id, list.remembered.last()) {
-                            crate::lost_challenges::keep(&config_dir, account, kept, OFFLINE_CHALLENGE_LIFETIME);
+                        let kept = list.remembered.last().map(|(kept, _)| kept.clone());
+                        drop(list);
+                        // On disk, without holding the list.
+                        if let (Some(account), Some(kept)) = (&cooldowns.account_id, kept) {
+                            crate::lost_challenges::keep(&config_dir, account, &kept, LOST_CHALLENGE_DISK_LIFETIME);
                         }
                         tokio::spawn(withdraw_lost_challenge(LostChallenge {
                             client: client.clone(), id: game_id.clone(), list: list_handle(&challenge_list),
@@ -8729,6 +8776,7 @@ impl AppLoadBackend for LichessBackend {
             sent.extend([self.move_submission.take(), self.game_action.take()].into_iter().flatten());
             self.stop_sign_in(None).await;
             self.stop_account_activity().await;
+            wake_lost_challenges();
             let board = async {
                 for task in sent {
                     let _ = task.await;
