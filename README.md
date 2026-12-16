@@ -456,21 +456,22 @@ over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 lichess.org and its opening explorer:
 
 - Signing in: a QR sign-in from the phone, a pasted token and tokens Lichess
-  refuses or grants to another account, a token Lichess has not confirmed yet,
-  a QR token revoked when it goes unused (one Lichess issues after a cancel
-  included) or is replaced by another sign-in, while a pasted one is left
-  alone, a sign-out revoked before the app closes, a token from a QR trade
-  still under way when the app closes revoked, a sign-out during a slow
-  revocation after a reload and another sign-in, a revocation that fails after
-  a reload and another sign-in reported at the next sign-out, settings kept
-  across a restart, a first sign-in starting from the account's Lichess
-  preferences, an outage at start-up, a reload during the sign-in check, a
-  revoked token, a rate-limited sign-in or token check (another account still
-  signs in, a wait that holds one account says so and outlasts another
-  account's, a mistyped token is still refused, and a limit answered after a
-  sign-out or a cancelled sign-in still holds), storage that cannot be read or
-  written (at sign-out too), a copy of a token a crash left mid-save removed
-  at start-up, the emulator's token-only sign-in while Lichess is unreachable.
+  refuses or grants to another account, a BOT account (the Board API refuses
+  bots) refused at sign-in, a token Lichess has not confirmed yet, a QR token
+  revoked when it goes unused (one Lichess issues after a cancel included) or
+  is replaced by another sign-in, while a pasted one is left alone, a sign-out
+  revoked before the app closes, a token from a QR trade still under way when
+  the app closes revoked, a sign-out during a slow revocation after a reload
+  and another sign-in, a revocation that fails after a reload and another
+  sign-in reported at the next sign-out, settings kept across a restart, a
+  first sign-in starting from the account's Lichess preferences, an outage at
+  start-up, a reload during the sign-in check, a revoked token, a rate-limited
+  sign-in or token check (another account still signs in, a wait that holds
+  one account says so and outlasts another account's, a mistyped token is
+  still refused, and a limit answered after a sign-out or a cancelled sign-in
+  still holds), storage that cannot be read or written (at sign-out too), a
+  copy of a token a crash left mid-save removed at start-up, the emulator's
+  token-only sign-in while Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once
@@ -497,16 +498,17 @@ lichess.org and its opening explorer:
   move whose answer is lost (the next waits for Lichess to show the board),
   replies that overtake a slow move or resignation, garbled stream lines, a
   move in a board frame not read (the stream is opened again), a move or offer
-  still on its way when the board is left or the app closed (it still reaches
-  Lichess, and a move or takeback holds the next move or takeback on that game
-  until Lichess shows it), an unknown ending, Home and game-stream outages
-  that are waited out, an account-stream outage, a limit on that stream that
-  holds only its own account, and a token revoked while it reconnects or
-  before a move or any other request, an aborted game Lichess has since
-  removed, a game or challenge id Lichess could not have made (refused
-  unsent), a game that ended while the board was away or that the account
-  stream reported as over while the board reconnects, and action and Home
-  waits that a reloaded screen is told about.
+  still on its way when the board is left, the screen reloads or the app
+  closes (it still reaches Lichess, stops at sign-out, holds the next move or
+  takeback on that game until Lichess shows it, and a board opened again
+  learns its answer: a declined draw, a berserk), an unknown ending, Home and
+  game-stream outages that are waited out, an account-stream outage, a limit
+  on that stream that holds only its own account, and a token revoked while it
+  reconnects or before a move or any other request, an aborted game Lichess
+  has since removed, a game or challenge id Lichess could not have made
+  (refused unsent), a game that ended while the board was away or that the
+  account stream reported as over while the board reconnects, and action and
+  Home waits that a reloaded screen is told about.
 - Home and challenges: several games in progress at once, rating and challenge
   refreshes, overlapping Home refreshes, incoming and outgoing challenges,
   open challenge links, a challenge withdrawn while accepting or while listed
@@ -521,7 +523,8 @@ lichess.org and its opening explorer:
   correspondence seeks, and game creation that waits out maintenance and rate
   limits, even across a reload or answered after a sign-out (a challenge's
   limit is its account's own, and a correspondence seek is outside the
-  real-time seek limit).
+  real-time seek limit), and a seek refused for a playban or a game on, shown
+  in Lichess's words with the sign-in kept.
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent
