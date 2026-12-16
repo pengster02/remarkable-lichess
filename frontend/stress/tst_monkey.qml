@@ -223,16 +223,32 @@ TestCase {
             mouseClick(item, item.width / 2, item.height / 2)
             return
         }
+        var name = label(item)
         if (!takesTap(item, top)) {
             wait(50)
-            if (takesTap(item, top)) {
-                console.log("MONKEY " + step + " tap needed a frame: " + label(item))
+            if (gone(item)) {
+                missedAndLeft(step, "tap not delivered: " + name)
+            } else if (takesTap(item, top)) {
+                console.log("MONKEY " + step + " tap needed a frame: " + name)
             } else {
-                console.warn("MONKEY " + step + " tap not delivered: " + label(item) + " on " + host.width + "x" + host.height)
+                console.warn("MONKEY " + step + " tap not delivered: " + name + " on " + host.width + "x" + host.height)
                 diagnose(item)
                 stopped = true
             }
         }
+    }
+
+    // A missed tap lands on whatever is under the target, and that can
+    // change screen, taking the target with it: there is nothing left to
+    // retry or diagnose then, only the miss to report.
+    function gone(item) {
+        return !item || typeof item.clicked !== "function"
+    }
+
+    function missedAndLeft(step, what) {
+        console.warn("MONKEY " + step + " " + what + " on " + host.width + "x" + host.height
+                     + " (the tap went through to what was under it, which left the screen)")
+        stopped = true
     }
 
     // A finger lands on what a frame drew, after the layouts that frame
@@ -335,7 +351,9 @@ TestCase {
         if (!item || depth > 80 || item.visible === false || item.opacity === 0) return
         // Texts and QR codes only: a child laid into anything else, a
         // positioner above all, could move what it is probing. (Text has a
-        // forceLayout of its own; only positioners have populate.)
+        // forceLayout of its own; only positioners have populate.) An item
+        // view culls the delegates it caches off screen too: should the app
+        // ever use one unclipped, leave those out here.
         var shows = (item.textFormat !== undefined && typeof item.text === "string" && item.text.length > 0
                      && item.populate === undefined && typeof item.clicked !== "function")
             || item.totalModules > 0 // a QR code
@@ -361,9 +379,14 @@ TestCase {
             var centre = probe.mapToItem(app, probe.width / 2, probe.height / 2)
             var inside = centre.x >= 0 && centre.y >= 0 && centre.x < host.width && centre.y < host.height
             if (inside && pressTarget(app, centre.x, centre.y) === probe && !takesTap(probe, probe)) {
+                var name = label(item)
                 wait(50)
+                if (gone(probe)) {
+                    missedAndLeft(step, "shown but not drawn: " + name)
+                    return
+                }
                 if (!takesTap(probe, probe)) {
-                    console.warn("MONKEY " + step + " shown but not drawn: " + label(item) + " on " + host.width + "x" + host.height)
+                    console.warn("MONKEY " + step + " shown but not drawn: " + name + " on " + host.width + "x" + host.height)
                     diagnose(probe)
                     stopped = true
                     probe.destroy()
