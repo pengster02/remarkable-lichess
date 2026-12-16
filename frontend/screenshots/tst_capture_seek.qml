@@ -449,5 +449,12 @@ TestCase {
         compare(seek.waitingLabel, "Checking if the game started…")
         verify(findChild(seek, "stopWaitingHint").visible)
         shot("seek-36-challenge-connection-lost")
+        // No game after the check: the backend's message stays on the form.
+        var settlement = findChild(seek, "matchSettlement")
+        settlement.stop()
+        settlement.triggered()
+        verify(seek.showingSetup)
+        compare(seek.formError.indexOf("Lost the challenge connection."), 0)
+        shot("seek-37-challenge-connection-lost-settled")
     }
 }
