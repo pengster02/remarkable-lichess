@@ -5912,8 +5912,13 @@ impl RetryWait {
     }
 
     fn remaining_duration(&self) -> Option<Duration> {
-        let slept_through = crate::boot_clock::now().saturating_duration_since(self.started_by_boot_clock);
-        let remaining = self.duration.checked_sub(self.started.elapsed().max(slept_through))?;
+        let awake = self.started.elapsed();
+        let by_boot_clock = crate::boot_clock::now().saturating_duration_since(self.started_by_boot_clock);
+        // The boot clock counts only a real sleep: its readings can run a
+        // hundredth ahead of the monotonic clock's, and a wait read to the
+        // millisecond would come out short.
+        let elapsed = if by_boot_clock >= awake + SLEEP_NOTICED { by_boot_clock } else { awake };
+        let remaining = self.duration.checked_sub(elapsed)?;
         (!remaining.is_zero()).then_some(remaining)
     }
 
