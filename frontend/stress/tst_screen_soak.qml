@@ -9,8 +9,11 @@ import "ScreenSoakSettings.js" as Settings
 // snapshot and plays its last moves one stream frame at a time, opens Home
 // with a dozen games, New game and Settings, then reviews a finished game
 // and steps through it, as a long tablet session does. The event loop runs
-// between cycles, as it does on the tablet, so closed screens are freed;
-// no collection is forced. The process's resident memory is read every 50
+// for a moment between cycles, as it does on the tablet between taps, so
+// closed screens are freed; no collection is forced. From Qt 6.8 the
+// collector works in steps the event loop drives: with no time between
+// cycles it falls behind (600 MB after 800 cycles on Qt 6.12), and 50 ms
+// lets it keep up. The process's resident memory is read every 50
 // cycles, and the run fails if it grows more than the allowed megabytes
 // past its reading at cycle 50. The game is a Ruy Lopez, its positions and
 // moves from python-chess.
@@ -100,7 +103,7 @@ TestCase {
         var settled = null
         for (var i = 0; i < Settings.cycles; ++i) {
             cycle(i)
-            wait(0)
+            wait(Settings.pauseMilliseconds)
             if (i % 50 === 0 || i === Settings.cycles - 1) {
                 var reading = residentMegabytes()
                 readings.push(reading)
