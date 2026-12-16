@@ -214,7 +214,13 @@ TestCase {
         var centre = item.mapToItem(app, item.width / 2, item.height / 2)
         var top = pressTarget(app, centre.x, centre.y)
         var expected = top !== null && (top === item || isAncestor(item, top))
-        if (expected && !takesTap(item, top)) {
+        // A covered control still gets the tap: whatever is on top takes
+        // it, as a scrim takes one meant for the page under a dialog.
+        if (!expected) {
+            mouseClick(item, item.width / 2, item.height / 2)
+            return
+        }
+        if (!takesTap(item, top)) {
             wait(50)
             if (takesTap(item, top)) {
                 console.log("MONKEY " + step + " tap needed a frame: " + label(item))
