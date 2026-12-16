@@ -147,6 +147,13 @@ Rectangle {
     property string variationLoadError: ""
     property string variationSaveError: ""
     property string variationRecoveryNotice: ""
+    // Said once the backend moved an unusable ledger aside (renamed, never
+    // deleted): a damaged file, or other replays' lines that left no room.
+    property string variationSetAsideNotice: ""
+    readonly property string unreadableSetAsideNotice:
+        "Earlier saved variations for this game could not be read. They were kept aside in another file, and new lines save afresh."
+    readonly property string crowdedSetAsideNotice:
+        "Saved variations from other replays of this game left no room. They were kept aside in another file, and this replay's lines are saved."
     property bool variationSnapshotFull: false
     readonly property string variationStorageError: variationStoreState === "loading"
         ? "" : variationSnapshotFull || !variationLoadError ? variationSaveError
@@ -1629,6 +1636,17 @@ Rectangle {
                 }
 
                 Text {
+                    objectName: "variationSetAsideNotice"
+                    width: parent.width
+                    visible: text.length > 0
+                    text: gameReviewScreen.variationSetAsideNotice
+                    color: theme.text
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
                     objectName: "reviewVariationStorageStatus"
                     width: parent.width
                     visible: gameReviewScreen.exploreMode && text.length > 0
@@ -2328,6 +2346,7 @@ Rectangle {
                 var restored = reviewVariations.positions.length > 0
                 var hasUnsavedMoves = VariationTree.unsavedPositions(reviewVariations, msg.variations).positions.length > 0
                 savedReviewVariations = msg.variations
+                if (msg.set_aside === true) variationSetAsideNotice = unreadableSetAsideNotice
                 reviewVariations = VariationTree.mergeSaved(reviewVariations, msg.variations)
                 // Saved lines from the shown position add their arrows.
                 gameReviewScreen.refreshOverlay()
@@ -2349,6 +2368,8 @@ Rectangle {
             if (msg.review_id !== reviewRequestId || msg.request_id !== pendingVariationSaveId) return
             pendingVariationSaveId = 0
             if (msg.type === "ReviewVariationsSaved") savedReviewVariations = pendingVariationSnapshot
+            if (msg.type === "ReviewVariationsSaved" && msg.set_aside === true)
+                variationSetAsideNotice = crowdedSetAsideNotice
             pendingVariationSnapshot = null
             if (msg.type === "ReviewVariationsSaveFailed" && msg.full === true) {
                 markVariationsFull()

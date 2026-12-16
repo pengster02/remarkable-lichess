@@ -1173,6 +1173,12 @@ Minimum emulator smoke test:
   that move alone is too wide. Review options lists the opponent's accuracy
   and counts under your own (`opponent_analysis`, a caption), as Lichess's
   summary lists both players; a seat correction drops it with yours.
+- When the backend moves a game's variation file aside (renamed beside it,
+  never deleted), `ReviewVariations` or `ReviewVariationsSaved` carries
+  `set_aside: true`, and the position panel says so in plain ink
+  (`variationSetAsideNotice`) until the review closes: a damaged file read
+  on load, or other replays' lines that left this one no room on save.
+  Replies to another review or another save say nothing.
 
 ## Build and deploy to a tablet
 
