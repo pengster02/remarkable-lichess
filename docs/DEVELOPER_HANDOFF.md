@@ -544,7 +544,7 @@ It takes Qt from the PySide6-Essentials wheel for that release (downloaded
 once into `WORK`, default `/tmp/qt-wheel-VERSION`) and builds a small
 qmltestrunner against it. Arguments after the version go to the runner, such as
 `-input frontend/tests/tst_seek_screen.qml`. The suite passes under 6.8.3,
-6.9.3 and 6.12.1 as under 6.4.2. What changed there:
+6.9.3, 6.11.0 and 6.12.1 as under 6.4.2. What changed there:
 - From 6.9, a Column, Row, Grid or Flow stops drawing a child that it laid
   out hidden or with no size, and lets touches pass through it. It undoes this
   only when the same positioner lays that child out shown again. A child moved
