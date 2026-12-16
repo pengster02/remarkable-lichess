@@ -9284,7 +9284,7 @@ TestCase {
         endpoint.reply(lost)
         compare(stopWaiting.text, "Stop waiting")
         compare(findChild(screen.item, "stopWaitingHint").text,
-                "If you stop waiting, your opponent may still accept. The challenge stays on Home, where you can withdraw it.")
+                "The challenge is withdrawn as soon as Lichess can be reached, unless your opponent accepted first.")
         stopWaiting.clicked()
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1],
                 {type: "CancelMatch", request_id: request})

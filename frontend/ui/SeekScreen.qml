@@ -1549,10 +1549,13 @@ Rectangle {
                 visible: seekScreen.canCancelMatch && seekScreen.trackingDirectChallenge
                 // A correspondence challenge stays open, and Home lists what
                 // the account sent. After a lost connection it may already
-                // have been taken; if not, Home lists it too (the backend
-                // keeps a real-time one Lichess no longer lists).
+                // have been taken; if not, the backend withdraws a real-time
+                // one once Lichess can be reached, and Home lists a
+                // correspondence one.
                 text: seekScreen.leavingWithdrawsChallenge
                     ? "Cancelling withdraws the challenge on Lichess."
+                    : seekScreen.challengeConnectionError && !seekScreen.waitingChallengeByCorrespondence
+                    ? "The challenge is withdrawn as soon as Lichess can be reached, unless your opponent accepted first."
                     : seekScreen.challengeConnectionError
                     ? "If you stop waiting, your opponent may still accept. The challenge stays on Home, where you can withdraw it."
                     : "If you stop waiting, the challenge stays on Home, where you can withdraw it."

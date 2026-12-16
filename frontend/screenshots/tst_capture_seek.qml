@@ -435,7 +435,7 @@ TestCase {
     }
 
     // The challenge's connection dropped: New game checks whether the game
-    // started, and the hint says Home keeps the challenge to withdraw.
+    // started, and the hint says the challenge is withdrawn.
     function test_36_challenge_connection_lost() {
         boot(false)
         showMode("challenge")
@@ -443,7 +443,8 @@ TestCase {
         seek.submitChallenge()
         endpoint.reply({type: "ChallengeCreated", game_id: "outgoing", request_id: seek.matchRequestId})
         endpoint.reply({type: "ChallengeResolved", game_id: "outgoing", request_id: seek.matchRequestId,
-                        error: "Lost the challenge connection. Check Home if the game started.",
+                        error: "Lost the challenge connection. The challenge is withdrawn as soon as Lichess "
+                               + "can be reached; if your friend accepted first, the game appears on Home.",
                         connection_lost: true})
         compare(seek.waitingLabel, "Checking if the game started…")
         verify(findChild(seek, "stopWaitingHint").visible)

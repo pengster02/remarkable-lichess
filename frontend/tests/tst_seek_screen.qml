@@ -2015,6 +2015,36 @@ TestCase {
                 "If you stop waiting, the challenge stays on Home, where you can withdraw it.")
     }
 
+    // After a lost connection the backend withdraws a real-time challenge
+    // itself once Lichess can be reached; a correspondence one stays open,
+    // listed on Home. Either way leaving only stops waiting.
+    function test_aLostConnectionSaysWhatHappensToTheChallenge_data() {
+        return [{tag: "real time", correspondence: false,
+                 hint: "The challenge is withdrawn as soon as Lichess can be reached, unless your opponent accepted first."},
+                {tag: "correspondence", correspondence: true,
+                 hint: "If you stop waiting, your opponent may still accept. The challenge stays on Home, where you can withdraw it."}]
+    }
+
+    function test_aLostConnectionSaysWhatHappensToTheChallenge(data) {
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "Friend_1"
+        if (data.correspondence) chooseDays()
+        else findChild(seek, "timeControl_15+10").clicked()
+        seek.submitChallenge()
+        var request = seek.matchRequestId
+        seek.handleMessage({type: "ChallengeCreated", game_id: "lost0001", request_id: request})
+        // What was sent decides, not the hidden form changed since.
+        seek.correspondence = !data.correspondence
+        seek.handleMessage({type: "ChallengeResolved", game_id: "lost0001", request_id: request,
+                            error: "Lost the challenge connection.", connection_lost: true})
+        var panel = findChild(seek, "matchStatusPanel")
+        compare(findChild(panel, "matchStatusText").text, "Checking if the game started…")
+        verify(findChild(panel, "stopWaitingHint").visible)
+        compare(findChild(panel, "stopWaitingHint").text, data.hint)
+        compare(findChild(seek, "cancelMatchButton").text, "Stop waiting")
+        seek.correspondence = false
+    }
+
     // The account stream can announce the challenge's game before the
     // challenge stream's accept. Leaving then opens it: a cancel would abort
     // it, or leave it unopened once the backend has read the accept.
