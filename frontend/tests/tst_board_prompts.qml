@@ -1056,8 +1056,14 @@ TestCase {
     }
 
     // A cancel resumed on a board opened while it was out (no intent told,
-    // `accept: false`) withdraws our proposal: its board is no decline.
-    function test_aResumedCancelIsNoDecline() {
+    // `accept: false`) withdraws our proposal: its board is no decline. If
+    // Lichess then refuses it, the opponent's no came first, as for a cancel
+    // sent from this board.
+    function test_aResumedCancelIsNoDecline_data() {
+        return [{tag: "its board"}, {tag: "refused after the opponent's no", refused: true}]
+    }
+
+    function test_aResumedCancelIsNoDecline(row) {
         var resumed = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         resumed.position_id = 5
         resumed.takeback_offered_by_you = true
@@ -1067,6 +1073,10 @@ TestCase {
         endpoint.reply(Object.assign({}, resumed, {pending_game_action: undefined, takeback_offered_by_you: false,
                                                    takeback_available_in_ms: 10000}))
         verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
+        if (!row.refused) return
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Takeback", request_id: 4,
+                        message: "Offer changed."})
+        compare(board.topStatusText(), "Your move · Takeback declined")
     }
 
     // Our cancel's answer comes first (completed, or lost), then Lichess's

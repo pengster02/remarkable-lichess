@@ -1087,7 +1087,8 @@ Minimum emulator smoke test:
   (`takebackWithdrawalAnswered`), Lichess has withdrawn ours: the board
   that shows it gone is its own, and Cancel waits for that board, since a
   second cancel has nothing to cancel. A cancel resumed on a board opened
-  while it was out counts as ours too. A cancel whose answer was lost
+  while it was out (`accept: false`, no intent told) counts as ours too,
+  for its board and for its refusal. A cancel whose answer was lost
   says nothing either way. The
   correspondence gift waits on `give_time_available_in_ms` (the opponent's
   first hour, lila Moretimer) in `giveTimeWait`, but the board does not turn

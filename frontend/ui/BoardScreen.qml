@@ -1498,8 +1498,12 @@ Rectangle {
     // its answer.
     function withdrawalOut() {
         var pending = boardScreen.pendingActionRequest
-        return pending !== null && pending.action === "Takeback" && pending.intent !== undefined &&
-            !boardScreen.asksTakeback("Takeback", pending.intent)
+        if (pending === null || pending.action !== "Takeback") return false
+        // A request resumed on a board opened while it was out tells no
+        // intent; `accept: false` is a cancel or a decline (as in
+        // settleTakebackRequest).
+        return pending.intent !== undefined ? !boardScreen.asksTakeback("Takeback", pending.intent)
+                                            : pending.accept === false
     }
 
     function requestOfferAction(action, intent) {
