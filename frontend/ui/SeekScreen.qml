@@ -903,14 +903,20 @@ Rectangle {
     // Keep one error outside the pager. Inline feedback can be clipped, while a dialog blocks correction.
     // It sits directly above the docked action it refers to, or under the
     // page when a status or a link replaces the action; neither ever pages.
+    // Turned, the action sits under the right column and the error beside
+    // it, under the time tiles, so an error costs the form no height: the
+    // fullest landscape setups fill the page without one.
+    readonly property bool actionUnderRightColumn: sideBySide && showingSetup
+    readonly property bool errorBesideAction: actionUnderRightColumn && actionDock.visible
     Text {
         id: setupError
         objectName: "seekErrorText"
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.leftMargin: theme.pageSideMargin
-        anchors.rightMargin: theme.pageSideMargin
-        y: actionDock.visible ? actionDock.y - theme.spacingSmall - height
+        x: theme.pageSideMargin
+        width: seekScreen.errorBesideAction ? formLeftPane.width : parent.width - theme.pageSideMargin * 2
+        // Beside the action: centred on it, or ending with it when taller.
+        y: seekScreen.errorBesideAction
+            ? actionDock.y + Math.max(0, (actionDock.height - height) / 2) - Math.max(0, height - actionDock.height)
+            : actionDock.visible ? actionDock.y - theme.spacingSmall - height
             : seekPager.y + seekPager.height + theme.spacingSmall
         visible: seekScreen.setupNotice.length > 0
         text: seekScreen.setupNotice
@@ -933,10 +939,9 @@ Rectangle {
     Column {
         id: actionDock
         objectName: "seekActionDock"
-        anchors.left: parent.left
         anchors.right: parent.right
-        anchors.leftMargin: theme.pageSideMargin
         anchors.rightMargin: theme.pageSideMargin
+        width: seekScreen.actionUnderRightColumn ? formRightPane.width : parent.width - theme.pageSideMargin * 2
         y: seekScreen.setupAreaBottom - height
         visible: seekScreen.primaryAction.length > 0
 
@@ -999,9 +1004,10 @@ Rectangle {
         // sized to fit one page on the Paper Pro Move, and the pager hugs
         // that content; feedback and the docked action stay below it.
         // Paging remains for the keyboard's Done button and smaller canvases.
-        readonly property real availableHeight:
-            (actionDock.visible ? actionDock.y : seekScreen.setupAreaBottom) - y - theme.spacingSmall -
-            (setupError.visible ? setupError.height + theme.spacingSmall : 0)
+        readonly property real availableHeight: seekScreen.errorBesideAction
+            ? (setupError.visible ? Math.min(actionDock.y, setupError.y) : actionDock.y) - y - theme.spacingSmall
+            : (actionDock.visible ? actionDock.y : seekScreen.setupAreaBottom) - y - theme.spacingSmall -
+              (setupError.visible ? setupError.height + theme.spacingSmall : 0)
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right

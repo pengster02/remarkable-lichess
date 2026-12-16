@@ -6356,21 +6356,33 @@ TestCase {
         compare(notice.visible, data.on === "load")
         if (data.on === "load") compare(notice.text, unreadable)
 
+        var e6 = "rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
         var root = {ply: 1, fen: e4, nodes: [{parent: null, san: "e5", fen: e5}]}
+        var grown = {ply: 1, fen: e4, nodes: root.nodes.concat([{parent: null, san: "e6", fen: e6}])}
         review.reviewVariations = {positions: [root]}
         review.saveVariations()
+        var first = endpoint.sentMessages.slice(-1)[0]
+        compare(first.type, "SaveReviewVariations")
+        // A second save leaves before the first's reply.
+        review.reviewVariations = {positions: [grown]}
+        review.saveVariations()
         var save = endpoint.sentMessages.slice(-1)[0]
-        compare(save.type, "SaveReviewVariations")
-        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: save.request_id + 1,
+        verify(save.request_id !== first.request_id)
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId + 1, request_id: first.request_id,
                         set_aside: true})
-        compare(notice.visible, data.on === "load", "a reply to another save says nothing")
-        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: save.request_id,
+        compare(notice.visible, data.on === "load", "another review's save says nothing here")
+        // The superseded save is the one that moved the file: only its
+        // reply says so, and the board still does.
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: first.request_id,
                         set_aside: data.on === "save"})
+        compare(notice.visible, true)
+        compare(review.pendingVariationSaveId, save.request_id, "the later save still waits")
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: reviewId, request_id: save.request_id})
         // A later save with nothing set aside keeps the notice: the earlier
         // lines are still in that other file.
         verify(notice.visible)
         compare(notice.text, data.on === "load" ? unreadable : crowded)
-        compare(review.savedReviewVariations, {positions: [root]})
+        compare(review.savedReviewVariations, {positions: [grown]})
         compare(review.variationStorageError, "")
         verify(waitForRendering(review))
         verify(notice.height > 0 && notice.lineCount >= 1)

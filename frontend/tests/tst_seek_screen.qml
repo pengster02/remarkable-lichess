@@ -77,15 +77,16 @@ TestCase {
         return back && back.visible ? back.y : screen.height
     }
 
-    // A docked action shows whole below the page and its feedback.
+    // A docked action shows whole below the page and its feedback, which
+    // sits above it, or beside it on a turned screen.
     function docked(item, screen) {
         screen = screen || seek
         var pager = findChild(screen, "seekFlickable")
         var error = findChild(screen, "seekErrorText")
-        var top = item.mapToItem(screen, 0, 0).y
-        return item.visible && top >= pager.y + pager.height - 0.5 &&
-            (!error.visible || top >= error.y + error.height - 0.5) &&
-            top + item.height <= screenBottom(screen) + 0.5
+        var at = item.mapToItem(screen, 0, 0)
+        return item.visible && at.y >= pager.y + pager.height - 0.5 &&
+            (!error.visible || at.y >= error.y + error.height - 0.5 || at.x >= error.x + error.width - 0.5) &&
+            at.y + item.height <= screenBottom(screen) + 0.5
     }
 
     function inView(item) {
@@ -268,7 +269,29 @@ TestCase {
             if (data.startFen) verify(!variant.visible)
             else verify(inPage(variant))
             compare(truncatedTexts(pager, []), [])
+
+            // An error sits beside the action, which keeps the right
+            // column's width, so it costs the form no height: still one
+            // page, even at the three lines the error may take.
+            var button = primaryButton(data.mode)
+            var dock = findChild(seek, "seekActionDock")
+            var error = findChild(seek, "seekErrorText")
+            seek.formError = "Lichess could not create that game because something went wrong on the way, " +
+                "so try again in a moment or check Home for the game."
+            verify(waitForRendering(seek))
+            verify(error.visible && error.lineCount >= 2)
+            compare(pager.pageCount, 1)
+            verify(!findChild(pager, "pageBar").visible)
+            verify(docked(button))
+            var dockAt = dock.mapToItem(seek, 0, 0)
+            fuzzyCompare(dockAt.x, rightEdge, 0.5)
+            fuzzyCompare(dock.width, findChild(seek, "seekFormRight").width, 0.5)
+            verify(error.x + error.width <= dockAt.x + 0.5)
+            verify(error.y + error.height >= dockAt.y && error.y <= dockAt.y + dock.height)
+            verify(error.y >= pager.y + pager.height - 0.5)
+            verify(error.y + error.height <= screenBottom(seek) + 0.5)
         } finally {
+            seek.formError = ""
             screenArea.width = 960
             screenArea.height = 1600
         }
