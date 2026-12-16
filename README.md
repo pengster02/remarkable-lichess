@@ -324,7 +324,8 @@ Notable properties:
   Only Confirm sends the move.
 - One-shot requests have a 20-second deadline. Event and game streams reconnect
   after 30 seconds without a line or keepalive, so a half-open TCP connection
-  cannot silently freeze the board.
+  cannot silently freeze the board. A stream lost to the tablet sleeping
+  reconnects at once on wake; only streams that fail while awake back off.
 
 ---
 
@@ -534,19 +535,22 @@ lichess.org and its opening explorer:
   token without challenge permission (rematch offers still listed from the
   stream, after a reload too, and dropped after Lichess forgets them),
   real-time and correspondence seeks, and game creation that waits out
-  maintenance and rate limits, even across a reload or answered after a
-  sign-out (a challenge's limit is its account's own, and a correspondence
-  seek is outside the real-time seek limit), and a seek refused for a playban
-  or a game on, shown in Lichess's words with the sign-in kept, or for a seek
-  still open from another app (lila's one seek per account, a 429 that holds
-  neither the next seek nor a computer game).
+  maintenance and rate limits (counting the time the tablet slept), even
+  across a reload or answered after a sign-out (a challenge's limit is its
+  account's own, and a correspondence seek is outside the real-time seek
+  limit), and a seek refused for a playban or a game on, shown in Lichess's
+  words with the sign-in kept, or for a seek still open from another app, or
+  the tablet's own just cancelled one Lichess is still closing (lila's one
+  seek per account, a 429 that holds neither the next seek nor a computer
+  game).
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent
   rating, a game Lichess no longer has, a page or a game too large to send,
-  PGN export, failed and rate-limited loads, cancelled loads, review with
-  Lichess's suggested lines and both players' summaries, cloud evaluations, a
-  full evaluation queue and one dropped when another review replaces it, a
+  PGN export, failed and rate-limited loads (two downloads already running for
+  the account is no rate limit), cancelled loads, review with Lichess's
+  suggested lines and both players' summaries, cloud evaluations, a full
+  evaluation queue and one dropped when another review replaces it, a
   set-position review proven by the board or kept for it, the opening explorer
   (a Chess960 review looks its positions up in the Lichess database, as
   Masters has no Chess960 games) and saved variations (a damaged file, or

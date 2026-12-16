@@ -1182,6 +1182,17 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     frontend.read_until("the ended seek", |replies| {
         replies.iter().any(|reply| reply["type"] == "SeekEnded" && reply["request_id"] == 100)
     });
+    let refused_seek = |frontend: &mut Frontend, request_id: u32| {
+        lichess.end_stream(SEEK, 429, json!({"error": "Please only run 1 request(s) at a time"}));
+        frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": request_id}));
+        let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == request_id;
+        let replies = frontend.read_until("the refused seek", |replies| replies.iter().any(failed));
+        lichess.stream(SEEK);
+        replies.into_iter().find(failed).unwrap()["message"].as_str().unwrap().to_owned()
+    };
+    // Lichess ended that seek itself, so an open one is another app's.
+    assert_eq!(refused_seek(&mut frontend, 1001),
+        "This account already has a seek open, perhaps in another app. Try again once it ends.");
 
     frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 101}));
     frontend.read_until("the second seek", |replies| {
@@ -1198,7 +1209,10 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let replies = frontend.read_until("the cancel to settle", |_| Instant::now() >= settle);
     assert!(!has_type(&replies, "SeekFailed") && !has_type(&replies, "ErrorMsg"), "{replies:#?}");
     let seeks = lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count();
-    assert_eq!(seeks, 2, "each seek posted once: {:#?}", lichess.requests());
+    assert_eq!(seeks, 3, "each seek posted once: {:#?}", lichess.requests());
+    // lila frees its one seek per account once it sees the hang-up, which
+    // can lag: a seek posted meanwhile is told so.
+    assert_eq!(refused_seek(&mut frontend, 1011), "Lichess is still closing your last seek. Try again in a few seconds.");
 
     // A correspondence seek is not held open: Lichess answers with its id.
     // A day count Lichess does not offer is refused on the tablet.
@@ -1207,7 +1221,7 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == 102;
     let replies = frontend.read_until("the refused days", |replies| replies.iter().any(failed));
     assert_eq!(replies.iter().find(|reply| failed(reply)).unwrap()["message"], "Choose 1, 2, 3, 5, 7, 10 or 14 days per move.");
-    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count(), 2, "{:#?}", lichess.requests());
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count(), 4, "{:#?}", lichess.requests());
     frontend.send(json!({"type": "CreateSeek", "days": 3, "rated": true, "color": "random", "rating_range": [1400, 1700], "request_id": 103}));
     let posted = |reply: &Value| reply["type"] == "CorrespondenceSeekPosted" && reply["request_id"] == 103;
     let replies = frontend.read_until("the correspondence seek", |replies| replies.iter().any(posted));
@@ -3804,6 +3818,19 @@ fn history_and_exports_recheck_filters_and_wait_out_limits() {
     assert_eq!(reply["message"], "Could not load games from Lichess. Try again.", "no HTTP details: {reply}");
     assert!(reply["retry_after_ms"].is_null(), "a plain failure can be retried at once: {reply}");
 
+    // Two downloads already running for the account is no rate limit: the
+    // next read goes to Lichess.
+    lichess.route(HISTORY, 429, json!({"error": "Please only run 2 request(s) at a time"}));
+    let reply = history_reply(&mut frontend, 3011);
+    assert_eq!(reply["type"], "GameHistoryFailed", "{reply}");
+    assert!(reply["message"].as_str().is_some_and(|message| message.starts_with("Lichess runs two game downloads")), "{reply}");
+    assert_eq!(reply["retry_after_ms"], 5_000, "{reply}");
+    let reads = history_reads();
+    lichess.route_raw(HISTORY, 200, row(Some("hist0001"), true, "white"), &ndjson);
+    let reply = history_reply(&mut frontend, 3012);
+    assert_eq!(reply["type"], "GameHistory", "no wait is kept: {reply}");
+    assert_eq!(history_reads(), reads + 1);
+
     lichess.route(HISTORY, 429, json!({}));
     let reply = history_reply(&mut frontend, 302);
     assert_eq!(reply["message"], "Lichess limited game history requests.", "{reply}");
@@ -4907,6 +4934,26 @@ fn a_blitz_rematch_of_a_game_not_seen_paired_is_read_before_accepting() {
     let taken = accept(&mut frontend, "next0002", 941);
     assert_ne!(taken["type"], "ChallengeActionFailed", "{taken}");
     assert!(lichess.requests().iter().any(|request| request == "POST /api/challenge/next0002/accept"), "{:#?}", lichess.requests());
+
+    // The read keeps to the game export's wait: one limited is accepted
+    // unread, and the next read waits with every other export.
+    lichess.route("GET /game/export/limt0001", 429, json!({"error": "Too many requests. Try again later."}));
+    lichess.route("POST /api/challenge/next0003/accept", 200, json!({"ok": true}));
+    lichess.route("POST /api/challenge/next0004/accept", 200, json!({"ok": true}));
+    lichess.push(EVENTS, offer("next0003", "limt0001"));
+    listed(&mut frontend, "next0003");
+    let taken = accept(&mut frontend, "next0003", 942);
+    assert_ne!(taken["type"], "ChallengeActionFailed", "{taken}");
+    lichess.push(EVENTS, offer("next0004", "limt0002"));
+    listed(&mut frontend, "next0004");
+    let taken = accept(&mut frontend, "next0004", 943);
+    assert_ne!(taken["type"], "ChallengeActionFailed", "{taken}");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with("GET /game/export/limt0002")),
+        "a read during the export wait: {:#?}", lichess.requests());
+    frontend.send(json!({"type": "RequestPgnExport", "game_id": "abcd1234", "request_id": 944}));
+    let replies = frontend.read_until("the export held", |replies| answered(replies, 944));
+    let held = replies.iter().find(|reply| reply["request_id"] == 944).unwrap();
+    assert!(held["retry_after_ms"].as_u64().is_some_and(|wait| wait > 50_000), "the limit holds every export: {held}");
 }
 
 /// A saved sign-in whose account is a BOT now: the screen is told why as a
