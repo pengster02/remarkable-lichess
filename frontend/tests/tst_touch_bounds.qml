@@ -57,7 +57,7 @@ TestCase {
 
     // "<touch area> reaches N px past <ancestor>" for each shown touch area
     // that does, measured on the part that shows: inside clipping ancestors
-    // and the canvas. touchAreasChecked names every touch area it measured.
+    // and the canvas. touchAreasChecked holds every touch area it measured.
     property var touchAreasChecked: []
 
     function touchAreasPastAncestors() {
@@ -76,7 +76,7 @@ TestCase {
                 x2 = Math.min(x2, c.x + chain[i].width); y2 = Math.min(y2, c.y + chain[i].height)
             }
             if (x2 - x1 < 1 || y2 - y1 < 1) return
-            checked.push(name(item))
+            checked.push(item)
             for (var j = 0; j < chain.length; j++) {
                 var p = chain[j].mapToItem(app, 0, 0)
                 var out = Math.max(p.x - x1, x2 - (p.x + chain[j].width), p.y - y1, y2 - (p.y + chain[j].height))
@@ -132,39 +132,83 @@ TestCase {
                  review_supported: false}]
     }
 
+    function signInCode() {
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "LoginChallenge", authorize_url: "https://lichess.org/oauth?response_type=code",
+                        qr_size: 73, qr_rows: qrRows(73), expires_in_secs: 300, request_id: screen.item.signInRequestId})
+        return screen.item
+    }
+
+    function home() {
+        signIn()
+        endpoint.reply({type: "HomeState", request_id: screen.item.homeRequestId, ongoing_games: [
+            {game_id: "mine", opponent_name: "MagnusFan", opponent_rating: 2241, is_my_turn: true,
+             correspondence_seconds_left: 90061},
+            {game_id: "theirs", opponent_name: "Stockfish level 3", is_my_turn: false}]})
+        return screen.item
+    }
+
+    function review() {
+        signIn()
+        app.navigateTo("GameHistoryScreen.qml")
+        endpoint.reply({type: "GameHistory", request_id: screen.item.pendingHistoryRequest, games: historyGames()})
+        screen.item.selectGameForReview({game_id: "game0001", opponent_name: "MagnusFan"})
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var moves = [], fens = [start], clocks = []
+        for (var i = 0; i < 40; i++) {
+            moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][i % 4])
+            fens.push(start)
+            clocks.push(600000 - i * 1000)
+        }
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, moves: moves, fens: fens, clock_ms: clocks})
+        return screen.item
+    }
+
+    function newGame(mode) {
+        signIn()
+        app.navigateTo("SeekScreen.qml")
+        if (mode) screen.item.mode = mode
+        return screen.item
+    }
+
+    readonly property var correspondence: ({
+        initial_clock_ms: null, correspondence_time_ms: 172800000,
+        white_time_ms: 259200000, black_time_ms: 259200000, game_description: "Casual Correspondence"
+    })
+
     readonly property var screens: ({
-        "sign-in code": function() { endpoint.reply({type: "AuthenticationRequired"})
-            var login = screen.item
-            endpoint.reply({type: "LoginChallenge", authorize_url: "https://lichess.org/oauth?response_type=code",
-                            qr_size: 73, qr_rows: qrRows(73), expires_in_secs: 300, request_id: login.signInRequestId}) },
+        "sign-in code": function() { signInCode() },
+        "sign-in link": function() { signInCode().linkRequested = true },
         "sign-in token entry": function() { endpoint.reply({type: "AuthenticationRequired"})
             screen.item.manualEntry = true },
-        "Home": function() { signIn(); app.navigateTo("HomeScreen.qml")
-            var home = screen.item
-            endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
-                {game_id: "mine", opponent_name: "MagnusFan", opponent_rating: 2241, is_my_turn: true,
-                 correspondence_seconds_left: 90061},
-                {game_id: "theirs", opponent_name: "Stockfish level 3", is_my_turn: false}]}) },
+        "Home": function() { home() },
+        "Home, invitations": function() { home()
+            endpoint.reply({type: "PendingChallenges", challenges: [
+                {id: "c1", challenger: "EndgameStudy", challenger_rating: 1950, time_control: "correspondence",
+                 days_per_turn: 3, variant: "standard", rated: true, board_supported: true},
+                {id: "c2", challenger: "AnExceptionallyLongUsername", challenger_title: "IM", time_control: "clock",
+                 limit_seconds: 600, increment_seconds: 5, variant: "chess960", rated: false, board_supported: true}]}) },
         "History": function() { signIn(); app.navigateTo("GameHistoryScreen.qml")
             endpoint.reply({type: "GameHistory", request_id: screen.item.pendingHistoryRequest, games: historyGames()}) },
-        "New game": function() { signIn(); app.navigateTo("SeekScreen.qml") },
+        "New game": function() { newGame() },
+        "New game, custom clock": function() { newGame().customClock = true },
+        "New game, challenge": function() { newGame("challenge") },
+        "New game, computer": function() { newGame("computer") },
+        "New game, open link": function() { newGame("open") },
         "Settings": function() { signIn(); app.navigateTo("SettingsScreen.qml") },
         "live board": function() { signIn(); board() },
         "live board, Actions": function() { signIn(); board().showGameActions = true },
         "live board, Moves": function() { signIn(); board().showMoves = true },
         "live board, result": function() { signIn(); board()
             endpoint.reply({type: "GameOver", game_id: "bounds", result: "white", reason: "Resignation"}) },
-        "Review": function() { signIn(); app.navigateTo("GameHistoryScreen.qml")
-            endpoint.reply({type: "GameHistory", request_id: screen.item.pendingHistoryRequest, games: historyGames()})
-            screen.item.selectGameForReview({game_id: "game0001", opponent_name: "MagnusFan"})
-            var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
-            var moves = [], fens = [start], clocks = []
-            for (var i = 0; i < 40; i++) {
-                moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][i % 4])
-                fens.push(start)
-                clocks.push(600000 - i * 1000)
-            }
-            endpoint.reply({type: "GameMoves", request_id: request.request_id, moves: moves, fens: fens, clock_ms: clocks}) }
+        "live board, offers": function() { signIn()
+            board({draw_offered_by_opponent: true, takeback_offered_by_opponent: true}) },
+        "live board, Explore": function() { signIn(); board(correspondence).startExploring() },
+        "Review": function() { review() },
+        "Review, menu": function() { review().showReviewOptions = true },
+        "Review, Explore": function() { review().beginExploration() },
+        "Review, opening explorer": function() { review().showOpeningExplorer = true },
+        "Review, PGN export": function() { review(); app.openPgnExport("game0001") }
     })
 
     // The screen each opener reaches, and a touch area of what it opened that
@@ -172,20 +216,40 @@ TestCase {
     // showed nothing.
     readonly property var opened: ({
         "sign-in code": ["LoginScreen.qml", "newCodeButton"],
+        "sign-in link": ["LoginScreen.qml", "signInLinkDialog"],
         "sign-in token entry": ["LoginScreen.qml", "saveTokenButton"],
         "Home": ["HomeScreen.qml", "homeResumeButton"],
+        "Home, invitations": ["HomeScreen.qml", "homeAcceptChallenge"],
         "History": ["GameHistoryScreen.qml", "historyGameRow"],
         "New game": ["SeekScreen.qml", "findOpponentButton"],
+        "New game, custom clock": ["SeekScreen.qml", "minutesField"],
+        "New game, challenge": ["SeekScreen.qml", "usernameField"],
+        "New game, computer": ["SeekScreen.qml", "computerLevelControl"],
+        "New game, open link": ["SeekScreen.qml", "openChallengeButton"],
         "Settings": ["SettingsScreen.qml", "settingsToggleTapArea"],
         "live board": ["BoardScreen.qml", "boardFrame"],
         "live board, Actions": ["BoardScreen.qml", "closeGameActionsButton"],
         "live board, Moves": ["BoardScreen.qml", "historyCloseButton"],
         "live board, result": ["BoardScreen.qml", "gameOverHomeButton"],
-        "Review": ["GameReviewScreen.qml", "reviewNextButton"]
+        "live board, offers": ["BoardScreen.qml", "offerAcceptButton"],
+        "live board, Explore": ["BoardScreen.qml", "boardBackToGameButton"],
+        "Review": ["GameReviewScreen.qml", "reviewNextButton"],
+        "Review, menu": ["GameReviewScreen.qml", "reviewShowArrowsToggle"],
+        "Review, Explore": ["GameReviewScreen.qml", "stopExplorationButton"],
+        "Review, opening explorer": ["GameReviewScreen.qml", "openingExplorerDialog"],
+        "Review, PGN export": ["GameReviewScreen.qml", "pgnExportDialog"]
     })
 
+    // Whether a measured touch area is the item named `part` or inside it.
     function measured(part) {
-        return touchAreasChecked.some(function(area) { return area.indexOf(part) >= 0 })
+        return touchAreasChecked.some(function(area) {
+            for (var a = area; a && a !== app; a = a.parent) if (a.objectName === part) return true
+            return false
+        })
+    }
+
+    function measuredNames() {
+        return touchAreasChecked.map(name).join(", ")
     }
 
     function qrRows(size) {
@@ -214,12 +278,12 @@ TestCase {
         var expected = opened[data.screen]
         verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
         compare(touchAreasPastAncestors(), [], "as opened")
-        verify(measured(expected[1]), expected[1] + " not among " + touchAreasChecked.join(", "))
+        verify(measured(expected[1]), expected[1] + " not among " + measuredNames())
         // The tablet turns with the screen open.
         host.width = data.h
         host.height = data.w
         settle()
         compare(touchAreasPastAncestors(), [], "after turning")
-        verify(measured(expected[1]), expected[1] + " not among " + touchAreasChecked.join(", ") + " after turning")
+        verify(measured(expected[1]), expected[1] + " not among " + measuredNames() + " after turning")
     }
 }
