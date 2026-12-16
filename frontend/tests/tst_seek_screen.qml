@@ -381,6 +381,65 @@ TestCase {
         }
     }
 
+    // A turn moves rows out of a column that may not have laid them out
+    // since they were shown: Custom's clock steppers leave the time section
+    // for the right column, and turning back takes every row out of the
+    // portrait column and puts it back in order. A search started after an
+    // error beside the action turns back with no binding loop: the pager's
+    // height once read that error's y, whose other placement follows it.
+    function test_rowsShownJustBeforeATurnTakeTaps_data() {
+        return [
+            {tag: "custom clock, to landscape", row: "custom", startLandscape: false},
+            {tag: "edit setup after a seek ended, back to portrait", row: "edit", startLandscape: true},
+            {tag: "cancel a search, back to portrait", row: "cancel", startLandscape: true}
+        ]
+    }
+
+    function test_rowsShownJustBeforeATurnTakeTaps(data) {
+        failOnWarning(/Binding loop/)
+        try {
+            if (data.startLandscape) {
+                screenArea.width = 1696
+                screenArea.height = 858
+                settleLayout(screenArea)
+            }
+            compare(seek.sideBySide, data.startLandscape)
+            var target
+            if (data.row === "custom") {
+                verify(!findChild(seek, "customClockEditor").visible)
+                findChild(seek, "timeControlCustom").clicked()
+                target = findChild(seek, "minutesFieldIncrease")
+            } else if (data.row === "edit") {
+                target = findChild(seek, "editSeekSetupButton")
+                verify(!target.visible)
+                seek.seekEnded = true
+            } else {
+                target = findChild(seek, "cancelMatchButton")
+                verify(!target.visible)
+                seek.formError = "Lichess could not create that game because something went wrong on the way, " +
+                    "so try again in a moment or check Home for the game."
+                verify(seek.errorBesideAction && findChild(seek, "seekErrorText").visible)
+                seek.submitSeek()
+                compare(seek.formError, "")
+                sentMessages = []
+            }
+            // The screen turns before the next frame.
+            screenArea.width = data.startLandscape ? 960 : 1696
+            screenArea.height = data.startLandscape ? 1600 : 858
+            compare(seek.sideBySide, !data.startLandscape)
+            tap(target)
+            if (data.row === "custom")
+                verify(findChild(seek, "minutesField").text !== "10", "the minutes stepper took the tap")
+            else if (data.row === "edit")
+                verify(!seek.seekEnded, "Edit game setup took the tap")
+            else
+                compare(sentMessages.length > 0 ? sentMessages[0].type : "nothing sent", "CancelMatch")
+        } finally {
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
+
     function formRects(names) {
         var section = findChild(seek, "timeControlSection")
         section.forceLayout()

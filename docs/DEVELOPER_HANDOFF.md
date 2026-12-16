@@ -440,11 +440,16 @@ CYCLES=3000 ./scripts/screen-soak.sh
 `frontend/stress/tst_screen_soak.qml` repeats a tablet session's round: a
 live board from a snapshot whose last moves arrive one frame at a time, Home
 with a dozen games, New game, Settings, and a reviewed game stepped through.
-The event loop runs between rounds, as on the tablet, and no collection is
-forced. It reads the process's resident memory every 50 rounds and fails if
-it grows more than `GROWTH` megabytes (default 16) past round 50. At 800
-rounds it holds at 118–127 MB; a planted leak of 200 KB a round fails it
-within 300. Driving screens with no event loop between them (one long
+The event loop runs for `PAUSE` milliseconds (default 50) between rounds, as
+on the tablet between taps, and no collection is forced. It reads the
+process's resident memory every 50 rounds and fails if it grows more than
+`GROWTH` megabytes (default 16) past round 50. On Qt 6.4.2 it holds at
+118–127 MB over 800 rounds; a planted leak of 200 KB a round fails it within
+300, on 6.12.1 too. On 6.12.1 it creeps: 141 MB at round 50, 165 at 800 and
+192 at 2400, with steps of about 11 MB at rounds 500 and 1000 as the
+collector's heap grows. Collecting in one go (`QV4_GC_TIMELIMIT=0`) the same
+2400 rounds go from 123 to 148 MB, about 11 KB a round, which 6.4.2 does not
+show. Run it there with `GROWTH=40`. Driving screens with no event loop between them (one long
 JavaScript loop) keeps every closed screen until the loop yields, about
 1.4 GB after 50 rounds: that is the test's doing, not the app's. The backend's
 own soak is `ROUTER_SOAK` (backend/tests/appload_router.rs).
@@ -498,11 +503,15 @@ qmltestrunner against it. Arguments after the version go to the runner, such as
   out hidden or with no size, and lets touches pass through it. It undoes this
   only when the same positioner lays that child out shown again. A child moved
   to another positioner keeps the state, blank and untouchable. New game moves
-  its form rows between the portrait column and the turned screen's two, so
-  it lays out the columns on both sides of each move (`settleColumns`).
-  `test_rowsShownAsTheScreenTurnsTakeTaps` fails on 6.9 or later without
-  that, and passes on 6.4 and 6.8 either way. Lay out any new move between
-  positioners the same way, and run its test here.
+  its form rows between the portrait column and the turned screen's two.
+  Turning back also takes every row out of the portrait column and puts it
+  back in order. So New game lays out all four of the form's columns before
+  and after each move (`settleColumns`). A column with nothing changed since
+  its last layout does nothing. `test_rowsShownAsTheScreenTurnsTakeTaps` and
+  `test_rowsShownJustBeforeATurnTakeTaps` fail on 6.9 or later without that
+  (Custom's steppers, Edit game setup and Cancel stayed blank and dead), and
+  pass on 6.4 and 6.8 either way. Lay out any new move between positioners
+  the same way, and run its test here.
 - Positioners place children just before a frame, and a frame comes only
   after something on screen changes. Under 6.4 and 6.8 the New game screen
   kept drawing frames; under 6.12 it stops. So `verify(waitForRendering(x))`
@@ -516,6 +525,14 @@ qmltestrunner against it. Arguments after the version go to the runner, such as
   6.12 it runs as far as its first method call and logs a TypeError. Queued
   screen work therefore returns first once the screen's `discarded` is set
   (in `Component.onDestruction`). Give any new queued call the same check.
+- From 6.8 the JavaScript collector works in steps that the event loop drives
+  (`QV4_GC_TIMELIMIT=0` turns that off). With no time between screens it
+  falls behind: the screen soak grew past 600 MB in 800 rounds on 6.12 with
+  `wait(0)` between them, and stayed flat with the collector working in one
+  go. A forced `gc()` does not catch it up either. On the tablet, screens are
+  seconds apart, so the soak now runs the event loop for `PAUSE` (50 ms)
+  between rounds. 10 ms was not enough. The app runs inside xochitl's
+  process and cannot set the collector's environment.
 
 Always also run:
 

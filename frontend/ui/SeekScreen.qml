@@ -252,25 +252,29 @@ Rectangle {
                      timeKeyboardDoneButton, variantControl, preferencesRow, seekChosenColorNote,
                      seekStartPositionNote]
         if (seekScreen.sideBySide) {
-            seekScreen.settleColumns([seekColumn])
+            seekScreen.settleColumns()
             for (var j = 0; j < left.length; j++) left[j].parent = formLeftPane
             for (var i = 0; i < right.length; i++) right[i].parent = formRightPane
-            seekScreen.settleColumns([formLeftPane, formRightPane])
+            seekScreen.settleColumns()
         } else if (timeControlSection.parent !== seekColumn) {
-            seekScreen.settleColumns([formLeftPane, formRightPane, timeControlSection])
+            seekScreen.settleColumns()
             seekScreen.reappend(seekColumn, portraitFormOrder)
             seekScreen.reappend(timeControlSection, portraitTimeOrder)
-            seekScreen.settleColumns([seekColumn, timeControlSection])
+            seekScreen.settleColumns()
         }
     }
 
     // From Qt 6.9 a column stops drawing a hidden or empty row and passes
     // touches by it, and undoes that only when the same column lays the row
     // out shown. A row hidden in one column and shown before the next one
-    // lays it out stayed blank and dead (the variant choice after a turned
-    // rematch from a position). Lay out the columns rows leave before they
-    // go, and those they join as they arrive, so each sees them as they are.
-    function settleColumns(columns) {
+    // lays it out stayed blank and dead: the variant choice after a turned
+    // rematch from a position, Custom's clock steppers leaving the time
+    // section, and Cancel or Edit game setup, which turning back takes out
+    // of the portrait column and puts back in order. So lay out every column
+    // of the form before rows move and after: one with nothing changed
+    // since it last laid out does nothing.
+    function settleColumns() {
+        var columns = [seekColumn, timeControlSection, formLeftPane, formRightPane]
         for (var i = 0; i < columns.length; i++) columns[i].forceLayout()
     }
 
@@ -939,14 +943,18 @@ Rectangle {
     // fullest landscape setups fill the page without one.
     readonly property bool actionUnderRightColumn: sideBySide && showingSetup
     readonly property bool errorBesideAction: actionUnderRightColumn && actionDock.visible
+    // The error's top beside the action: centred on it, or ending with it
+    // when taller. From the action and the error's own height only, so the
+    // pager's height, which ends above it, never reads the error's y, whose
+    // other placement follows the pager's height.
+    readonly property real errorBesideTop: actionDock.y + Math.max(0, (actionDock.height - setupError.height) / 2) -
+        Math.max(0, setupError.height - actionDock.height)
     Text {
         id: setupError
         objectName: "seekErrorText"
         x: theme.pageSideMargin
         width: seekScreen.errorBesideAction ? formLeftPane.width : parent.width - theme.pageSideMargin * 2
-        // Beside the action: centred on it, or ending with it when taller.
-        y: seekScreen.errorBesideAction
-            ? actionDock.y + Math.max(0, (actionDock.height - height) / 2) - Math.max(0, height - actionDock.height)
+        y: seekScreen.errorBesideAction ? seekScreen.errorBesideTop
             : actionDock.visible ? actionDock.y - theme.spacingSmall - height
             : seekPager.y + seekPager.height + theme.spacingSmall
         visible: seekScreen.setupNotice.length > 0
@@ -1036,7 +1044,7 @@ Rectangle {
         // that content; feedback and the docked action stay below it.
         // Paging remains for the keyboard's Done button and smaller canvases.
         readonly property real availableHeight: seekScreen.errorBesideAction
-            ? (setupError.visible ? Math.min(actionDock.y, setupError.y) : actionDock.y) - y - theme.spacingSmall
+            ? (setupError.visible ? Math.min(actionDock.y, seekScreen.errorBesideTop) : actionDock.y) - y - theme.spacingSmall
             : (actionDock.visible ? actionDock.y : seekScreen.setupAreaBottom) - y - theme.spacingSmall -
               (setupError.visible ? setupError.height + theme.spacingSmall : 0)
         anchors.top: parent.top
