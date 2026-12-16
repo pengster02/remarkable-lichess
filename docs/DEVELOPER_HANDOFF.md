@@ -1030,11 +1030,11 @@ Minimum emulator smoke test:
   `variant` and `fen` through `playAgain`, and New opponent passes `variant`.
   While a Rematch's start applies, its note ("Same Chess960 start as the
   last game.") takes the variant control's place, since the game is either
-  From Position or keeps its Chess960 start. In landscape the right column's
-  rows sit `spacingXs` apart, so the fullest challenge or computer setup
-  still fits one page on the Move. Quick pairing with both a custom clock
-  and a chosen side is the one setup that pages there: the side's note does
-  not fit beside the variant row.
+  From Position or keeps its Chess960 start. In landscape every mode's time
+  tiles run four across, and the Opponents range sits in the left column
+  under the rating line it is centred on. The right column's rows sit
+  `spacingXs` apart. With those, the fullest setup of each mode fits one page
+  on the Move.
 - Keep cosmetic animation out. Explicitly trigger network-heavy analysis panels.
 - Use `DisplayMethodArea.Fast` only for frequently changing regions such as
   clocks; the PC emulator does not reproduce real e-ink waveform behavior.
