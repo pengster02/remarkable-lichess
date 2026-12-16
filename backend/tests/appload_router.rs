@@ -6687,6 +6687,32 @@ fn challenges_to_a_friend_by_link_and_declined() {
     let cancels: Vec<String> = lichess.requests().into_iter().filter(|request| request.ends_with("/cancel")).collect();
     assert_eq!(cancels, ["POST /api/challenge/fc8/cancel"], "a challenge Lichess settled is not withdrawn");
 
+    // A withdrawal Lichess cannot take (out of reach) is tried again, as a
+    // lost challenge's is, with the challenge listed on Home meanwhile.
+    const CANCEL10: &str = "POST /api/challenge/fc10/cancel";
+    lichess.route(CANCEL10, 500, json!({"error": "down"}));
+    lichess.route("GET /api/challenge/fc10/show", 200, json!({"id": "fc10", "status": "offline"}));
+    lichess.stream(FRIEND);
+    frontend.send(challenge(1193));
+    lichess.push(FRIEND, json!({"id": "fc10", "url": "https://lichess.org/fc10", "status": "created"}));
+    frontend.read_until("the challenge to stop waiting for", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "fc10")
+    });
+    frontend.send(json!({"type": "CancelMatch", "request_id": 1193}));
+    let kept = |reply: &Value, listed: bool| reply["type"] == "PendingChallenges" && reply["cached"] == true
+        && reply["outgoing"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == "fc10")) == listed;
+    frontend.read_until("the challenge kept after a failed withdrawal", |replies| replies.iter().any(|reply| kept(reply, true)));
+    lichess.route(CANCEL10, 200, json!({"ok": true}));
+    frontend.read_until("the challenge withdrawn at last", |replies| replies.iter().any(|reply| kept(reply, false)));
+    let cancels = lichess.requests().iter().filter(|request| request.as_str() == CANCEL10).count();
+    assert!(cancels >= 2, "{:#?}", lichess.requests());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while frontend.config_dir().join("lost-challenges.json").exists() {
+        assert!(Instant::now() < deadline, "no longer kept once withdrawn");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.end_stream(FRIEND, 404, json!({}));
+
     let posted = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
     frontend.send(json!({
         "type": "CreateChallenge", "username": "a/b", "minutes": 10, "increment": 0,
