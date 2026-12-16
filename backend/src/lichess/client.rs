@@ -279,7 +279,7 @@ pub(crate) fn is_challenge_read_denial(error: &anyhow::Error) -> bool {
 
 /// lila takes add-time with challenge:write, not board:play (Round.apiAddTime).
 #[cfg(feature = "transport")]
-pub(crate) fn is_give_time_denial(error: &anyhow::Error) -> bool {
+pub(crate) fn is_missing_challenge_write(error: &anyhow::Error) -> bool {
     error.downcast_ref::<HttpResponseError>().is_some_and(|error| {
         error.status == reqwest::StatusCode::FORBIDDEN &&
             error.reason.as_deref() == Some("Missing scope: challenge:write")
@@ -1117,6 +1117,13 @@ impl LichessClient {
     pub async fn abort(&self, game_id: &str) -> Result<()> {
         let game_id = lichess_id("abort", game_id)?;
         self.post_with_service_wait("abort", &format!("/api/board/game/{game_id}/abort")).await
+    }
+
+    /// Withdraws a challenge this account made, an open link included
+    /// (lila's apiCancel takes board:play).
+    pub async fn cancel_challenge(&self, challenge_id: &str) -> Result<()> {
+        let challenge_id = lichess_id("cancel_challenge", challenge_id)?;
+        self.post_with_service_wait("cancel_challenge", &format!("/api/challenge/{challenge_id}/cancel")).await
     }
 
     pub async fn berserk(&self, game_id: &str) -> Result<()> {

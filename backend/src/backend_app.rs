@@ -7,7 +7,7 @@ use crate::game::replay::{
 use crate::game::session::{ChallengeRules, GameMemory, GameSession};
 use crate::game::rules::{analysis_advance, analysis_position, replay_uci_game_from_position, starting_position, starts_from_own_position, supports_variant};
 use crate::lichess::client::{
-    board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_give_time_denial, lichess_not_found,
+    board_stream_rejection, challenge_gone, challenge_response_reason, is_auth_rejection, is_challenge_read_denial, is_departure_claim_refusal, is_missing_challenge_write, lichess_not_found,
     is_rate_limited, is_unauthorized, http_retry_after, lichess_answered, router_base_url,
     outcome_unknown, seek_rating_range_error, user_facing_reason, DeclineReason, GameClock, LichessClient, CORRESPONDENCE_DAYS,
 };
@@ -3687,7 +3687,7 @@ impl LichessBackend {
         let declines = offer.is_some_and(|offer| !offer.accept);
         let offer = offer.filter(|offer| offer.offer_intent.is_some() || offer.expected_position_id.is_some());
         let scoped = expected_game_id.is_some() || request.request_id.is_some();
-        let (game_id, mut canceled, asked_at_ply, asked_at_moves) = {
+        let (game_id, mut canceled, asked_at_ply, asked_at_moves, claim_wait) = {
             let mut guard = self.session.lock().await;
             match game_for_request(guard.as_ref(), expected_game_id) {
                 Ok(_) => {}
@@ -3731,7 +3731,9 @@ impl LichessBackend {
                 fail("A board action is already in progress.");
                 return;
             };
-            (game.game_id.clone(), canceled, game.ply_count(), game.state.moves.clone())
+            let claim_wait = matches!(request.action, GameAction::ClaimVictory | GameAction::ClaimDraw)
+                .then(|| game.claim_wait(crate::boot_clock::now())).flatten();
+            (game.game_id.clone(), canceled, game.ply_count(), game.state.moves.clone(), claim_wait)
         };
         stop_task(&mut self.game_action).await;
         let replier = replier.clone();
@@ -3744,6 +3746,9 @@ impl LichessBackend {
             // A settled or abandoned action still runs to Lichess's answer:
             // aborting a sent request would not unsend it, only lose word of it.
             let result = async {
+                if let Some(wait) = claim_wait {
+                    tokio::time::sleep(wait).await;
+                }
                 if let Some(offer) = offer {
                     // Recheck at dispatch after yielding to the stream.
                     // An enqueue-only check goes stale, and locking through
@@ -3784,7 +3789,7 @@ impl LichessBackend {
                     (Ok(()), GameAction::Draw) if draw_answer == Some(false) =>
                         Some(LeftOutcome::DrawDeclined { moves: asked_at_moves }),
                     (Ok(()), GameAction::Berserk) => Some(LeftOutcome::Berserked),
-                    (Err(GameActionFailure::Rejected(error)), GameAction::AddTime) if is_give_time_denial(error) => {
+                    (Err(GameActionFailure::Rejected(error)), GameAction::AddTime) if is_missing_challenge_write(error) => {
                         home_games.give_time_denied.store(true, Ordering::Relaxed);
                         None
                     }
@@ -3818,7 +3823,7 @@ impl LichessBackend {
                     };
                     (BackendMessage::GameActionCompleted { game_id, request }, marked.then(|| game.board_update()))
                 }
-                Err(GameActionFailure::Rejected(error)) if request.action == GameAction::AddTime && is_give_time_denial(&error) => {
+                Err(GameActionFailure::Rejected(error)) if request.action == GameAction::AddTime && is_missing_challenge_write(&error) => {
                     home_games.give_time_denied.store(true, Ordering::Relaxed);
                     game.give_time_refused = true;
                     let failure = GameActionFailure::Rejected(anyhow::anyhow!(GIVE_TIME_NEEDS_SCOPE));
@@ -4299,6 +4304,7 @@ fn challenge_board_support(terms: &ChallengeTerms) -> BoardSupport {
 
 const MASTERS_HAS_NO_CHESS960: &str = "The Masters database has no Chess960 games. Choose Lichess games.";
 const GIVE_TIME_NEEDS_SCOPE: &str = "Giving time needs a Lichess token with challenge:write permission.";
+const OPEN_LINK_NEEDS_SCOPE: &str = "Sharing a link needs a Lichess token with challenge:write permission.";
 // A 404 from an export: the game is gone (deleted, or never there), so no retry.
 const GAME_NOT_FOUND: &str = "Lichess couldn't find this game.";
 const TOO_FAST_FOR_THE_BOARD: &str = "Lichess allows Blitz or slower for challenges played on the tablet.";
@@ -7063,8 +7069,11 @@ async fn run_match_request(
     // The creation call runs in its own task and records any wait there, so
     // a sign-out or switch that aborts this one after Lichess has answered
     // still keeps the wait. What it creates drops with that task if nobody
-    // takes it, which closes a seek or challenge stream as the abort would.
-    let creation = {
+    // takes it, which closes a seek or challenge stream as the abort would;
+    // a computer game Lichess has already started is aborted, and a link
+    // withdrawn, as the player who left the request meant.
+    let (sender, creation) = oneshot::channel();
+    {
         let (client, kind, days, cooldowns) = (client.clone(), request.kind.clone(), request.days, cooldowns.clone());
         tokio::spawn(async move {
             let created = match (&kind, days) {
@@ -7081,18 +7090,27 @@ async fn run_match_request(
                 (MatchKind::Open { rated }, _) => client
                     .create_open_challenge(minutes, increment, *rated, chess960).await.map(Created::Open),
             };
-            created.map_err(|error| {
+            let created = created.map_err(|error| {
                 let wait = if is_unauthorized(&error) { None } else { cooldowns.start_wait(&kind, days, &error) };
                 (error, wait)
-            })
-        })
-    };
-    let created = match creation.await {
-        Ok(created) => created,
-        Err(error) => {
-            log::warn!("game creation stopped: {error}");
-            return;
-        }
+            });
+            let unclaimed = match sender.send(created) {
+                Ok(()) => return,
+                Err(unclaimed) => unclaimed,
+            };
+            let withdrawn = match &unclaimed {
+                Ok(Created::Computer(game_id)) => client.abort(game_id).await,
+                Ok(Created::Open(challenge)) => client.cancel_challenge(&challenge.id).await,
+                _ => return,
+            };
+            if let Err(error) = withdrawn {
+                log::warn!("could not withdraw what a request left meanwhile created: {error:#}");
+            }
+        });
+    }
+    let Ok(created) = creation.await else {
+        log::warn!("game creation stopped");
+        return;
     };
     let result = match created {
         Ok(Created::CorrespondenceSeek(seek_id, days)) => Ok(BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
@@ -7141,6 +7159,10 @@ async fn run_match_request(
         }
         Err((error, wait)) => match wait {
             Some((remaining, reason, held_routes)) => request.cooling_down(remaining, reason, held_routes),
+            // lila's openCreate takes challenge:write alone, while every
+            // other way to start a game takes board:play.
+            None if matches!(request.kind, MatchKind::Open { .. }) && is_missing_challenge_write(&error) =>
+                request.failure(OPEN_LINK_NEEDS_SCOPE.into()),
             None => request.failure(user_facing_reason(&error)),
         },
     };
@@ -7608,7 +7630,7 @@ fn spawn_game_stream(
                                     guard.as_mut()
                                         .filter(|s| s.game_id == game_id && s.is_stream_connected() && !s.awaiting_final_position())
                                         .map(|s| {
-                                            s.opponent_departure = opponent_departure;
+                                            s.note_departure(opponent_departure);
                                             // Claims wait for the opponent's turn; that board carries them.
                                             let claimable = s.claimable_departure();
                                             BackendMessage::OpponentGone {
