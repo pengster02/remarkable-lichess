@@ -606,11 +606,16 @@ qmltestrunner against it. Arguments after the version go to the runner, such as
   tall as the cards; it took every tap only because the board itself
   resized in each turn. The column now takes the board's height too, and
   the toolbar and the prompts docked under the cards start at the cards'
-  end (`cardsBottom`). `test_aLandscapeSurfacePutsTheBoardBesideTheCards`
-  checks that no touch area there reaches past an ancestor, and the monkey
-  checks it on every screen. Settings' board preview reaches past its card's
-  column by design, but takes no touches. Keep touch areas inside every
-  ancestor, padding included.
+  end (`cardsBottom`). `tst_touch_bounds.qml` opens each screen (sign-in,
+  Home, History, New game, Settings, the live board with its Actions, Moves
+  and result, Review) on all six canvases, turns the tablet, and checks
+  that no shown touch area (mouse area, button, field, list or pointer
+  handler) reaches past an ancestor; the old board column fails it in all
+  24 live-board rows. `test_aLandscapeSurfacePutsTheBoardBesideTheCards`
+  checks the board beside the cards the same way, and the monkey checks it
+  after every step of random play. Settings' board preview reaches past its
+  card's column by design, but takes no touches. Keep touch areas inside
+  every ancestor, padding included.
 
 Always also run:
 
