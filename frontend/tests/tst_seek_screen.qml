@@ -2012,6 +2012,41 @@ TestCase {
         compare(findChild(seek, "cancelMatchButton").text, "Stop waiting")
     }
 
+    // The account stream can announce the challenge's game before the
+    // challenge stream's accept. Leaving then opens it: a cancel would abort
+    // it, or leave it unopened once the backend has read the accept.
+    function test_leavingAChallengeWhoseGameStartedOpensIt_data() {
+        return [{tag: "cancel button", back: false}, {tag: "back", back: true}]
+    }
+
+    function test_leavingAChallengeWhoseGameStartedOpensIt(data) {
+        var openedGames = []
+        var openGame = seek.openGame
+        seek.openGame = function(gameId) { openedGames.push(gameId) }
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "Friend_1"
+        findChild(seek, "timeControl_15+10").clicked()
+        seek.submitChallenge()
+        var request = seek.matchRequestId
+        seek.handleMessage({type: "ChallengeCreated", game_id: "live0001", request_id: request})
+        // Another game's start says nothing about this challenge.
+        seek.handleMessage({type: "GameStarted", game_id: "other001", board_supported: true})
+        seek.handleMessage({type: "GameStarted", game_id: "live0001", board_supported: true})
+        var sent = sentMessages.length
+        if (data.back) seek.navigateBack()
+        else {
+            tryVerify(function() { return !findChild(seek, "queuedSendGuard").running }, 3000)
+            findChild(seek, "cancelMatchButton").clicked()
+        }
+        compare(openedGames, ["live0001"])
+        compare(sentMessages.slice(sent).filter(function(message) { return message.type === "CancelMatch" }), [])
+        verify(!seek.waiting)
+        // The accept that follows changes nothing.
+        seek.handleMessage({type: "ChallengeResolved", game_id: "live0001", request_id: request})
+        compare(openedGames, ["live0001"])
+        seek.openGame = openGame
+    }
+
     // The backend withdraws a real-time challenge left unsettled, which lila
     // would otherwise keep acceptable as Offline for three hours.
     function test_realTimeChallengeCancelWithdrawsIt() {

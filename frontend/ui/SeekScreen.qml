@@ -695,6 +695,19 @@ Rectangle {
             openMatchedGame(matched)
             return true
         }
+        // The account stream already announced the challenge's game: the
+        // friend accepted before the challenge stream said so. A cancel
+        // would abort that game (lila's cancel), or, once the backend has
+        // read the accept, leave it unopened while saying it was withdrawn.
+        // So it opens, and the request ends with the accept on its own.
+        var accepted = waitingChallengeGameId.length > 0 &&
+            directGameStartIds.indexOf(waitingChallengeGameId) !== -1 ? waitingChallengeGameId : ""
+        if (accepted) {
+            pendingAction = ""
+            clearWaiting()
+            openGame(accepted)
+            return true
+        }
         stopWaiting()
         return false
     }
