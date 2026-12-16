@@ -15,9 +15,11 @@ import "../ui/SteadyClock.js" as SteadyClock
 // clock moves on, or back as when a tablet corrects its time. A tap on a
 // control nothing covers must reach it, and after each turn a few shown,
 // uncovered texts and QR codes must take a tap on a touch area laid over
-// them; a miss names the culled row and ends the run. scripts/monkey.sh flags any warning that is not the
-// app's own log of an injected error, and any exception. Not part of
-// frontend/tests: it is slow and random, and its finds become tests there.
+// them; a miss names the culled row and ends the run. After each step no
+// shown touch area may reach past any of its ancestors (see checkOverhangs).
+// scripts/monkey.sh flags any warning that is not the app's own log of an
+// injected error, and any exception. Not part of frontend/tests: it is slow
+// and random, and its finds become tests there.
 TestCase {
     id: testCase
     name: "Monkey"
@@ -29,7 +31,7 @@ TestCase {
 
     Item { id: host; width: 954; height: 1696 }
     // A throwaway touch area laid over a shown item (see probeShown).
-    Component { id: probeArea; MouseArea { anchors.fill: parent; z: 1000000 } }
+    Component { id: probeArea; MouseArea { z: 1000000 } }
     readonly property var canvases: [[954, 1696], [1696, 954], [1620, 2160], [2160, 1620], [1404, 1872], [1872, 1404]]
 
     property var app
@@ -375,7 +377,11 @@ TestCase {
             var item = pick(out)
             settle(item)
             if (!item.visible || item.width <= 4 || item.height <= 4) continue
-            var probe = probeArea.createObject(item)
+            // Only the part inside every ancestor: past one, Qt 6.11+ can
+            // skip the touch even though the text is drawn there.
+            var part = partInsideAncestors(item)
+            if (!part || part.width <= 4 || part.height <= 4) continue
+            var probe = probeArea.createObject(item, part)
             var centre = probe.mapToItem(app, probe.width / 2, probe.height / 2)
             var inside = centre.x >= 0 && centre.y >= 0 && centre.x < host.width && centre.y < host.height
             if (inside && pressTarget(app, centre.x, centre.y) === probe && !takesTap(probe, probe)) {
@@ -395,6 +401,70 @@ TestCase {
             }
             probe.destroy()
         }
+    }
+
+    // The part of `item` inside each of its ancestors up to the app and the
+    // screen, in its own coordinates, or null when nothing is.
+    function partInsideAncestors(item) {
+        var x1 = 0, y1 = 0, x2 = item.width, y2 = item.height
+        var bounds = function(o, w, h) {
+            var p = o.mapToItem(item, 0, 0)
+            x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y)
+            x2 = Math.min(x2, p.x + w); y2 = Math.min(y2, p.y + h)
+        }
+        for (var a = item.parent; a && a !== app; a = a.parent) bounds(a, a.width, a.height)
+        bounds(host, host.width, host.height)
+        return x2 > x1 && y2 > y1 ? {x: x1, y: y1, width: x2 - x1, height: y2 - y1} : null
+    }
+
+    // Qt 6.11+ skips an item's children for a touch outside the item once it
+    // has seen them all inside, and looks again only when a child itself
+    // moves or resizes: not when the item shrinks, nor when a grandchild
+    // moves out. A touch area that reaches past an ancestor can then miss
+    // touches on that part with nothing drawn wrong (Settings' board preview
+    // reaches past its card's column, but takes no touches). So after each
+    // step, once their layouts have run, no shown, enabled touch area may
+    // reach past an ancestor, where it shows (inside clipping ancestors and
+    // the screen).
+    function checkOverhangs(step) {
+        var found = ""
+        var walk = function(item, depth) {
+            if (found || !item || depth > 90 || item.visible === false || item.opacity === 0) return
+            if (item.width > 0 && item.height > 0 && item.enabled !== false && takesPresses(item)) found = hangsOut(item)
+            var kids = item.children
+            if (kids) for (var i = 0; i < kids.length && !found; i++) walk(kids[i], depth + 1)
+        }
+        walk(app, 0)
+        if (found) {
+            console.warn("MONKEY " + step + " " + found + " on " + host.width + "x" + host.height)
+            stopped = true
+        }
+    }
+
+    function hangsOut(item) {
+        for (var q = item; q && q !== app; q = q.parent) if (isPolishScheduled(q)) return ""
+        var r = item.mapToItem(app, 0, 0)
+        var x1 = Math.max(r.x, 0), y1 = Math.max(r.y, 0)
+        var x2 = Math.min(r.x + item.width, host.width), y2 = Math.min(r.y + item.height, host.height)
+        var chain = []
+        for (var a = item.parent; a && a !== app; a = a.parent) chain.push(a)
+        for (var i = 0; i < chain.length; i++) {
+            if (!chain[i].clip) continue
+            var c = chain[i].mapToItem(app, 0, 0)
+            x1 = Math.max(x1, c.x); y1 = Math.max(y1, c.y)
+            x2 = Math.min(x2, c.x + chain[i].width); y2 = Math.min(y2, c.y + chain[i].height)
+        }
+        if (x2 - x1 < 1 || y2 - y1 < 1) return ""
+        for (var j = 0; j < chain.length; j++) {
+            var p = chain[j].mapToItem(app, 0, 0)
+            var out = Math.max(p.x - x1, x2 - (p.x + chain[j].width), p.y - y1, y2 - (p.y + chain[j].height))
+            if (out >= 1) {
+                var path = []
+                for (var b = chain[j]; b && b !== app; b = b.parent) path.push(String(b).split("(")[0] + (b.objectName ? "#" + b.objectName : ""))
+                return "touch area " + label(item) + " reaches " + Math.round(out) + " px past " + path.join(" < ")
+            }
+        }
+        return ""
     }
 
     function test_monkey() {
@@ -452,6 +522,7 @@ TestCase {
                 mouseDrag(host, x, y, (rand() < 0.5 ? -1 : 1) * 300, 0)
             }
             wait(rand() < 0.1 ? 60 : 2)
+            if (!stopped) checkOverhangs(step)
         }
         verify(true)
     }
