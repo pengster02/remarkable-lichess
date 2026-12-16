@@ -187,9 +187,10 @@ lichess.org and its opening explorer:
   still on its way when the board is left, the screen reloads or the app
   closes (it still reaches Lichess, stops at sign-out, holds the next move or
   takeback on that game until Lichess shows it, and a board opened again
-  learns its answer: a declined draw, a berserk), an unknown ending, Home and
-  game-stream outages that are waited out, an account-stream outage, a limit
-  on that stream that holds only its own account, and a token revoked while it
+  learns its answer, even one that landed with no board open: a declined draw,
+  a berserk, a gift Lichess refused), an unknown ending, Home and game-stream
+  outages that are waited out, an account-stream outage, a limit on that
+  stream that holds only its own account, and a token revoked while it
   reconnects or before a move or any other request, an aborted game Lichess
   has since removed, a game or challenge id Lichess could not have made
   (refused unsent), a game that ended while the board was away or that the
@@ -262,7 +263,8 @@ SCENARIO_FROM=30001 SCENARIO_CASES=50000 cargo test --release --lib scenarios
 A long session on the tablet has its own run, outside the suite:
 `ROUTER_SOAK=<cycles>` makes the router opening a game, playing a move,
 reading Home and leaving, over and over, then compares the backend's
-resident memory after the first 50 cycles with the end. A 12,000-cycle run
+resident memory and open files after the first 50 cycles with the end (each
+stream wait opens a timer, so a leak shows there). A 12,000-cycle run
 grew about 0.8 MiB, levelling off: allocator settling, not a game kept per
 visit (with `MALLOC_ARENA_MAX=1` it is flat from 6,000 cycles on).
 
@@ -1137,6 +1139,11 @@ Minimum emulator smoke test:
   game, seek, and challenge streams use the separate unbounded stream path.
   Event and game consumers reconnect after 30 seconds without a line or
   keepalive so a half-open TCP connection cannot freeze authoritative updates.
+  Those 30 seconds, the reconnect backoff and the 20-second wait for a
+  request's answer count the tablet's sleep (`wake_timer`, a CLOCK_BOOTTIME
+  timer beside tokio's): a stream Lichess dropped overnight reconnects on
+  waking, and a move sent just before a sleep is settled on waking (as a
+  move whose answer was lost), not 30 or 20 seconds awake later.
 - Move notation is directly tappable and automatically reveals the current move.
 - Clock chips use a fixed shared width so both player bars remain aligned when
   a clock changes from two-digit to one-digit minutes; a clock of an hour or

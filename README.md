@@ -501,9 +501,10 @@ lichess.org and its opening explorer:
   still on its way when the board is left, the screen reloads or the app
   closes (it still reaches Lichess, stops at sign-out, holds the next move or
   takeback on that game until Lichess shows it, and a board opened again
-  learns its answer: a declined draw, a berserk), an unknown ending, Home and
-  game-stream outages that are waited out, an account-stream outage, a limit
-  on that stream that holds only its own account, and a token revoked while it
+  learns its answer, even one that landed with no board open: a declined draw,
+  a berserk, a gift Lichess refused), an unknown ending, Home and game-stream
+  outages that are waited out, an account-stream outage, a limit on that
+  stream that holds only its own account, and a token revoked while it
   reconnects or before a move or any other request, an aborted game Lichess
   has since removed, a game or challenge id Lichess could not have made
   (refused unsent), a game that ended while the board was away or that the
@@ -566,7 +567,8 @@ SCENARIO_FROM=30001 SCENARIO_CASES=50000 cargo test --release --lib scenarios
 A long session on the tablet has its own run, outside the suite:
 `ROUTER_SOAK=<cycles>` makes the router opening a game, playing a move,
 reading Home and leaving, over and over, then compares the backend's
-resident memory after the first 50 cycles with the end. A 12,000-cycle run
+resident memory and open files after the first 50 cycles with the end (each
+stream wait opens a timer, so a leak shows there). A 12,000-cycle run
 grew about 0.8 MiB, levelling off: allocator settling, not a game kept per
 visit (with `MALLOC_ARENA_MAX=1` it is flat from 6,000 cycles on).
 

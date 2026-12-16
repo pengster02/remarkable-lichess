@@ -4658,7 +4658,7 @@ async fn read_account_events(
         reconnecting = true;
         let delay = reconnect.after_attempt(received_for);
         log::warn!("account event stream ended; retrying in {delay:?}");
-        tokio::time::sleep(delay).await;
+        crate::wake_timer::sleep(delay).await;
     }
 }
 
@@ -6804,12 +6804,14 @@ fn is_board_frame(line: &str) -> bool {
         .is_ok_and(|frame| matches!(frame["type"].as_str(), Some("gameState" | "gameFull")))
 }
 
+// The idle timeout counts the tablet's sleep, so a stream Lichess dropped
+// while it slept reconnects on waking rather than a timeout later.
 async fn next_stream_line(
     lines: &mut LineStream,
     idle_timeout: Duration,
-) -> Result<Option<String>, tokio::time::error::Elapsed> {
+) -> Result<Option<String>, crate::wake_timer::TimedOut> {
     use futures_util::StreamExt;
-    tokio::time::timeout(idle_timeout, lines.next()).await
+    crate::wake_timer::timeout(idle_timeout, lines.next()).await
 }
 
 // The address-wide creation waits. An outage holds every route; a rate
@@ -7533,7 +7535,7 @@ fn spawn_game_stream(
             let delay = reconnect.after_attempt(received_for);
             log::warn!("game stream {game_id} ended; retrying in {delay:?}");
             announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
-            tokio::time::sleep(delay).await;
+            crate::wake_timer::sleep(delay).await;
         }
     });
     GameStream { game_id: attached_game_id, task, finished_board, player_chat }

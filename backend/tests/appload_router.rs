@@ -76,9 +76,12 @@ fn main() {
             a_move_sent_from_a_left_board_holds_the_next_there,
             a_takeback_sent_from_a_left_board_holds_moves_there,
             a_draw_declined_from_a_left_board_is_kept_where_it_is_reopened,
+            answers_landing_with_no_board_open_are_kept_for_the_board_reopened,
+            a_berserk_from_a_left_board_is_kept_where_it_is_reopened,
             a_lost_takeback_from_a_left_board_holds_moves_there,
             a_left_move_answered_before_the_snapshot_still_holds_the_next,
             a_playban_refuses_the_seek_and_keeps_the_sign_in,
+            a_saved_sign_in_of_a_bot_account_is_refused,
             closing_after_leaving_still_sends_a_resignation_on_its_way,
             signing_out_stops_a_resignation_left_on_its_way,
             a_screen_reload_still_sends_a_resignation_on_its_way,
@@ -558,6 +561,12 @@ fn signed_in_board(name: &str, moves: &[&str], black: Value) -> (mock_lichess::M
 /// Signs in with a saved token against a mock Lichess and opens Home.
 #[cfg(feature = "test-endpoint")]
 fn signed_in(name: &str) -> (mock_lichess::MockLichess, Frontend) {
+    signed_in_with(name, |_| {})
+}
+
+/// As [`signed_in`], with `prepare` run on the mock before the backend starts.
+#[cfg(feature = "test-endpoint")]
+fn signed_in_with(name: &str, prepare: impl FnOnce(&mock_lichess::MockLichess)) -> (mock_lichess::MockLichess, Frontend) {
     let lichess = mock_lichess::MockLichess::start();
     lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
     lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,challenge:read"}}));
@@ -573,6 +582,7 @@ fn signed_in(name: &str) -> (mock_lichess::MockLichess, Frontend) {
     lichess.route("GET /api/account/preferences", 200, json!({"prefs": {"takeback": 3, "moretime": 2}, "language": "en-GB"}));
     lichess.stream("/api/stream/event");
     lichess.stream(GAME);
+    prepare(&lichess);
 
     let url = lichess.url();
     let mut frontend = Frontend::start_with(name, |dir| {
@@ -1104,6 +1114,24 @@ fn a_rate_limited_move_says_to_wait_and_is_not_retried() {
     assert!(waits[1] <= waits[0] && waits[1] > 100_000, "the second try reports what is left: {waits:?}");
     let posted = lichess.requests().iter().filter(|request| request.contains("/move/")).count();
     assert_eq!(posted, 1, "the wait is kept on the tablet: {:#?}", lichess.requests());
+
+    // Game actions have their own wait: a rate-limited resignation is Lichess's
+    // refusal, and a second one is held on the tablet, marked as held.
+    const RESIGN: &str = "POST /api/board/game/g1/resign";
+    lichess.route_with_headers(RESIGN, 429, json!({"error": "Too many requests"}), &[("retry-after", "90")]);
+    let mut refusals = Vec::new();
+    for request_id in [92, 93] {
+        frontend.send(json!({"type": "Resign", "request_id": request_id, "expected_game_id": "g1"}));
+        let failed = |reply: &Value| reply["type"] == "GameActionFailed" && reply["request_id"] == request_id;
+        let replies = frontend.read_until("the rate-limited resignation", |replies| replies.iter().any(failed));
+        let refusal = replies.into_iter().find(failed).unwrap();
+        assert_eq!(refusal["message"], "Lichess is limiting game actions. Wait before trying again.", "{refusal}");
+        assert!(refusal["retry_after_ms"].as_u64().is_some_and(|wait| wait > 80_000), "{refusal}");
+        refusals.push(refusal);
+    }
+    assert!(refusals[0].get("held").is_none(), "Lichess refused the first: {}", refusals[0]);
+    assert_eq!(refusals[1]["held"], true, "the tablet held the second: {}", refusals[1]);
+    assert_eq!(lichess.requests().iter().filter(|request| *request == RESIGN).count(), 1, "{:#?}", lichess.requests());
 }
 
 /// A real-time seek stays open at Lichess while the tablet waits. One is
@@ -2161,6 +2189,13 @@ fn a_sign_out_during_a_slow_revocation_still_signs_out() {
     lichess.hold(REVOKE);
     frontend.send(json!({"type": "LogOut"}));
     lichess.wait_for_request(REVOKE);
+    // A second tap while the revocation is on its way: nothing more is
+    // revoked, and no clean sign-out is reported before the first ends.
+    frontend.send(json!({"type": "LogOut"}));
+    let settle = Instant::now() + Duration::from_millis(300);
+    let tapped = frontend.read_until("the second tap", |_| Instant::now() >= settle);
+    assert!(!has_type(&tapped, "SignedOut"), "{tapped:#?}");
+    assert_eq!(revokes(), 1, "{:#?}", lichess.requests());
     frontend.send_raw(NEW_COORDINATOR, "");
     frontend.read_until("the reloaded sign-in screen", |replies| has_type(replies, "AuthenticationRequired"));
     lichess.route("POST /api/token/test", 200, json!({"lip_other": {"userId": "other", "scopes": "board:play"}}));
@@ -4136,11 +4171,29 @@ fn rated_takebacks_follow_the_account_preference() {
     let mut full = game_full(&["e2e4", "e7e5"], human());
     full["id"] = json!("rt000001");
     full["rated"] = json!(true);
-    lichess.push(RATED, full);
+    lichess.push(RATED, full.clone());
     let at = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "rt000001";
     let replies = frontend.read_until("the rated board", |replies| replies.iter().any(at));
     let board = replies.iter().rfind(|reply| at(reply)).unwrap();
     assert_eq!((&board["rated"], &board["can_offer_takeback"]), (&json!(true), &json!(true)), "{board}");
+    drop((frontend, lichess));
+
+    // Read late, after a rated board opened: unread, the board allows casual
+    // takebacks only, and the preference reaches the open board once read.
+    const PREFERENCES: &str = "GET /api/account/preferences";
+    let (lichess, mut frontend) = signed_in_with("rated-takeback-late", |lichess| lichess.hold(PREFERENCES));
+    lichess.wait_for_request(PREFERENCES);
+    lichess.stream(RATED);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "rt000001"}));
+    lichess.push(RATED, full);
+    let replies = frontend.read_until("the rated board, preferences unread", |replies| replies.iter().any(at));
+    let board = replies.iter().rfind(|reply| at(reply)).unwrap();
+    assert_eq!(board["can_offer_takeback"], false, "unread, a rated game takes none: {board}");
+    lichess.release(PREFERENCES);
+    let replies = frontend.read_until("the preference on the open board", |replies| {
+        replies.iter().any(|reply| at(reply) && reply["can_offer_takeback"] == true)
+    });
+    assert!(replies.iter().any(at), "{replies:#?}");
     drop((frontend, lichess));
 }
 
@@ -4741,6 +4794,31 @@ fn a_revoked_token_signs_out_from_any_request() {
         assert_eq!(all.iter().filter(|reply| reply["type"] == "TokenInvalid").count(), 1, "{name}: signed out once: {all:#?}");
         drop((frontend, lichess));
     }
+}
+
+/// A saved sign-in whose account is a BOT now: the screen is told why as a
+/// TokenInvalid (no request to answer), nothing is read for the account, and
+/// the saved token is left for a new sign-in to replace.
+#[cfg(feature = "test-endpoint")]
+fn a_saved_sign_in_of_a_bot_account_is_refused() {
+    let lichess = mock_lichess::MockLichess::start();
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "title": "BOT", "perfs": {}}));
+    lichess.route("POST /api/token/test", 200, json!({"saved-token": {"userId": "me", "scopes": "board:play,bot:play"}}));
+    lichess.stream("/api/stream/event");
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("saved-bot", |dir| {
+        std::fs::write(dir.join("token"), "saved-token").unwrap();
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]
+    });
+    frontend.send_raw(NEW_COORDINATOR, "");
+    let replies = frontend.read_until("the refused saved sign-in", |replies| has_type(replies, "TokenInvalid"));
+    assert!(!has_type(&replies, "TokenVerified"), "{replies:#?}");
+    let invalid = replies.iter().find(|reply| reply["type"] == "TokenInvalid").unwrap();
+    assert_eq!(invalid["reason"],
+        "This is a Lichess BOT account, which cannot play on a board. Sign in with a regular account.", "{invalid}");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with("GET /api/stream/event")),
+        "no account stream for a refused sign-in: {:#?}", lichess.requests());
+    assert_eq!(std::fs::read_to_string(frontend.config_dir().join("token")).unwrap(), "saved-token");
 }
 
 /// An account with a playban is refused seeks with 403 and lila's reason
@@ -5892,6 +5970,10 @@ fn a_long_session_keeps_its_memory_flat(cycles: usize) {
     let closed = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {GAME}")).count();
     let warm = cycles.min(50);
     let mut settled_rss = 0;
+    let mut settled_fds = 0;
+    let open_fds = |frontend: &Frontend| {
+        std::fs::read_dir(format!("/proc/{}/fd", frontend.child.id())).map_or(0, |entries| entries.count())
+    };
     let started = Instant::now();
     for cycle in 0..cycles {
         let mut board = resume(&lichess, &mut frontend, &moves, human());
@@ -5913,16 +5995,19 @@ fn a_long_session_keeps_its_memory_flat(cycles: usize) {
         }
         if cycle + 1 == warm {
             settled_rss = rss_kib(&frontend);
+            settled_fds = open_fds(&frontend);
         }
         if (cycle + 1) % 1000 == 0 {
-            println!("soak: RSS {} KiB after {} cycles", rss_kib(&frontend), cycle + 1);
+            println!("soak: RSS {} KiB, {} open files after {} cycles", rss_kib(&frontend), open_fds(&frontend), cycle + 1);
         }
     }
-    let final_rss = rss_kib(&frontend);
-    println!("soak: {cycles} cycles in {:?}; RSS {settled_rss} KiB after {warm}, {final_rss} KiB at the end",
-        started.elapsed());
+    let (final_rss, final_fds) = (rss_kib(&frontend), open_fds(&frontend));
+    println!("soak: {cycles} cycles in {:?}; RSS {settled_rss} KiB after {warm}, {final_rss} KiB at the end; \
+        {settled_fds} then {final_fds} open files", started.elapsed());
     frontend.assert_alive("after the soak");
     assert!(final_rss < settled_rss + 4 * 1024, "memory grew from {settled_rss} KiB to {final_rss} KiB");
+    // Each stream wait opens a timer (wake_timer): none may be left open.
+    assert!(final_fds <= settled_fds + 8, "open files grew from {settled_fds} to {final_fds}");
 }
 
 #[cfg(feature = "test-endpoint")]
@@ -5982,6 +6067,88 @@ fn a_draw_declined_from_a_left_board_is_kept_where_it_is_reopened() {
     let reply = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 902)).unwrap();
     let posted = lichess.requests().iter().any(|request| request == YES);
     assert!(!posted, "an Accept on a board left showing a declined offer posted our own offer: {reply}");
+}
+
+/// A gift of time and then a draw decline sent from a board, each answered
+/// once it is left and no board of that game is open: the answers are kept
+/// for the account, so the board opened again from a snapshot taken before
+/// them offers no gift Lichess refused for the token's scope, and shows no
+/// offer Lichess took the decline of (it streams no decline).
+#[cfg(feature = "test-endpoint")]
+fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
+    let moves = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    let (lichess, mut frontend, board) = signed_in_board("left-no-board", &moves, human());
+    assert_eq!(board.last["can_give_time"], true, "{}", board.last);
+    const GIFT: &str = "POST /api/round/g1/add-time/20";
+    const DECLINE: &str = "POST /api/board/game/g1/draw/false";
+    lichess.route(GIFT, 403, json!({"error": "Missing scope: challenge:write"}));
+    lichess.route(DECLINE, 200, json!({"ok": true}));
+    // Each answer lands with no board open, then the board opens again.
+    let left_answer = |frontend: &mut Frontend, key: &str, bdraw: bool| -> Value {
+        lichess.wait_for_request(key);
+        frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+        wait_for_the_board_stream_closed(&lichess);
+        lichess.release(key);
+        let until = Instant::now() + Duration::from_millis(600);
+        let replies = frontend.read_until("the answer with no board open", |_| Instant::now() >= until);
+        assert!(!replies.iter().any(|reply| reply["type"] == "BoardState"), "{replies:#?}");
+        frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+        let mut full = game_full(&moves, human());
+        full["state"]["bdraw"] = json!(bdraw);
+        lichess.push(GAME, full);
+        let back = last_board_where(frontend, "the reopened board", &|reply| reply["game_id"] == "g1");
+        let until = Instant::now() + Duration::from_millis(400);
+        let replies = frontend.read_until("the reopened board settled", |_| Instant::now() >= until);
+        replies.iter().rfind(|reply| reply["type"] == "BoardState").cloned().unwrap_or(back)
+    };
+    lichess.hold(GIFT);
+    frontend.send(json!({"type": "AddTime", "seconds": 20, "request_id": 905, "expected_game_id": "g1"}));
+    let reopened = left_answer(&mut frontend, GIFT, false);
+    assert_eq!(reopened["can_give_time"], false, "the refused gift was kept: {reopened}");
+
+    let mut offered = game_state(&moves, "started", None);
+    offered["bdraw"] = json!(true);
+    lichess.push(GAME, offered);
+    let shown = last_board_where(&mut frontend, "the opponent's offer", &|reply| reply["draw_offered_by_opponent"] == true);
+    lichess.hold(DECLINE);
+    frontend.send(json!({
+        "type": "DrawAction", "accept": false, "offer_intent": "decline", "request_id": 906,
+        "expected_game_id": "g1", "expected_position_id": shown["position_id"],
+    }));
+    let reopened = left_answer(&mut frontend, DECLINE, true);
+    assert_eq!(reopened["draw_offered_by_opponent"], false, "the decline was kept: {reopened}");
+}
+
+/// An arena berserk sent from a board since left, answered with no board of
+/// that game open: the board opened again from a snapshot taken before it
+/// landed offers berserk no more, as Lichess took it.
+#[cfg(feature = "test-endpoint")]
+fn a_berserk_from_a_left_board_is_kept_where_it_is_reopened() {
+    let (lichess, mut frontend) = signed_in("left-berserk");
+    let mut full = game_full(&[], human());
+    full["tournamentId"] = json!("arena1");
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full.clone());
+    let mut board = BoardModel::default();
+    board.read(&mut frontend, "the arena board", 0);
+    assert_eq!(board.last["can_berserk"], true, "{}", board.last);
+    const BERSERK: &str = "POST /api/board/game/g1/berserk";
+    lichess.route(BERSERK, 200, json!({"ok": true}));
+    lichess.hold(BERSERK);
+    frontend.send(json!({"type": "Berserk", "request_id": 907, "expected_game_id": "g1"}));
+    lichess.wait_for_request(BERSERK);
+    frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
+    wait_for_the_board_stream_closed(&lichess);
+    lichess.release(BERSERK);
+    let until = Instant::now() + Duration::from_millis(600);
+    frontend.read_until("the berserk's answer with no board open", |_| Instant::now() >= until);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    lichess.push(GAME, full);
+    let back = last_board_where(&mut frontend, "the reopened board", &|reply| reply["game_id"] == "g1");
+    let until = Instant::now() + Duration::from_millis(400);
+    let replies = frontend.read_until("the reopened board settled", |_| Instant::now() >= until);
+    let latest = replies.iter().rfind(|reply| reply["type"] == "BoardState").cloned().unwrap_or(back);
+    assert_eq!(latest["can_berserk"], false, "the berserk was kept: {latest}");
 }
 
 /// A takeback offer from a board since left whose connection drops once
