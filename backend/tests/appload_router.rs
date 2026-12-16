@@ -1114,6 +1114,24 @@ fn a_rate_limited_move_says_to_wait_and_is_not_retried() {
     assert!(waits[1] <= waits[0] && waits[1] > 100_000, "the second try reports what is left: {waits:?}");
     let posted = lichess.requests().iter().filter(|request| request.contains("/move/")).count();
     assert_eq!(posted, 1, "the wait is kept on the tablet: {:#?}", lichess.requests());
+
+    // Game actions have their own wait: a rate-limited resignation is Lichess's
+    // refusal, and a second one is held on the tablet, marked as held.
+    const RESIGN: &str = "POST /api/board/game/g1/resign";
+    lichess.route_with_headers(RESIGN, 429, json!({"error": "Too many requests"}), &[("retry-after", "90")]);
+    let mut refusals = Vec::new();
+    for request_id in [92, 93] {
+        frontend.send(json!({"type": "Resign", "request_id": request_id, "expected_game_id": "g1"}));
+        let failed = |reply: &Value| reply["type"] == "GameActionFailed" && reply["request_id"] == request_id;
+        let replies = frontend.read_until("the rate-limited resignation", |replies| replies.iter().any(failed));
+        let refusal = replies.into_iter().find(failed).unwrap();
+        assert_eq!(refusal["message"], "Lichess is limiting game actions. Wait before trying again.", "{refusal}");
+        assert!(refusal["retry_after_ms"].as_u64().is_some_and(|wait| wait > 80_000), "{refusal}");
+        refusals.push(refusal);
+    }
+    assert!(refusals[0].get("held").is_none(), "Lichess refused the first: {}", refusals[0]);
+    assert_eq!(refusals[1]["held"], true, "the tablet held the second: {}", refusals[1]);
+    assert_eq!(lichess.requests().iter().filter(|request| *request == RESIGN).count(), 1, "{:#?}", lichess.requests());
 }
 
 /// A real-time seek stays open at Lichess while the tablet waits. One is
