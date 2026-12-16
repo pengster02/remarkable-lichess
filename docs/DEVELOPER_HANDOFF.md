@@ -1012,11 +1012,16 @@ Minimum emulator smoke test:
   is withdrawn from Home or the three hours pass. It is also kept in the
   config folder's `lost-challenges.json` (`lost_challenges.rs`: account, row
   and the wall-clock time it was lost), so the same account's next sign-in
-  within the three hours lists it again and resumes the withdrawal; another
-  account's sign-in leaves it on disk until then. A token without
-  `challenge:read` gets the withdrawal too (lila's `/show` refuses it, so
-  the cancel goes without the status read), but Home shows no sent
-  challenges for it, only the refused read. lila lists by
+  lists it again and resumes the withdrawal; another account's sign-in
+  leaves it on disk. A record lasts two days by the wall clock
+  (`LOST_CHALLENGE_DISK_LIFETIME`), not three hours, since a tablet's clock
+  can be wrong until it syncs: one older than three hours is listed and asked
+  about once more, counted from the sign-in, and Lichess's answer (it no
+  longer has an expired one) settles it. A token without `challenge:read`
+  gets the withdrawal too: lila's `/show` refuses it, so the backend reads
+  the account's games in progress (`/api/account/playing`) instead and
+  cancels unless the challenge's game is among them. Home shows no sent
+  challenges for such a token, only the refused read. lila lists by
   `challenger.id`, so a link from New game (`/api/challenge/open`, made with
   no challenger) never shows; a link made on the website does, as `open`.
   They show
