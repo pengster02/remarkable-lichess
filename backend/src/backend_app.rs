@@ -6773,7 +6773,7 @@ async fn read_game_rules(
     }
     let mut unread = Unread(Some((games.clone(), game_id.clone())));
     let failed = |error: &dyn std::fmt::Display| log::debug!("couldn't read game {game_id}'s rules: {error}");
-    let mut lines = match client.stream_lines(&format!("/api/stream/game/{game_id}")).await {
+    let mut lines = match client.stream_public_game(&game_id).await {
         Ok(lines) => lines,
         Err(error) => return failed(&error),
     };
@@ -6935,7 +6935,7 @@ fn spawn_game_stream(
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             }
             let mut received_for = Duration::ZERO;
-            let response = client.stream_lines(&format!("/api/board/game/stream/{}", game_id)).await;
+            let response = client.stream_game(&game_id).await;
             if let Err(error) = &response {
                 if is_unauthorized(error) {
                     report_account_rejection(&replier, &account.credential_rejected);

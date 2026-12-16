@@ -491,7 +491,8 @@ lichess.org and its opening explorer:
   unknown ending, Home and game-stream outages that are waited out, an
   account-stream outage, a limit on that stream that holds only its own
   account, and a token revoked while it reconnects or before a move or any
-  other request, an aborted game Lichess has since removed, a game that ended
+  other request, an aborted game Lichess has since removed, a game or
+  challenge id Lichess could not have made (refused unsent), a game that ended
   while the board was away or that the account stream reported as over while
   the board reconnects, and action and Home waits that a reloaded screen is
   told about.

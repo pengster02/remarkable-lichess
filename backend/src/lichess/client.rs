@@ -143,6 +143,23 @@ impl std::fmt::Display for HttpResponseError {
 
 impl std::error::Error for HttpResponseError {}
 
+/// lila's game, challenge and tournament ids are letters and digits (a
+/// game's full id adds the player's four). An id goes into a path as it is,
+/// and URL parsing resolves dot segments and starts a query at `?`: one with
+/// anything else would reach another route. It is refused unsent, as Lichess
+/// answers an id it has nothing for.
+fn lichess_id<'a>(context: &str, id: &'a str) -> Result<&'a str> {
+    if (1..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Ok(id);
+    }
+    Err(HttpResponseError {
+        status: reqwest::StatusCode::NOT_FOUND,
+        context: format!("{context} (not a Lichess id, not sent)"),
+        reason: None,
+        retry_after: None,
+    }.into())
+}
+
 // Typed so the screen can name the cause; the log keeps the request context.
 #[derive(Debug)]
 struct HeadersTimeout {
@@ -993,10 +1010,12 @@ impl LichessClient {
     }
 
     pub async fn make_move(&self, game_id: &str, uci: &str) -> Result<()> {
+        let game_id = lichess_id("make_move", game_id)?;
         self.post_with_service_wait("make_move", &format!("/api/board/game/{game_id}/move/{uci}")).await
     }
 
     pub async fn resign(&self, game_id: &str) -> Result<()> {
+        let game_id = lichess_id("resign", game_id)?;
         self.post_with_service_wait("resign", &format!("/api/board/game/{game_id}/resign")).await
     }
 
@@ -1004,25 +1023,30 @@ impl LichessClient {
     /// responding to the opponent's (accept=true to take it, false to decline) --
     /// confirmed against lichess-org/api's `api-board-game-gameId-draw-accept.yaml`.
     pub async fn draw(&self, game_id: &str, accept: bool) -> Result<()> {
+        let game_id = lichess_id("draw", game_id)?;
         self.post_with_service_wait("draw", &format!("/api/board/game/{game_id}/draw/{accept}")).await
     }
 
     /// Offer/accept/decline takeback -- same offer-or-respond split as `draw`.
     pub async fn takeback(&self, game_id: &str, accept: bool) -> Result<()> {
+        let game_id = lichess_id("takeback", game_id)?;
         self.post_with_service_wait("takeback", &format!("/api/board/game/{game_id}/takeback/{accept}")).await
     }
 
     /// Only legal before either side has made a move; Lichess itself rejects a
     /// late abort rather than us trying to replicate that rule client-side.
     pub async fn abort(&self, game_id: &str) -> Result<()> {
+        let game_id = lichess_id("abort", game_id)?;
         self.post_with_service_wait("abort", &format!("/api/board/game/{game_id}/abort")).await
     }
 
     pub async fn berserk(&self, game_id: &str) -> Result<()> {
+        let game_id = lichess_id("berserk", game_id)?;
         self.post_with_service_wait("berserk", &format!("/api/board/game/{game_id}/berserk")).await
     }
 
     pub async fn add_time(&self, game_id: &str, seconds: u32) -> Result<()> {
+        let game_id = lichess_id("add_time", game_id)?;
         self.post_with_service_wait("add_time", &format!("/api/round/{game_id}/add-time/{seconds}")).await
     }
 
@@ -1030,11 +1054,13 @@ impl LichessClient {
     /// its `claimWinInSeconds` has elapsed -- same "let the server be the
     /// authority" approach as `abort`, rather than running a local countdown.
     pub async fn claim_victory(&self, game_id: &str) -> Result<()> {
+        let game_id = lichess_id("claim_victory", game_id)?;
         self.post_with_service_wait("claim_victory", &format!("/api/board/game/{game_id}/claim-victory")).await
     }
 
     /// Only legal after Lichess reports that the opponent has left.
     pub async fn claim_draw(&self, game_id: &str) -> Result<()> {
+        let game_id = lichess_id("claim_draw", game_id)?;
         self.post_with_service_wait("claim_draw", &format!("/api/board/game/{game_id}/claim-draw")).await
     }
 
@@ -1044,6 +1070,7 @@ impl LichessClient {
     /// Lichess accepts it after the game has ended too. Taking a `ChatPreset`
     /// keeps any other text, and the spectator room, out of reach.
     pub async fn write_player_chat(&self, game_id: &str, preset: ChatPreset) -> Result<()> {
+        let game_id = lichess_id("chat", game_id)?;
         self.send_with_service_wait("chat", self.no_redirect_http.post(format!("{}/api/board/game/{game_id}/chat", self.base_url))
             .form(&[("room", "player"), ("text", preset.text())]))
             .await.map(drop)
@@ -1060,6 +1087,7 @@ impl LichessClient {
     }
 
     pub async fn get_challenge_terms(&self, id: &str) -> Result<ChallengeTerms> {
+        let id = lichess_id("get_challenge_terms", id)?;
         let mut url = reqwest::Url::parse(&self.base_url)?;
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "challenge", id, "show"]);
@@ -1079,6 +1107,7 @@ impl LichessClient {
             #[serde(default)]
             berserkable: bool,
         }
+        let id = lichess_id("get_arena_berserkable", id)?;
         let mut url = reqwest::Url::parse(&self.base_url)?;
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "tournament", id]);
@@ -1089,12 +1118,14 @@ impl LichessClient {
     }
 
     pub async fn accept_challenge(&self, id: &str) -> Result<()> {
+        let id = lichess_id("accept_challenge", id)?;
         self.post_with_service_wait("accept_challenge", &format!("/api/challenge/{id}/accept")).await
     }
 
     /// `reason` tells the challenger why, in their language (lichess-org/api
     /// api-challenge-challengeId-decline.yaml); without one Lichess says "generic".
     pub async fn decline_challenge(&self, id: &str, reason: Option<DeclineReason>) -> Result<()> {
+        let id = lichess_id("decline_challenge", id)?;
         let request = self.no_redirect_http.post(format!("{}/api/challenge/{id}/decline", self.base_url));
         let request = match reason {
             Some(reason) => request.form(&[("reason", reason.as_str())]),
@@ -1268,6 +1299,22 @@ impl LichessClient {
                 .form(&form))
             .await?;
         Ok(resp.json::<ChallengeOpenJson>().await?)
+    }
+
+    /// The Board API's stream of one of the player's games.
+    pub async fn stream_game(
+        &self,
+        game_id: &str,
+    ) -> Result<std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>> {
+        self.stream_lines(&format!("/api/board/game/stream/{}", lichess_id("game_stream", game_id)?)).await
+    }
+
+    /// Any game's public stream, which carries its rules.
+    pub async fn stream_public_game(
+        &self,
+        game_id: &str,
+    ) -> Result<std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>> {
+        self.stream_lines(&format!("/api/stream/game/{}", lichess_id("public_game_stream", game_id)?)).await
     }
 
     pub async fn stream_lines(
@@ -1625,6 +1672,43 @@ mod tests {
             let error = client.make_move(&game, "e2e4").await.unwrap_err();
             assert_eq!(user_facing_reason(&error), expected, "{error}");
         }
+    }
+
+    // An id goes into the path as it is, and URL parsing resolves dot
+    // segments and starts a query at `?`: one that is not a lila id would
+    // reach another route.
+    #[tokio::test]
+    async fn ids_that_would_reach_another_route_are_refused_unsent() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .mount(&server).await;
+        let client = LichessClient::with_base_url("tok".into(), server.uri());
+        let preset = ChatPreset::parse("Hello").unwrap();
+        let long = "a".repeat(33);
+        for id in ["x/../../board/seek?", "../../account", "a?b", "a#b", "a%2Fb", "", "g1.", "é", long.as_str()] {
+            let failures = [
+                client.make_move(id, "e2e4").await.err(), client.resign(id).await.err(),
+                client.draw(id, true).await.err(), client.takeback(id, false).await.err(),
+                client.abort(id).await.err(), client.berserk(id).await.err(),
+                client.add_time(id, 15).await.err(), client.claim_victory(id).await.err(),
+                client.claim_draw(id).await.err(), client.write_player_chat(id, preset).await.err(),
+                client.accept_challenge(id).await.err(), client.decline_challenge(id, None).await.err(),
+                client.stream_game(id).await.err(), client.stream_public_game(id).await.err(),
+                client.get_challenge_terms(id).await.err(),
+                client.get_arena_berserkable(id).await.err(),
+            ];
+            for failure in failures {
+                let failure = failure.unwrap_or_else(|| panic!("{id:?} is refused"));
+                assert_eq!(user_facing_reason(&failure), "Lichess couldn't find it.", "{failure:#}");
+            }
+        }
+        assert!(server.received_requests().await.unwrap().is_empty(), "nothing reaches Lichess");
+        // The ids lila makes, and the test ids beside them, still go out.
+        for id in ["abcd1234", "abcd1234WXYZ", "g1"] {
+            client.resign(id).await.unwrap();
+            client.accept_challenge(id).await.unwrap();
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 6);
     }
 
     // Home and sign-in keep connection advice, and the offline state, for a
