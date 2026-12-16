@@ -119,6 +119,9 @@ fn invalid(message: &str) -> io::Error {
 
 fn path(config_dir: &Path, account_id: &str, game_id: &str) -> PathBuf {
     // Per-game hashes avoid exposing identifiers in paths or rewriting an account-wide file.
+    // A build rewrites a ledger whole, dropping fields it does not know, and
+    // sets aside one it cannot read (larger, or with moves it refuses), so a
+    // format an older build would read wrongly belongs in a new folder (v2).
     let mut key = Sha256::new();
     key.update((account_id.len() as u64).to_be_bytes());
     key.update(account_id.as_bytes());
