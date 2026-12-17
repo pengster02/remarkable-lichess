@@ -7,7 +7,8 @@ to lichess.org, and any token is accepted; signing out (DELETE /api/token)
 is answered 204, as lila answers a revoked token.
 
 One made-up account, "Me", plays one rapid game, StandIn1, as White against
-"Opp", served on the routes the router harness's `signed_in` fixture serves
+"Opp" (as Black with PLAYER_COLOR=black, Opp then moving first), served on
+the routes the router harness's `signed_in` fixture serves
 (see docs/DEVELOPER_HANDOFF.md), and exported for Review as lila's JSON game
 export does (moves in SAN). Opp answers each move after REPLY_AFTER seconds
 with a legal move picked by python-chess. Every request is logged to stdout;
@@ -76,10 +77,13 @@ As on Lichess:
   sent and answered after PAIR_AFTER seconds as CHALLENGE_ANSWER says
   (accept, the default, or decline), unless the app cancels it first.
   A sent challenge is listed with the terms asked, as lila lists it (its
-  timeControl, "show" such as "1.5+3", and speed). Whatever was asked, the
-  game is unrated, with the player White, on the CLOCK below; it is
-  StandIn1 (StandIn2 for the run's second game, and so on), or an accepted
-  challenge's ID, as lila gives a challenge's game the challenge's ID. It plays one game at a time, and one per run unless
+  timeControl, "show" such as "1.5+3", and speed). Whatever else was asked,
+  the game is unrated, on the CLOCK below, with the player on the side the
+  request asked for (White when it left the side to Lichess, so a Rematch,
+  which asks for the other side, swaps), and Opp moving first when the
+  player has Black. It is StandIn1 (StandIn2 for the run's second game, and
+  so on), or an accepted challenge's ID, as lila gives a challenge's game
+  the challenge's ID. It plays one game at a time, and one per run unless
   GAMES says how many: a request while a game is on, or once they are all
   played, is refused, and the log shows its terms. Once a game is over, the
   next request (a Rematch, say) starts the next game, which plays as the
@@ -104,7 +108,8 @@ As on Lichess:
   a mate can be set up either way. OPPONENT_RESIGNS (a ply count) has Opp
   resign instead of moving once the game reaches that ply.
 - FEN (a position with White to move, such as "7k/P7/8/8/8/8/8/K7 w - - 0
-  1") starts the game there, as lila's fromPosition: gameFull's initialFen,
+  1"; Opp's move first when the player has Black) starts the game there,
+  as lila's fromPosition: gameFull's initialFen,
   the From Position variant wherever the game is listed, and the export's
   initialFen with its moves in SAN from that position. Stalemate, bare
   kings and fifty moves without a capture or pawn move end it as lila does
@@ -209,6 +214,13 @@ LOST_AFTER = 1.0
 
 # scalachess Clock.Config.limitString for the starts below a minute and 90 s.
 LIMIT_GLYPHS = {15: "¼", 30: "½", 45: "¾", 90: "1.5"}
+
+
+def asked_color(form):
+    """The side a seek, challenge or computer game asked for: white, black
+    or random."""
+    color = form.get("color", ["random"])[0]
+    return color if color in ("white", "black") else "random"
 
 
 def time_control(form):
@@ -397,8 +409,8 @@ class Game:
     def __init__(self, environ=os.environ):
         self.lock = threading.Lock()
         # A game from a position (lila's fromPosition) when FEN is given,
-        # or Chess960 from FEN's starting position. The player has White, so
-        # White moves first in it.
+        # or Chess960 from FEN's starting position, with White to move: the
+        # player's move, or Opp's when the player has Black.
         self.chess960 = environ.get("VARIANT") == "chess960"
         if environ.get("VARIANT") not in (None, "", "chess960"):
             raise ValueError(f"VARIANT: {environ.get('VARIANT')} is not chess960")
@@ -460,6 +472,12 @@ class Game:
             start_ms = self.limit * 1000 - min(10_000, self.limit * 100)
         self.start_ms = start_ms
         self.fresh()
+        # The side the player has in the game the run starts with.
+        color = environ.get("PLAYER_COLOR") or "white"
+        if color not in ("white", "black"):
+            raise ValueError(f"PLAYER_COLOR: {color} is neither white nor black")
+        if self.started:
+            self.me = chess.BLACK if color == "black" else chess.WHITE
         if self.days and self.started:
             self.start_turn()
         resigns = environ.get("OPPONENT_RESIGNS")
@@ -480,11 +498,16 @@ class Game:
             withdrawal.daemon = True
             withdrawal.start()
         self.seek_withdrawn = threading.Event()
+        if self.started:
+            self.opens_as_black()
 
     def fresh(self):
         """A game's own state as it begins (lock held): the board, the
         clocks, the player room, and what Opp says and offers at which ply."""
         environ = self.environ
+        # The player's colour; Opp has the other. start() sets it from what
+        # was asked.
+        self.me = chess.WHITE
         self.board = self.start_board()
         self.moves = []
         self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
@@ -539,6 +562,28 @@ class Game:
         self.board_ends = {}
         self.fresh()
 
+    @property
+    def opp(self):
+        return not self.me
+
+    @staticmethod
+    def side(color):
+        """A colour as lila's JSON names it."""
+        return "white" if color == chess.WHITE else "black"
+
+    def flag(self, color, kind):
+        """lila's offer flag for a side: wdraw, btakeback and so on."""
+        return self.side(color)[0] + kind
+
+    def says_as(self, color, text):
+        """lila's system line for a side's offer or answer, such as "White
+        offers draw" (lock held)."""
+        self.system_says(f"{self.side(color).title()} {text}")
+
+    def player_moves(self):
+        """How many moves the player has made."""
+        return (len(self.moves) + (self.me == chess.WHITE)) // 2
+
     def start_board(self):
         # A Chess960 board lists and takes a castle as the king onto its rook.
         return chess.Board(self.initial_fen or chess.STARTING_FEN, chess960=self.chess960)
@@ -570,11 +615,11 @@ class Game:
         return {"type": "gameFull", "id": self.id, "rated": False, "variant": self.variant(),
                 "speed": self.speed, "perf": {"name": PERF_NAMES[self.speed]}, "createdAt": self.created_at,
                 **self.terms(self.limit and {"initial": self.limit * 1000, "increment": self.increment * 1000}),
-                "white": {"id": "me", "name": "Me", "rating": 1605}, "black": self.opponent(),
+                self.side(self.me): {"id": "me", "name": "Me", "rating": 1605}, self.side(self.opp): self.opponent(),
                 "initialFen": self.initial_fen or "startpos", "state": self.state_line()}
 
     def opponent(self):
-        """Black as gameFull names it: Opp, or the computer at its level."""
+        """Opp as gameFull names it: Opp, or the computer at its level."""
         return {"aiLevel": self.ai_level} if self.ai_level else {"id": "opp", "name": "Opp", "rating": 1580}
 
     def export(self):
@@ -584,11 +629,12 @@ class Game:
             move = chess.Move.from_uci(uci)
             sans.append(board.san(move))
             board.push(move)
-        black = ({"aiLevel": self.ai_level} if self.ai_level
-                 else {"user": {"name": "Opp", "id": "opp"}, "rating": 1580})
+        them = ({"aiLevel": self.ai_level} if self.ai_level
+                else {"user": {"name": "Opp", "id": "opp"}, "rating": 1580})
         game = {"id": self.id, "rated": False, "variant": self.variant()["key"], "speed": self.speed, "perf": self.speed,
                 "createdAt": self.created_at, "status": self.status, "source": self.source,
-                "players": {"white": {"user": {"name": "Me", "id": "me"}, "rating": 1605}, "black": black},
+                "players": {self.side(self.me): {"user": {"name": "Me", "id": "me"}, "rating": 1605},
+                            self.side(self.opp): them},
                 "moves": " ".join(sans), **self.terms(self.limit and {
                     "initial": self.limit, "increment": self.increment,
                     "totalTime": self.limit + 40 * self.increment})}
@@ -603,9 +649,11 @@ class Game:
         as lila's ndjson export lists them, its filters applied."""
         rows = [] if not self.started or self.status == "started" else [self.history_row()]
         rows += [past["row"] for past in reversed(list(self.past.values()))]
-        wanted = {"rated": "false", "color": "white"}
-        if any(key in query and query[key][0] != value for key, value in wanted.items()):
+        if "rated" in query and query["rated"][0] != "false":
             return []
+        if "color" in query:
+            rows = [row for row in rows
+                    if row["players"].get(query["color"][0], {}).get("user", {}).get("id") == "me"]
         if "until" in query:
             rows = [row for row in rows if row["createdAt"] < int(query["until"][0])]
         return rows
@@ -630,38 +678,49 @@ class Game:
         opponent = ({"id": None, "username": f"A.I. level {self.ai_level}", "ai": self.ai_level} if self.ai_level
                     else {"id": "opp", "username": "Opp", "rating": 1580})
         return {
-            "gameId": self.id, "fullId": self.id + "abcd", "color": "white", "fen": self.board.fen(),
-            "hasMoved": bool(self.moves), "isMyTurn": self.board.turn == chess.WHITE,
+            "gameId": self.id, "fullId": self.id + "abcd", "color": self.side(self.me), "fen": self.board.fen(),
+            "hasMoved": bool(self.moves), "isMyTurn": self.board.turn == self.me,
             "lastMove": self.moves[-1] if self.moves else "", "perf": self.speed, "speed": self.speed, "rated": False,
-            "secondsLeft": self.time_left(chess.WHITE) // 1000, "source": self.source, "variant": self.variant(),
+            "secondsLeft": self.time_left(self.me) // 1000, "source": self.source, "variant": self.variant(),
             "opponent": opponent}
 
-    def start(self, source, ai_level=None, game_id=None):
+    def start(self, source, ai_level=None, game_id=None, color="white"):
         """Starts the game as New game asked, announced on the event stream:
         on the ID given (an accepted challenge's), or StandIn and its number
-        in the run, so no two games share one."""
+        in the run, so no two games share one; with the player on the side
+        asked (White if Lichess was left to pick), and Opp's first move
+        coming once the player has Black."""
         with self.lock:
             if self.started:
                 self.roll_over()
             game_id = game_id or f"StandIn{len(self.past) + 1}"
             self.started, self.source, self.ai_level, self.id = True, source, ai_level, game_id
+            self.me = chess.BLACK if color == "black" else chess.WHITE
             if self.days:
                 self.start_turn()
             self.push(EVENT_STREAM, {"type": "gameStart", "game": dict(
                 self.listed(), id=self.id, compat={"board": True, "bot": False},
                 status={"id": 20, "name": "started"})})
-        print(f"game starts from {source}" + (f" against level {ai_level}" if ai_level else ""), flush=True)
+        print(f"game starts from {source}" + (f" against level {ai_level}" if ai_level else "") +
+              f", the player {self.side(self.me)}", flush=True)
+        self.opens_as_black()
+
+    def opens_as_black(self):
+        """Opp's first move, when the player has Black."""
+        if self.me == chess.BLACK:
+            threading.Thread(target=self.opponent_reply, daemon=True).start()
 
     def challenge(self, username, form):
         """A challenge from the player, as lila's challenge JSON, with the
         terms the form asked for."""
         self.challenges_sent += 1
         terms, speed = time_control(form)
+        color = asked_color(form)
         return {"id": f"Chal{self.challenges_sent:04d}", "url": "http://127.0.0.1/challenge",
                 "status": "created", "challenger": {"id": "me", "name": "Me", "rating": 1605},
                 "destUser": {"id": username.lower(), "name": username, "rating": 1580},
                 "variant": {"key": "standard", "name": "Standard"}, "rated": False, "speed": speed,
-                "timeControl": terms, "color": "white", "finalColor": "white",
+                "timeControl": terms, "color": color, "finalColor": "black" if color == "black" else "white",
                 "perf": {"name": PERF_NAMES[speed]}}
 
     def incoming_challenge(self):
@@ -806,7 +865,7 @@ class Game:
             self.finish("outoftime", "black" if color == chess.WHITE else "white")
             self.times[color] = 0
             self.push_state()
-        print(f"{'player' if color == chess.WHITE else 'opponent'} runs out of time", flush=True)
+        print(f"{'player' if color == self.me else 'opponent'} runs out of time", flush=True)
 
     def finish_if_over(self):
         if self.board.is_checkmate():
@@ -824,7 +883,7 @@ class Game:
         self.board.push(move)
         self.moves.append(move.uci())
         # A move declines what Opp offered.
-        self.flags["bdraw"] = self.flags["btakeback"] = False
+        self.flags[self.flag(self.opp, "draw")] = self.flags[self.flag(self.opp, "takeback")] = False
         self.finish_if_over()
         self.start_turn()
         return self.after_player_move if self.status == "started" else None
@@ -841,7 +900,8 @@ class Game:
 
     def act(self, command):
         """Carries out a game action (lock held): returns (refusal, after)."""
-        if command in ("draw/yes", "draw/true") and self.flags["bdraw"]:
+        mine, theirs = (lambda kind: self.flag(self.me, kind)), (lambda kind: self.flag(self.opp, kind))
+        if command in ("draw/yes", "draw/true") and self.flags[theirs("draw")]:
             self.system_says("Draw offer accepted")
             self.finish("draw")
             print("player accepts the draw", flush=True)
@@ -854,42 +914,42 @@ class Game:
                 self.finish("draw")
                 print("player claims threefold repetition", flush=True)
                 return None, None
-            if not self.flags["wdraw"]:
-                self.system_says("White offers draw")
-            self.flags["wdraw"] = True
+            if not self.flags[mine("draw")]:
+                self.says_as(self.me, "offers draw")
+            self.flags[mine("draw")] = True
             return None, None
         if command in ("draw/no", "draw/false"):
             # lila's Drawer.no withdraws the player's own offer, or declines
             # Opp's, which it says in the chat.
-            if self.flags["bdraw"]:
-                self.system_says("White declines draw")
-            self.flags["wdraw"] = self.flags["bdraw"] = False
+            if self.flags[theirs("draw")]:
+                self.says_as(self.me, "declines draw")
+            self.flags[mine("draw")] = self.flags[theirs("draw")] = False
             return None, None
-        if command in ("takeback/yes", "takeback/true") and self.flags["btakeback"]:
+        if command in ("takeback/yes", "takeback/true") and self.flags[theirs("takeback")]:
             # Back over Opp's move, which Opp then plays again.
-            self.flags["btakeback"] = False
-            self.system_says("White accepts takeback")
+            self.flags[theirs("takeback")] = False
+            self.says_as(self.me, "accepts takeback")
             self.board.pop()
             self.moves.pop()
             self.start_turn()
             print(f"player accepts the takeback; moves now {' '.join(self.moves) or '-'}", flush=True)
             return None, self.after_player_move
         if command in ("takeback/yes", "takeback/true"):
-            if not self.moves:
+            if not self.player_moves():
                 return "No move to take back", None
             if self.ai_level:
                 # lila's Takebacker asks the computer nothing: back to the
                 # player's turn at once.
                 self.take_back()
-                self.system_says("Black accepts takeback")
+                self.says_as(self.opp, "accepts takeback")
                 print(f"taken back against the computer; moves now {' '.join(self.moves) or '-'}", flush=True)
                 return None, None
-            self.flags["wtakeback"] = True
+            self.flags[mine("takeback")] = True
             return None, lambda: threading.Thread(target=self.answer_takeback, daemon=True).start()
         if command in ("takeback/no", "takeback/false"):
             # As Takebacker.no: a withdrawal of the player's own proposal
             # leaves Opp nothing to answer.
-            self.flags["wtakeback"] = self.flags["btakeback"] = False
+            self.flags[mine("takeback")] = self.flags[theirs("takeback")] = False
             return None, None
         if command == "abort":
             # lila Game.abortable: before each side has moved.
@@ -898,17 +958,17 @@ class Game:
             self.finish("aborted")
             return None, None
         if command == "resign":
-            self.finish("resign", "black")
+            self.finish("resign", self.side(self.opp))
             return None, None
         # claim-victory or claim-draw.
         victory = command == "claim-victory"
         # lila: the opponent long gone and on move; Game.drawable for a draw.
-        if not self.departed or self.board.turn == chess.WHITE:
+        if not self.departed or self.board.turn == self.me:
             return REFUSED, None
         if not victory and self.early_draw_refused():
             print("claim-draw refused: noEarlyDraw before ply 60", flush=True)
             return REFUSED, None
-        self.finish("timeout", "white" if victory else None)
+        self.finish("timeout", self.side(self.me) if victory else None)
         print(f"game ends by {'claimed victory' if victory else 'claimed draw'}", flush=True)
         return None, None
 
@@ -935,7 +995,7 @@ class Game:
     def opponent_reply(self):
         time.sleep(self.reply_after)
         with self.lock:
-            if self.status != "started" or self.board.turn != chess.BLACK:
+            if self.status != "started" or self.board.turn != self.opp:
                 return
             if self.resigns_at is not None and len(self.moves) >= self.resigns_at:
                 # A line for this ply goes first, as a "gg" typed before
@@ -943,7 +1003,7 @@ class Game:
                 saying = self.sayings.pop(len(self.moves), None)
                 if saying:
                     self.opp_says(saying)
-                self.finish("resign", "white")
+                self.finish("resign", self.side(self.me))
                 self.push_state()
                 print("opponent resigns" + (f" after saying {saying!r}" if saying else ""), flush=True)
                 return
@@ -955,14 +1015,14 @@ class Game:
             self.charge()
             self.board.push(move)
             self.moves.append(move.uci())
-            self.flags["wdraw"] = False
+            self.flags[self.flag(self.me, "draw")] = False
             self.finish_if_over()
             self.start_turn()
             offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
             if offer:
-                self.flags["b" + offer] = True
+                self.flags[self.flag(self.opp, offer)] = True
                 if offer == "draw":
-                    self.system_says("Black offers draw")
+                    self.says_as(self.opp, "offers draw")
             saying = self.sayings.pop(len(self.moves), None)
             # A move that ends the game ends the stream with it, so its line
             # goes first, typed just before the move; any other follows it.
@@ -997,7 +1057,7 @@ class Game:
 
     def take_back(self):
         """Back to before the player's last move, Opp's reply included."""
-        count = 2 if self.board.turn == chess.WHITE and len(self.moves) >= 2 else 1
+        count = 2 if self.board.turn == self.me and len(self.moves) >= 2 else 1
         for _ in range(count):
             self.board.pop()
             self.moves.pop()
@@ -1006,13 +1066,13 @@ class Game:
     def answer_takeback(self):
         time.sleep(self.answer_after)
         with self.lock:
-            if not self.flags["wtakeback"]:
+            if not self.flags[self.flag(self.me, "takeback")]:
                 return
             answer = self.answers.pop(0) if self.answers else "no"
-            self.flags["wtakeback"] = False
+            self.flags[self.flag(self.me, "takeback")] = False
             if answer == "yes":
                 self.take_back()
-                self.system_says("Black accepts takeback")
+                self.says_as(self.opp, "accepts takeback")
             self.push_state()
         print(f"opponent answers takeback {answer}; moves now {' '.join(self.moves) or '-'}", flush=True)
 
@@ -1204,7 +1264,8 @@ class Handler(BaseHTTPRequestHandler):
                 post()
                 return not self.reply(200, {"id": "Seek0001"})
             if game.create_failures:
-                return not self.fail(game.create_failures.pop(0), "seek", lambda: game.start("lobby"))
+                return not self.fail(game.create_failures.pop(0), "seek",
+                                     lambda: game.start("lobby", color=asked_color(form)))
             game.seek_withdrawn.clear()
             print(f"seek posted for {form.get('time', ['?'])[0]}+{form.get('increment', ['?'])[0]}", flush=True)
 
@@ -1212,20 +1273,21 @@ class Handler(BaseHTTPRequestHandler):
                 if withdrawn:
                     print("seek withdrawn", flush=True)
                 else:
-                    game.start("lobby")
+                    game.start("lobby", color=asked_color(form))
                 return []
             return not self.hold(None, game.seek_withdrawn.is_set, pair, lambda: None)
         if user == "ai":
             level = int(form.get("level", ["1"])[0])
             print(f"computer game asked for at level {level}, {terms}", flush=True)
             if game.create_failures:
-                return not self.fail(game.create_failures.pop(0), "computer game", lambda: game.start("ai", level))
-            game.start("ai", level)
+                return not self.fail(game.create_failures.pop(0), "computer game",
+                                     lambda: game.start("ai", level, color=asked_color(form)))
+            game.start("ai", level, color=asked_color(form))
             return not self.reply(201, {
                 "id": game.id, "fullId": game.id + "abcd", "variant": game.variant(),
                 "speed": game.speed, "perf": game.speed, "rated": False, "fen": game.start_board().fen(), "turns": 0,
                 "source": "ai", "status": {"id": 20, "name": "started"}, "createdAt": game.created_at,
-                "player": "white"})
+                "player": game.side(game.me)})
         if user == "open":
             return not self.reply(404, {"error": "Not found"})
         failure = game.create_failures.pop(0) if game.create_failures else None
@@ -1248,7 +1310,7 @@ class Handler(BaseHTTPRequestHandler):
                 return [{"done": "canceled"}]
             print(f"{user} answers {challenge['id']}: {game.challenge_answer}", flush=True)
             if game.challenge_answer == "accept":
-                game.start("friend", game_id=challenge["id"])
+                game.start("friend", game_id=challenge["id"], color=challenge["finalColor"])
                 return [{"done": "accepted"}]
             with game.lock:
                 game.push(EVENT_STREAM, {"type": "challengeDeclined", "challenge": dict(
@@ -1409,7 +1471,7 @@ class Handler(BaseHTTPRequestHandler):
             if command.startswith("move/"):
                 try:
                     move = chess.Move.from_uci(command[len("move/"):])
-                    legal = game.board.turn == chess.WHITE and move in game.board.legal_moves
+                    legal = game.board.turn == game.me and move in game.board.legal_moves
                 except ValueError:
                     legal = False
                 if not legal:
