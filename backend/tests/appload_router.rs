@@ -8533,6 +8533,8 @@ fn a_takeback_sent_from_a_left_board_holds_moves_there() {
 /// and the board left, over and over. The backend's resident memory after
 /// the first cycles stays where it was at the end: nothing grows per game
 /// visited. Run with ROUTER_SOAK=<cycles>; not part of the suite.
+/// ROUTER_SOAK_SLEEP=1 puts the tablet to sleep (simulated) once a cycle,
+/// so the connection pools are rebuilt at each wake: none may be left open.
 #[cfg(feature = "test-endpoint")]
 fn a_long_session_keeps_its_memory_flat(cycles: usize) {
     let moves = ["e2e4", "e7e5"];
@@ -8543,13 +8545,13 @@ fn a_long_session_keeps_its_memory_flat(cycles: usize) {
         status.lines().find_map(|line| line.strip_prefix("VmRSS:"))
             .and_then(|kib| kib.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).unwrap()
     };
-    let closed = || lichess.requests().iter().filter(|request| **request == format!("CLOSED GET {GAME}")).count();
     let warm = cycles.min(50);
     let mut settled_rss = 0;
     let mut settled_fds = 0;
     let open_fds = |frontend: &Frontend| {
         std::fs::read_dir(format!("/proc/{}/fd", frontend.child.id())).map_or(0, |entries| entries.count())
     };
+    let sleeps = std::env::var("ROUTER_SOAK_SLEEP").is_ok_and(|value| value == "1");
     let started = Instant::now();
     for cycle in 0..cycles {
         let mut board = resume(&lichess, &mut frontend, &moves, human());
@@ -8560,14 +8562,26 @@ fn a_long_session_keeps_its_memory_flat(cycles: usize) {
         lichess.wait_for_request("POST /api/board/game/g1/move/g1f3");
         lichess.push(GAME, game_state(&["e2e4", "e7e5", "g1f3"], "started", None));
         board.read(&mut frontend, "the move", 3);
+        if sleeps {
+            frontend.send(json!({"type": "SimulateSleep", "milliseconds": 3_000}));
+        }
         frontend.send(json!({"type": "RequestHome", "request_id": 900_000 + cycle}));
         frontend.read_until("Home", |replies| answered(replies, 900_000 + cycle as u64));
-        let closes = closed();
+        // A board frame read only after the sleep reopens the stream, so the
+        // board may be left with its stream closed and a retry pending.
+        let opens = || lichess.requests().iter().filter(|request| **request == format!("GET {GAME}")).count();
+        let (down_at_leave, opens_at_leave) = (board_stream_closed(&lichess), opens());
         frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
         let deadline = Instant::now() + Duration::from_secs(5);
-        while closed() == closes {
-            assert!(Instant::now() < deadline, "the stream is closed");
+        while !board_stream_closed(&lichess) {
+            assert!(Instant::now() < deadline, "the stream is closed (cycle {cycle}): {:#?}", lichess.requests());
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if down_at_leave {
+            // Past the first retry's wait: leaving cancelled it.
+            std::thread::sleep(Duration::from_millis(1_500));
+            assert!(board_stream_closed(&lichess) && opens() <= opens_at_leave + 1,
+                "the retry ran after the leave (cycle {cycle}): {:#?}", lichess.requests());
         }
         if cycle + 1 == warm {
             settled_rss = rss_kib(&frontend);
