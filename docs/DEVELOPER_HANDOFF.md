@@ -364,6 +364,14 @@ resident memory and open files after the first 50 cycles with the end (each
 stream wait opens a timer, so a leak shows there). A 12,000-cycle run
 grew about 0.8 MiB, levelling off: allocator settling, not a game kept per
 visit (with `MALLOC_ARENA_MAX=1` it is flat from 6,000 cycles on).
+`ROUTER_SOAK_SLEEP=1` also puts the tablet to sleep (simulated) once a
+cycle; 1,000 such cycles stayed at about 23 MB and 11 open files.
+`REAL_UPTIME=1`, run under `unshare -m` with /proc/uptime bind-mounted to a
+writable file, makes the sleeps of the router's wake scenarios (and of
+`ROUTER_SOAK_SLEEP=1`) move that file instead of the backend's test hook,
+so the backend reads them through its own uptime path; the kernel's
+boot-time timer still fires only after a real suspend (the doc comment on
+`real_uptime` in backend/tests/appload_router.rs has the commands).
 
 ```bash
 ROUTER_SOAK=5000 cargo test --features transport,test-endpoint --test appload_router
@@ -1873,6 +1881,16 @@ certificate roots in the target build, and checks that the token stays out of
 the log. The script lists the packages it needs. It does not run the QML
 frontend, the e-ink screen, AppLoad, Wi-Fi or sleep, so it does not replace
 the pass on the tablet below.
+
+The backend's own tests also run as aarch64 under qemu-user, with no
+binfmt set up, through cargo's runner (the wake timer's `CLOCK_BOOTTIME`
+tests included):
+
+```bash
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64-static -L /usr/aarch64-linux-gnu" \
+  cargo test --target aarch64-unknown-linux-gnu --features transport --lib
+```
 
 The AppLoad PC emulator runs the rest: the packaged `resources.rcc` loaded
 by AppLoad itself, with the backend on AppLoad's socket. To reach the
