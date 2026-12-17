@@ -2463,6 +2463,9 @@ pub struct LichessBackend {
     // Each account's sent chat presets, kept through sign-outs and switches:
     // `chat_presets` is the signed-in account's.
     account_chat_presets: HashMap<String, SentPresets>,
+    // Each account's game-action and chat waits, as Lichess limits each
+    // user: another account signing in does not inherit them.
+    account_game_waits: HashMap<String, (HeaderRetryCooldown, HeaderRetryCooldown)>,
     account_stream: Option<AccountStream>,
     // A task-local deadline is lost on replacement. A shared limit across stream
     // families could block a Board connection when only account events were limited.
@@ -2578,6 +2581,7 @@ impl LichessBackend {
             own_seek_hung_up: SeekHangUps::default(),
             challenge_creation_cooldown: AccountWait::default(),
             account_chat_presets: HashMap::new(),
+            account_game_waits: HashMap::new(),
             account_stream: None,
             account_stream_cooldowns: Arc::default(),
             board_read_cooldowns: BoardReadCooldowns { playing: home_games_cooldown.clone(), ..Default::default() },
@@ -2729,6 +2733,7 @@ impl LichessBackend {
         // The account's own log: a reply still on its way for another
         // account settles that account's log, not this one.
         self.chat_presets = self.account_chat_presets.entry(my_id.clone()).or_default().clone();
+        (self.game_action_cooldown, self.chat_cooldown) = self.account_game_waits.entry(my_id.clone()).or_default().clone();
         self.client = Some(client);
         self.signed_in.set(Some(my_id.clone()));
         self.my_id = Some(my_id);
@@ -5009,8 +5014,9 @@ mod challenge_board_support_tests {
 /// The tablet settings an account's Lichess preferences make: the defaults,
 /// with each preference the tablet has a setting for and a value it knows.
 /// Dark mode stays as it is: it inverts an e-ink screen, which a site theme
-/// says nothing about. So do the live clock and the extra resign guard, which
-/// Lichess has no preference for.
+/// says nothing about. So does the live clock, which Lichess has no
+/// preference for, and the extra resign guard: Lichess's confirmResign asks
+/// for the one confirmation the tablet always asks for, not a second.
 fn settings_from_account_preferences(prefs: &AccountPreferences) -> crate::settings::AppSettings {
     use crate::settings::{AutoQueen, ConfirmMoves};
     let mut settings = crate::settings::AppSettings::default();
@@ -6945,14 +6951,22 @@ mod retry_wait_sleep_tests {
 struct HeaderRetryCooldown(Arc<std::sync::Mutex<Option<RetryWait>>>);
 
 impl HeaderRetryCooldown {
+    /// Starts the wait the error asks for; the wait then in force, which is
+    /// a longer one already running if there is one.
     fn start_wait(&self, error: &anyhow::Error) -> Option<(Duration, ReadWaitReason)> {
         let wait = RetryWait::after_error(error)?;
-        self.set(wait);
-        Some((wait.duration, wait.reason))
+        Some(self.set(wait))
     }
 
-    fn set(&self, wait: RetryWait) {
-        *self.0.lock().expect("retry wait lock poisoned") = Some(wait);
+    /// A shorter wait never cuts a longer one short: two answers in flight,
+    /// a 429 then a 503 with a brief Retry-After, keep the 429's.
+    fn set(&self, wait: RetryWait) -> (Duration, ReadWaitReason) {
+        let mut slot = self.0.lock().expect("retry wait lock poisoned");
+        if let Some(running) = slot.as_ref().and_then(RetryWait::remaining).filter(|(left, _)| *left > wait.duration) {
+            return running;
+        }
+        *slot = Some(wait);
+        (wait.duration, wait.reason)
     }
 
     fn remaining(&self) -> Option<Duration> {
@@ -9876,6 +9890,20 @@ mod retry_wait_tests {
     use super::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // Two answers in flight: a 429's wait, then a 503 naming 5 seconds. The
+    // shorter does not cut the longer short, and says so; a longer one
+    // replaces it.
+    #[test]
+    fn a_shorter_wait_does_not_cut_a_longer_one_short() {
+        use ReadWaitReason::{RateLimited, Unavailable};
+        let cooldown = HeaderRetryCooldown::default();
+        assert_eq!(cooldown.set(RetryWait::new(Duration::from_secs(60), RateLimited)), (Duration::from_secs(60), RateLimited));
+        let (kept, reason) = cooldown.set(RetryWait::new(Duration::from_secs(5), Unavailable));
+        assert!(kept > Duration::from_secs(55) && reason == RateLimited, "{kept:?} {reason:?}");
+        assert_eq!(cooldown.remaining_with_reason().map(|(_, reason)| reason), Some(RateLimited));
+        assert_eq!(cooldown.set(RetryWait::new(Duration::from_secs(600), Unavailable)), (Duration::from_secs(600), Unavailable));
+    }
 
     #[tokio::test]
     async fn shared_export_cooldown_keeps_the_longer_wait_and_expires_at_the_deadline() {

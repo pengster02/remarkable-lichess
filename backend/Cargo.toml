@@ -29,6 +29,9 @@ form_urlencoded = "1.2"
 # 16 pieces a side has at most 15 * 27 + 10 legal moves, past the 270 the
 # plain list holds (see game::rules::starting_position).
 shakmaty = { version = "0.30", features = ["variant"] }
+# Unicode's own Mark category, for capping marks stacked in a chat line
+# (src/chat.rs); a hand-kept list of ranges missed whole scripts.
+unicode-normalization = "0.1"
 futures-util = "0.3"
 # OAuth PKCE (see src/lichess/oauth.rs): SHA-256 of the code_verifier, base64url
 # for it and the challenge, and OS entropy for both random secrets.

@@ -71,6 +71,7 @@ fn main() {
             a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_start_in_seconds_reaches_lichess_in_its_own_units,
             a_chat_limit_holds_the_presets_until_it_runs,
+            a_chat_limit_stays_with_its_account,
             a_computer_game_whose_answer_was_lost_is_found,
             a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
@@ -3226,6 +3227,30 @@ fn a_chat_limit_holds_the_presets_until_it_runs() {
         replies.iter().any(|reply| reply["type"] == "ChatSent" && reply["text"] == "Good luck")
     });
     assert_eq!(posts(), 2, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
+}
+
+/// Lichess limits each user's chat: a limit one account met does not hold
+/// another account's presets once it signs in on the tablet.
+#[cfg(feature = "test-endpoint")]
+fn a_chat_limit_stays_with_its_account() {
+    const CHAT: &str = "POST /api/board/game/g1/chat";
+    let moves = ["e2e4", "e7e5"];
+    let (lichess, mut frontend, _board) = signed_in_board("chat-limit-switch", &moves, human());
+    lichess.route(CHAT, 429, json!({"error": "Too many requests"}));
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    frontend.read_until("the limited preset", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChatFailed" && reply["retry_after_ms"].is_u64())
+    });
+    lichess.route(CHAT, 200, json!({"ok": true}));
+    switch_to_other_account(&lichess, &mut frontend, 9260);
+    resume_as_other_account(&lichess, &mut frontend, &moves);
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    let answered = |reply: &Value| matches!(reply["type"].as_str(), Some("ChatSent" | "ChatFailed")) && reply["text"] == "Good luck";
+    let replies = frontend.read_until("the other account's preset", |replies| replies.iter().any(answered));
+    let answer = replies.into_iter().find(answered).unwrap();
+    assert_eq!(answer["type"], "ChatSent", "the first account's limit held it: {answer}");
+    assert_eq!(lichess.requests().iter().filter(|request| *request == CHAT).count(), 2, "{:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 
