@@ -63,6 +63,7 @@ fn main() {
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_board_slept_on_is_reopened_at_the_wake,
             an_account_slept_on_catches_up_at_the_wake,
+            an_account_stream_slept_on_before_its_answer_is_reopened,
             a_sleep_while_reconnecting_starts_the_backoff_over,
             a_seek_slept_on_is_withdrawn_at_the_wake,
             a_challenge_slept_on_is_withdrawn_at_the_wake,
@@ -889,6 +890,42 @@ fn an_account_slept_on_catches_up_at_the_wake() {
         assert!(Instant::now() < deadline, "the preferences were not read again: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The tablet sleeps while Lichess has yet to answer the account stream's
+/// request, and again soon after the answer. The stream's idle time counts
+/// from the request, so the two sleeps together lapse it, though neither
+/// alone would, and the stream is opened again at the second wake.
+#[cfg(feature = "test-endpoint")]
+fn an_account_stream_slept_on_before_its_answer_is_reopened() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, mut frontend) = signed_in_with("slept-before-answer", |lichess| lichess.hold_stream(EVENTS));
+    let opens = || lichess.requests().iter().filter(|request| **request == format!("GET {EVENTS}")).count();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while opens() < 1 {
+        assert!(Instant::now() < deadline, "the account stream was not asked for: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Shorter than the wait for a stream's headers, so the request stands.
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 15_000}));
+    frontend.send(json!({"type": "RequestHome", "request_id": 2}));
+    frontend.read_until("Home after the first sleep", |replies| has_type(replies, "HomeState"));
+    lichess.release(&format!("GET {EVENTS}"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lichess.stream_open(EVENTS) {
+        assert!(Instant::now() < deadline, "the account stream was not answered: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(opens(), 1, "{:#?}", lichess.requests());
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 16_000}));
+    let woke = Instant::now();
+    let deadline = woke + Duration::from_secs(5);
+    while opens() < 2 {
+        assert!(Instant::now() < deadline, "the stream slept on since its request was kept: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(woke.elapsed() < Duration::from_secs(3), "reopened {:?} after the wake", woke.elapsed());
 }
 
 /// Lichess is out of reach long enough for the account stream's reconnect

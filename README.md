@@ -330,9 +330,10 @@ Notable properties:
   connection cannot silently freeze the board. A stream lost to the tablet
   sleeping reconnects at once on wake, and a sleep spent waiting to reconnect
   starts the backoff over; only streams that fail while awake back off.
-  Deadlines count the sleep too: a board stream slept on past its 30 seconds
-  is reopened at the wake, and a response body is read within the deadline
-  even across a sleep.
+  Deadlines count the sleep too: a stream slept on past its 30 seconds is
+  reopened at the wake, the 30 seconds before its first line counting from
+  the request (so a sleep before Lichess answered counts), and a response
+  body is read within the deadline even across a sleep.
 
 ---
 

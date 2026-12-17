@@ -5018,7 +5018,8 @@ async fn read_account_events(
             let connected_at = Instant::now();
             delivery = StreamDelivery::connected();
             let mut previewed_games = HashSet::new();
-            while let Ok(Some(line)) = next_stream_line(&mut lines, STREAM_IDLE_TIMEOUT).await {
+            let mut last_line = attachment_requested_at;
+            while let Ok(Some(line)) = next_stream_line_since(&mut lines, STREAM_IDLE_TIMEOUT, &mut last_line).await {
                 delivery.line(connected_at);
                 if reconnecting {
                     reconnecting = false;
@@ -6434,11 +6435,11 @@ mod challenge_decline_tests {
         // Lichess's blank keep-alive at 50 s, then the friend's answer.
         let answered = timed(vec![(0, r#"{"id":"c1","status":"created"}"#), (50, ""), (5, r#"{"done":"accepted"}"#)]);
         let mut answered = answered;
-        assert!(matches!(read_challenge_lines(&mut answered).await, Some(ChallengeResolution::Accepted)));
+        assert!(matches!(read_challenge_lines(&mut answered, crate::boot_clock::now()).await, Some(ChallengeResolution::Accepted)));
         // Longer silence than Lichess ever keeps is a lost connection.
         let start = tokio::time::Instant::now();
         let mut silent: super::LineStream = Box::pin(futures_util::stream::pending());
-        assert!(read_challenge_lines(&mut silent).await.is_none());
+        assert!(read_challenge_lines(&mut silent, crate::boot_clock::now()).await.is_none());
         assert_eq!(start.elapsed(), Duration::from_secs(75));
     }
 }
@@ -7869,6 +7870,23 @@ async fn next_stream_line(
     crate::wake_timer::timeout(idle_timeout, lines.next()).await
 }
 
+/// Waits for a line until `idle_timeout` after `last_line`, a boot-clock
+/// time that each line moves on. Before the first line it is when the
+/// stream was asked for, so a sleep that came before the read began counts
+/// too.
+async fn next_stream_line_since(
+    lines: &mut LineStream,
+    idle_timeout: Duration,
+    last_line: &mut Instant,
+) -> Result<Option<String>, crate::wake_timer::TimedOut> {
+    let wait = (*last_line + idle_timeout).saturating_duration_since(crate::boot_clock::now());
+    let read = next_stream_line(lines, wait).await;
+    if matches!(read, Ok(Some(_))) {
+        *last_line = crate::boot_clock::now();
+    }
+    read
+}
+
 // The address-wide creation waits. An outage holds every route; a rate
 // limit holds the routes Lichess counts together: real-time seeks and
 // computer games share setupPost, challenges and open links
@@ -8122,9 +8140,10 @@ async fn run_match_request(
     let result = match created {
         Ok(Created::CorrespondenceSeek(seek_id, days)) => Ok(BackendMessage::CorrespondenceSeekPosted { seek_id, days, request_id }),
         Ok(Created::Seek(mut seek)) => {
+            let mut last_line = crate::boot_clock::now();
             send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
             seek.ended_by_lichess = loop {
-                match next_stream_line(&mut seek.lines, STREAM_IDLE_TIMEOUT).await {
+                match next_stream_line_since(&mut seek.lines, STREAM_IDLE_TIMEOUT, &mut last_line).await {
                     Ok(Some(_)) => {}
                     Ok(None) => break true,
                     Err(_) => break false,
@@ -8134,10 +8153,11 @@ async fn run_match_request(
         }
         Ok(Created::Challenge(game_id, opponent_name, lines)) => {
             let MatchKind::Direct { username, .. } = &request.kind else { unreachable!("only a direct challenge creates one") };
+            let created_at = crate::boot_clock::now();
             send_locked(&replier, &write_lock, &BackendMessage::ChallengeCreated {
                 game_id: game_id.clone(), request_id,
             });
-            let resolution = read_challenge_result(lines).await;
+            let resolution = read_challenge_result(lines, created_at).await;
             let error = match resolution {
                 Some(ChallengeResolution::Accepted) => None,
                 Some(ChallengeResolution::Declined) => Some(declined_message(opponent_name.as_deref().unwrap_or(username), match &challenge_declines {
@@ -8261,14 +8281,15 @@ impl Drop for PendingChallenge {
 
 /// Reads the challenge's outcome. Any end of the wait other than being
 /// dropped, a lost connection included, leaves the challenge to Lichess.
-async fn read_challenge_result(mut challenge: PendingChallenge) -> Option<ChallengeResolution> {
-    let resolution = read_challenge_lines(&mut challenge.lines).await;
+async fn read_challenge_result(mut challenge: PendingChallenge, created_at: Instant) -> Option<ChallengeResolution> {
+    let resolution = read_challenge_lines(&mut challenge.lines, created_at).await;
     challenge.withdraw_with = None;
     resolution
 }
 
-async fn read_challenge_lines(lines: &mut LineStream) -> Option<ChallengeResolution> {
-    while let Ok(Some(line)) = next_stream_line(lines, CHALLENGE_STREAM_IDLE_TIMEOUT).await {
+async fn read_challenge_lines(lines: &mut LineStream, created_at: Instant) -> Option<ChallengeResolution> {
+    let mut last_line = created_at;
+    while let Ok(Some(line)) = next_stream_line_since(lines, CHALLENGE_STREAM_IDLE_TIMEOUT, &mut last_line).await {
         if let Some(result) = parse_ndjson_line::<ChallengeResult>(&line) {
             return Some(result.done);
         }

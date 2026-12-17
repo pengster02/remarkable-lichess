@@ -33,6 +33,8 @@ struct State {
     hold_next: HashSet<String>,
     /// Routes with a request held by `hold_next`.
     held_one: HashSet<String>,
+    /// Streams whose answer waits until `release`; `hold` leaves streams be.
+    held_streams: HashSet<String>,
     /// Routes ("METHOD /path") that close the connection unanswered.
     hung_up: HashSet<String>,
     /// "METHOD /path?query" to the body it carried, for requests that had one.
@@ -152,6 +154,16 @@ impl MockLichess {
         self.state.lock().unwrap().held.insert(method_and_path.to_owned());
     }
 
+    /// Whether a client holds the stream open: its headers are on their way.
+    pub fn stream_open(&self, path: &str) -> bool {
+        self.state.lock().unwrap().streams.get(&stream_key(path)).is_some_and(Option::is_some)
+    }
+
+    /// Holds back a stream's headers, as a slow Lichess would, until `release`.
+    pub fn hold_stream(&self, method_and_path: &str) {
+        self.state.lock().unwrap().held_streams.insert(stream_key(method_and_path));
+    }
+
     /// Holds back the answer to the route's next request alone, until
     /// `release`: later ones are answered as they come.
     pub fn hold_next(&self, method_and_path: &str) {
@@ -170,6 +182,7 @@ impl MockLichess {
         state.held.remove(method_and_path);
         state.hold_next.remove(method_and_path);
         state.held_one.remove(method_and_path);
+        state.held_streams.remove(&stream_key(method_and_path));
     }
 
     pub fn requests(&self) -> Vec<String> {
@@ -284,6 +297,9 @@ async fn serve(socket: TcpStream, state: Arc<Mutex<State>>) {
 }
 
 async fn stream(socket: TcpStream, key: &str, state: Arc<Mutex<State>>) {
+    while state.lock().unwrap().held_streams.contains(key) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let (writer, mut lines) = mpsc::unbounded_channel();
     let content_type = {
         let mut state = state.lock().unwrap();
