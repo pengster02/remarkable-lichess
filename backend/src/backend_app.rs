@@ -14,7 +14,7 @@ use crate::lichess::client::{
 };
 use crate::lichess::oauth;
 use crate::lichess::models::{
-    ChallengeResolution, ChallengeResult, ChallengeTerms, ChatLine, EventGame, EventStreamMessage, GameStreamMessage,
+    BoardChatLine, ChallengeResolution, ChallengeResult, ChallengeTerms, ChatLine, ChatRoom, EventGame, EventStreamMessage, GameStreamMessage,
     Account, ArchivedScore, ExportText, GameExport, GameMoveAnalysis, ChallengeListResponse, IncomingChallenge, ParticipantPerspective, PlayingGame, PlayingOpponent, PlayingResponse, Variant,
 };
 use crate::lichess::stream::parse_ndjson_line;
@@ -318,6 +318,79 @@ struct GameStream {
     // in an arena, Swiss or simul game, which use the event's chat, nor
     // against the computer. Set once the snapshot names the game's kind.
     player_chat: Arc<AtomicBool>,
+    // The opponent's chat read after the end, once the stream has closed.
+    after_game_chat: AfterGameChat,
+}
+
+/// The task that reads a finished game's chat, stopped with its board.
+#[derive(Clone, Default)]
+struct AfterGameChat(Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>);
+
+impl AfterGameChat {
+    fn start(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let handle = tokio::spawn(task).abort_handle();
+        if let Some(earlier) = self.0.lock().expect("after-game chat lock poisoned").replace(handle) {
+            earlier.abort();
+        }
+    }
+
+    fn stop(&self) {
+        if let Some(task) = self.0.lock().expect("after-game chat lock poisoned").take() {
+            task.abort();
+        }
+    }
+}
+
+/// Lichess closes a game's stream at the end (lila GameStateStream stops at
+/// FinishGame) while its players can still chat: the gaps between reads of
+/// the game's chat after that, two minutes in all.
+const AFTER_GAME_CHAT_GAPS: [Duration; 6] = [
+    Duration::from_secs(3), Duration::from_secs(4), Duration::from_secs(8),
+    Duration::from_secs(15), Duration::from_secs(30), Duration::from_secs(60),
+];
+
+/// The lines of a chat read that the last read lacked. Lichess keeps a
+/// game's latest lines only, so the two reads overlap where the end of the
+/// last meets the start of this one; a line said again is new.
+fn new_chat_lines<'a>(seen: &[BoardChatLine], lines: &'a [BoardChatLine]) -> &'a [BoardChatLine] {
+    let overlap = (0..=lines.len().min(seen.len())).rev()
+        .find(|&shared| seen.ends_with(&lines[..shared]))
+        .unwrap_or(0);
+    &lines[overlap..]
+}
+
+/// Shows the opponent's chat lines said after the game's stream closed at
+/// the end, and confirms a preset of ours whose answer was lost, as the
+/// stream did. What the chat held when the stream closed, the stream showed.
+async fn follow_after_game_chat(
+    client: LichessClient,
+    game_id: String,
+    (opponent_id, opponent_name): (String, Option<String>),
+    (player_id, presets): (String, SentPresets),
+    replier: BackendReplier<LichessBackend>,
+    write_lock: Arc<std::sync::Mutex<()>>,
+) {
+    let Ok(mut seen) = client.game_chat(&game_id).await else { return };
+    for gap in AFTER_GAME_CHAT_GAPS {
+        crate::wake_timer::sleep(gap).await;
+        let Ok(lines) = client.game_chat(&game_id).await else { return };
+        for line in new_chat_lines(&seen, &lines) {
+            // The read names the author by user ID, the stream by name.
+            let username = opponent_name.clone().filter(|name| name.eq_ignore_ascii_case(&line.user))
+                .unwrap_or_else(|| line.user.clone());
+            let line = ChatLine { room: ChatRoom::Player, username, text: line.text.clone() };
+            let reply = match chat::own_preset(&line, &player_id) {
+                Some(preset) => presets.confirm(&game_id, preset).then(|| {
+                    BackendMessage::ChatSent { game_id: game_id.clone(), text: preset.text().to_owned() }
+                }),
+                None => chat::opponent_line(&game_id, &line, Some(&opponent_id)),
+            };
+            if let Some(reply) = reply {
+                send_locked(&replier, &write_lock, &reply);
+            }
+        }
+        seen = lines;
+    }
 }
 
 // An idle timeout restarts on keepalives. Applying deltas before gameFull would reuse a previous connection's board.
@@ -4069,6 +4142,7 @@ impl LichessBackend {
     async fn drop_game_stream(&mut self) {
         if let Some(stream) = self.game_stream.as_mut() {
             abort_task(&mut stream.task).await;
+            stream.after_game_chat.stop();
             self.game_stream = None;
         }
         let left = self.session.lock().await.take();
@@ -8890,7 +8964,15 @@ fn spawn_game_stream(
     let terminal_snapshot = Arc::clone(&finished_board);
     let player_chat = Arc::new(AtomicBool::new(true));
     let chat_kind = Arc::clone(&player_chat);
+    let after_game_chat = AfterGameChat::default();
+    let chat_after_end = after_game_chat.clone();
     let task = tokio::spawn(async move {
+        // Whether this board saw the game in play: one opened after the end
+        // reads no chat after it.
+        let mut watched_live = false;
+        // The human opponent of the game the stream ended with, as the session
+        // closes with it.
+        let mut finished_opponent: Option<crate::protocol::PlayerIdentity> = None;
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
         let mut awaiting_final_position = false;
@@ -9022,6 +9104,7 @@ fn spawn_game_stream(
                                 // before EOF, which would otherwise trigger a retry.
                                 GameStreamMessage::Full(mut full) => {
                                     let is_over = full.state.is_terminal();
+                                    watched_live |= !is_over;
                                     if is_over {
                                         // Reconcile before deriving either Board reply. Filtering
                                         // just the delta or just the UI leaves conflicting mode.
@@ -9099,6 +9182,7 @@ fn spawn_game_stream(
                                             }
                                             if is_over {
                                                 stream_finished = true;
+                                                finished_opponent = Some(s.opponent_player.clone());
                                                 *guard = None;
                                                 Some(board_msg)
                                             } else {
@@ -9159,6 +9243,7 @@ fn spawn_game_stream(
                                                 retain_finished_board(&terminal_snapshot, &s.board_state());
                                             }
                                             stream_finished = true;
+                                            finished_opponent = Some(s.opponent_player.clone());
                                             *guard = None;
                                         } else if result.is_none() {
                                             readiness.schedule_resync(crate::boot_clock::now());
@@ -9238,8 +9323,14 @@ fn spawn_game_stream(
             announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             crate::wake_timer::sleep(delay).await;
         }
+        drop((clock_probe, player_status_requests));
+        let opponent = finished_opponent.and_then(|opponent| Some((opponent.id?, opponent.name)));
+        if let Some(opponent) = opponent.filter(|_| watched_live && chat_kind.load(Ordering::Relaxed)) {
+            let own = (account.player_id.clone(), account.chat_presets.clone());
+            chat_after_end.start(follow_after_game_chat(client, game_id, opponent, own, replier, write_lock));
+        }
     });
-    GameStream { game_id: attached_game_id, task, finished_board, player_chat }
+    GameStream { game_id: attached_game_id, task, finished_board, player_chat, after_game_chat }
 }
 
 async fn announce_game_reconnect(
@@ -9365,7 +9456,7 @@ mod stream_watchdog_tests {
         let mut backend = LichessBackend::new("unused-token".into());
         backend.game_stream = Some(GameStream {
             game_id: "old".into(), task: old_stream, finished_board: Arc::new(OnceLock::new()),
-            player_chat: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            player_chat: Arc::new(std::sync::atomic::AtomicBool::new(true)), after_game_chat: Default::default(),
         });
         backend.stop_game_stream().await;
         assert_eq!(Arc::strong_count(&owner), 1);
@@ -11376,6 +11467,23 @@ mod chat_tests {
             "state": {"moves": "", "wtime": 600000, "btime": 600000, "winc": 0, "binc": 0, "status": "started"}
         })).unwrap();
         GameSession::from_game_full(&full, "beezy93").unwrap().0
+    }
+
+    // Reads overlap where the last one ends; Lichess keeps the latest lines
+    // only, and a line said again is new.
+    #[test]
+    fn a_chat_read_yields_the_lines_the_last_lacked() {
+        let line = |text: &str| super::BoardChatLine { text: text.into(), user: "opp".into() };
+        let new = |seen: &[&str], lines: &[&str]| {
+            let (seen, lines): (Vec<_>, Vec<_>) = (seen.iter().map(|t| line(t)).collect(), lines.iter().map(|t| line(t)).collect());
+            super::new_chat_lines(&seen, &lines).iter().map(|line| line.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(new(&[], &["a"]), ["a"]);
+        assert_eq!(new(&["a", "b"], &["a", "b"]), Vec::<String>::new());
+        assert_eq!(new(&["a", "b"], &["a", "b", "c"]), ["c"]);
+        assert_eq!(new(&["a", "b", "c"], &["b", "c", "d"]), ["d"], "the oldest line fell off");
+        assert_eq!(new(&["gg"], &["gg", "gg"]), ["gg"], "said again");
+        assert_eq!(new(&["a", "b"], &["x"]), ["x"], "nothing shared");
     }
 
     fn stream_line(json: &str) -> ChatLine {

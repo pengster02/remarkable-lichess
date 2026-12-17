@@ -199,7 +199,9 @@ ends, as on a real wake. The scenarios:
   again at its next start when refused), a refused draw claim (and none
   offered or posted when the opponent leaves a noEarlyDraw game before ply 60,
   where Lichess takes only the win claim), chat (our own preset echoed by the
-  game stream counts as sent, and after a 429 every preset is held on the
+  game stream counts as sent, the opponent's lines after the end, when Lichess
+  has closed the game stream, are read from the game's chat for two minutes
+  while the board stays open, and after a 429 every preset is held on the
   tablet for the wait, which the refusal names, then posts again) and a
   claimed win (sent a second after a countdown of 0, which Lichess rounds
   down, and a claim refused once the opponent is back), leaving a board (a

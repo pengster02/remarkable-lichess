@@ -1,5 +1,5 @@
 use crate::lichess::models::{
-    Account, AccountPreferences, AccountPreferencesReply, ChallengeDetails, ChallengeListResponse, ChallengeOpenJson, ChallengeTerms, CloudEvaluation, CreatedGame, GameExport,
+    Account, AccountPreferences, AccountPreferencesReply, BoardChatLine, ChallengeDetails, ChallengeListResponse, ChallengeOpenJson, ChallengeTerms, CloudEvaluation, CreatedGame, GameExport,
     GameHistoryFilters, HistoryGame, OpeningExplorerSourceMove, PlayingGame,
     PlayingResponse, UserStatus,
 };
@@ -1316,6 +1316,17 @@ impl LichessClient {
         self.send_with_service_wait("chat", self.no_redirect_http.post(format!("{}/api/board/game/{game_id}/chat", self.base_url))
             .form(&[("room", "player"), ("text", preset.text())]))
             .await.map(drop)
+    }
+
+    /// GET /api/board/game/{id}/chat: the player room's visible lines, oldest
+    /// first, each with its author's user ID (lila PlayApi.getChat,
+    /// ChatJsonView.boardApi). Read after the end, when the game stream has
+    /// closed (lila GameStateStream stops at FinishGame) but chat goes on.
+    pub async fn game_chat(&self, game_id: &str) -> Result<Vec<BoardChatLine>> {
+        let game_id = lichess_id("game_chat", game_id)?;
+        let resp = self.send_with_service_wait("game_chat",
+            self.no_redirect_http.get(format!("{}/api/board/game/{game_id}/chat", self.base_url))).await?;
+        body_within(self.request_timeout, resp.json::<Vec<BoardChatLine>>()).await
     }
 
     /// GET /api/challenge: the challenges sent to the account and those it sent.

@@ -73,6 +73,7 @@ fn main() {
             a_chat_limit_holds_the_presets_until_it_runs,
             a_chat_limit_stays_with_its_account,
             a_sixth_chat_line_waits_out_the_flood_window,
+            the_opponents_chat_after_the_end_still_shows,
             a_computer_game_whose_answer_was_lost_is_found,
             a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
@@ -3252,6 +3253,34 @@ fn a_chat_limit_stays_with_its_account() {
     let answer = replies.into_iter().find(answered).unwrap();
     assert_eq!(answer["type"], "ChatSent", "the first account's limit held it: {answer}");
     assert_eq!(lichess.requests().iter().filter(|request| *request == CHAT).count(), 2, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
+}
+
+/// Lichess closes the game stream at the end, while the players can still
+/// chat: the opponent's lines said after it are read from the game's chat,
+/// and so is our own preset's echo.
+#[cfg(feature = "test-endpoint")]
+fn the_opponents_chat_after_the_end_still_shows() {
+    const CHAT: &str = "GET /api/board/game/g1/chat";
+    let (lichess, mut frontend, mut board) = signed_in_board("chat-after-end", &["e2e4"], human());
+    lichess.route(CHAT, 200, json!([{"text": "Good luck", "user": "opp"}]));
+    let finished = ["e2e4", "e7e5"];
+    lichess.push(GAME, game_state(&finished, "resign", Some("white")));
+    board.read(&mut frontend, "the finished board", finished.len());
+    lichess.wait_for_request(CHAT);
+    lichess.route(CHAT, 200, json!([
+        {"text": "Good luck", "user": "opp"}, {"text": "Thank you", "user": "me"},
+        {"text": "Good game", "user": "opp"}, {"text": "Game over", "user": "lichess"},
+    ]));
+    let line = |reply: &Value| reply["type"] == "ChatLine";
+    let replies = frontend.read_until("the opponent's line after the end", |replies| replies.iter().any(line));
+    let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(lines[0]["text"], "Good game", "{lines:#?}");
+    assert_eq!(lines[0]["game_id"], "g1", "{lines:#?}");
+    assert_eq!(lines[0]["username"], "Opp", "named as the stream names the opponent: {lines:#?}");
+    // Our own line there confirms the preset, as the stream's echo would.
+    assert!(replies.iter().any(|reply| reply["type"] == "ChatSent" && reply["text"] == "Thank you"), "{replies:#?}");
     drop((frontend, lichess));
 }
 
