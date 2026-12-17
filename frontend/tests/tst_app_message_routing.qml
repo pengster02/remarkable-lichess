@@ -11894,7 +11894,7 @@ TestCase {
         var lichess = "If you stop waiting, the challenge stays open on lichess.org, where you can withdraw it."
         app.navigateTo("HomeScreen.qml")
         endpoint.reply({type: "ChallengesLoadFailed", retryable: false,
-                        message: "To see incoming challenges, sign in with a token that has Read challenges "
+                        message: "To see incoming challenges, sign in with a token with Read challenges "
                             + "(challenge:read) permission."})
         endpoint.reply({type: "PendingChallenges", challenges: [{id: "rematch1", challenger: "Kite", rematch_of: "game0001"}],
                         cached: true})
