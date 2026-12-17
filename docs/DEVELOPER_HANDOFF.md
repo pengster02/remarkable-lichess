@@ -857,7 +857,9 @@ Minimum emulator smoke test:
   blank line leaves the dock where it is, so a line that comes neither grows
   nor moves the card; where it would move the dock up over the board, or
   beside it onto a card's place and so take the end presets' band, the
-  line is laid out only when one comes) and back to the band on
+  line is laid out only when one comes; a probe at nine canvases with no,
+  one and two notices found the dock where it was before the blank line on
+  all 27 and the line kept on 20) and back to the band on
   Show board. lila's board
   stream ends with the game's final state (GameStateStream's `onGameOver`),
   so a line the opponent types before the end shows there, and one typed
