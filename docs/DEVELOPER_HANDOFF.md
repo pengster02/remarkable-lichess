@@ -206,10 +206,11 @@ ends, as on a real wake. The scenarios:
   the stream's own last line on (Lichess's own notices such as "Black + 15
   seconds", which it may not keep, neither kept nor matched, so a board there
   from the start whose stream showed only those takes the whole read as new; a
-  board opened mid-game reads the chat as it opens (skipped while a wait
-  Lichess asked of chat reads runs, which the reads after the end wait out
-  within their two minutes) and takes only what follows as new, or without
-  that read takes the first read after the end as already shown), so a line
+  board opened mid-game reads the chat as it opens (a read Lichess holds off
+  or one that fails on the way is made again once the wait Lichess asked of
+  chat reads runs out, or 5 s later when it named none, three tries in all
+  until the game ends) and takes only what follows as new, or without that
+  read takes the first read after the end as already shown), so a line
   said as it closed or while it was down still shows, and a failed read is
   tried again at the next, and after a 429 every preset is held on the tablet
   for the wait, which the refusal names, then posts again) and a claimed win
@@ -2222,7 +2223,13 @@ no QML warning:
   429, then reads went on at 3 s and 4 s gaps. That card never showed
   "gg": with no read as the board opened, the first read after the end is
   taken as already shown, by design, since it cannot tell a line said at
-  the end from older ones. A correspondence board (`CLOCK=3d`), where Home
+  the end from older ones. Since 87b378c the read as the board opened is
+  made again after the wait. With `"OPPONENT_SAYS=2:hello there"` added
+  (said before the restart), the read went out again 60.1 s after the 429,
+  the game ended 8.6 s after that, and the card read "Opp: gg", never
+  "hello there". Ended 16.7 s after the 429, inside the wait, the card
+  still showed no line, and no "hello there" either, once the reads after
+  the end came 60.1 s after the 429. A correspondence board (`CLOCK=3d`), where Home
   is offered mid-game, had its read limited as it opened after a restart.
   Reopened from Home twice within the wait, it opened its stream each time
   and read no chat; reopened after the wait, it read the chat again. No QML

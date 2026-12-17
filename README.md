@@ -535,10 +535,11 @@ ends, as on a real wake. The scenarios:
   the stream's own last line on (Lichess's own notices such as "Black + 15
   seconds", which it may not keep, neither kept nor matched, so a board there
   from the start whose stream showed only those takes the whole read as new; a
-  board opened mid-game reads the chat as it opens (skipped while a wait
-  Lichess asked of chat reads runs, which the reads after the end wait out
-  within their two minutes) and takes only what follows as new, or without
-  that read takes the first read after the end as already shown), so a line
+  board opened mid-game reads the chat as it opens (a read Lichess holds off
+  or one that fails on the way is made again once the wait Lichess asked of
+  chat reads runs out, or 5 s later when it named none, three tries in all
+  until the game ends) and takes only what follows as new, or without that
+  read takes the first read after the end as already shown), so a line
   said as it closed or while it was down still shows, and a failed read is
   tried again at the next, and after a 429 every preset is held on the tablet
   for the wait, which the refusal names, then posts again) and a claimed win
