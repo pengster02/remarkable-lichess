@@ -856,10 +856,11 @@ Minimum emulator smoke test:
   blank on the card from the start wherever the opponent can write and the
   blank line leaves the dock where it is, so a line that comes neither grows
   nor moves the card; where it would move the dock up over the board, or
-  beside it onto a card's place and so take the end presets' band, the
-  line is laid out only when one comes; a probe at nine canvases with no,
-  one and two notices found the dock where it was before the blank line on
-  all 27 and the line kept on 20) and back to the band on
+  beside it onto a card's place and so take the end presets' band, or
+  where the card with it would no longer fit under its dock, the line is
+  laid out only when one comes; a probe at nine canvases with no, one and
+  two notices found the dock where it was before the blank line on all 27
+  and the line kept on 19, none of them paged by it) and back to the band on
   Show board. lila's board
   stream ends with the game's final state (GameStateStream's `onGameOver`),
   so a line the opponent types before the end shows there, and one typed
@@ -1231,7 +1232,10 @@ Minimum emulator smoke test:
   The exception is the opponent's open draw or takeback offer, which is also
   answered on the top card's status line: Accept and Decline take one tap each.
   Those buttons and the result card's ignore taps for
-  `Theme.liveDecisionArmDelay` after they appear (`TapGuard` in `BoardScreen`).
+  `Theme.liveDecisionArmDelay` after they appear (`TapGuard` in `BoardScreen`);
+  the result card's do so again whenever the card's dock moves while it
+  shows (a turn, or a line or notice it has no room for), so a tap aimed at
+  one button cannot land on another that moved under it.
 - Confirmation and promotion prompts name the move in SAN from
   `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one

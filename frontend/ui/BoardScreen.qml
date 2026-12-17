@@ -2802,7 +2802,11 @@ Rectangle {
         var card = gameOverLoader.item
         if (!card || !(card.heightWithoutChatLine > 0)) return false
         var without = card.heightWithoutChatLine
-        return boardScreen.resultDockTopFor(without + card.chatLineSpace) === boardScreen.resultDockTopFor(without)
+        var withLine = without + card.chatLineSpace
+        var top = boardScreen.resultDockTopFor(without)
+        // Nor where the card would no longer fit under its dock, which a
+        // dock already at its last place does not show by moving.
+        return boardScreen.resultDockTopFor(withLine) === top && boardScreen.height - top >= withLine
     }
 
     // The docks span the panel and its margins, so a docked card lines up
@@ -3781,7 +3785,10 @@ Rectangle {
     }
 
     // The result card arrives as the last move lands, often under a pen that
-    // was aimed at the board; its buttons wait a moment before taking taps.
+    // was aimed at the board; its buttons wait a moment before taking taps,
+    // and again whenever the card moves while it shows (a turn, or a line or
+    // notice it has no room for), so a tap aimed at one button cannot land
+    // on another that moved under it.
     TapGuard {
         id: resultTapGuard
         objectName: "resultTapGuard"
@@ -3790,7 +3797,7 @@ Rectangle {
         width: boardScreen.dockWidth
         height: parent.height - y
         z: 301
-        armKey: gameOverLoader.active ? "result" : ""
+        armKey: gameOverLoader.active ? "result@" + Math.round(boardScreen.resultDockTop) : ""
     }
     readonly property bool resultActionsArmed: resultTapGuard.armed
 
