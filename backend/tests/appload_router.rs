@@ -5255,6 +5255,16 @@ fn rated_takebacks_follow_the_account_preference() {
     let replies = frontend.read_until("the rated board", |replies| replies.iter().any(at));
     let board = replies.iter().rfind(|reply| at(reply)).unwrap();
     assert_eq!((&board["rated"], &board["can_offer_takeback"]), (&json!(true), &json!(true)), "{board}");
+    // Changed on Lichess meanwhile (a tablet stays signed in for weeks): read
+    // again once the account stream is back, as after every wake.
+    lichess.route("GET /api/account/preferences", 200, json!({"prefs": {"takeback": 1, "moretime": 2}, "language": "en-GB"}));
+    lichess.close("/api/stream/event");
+    lichess.push("/api/stream/event", json!({"type": "notAnEventWeKnow"}));
+    frontend.read_until("the changed preference on the open board", |replies| {
+        replies.iter().any(|reply| at(reply) && reply["can_offer_takeback"] == false)
+    });
+    let reads = lichess.requests().iter().filter(|request| request.as_str() == "GET /api/account/preferences").count();
+    assert_eq!(reads, 2, "{:#?}", lichess.requests());
     drop((frontend, lichess));
 
     // Read late, after a rated board opened: unread, the board allows casual

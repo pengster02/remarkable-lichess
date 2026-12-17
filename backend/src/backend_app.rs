@@ -4283,43 +4283,52 @@ impl LichessBackend {
             // account's takeback preference; a failed read (a token without
             // preference:read) keeps casual games only, and the tablet's
             // own settings.
+            // Set once the account stream is back after an outage, which
+            // every wake from sleep brings: a tablet stays signed in for
+            // weeks, and the preference may have changed on Lichess.
+            let preferences_stale = Notify::new();
             let preferences = async {
-                // Read again until Lichess answers: without the takeback
-                // preference a rated board offers no takeback for the whole
-                // sign-in, and a first sign-in would seed no settings.
-                let mut wait = PREFERENCES_RETRY;
-                let prefs = loop {
-                    match client.get_account_preferences().await {
-                        Ok(Some(prefs)) => break prefs,
-                        Ok(None) => return,
-                        // Refused, or not there: asking again changes nothing.
-                        Err(error) if is_auth_rejection(&error) || lichess_not_found(&error) || lichess_bad_request(&error) => {
-                            log::info!("Lichess preferences unavailable: {error}");
-                            return;
+                let mut seed = seed;
+                loop {
+                    // Read again until Lichess answers: without the takeback
+                    // preference a rated board offers no takeback for the whole
+                    // sign-in, and a first sign-in would seed no settings.
+                    let mut wait = PREFERENCES_RETRY;
+                    let prefs = loop {
+                        match client.get_account_preferences().await {
+                            Ok(Some(prefs)) => break prefs,
+                            Ok(None) => return,
+                            // Refused, or not there: asking again changes nothing.
+                            Err(error) if is_auth_rejection(&error) || lichess_not_found(&error) || lichess_bad_request(&error) => {
+                                log::info!("Lichess preferences unavailable: {error}");
+                                return;
+                            }
+                            Err(error) => {
+                                log::info!("Lichess preferences unavailable, reading again: {error}");
+                                let asked = RetryWait::after_error(&error).map_or(Duration::ZERO, |retry| retry.duration);
+                                crate::wake_timer::sleep(wait.max(asked)).await;
+                                wait = (wait * 2).min(PREFERENCES_RETRY_MAX);
+                            }
                         }
-                        Err(error) => {
-                            log::info!("Lichess preferences unavailable, reading again: {error}");
-                            let asked = RetryWait::after_error(&error).map_or(Duration::ZERO, |retry| retry.duration);
-                            crate::wake_timer::sleep(wait.max(asked)).await;
-                            wait = (wait * 2).min(PREFERENCES_RETRY_MAX);
+                    };
+                    if let Some(value) = prefs.takeback.filter(|value| (1..=3).contains(value)) {
+                        games.takeback_preference.store(value, Ordering::Relaxed);
+                        // A board opened before the reply takes it now.
+                        if let Some(session) = board_session.lock().await.as_mut() {
+                            if session.takeback_preference != Some(value) {
+                                session.takeback_preference = Some(value);
+                                send_board_update_locked(&replier, &write_lock, session.board_update());
+                            }
                         }
                     }
-                };
-                if let Some(value) = prefs.takeback.filter(|value| (1..=3).contains(value)) {
-                    games.takeback_preference.store(value, Ordering::Relaxed);
-                    // A board opened before the reply takes it now.
-                    if let Some(session) = board_session.lock().await.as_mut() {
-                        if session.takeback_preference != Some(value) {
-                            session.takeback_preference = Some(value);
-                            send_board_update_locked(&replier, &write_lock, session.board_update());
-                        }
+                    // Settings are seeded from the first read only.
+                    if let Some(account_id) = seed.take() {
+                        // Under the backend lock, so no settings save or sign-out
+                        // is handled between the check and the reply.
+                        let backend = replier.backend.lock().await;
+                        backend.seed_settings(&replier, &account_id, &prefs);
                     }
-                }
-                if let Some(account_id) = &seed {
-                    // Under the backend lock, so no settings save or sign-out
-                    // is handled between the check and the reply.
-                    let backend = replier.backend.lock().await;
-                    backend.seed_settings(&replier, account_id, &prefs);
+                    preferences_stale.notified().await;
                 }
             };
             // One read per arena. A failed read keeps berserk on offer, as
@@ -4349,7 +4358,7 @@ impl LichessBackend {
                 read_account_events(&client, &replier, &write_lock, &event_refresh, AccountEventScope {
                     games: &games, challenges: &list, board_session: &board_session,
                     credential_rejected: &rejected, cooldown: &cooldown, declines: &declines,
-                    player_id: &player_id, arena_reads: &arena_reads,
+                    player_id: &player_id, arena_reads: &arena_reads, preferences_stale: &preferences_stale,
                 }),
                 refresh,
                 preferences,
@@ -4932,6 +4941,7 @@ struct AccountEventScope<'a> {
     declines: &'a ChallengeDeclines,
     player_id: &'a str,
     arena_reads: &'a mpsc::Sender<(String, String)>,
+    preferences_stale: &'a Notify,
 }
 
 async fn read_account_events(
@@ -4943,6 +4953,7 @@ async fn read_account_events(
 ) {
     let AccountEventScope {
         games, challenges, board_session, credential_rejected, cooldown, declines, player_id, arena_reads,
+        preferences_stale,
     } = scope;
     let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(30));
     let mut reconnecting = false;
@@ -4972,6 +4983,7 @@ async fn read_account_events(
                     // Lichess is reachable again: a lost challenge's
                     // withdrawal need not wait out its backoff.
                     wake_lost_challenges();
+                    preferences_stale.notify_one();
                     // Home-only refresh misses other screens. Fetching here would stall game events.
                     let _ = refresh_challenges.try_send(());
                 }
