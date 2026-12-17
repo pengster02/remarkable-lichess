@@ -361,6 +361,27 @@ TestCase {
         verify(home.online)
     }
 
+    // After a refused read the backend replays the rematch offers the
+    // account stream announced, marked cached. They show, but Lichess would
+    // refuse a retry as before: only a read that succeeds offers it again.
+    function test_aReplayedListAfterARefusedReadOffersNoRetry() {
+        home.online = true
+        var message = "Sign in with Read challenges permission."
+        home.handleMessage({type: "ChallengesLoadFailed", retryable: false, message: message})
+        home.handleMessage({type: "PendingChallenges", cached: true,
+                            challenges: [{id: "rematch1", challenger: "Kite", rematch_of: "game0001"}]})
+        compare(home.pendingChallenges.length, 1)
+        compare(home.challengesError, message)
+        verify(!home.challengesRetryable)
+        verify(!findChild(home, "retryChallengesButton").visible)
+        home.refreshChallenges()
+        home.refresh()
+        compare(sentMessages.filter(function(sent) { return sent.type === "RequestChallenges" }).length, 0)
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        verify(home.challengesRetryable)
+        compare(home.challengesError, "")
+    }
+
     function test_genericActionErrorIsVisibleWithoutChangingLoadState() {
         home.loadedOnce = false
         home.handleMessage({type: "ErrorMsg", message: "Challenge expired"})

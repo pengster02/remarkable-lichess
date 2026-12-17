@@ -1158,7 +1158,10 @@ Rectangle {
             // one may have ended rated while the stream was down.
             if (homeScreen.ongoingGames.length > 0) homeScreen.queueRatingsRefresh()
         } else if (msg.type === "PendingChallenges") {
-            homeScreen.challengesRetryable = true
+            // Only a read shows the token may read challenges: after a
+            // refused one the backend still replays the rematch offers the
+            // account stream announced, and Retry would be refused again.
+            if (msg.cached !== true) homeScreen.challengesRetryable = true
             // A list kept from an earlier read, replayed before a read or a
             // failure, proves nothing: the failure's card stays through it.
             if (msg.cached !== true) homeScreen.challengesError = ""
