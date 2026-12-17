@@ -125,6 +125,20 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(end.get("winner"), "white")
         self.assertEqual(self.request("GET", "/api/account/playing")[1]["nowPlaying"], [])
 
+    def test_a_draw_request_claims_a_threefold_repetition(self):
+        self.start(OPPONENT_MOVES="g8f6,f6g8,g8f6,f6g8")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        for ply, move in enumerate(["g1f3", "f3g1", "g1f3", "f3g1"], start=1):
+            if ply == 3:
+                self.assertEqual(self.request("POST", "/api/board/game/StandIn1/draw/yes")[0], 200)
+                self.assertTrue(self.read_until(stream, lambda line: line.get("wdraw"))["status"] == "started",
+                                "twice is no repetition: an offer")
+            self.request("POST", f"/api/board/game/StandIn1/move/{move}")
+            self.read_until(stream, self.played(2 * ply))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/draw/yes")[0], 200)
+        ended = self.read_until(stream, lambda line: line.get("status") != "started")
+        self.assertEqual((ended["status"], "winner" in ended, len(ended["moves"].split())), ("draw", False, 8))
+
     def test_a_draw_claim_ends_the_game_without_a_winner(self):
         self.start(OPPONENT_LEAVES="1", CLAIM_IN="0")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

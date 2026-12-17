@@ -2032,6 +2032,13 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   position (`180+2 from 7k/8/6Q1/…`) and, refused by the one-game stand-in,
   opened Challenge a friend at 3+2, Black, "Starts from the last game's
   position."
+- Threefold repetition (`OPPONENT_MOVES=g8f6,f6g8,g8f6,f6g8` against
+  Nf3, Ng1 twice): at ply 8 Game actions offered "Claim threefold
+  repetition" in place of Offer draw; Confirm draw claim sent `draw/true`,
+  which the stand-in, as lila's Drawer.yes, takes as the claim, and the
+  board read "Draw · Threefold repetition". The start-of-game greetings
+  were gone from Game actions by then, as lila offers them only in the
+  first five plies.
 - A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
   504 in HTML and carries the request out a second later): e4 read
   "Checking whether e4 was played…", then showed once the stream had it,

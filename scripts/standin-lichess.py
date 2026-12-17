@@ -15,7 +15,8 @@ anything else answers 404, as Lichess does.
 
 As on Lichess:
 - A draw offer shows as the player's flag on the stream, and Opp's next move
-  declines it.
+  declines it. In a position that has occurred three times, the same request
+  claims the repetition and ends the game drawn, as lila's Drawer.yes does.
 - A takeback proposal is answered after a pause from TAKEBACK_ANSWERS
   (comma-separated yes/no, default "no,yes", then no). An accepted one goes
   back to before the player's last move, as lila's Rewind does; against the
@@ -529,6 +530,11 @@ class Game:
         if command in ("draw/yes", "draw/true"):
             if self.early_draw_refused():
                 return REFUSED, None
+            if self.board.is_repetition(3):
+                # lila's Drawer.yes claims a threefold repetition at once.
+                self.finish("draw")
+                print("player claims threefold repetition", flush=True)
+                return None, None
             self.flags["wdraw"] = True
             return None, None
         if command in ("draw/no", "draw/false"):
