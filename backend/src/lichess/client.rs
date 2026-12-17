@@ -15,6 +15,18 @@ use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime};
 
+/// A response body read, ended once the request's wait has passed by the
+/// wake timer: reqwest's own timeout stands still while the tablet sleeps,
+/// so a socket a sleep left dead would hold the read for its leftover time.
+async fn body_within<T, E: Into<anyhow::Error>>(
+    wait: Duration, read: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    match crate::wake_timer::timeout(wait, read).await {
+        Ok(result) => result.map_err(Into::into),
+        Err(_) => Err(anyhow!("timed out reading Lichess's response")),
+    }
+}
+
 #[cfg(feature = "transport")]
 /// A digest of a token, the same for every spelling `uses_token` treats as
 /// the same token.
@@ -693,17 +705,18 @@ impl LichessClient {
         if let Some(error) = service_wait_error(context, &response) {
             return Err(error);
         }
-        Self::check_direct_response(context, response).await
+        Self::check_direct_response(context, response, self.request_timeout).await
     }
 
-    async fn check_direct_response(context: &str, response: reqwest::Response) -> Result<reqwest::Response> {
+    async fn check_direct_response(context: &str, response: reqwest::Response, wait: Duration) -> Result<reqwest::Response> {
         let status = response.status();
         // A 401 body can delay sign-out. Other failures may need its diagnostics.
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(http_response_error(context, status, None));
         }
         if !status.is_success() {
-            return Err(error_from_response(context, response).await);
+            return Err(crate::wake_timer::timeout(wait, error_from_response(context, response)).await
+                .unwrap_or_else(|_| http_response_error(context, status, None)));
         }
         Ok(response)
     }
@@ -727,7 +740,9 @@ impl LichessClient {
     ) -> Result<reqwest::Response> {
         // Bound stream setup only. A connect timeout leaves headers unbounded,
         // while a request-wide timeout also cuts off a healthy streaming body.
-        let deadline = tokio::time::Instant::now() + self.request_timeout;
+        // On the boot clock: a sleep counts toward reading a refusal's body.
+        let deadline = crate::boot_clock::now() + self.request_timeout;
+        let left = || deadline.saturating_duration_since(crate::boot_clock::now());
         let send = self.send_with_logging(context, self.bearer(builder));
         let response = match crate::wake_timer::timeout(self.request_timeout, send).await {
             Ok(result) => result?,
@@ -746,7 +761,7 @@ impl LichessClient {
         if one_seek_at_a_time && status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let rate_limited = rate_limit_error(context, &response);
             let mut response = response;
-            let reason = tokio::time::timeout_at(deadline, read_error_reason(&mut response)).await.ok().flatten();
+            let reason = crate::wake_timer::timeout(left(), read_error_reason(&mut response)).await.ok().flatten();
             if reason.is_some_and(|reason| reason.starts_with("Please only run ")) {
                 log::warn!("{context}: Lichess refused a second seek from this account");
                 return Err(SeekAlreadyOpen.into());
@@ -757,7 +772,7 @@ impl LichessClient {
         if let Some(error) = service_wait_error(context, &response) {
             return Err(error);
         }
-        let error = tokio::time::timeout_at(deadline, error_from_response(context, response))
+        let error = crate::wake_timer::timeout(left(), error_from_response(context, response))
             .await
             .unwrap_or_else(|_| http_response_error(context, status, None));
         Err(error)
@@ -785,7 +800,7 @@ impl LichessClient {
         let resp = self
             .send_with_service_wait("get_account", self.no_redirect_http.get(format!("{}/api/account", self.base_url)))
             .await?;
-        Ok(resp.json::<Account>().await?)
+        body_within(self.request_timeout, resp.json::<Account>()).await
     }
 
     /// The account's site preferences (scope preference:read). None when
@@ -797,7 +812,7 @@ impl LichessClient {
                 self.no_redirect_http.get(format!("{}/api/account/preferences", self.base_url)),
             )
             .await?;
-        Ok(resp.json::<AccountPreferencesReply>().await?.prefs)
+        Ok(body_within(self.request_timeout, resp.json::<AccountPreferencesReply>()).await?.prefs)
     }
 
     #[cfg(any(feature = "transport", test))]
@@ -818,7 +833,7 @@ impl LichessClient {
             // The endpoint can echo the token in its response.
             return Err(http_response_error("get_token_grant", resp.status(), None));
         }
-        let mut grants = resp.json::<std::collections::HashMap<String, Option<TokenGrant>>>().await
+        let mut grants = body_within(self.request_timeout, resp.json::<std::collections::HashMap<String, Option<TokenGrant>>>()).await
             .map_err(|_| anyhow!("Lichess returned invalid token metadata"))?;
         grants.remove(&self.token).ok_or_else(|| anyhow!("Lichess returned no metadata for this token"))
     }
@@ -863,7 +878,7 @@ impl LichessClient {
                 .get(format!("{}/api/account/playing", self.base_url))
                 .query(&[("nb", PLAYING_LIST_LIMIT)]))
             .await?;
-        Ok(resp.json::<PlayingResponse>().await?)
+        body_within(self.request_timeout, resp.json::<PlayingResponse>()).await
     }
 
     pub async fn get_user_statuses(&self, user_ids: &[String]) -> Result<Vec<UserStatus>> {
@@ -884,7 +899,7 @@ impl LichessClient {
             }
             return Err(error_from_response("get_user_statuses", resp).await);
         }
-        Ok(resp.json::<Vec<UserStatus>>().await?)
+        body_within(self.request_timeout, resp.json::<Vec<UserStatus>>()).await
     }
 
     /// GET /api/games/user/{username} defaults to returning PGN text -- confirmed
@@ -940,8 +955,8 @@ impl LichessClient {
         if let Some(error) = service_wait_error("get_game_history", &response) {
             return Err(error);
         }
-        let resp = Self::check_direct_response("get_game_history", response).await?;
-        let body = resp.text().await?;
+        let resp = Self::check_direct_response("get_game_history", response, self.request_timeout).await?;
+        let body = body_within(self.request_timeout, resp.text()).await?;
         // Dropping a broken row can hide the lookahead, while treating the
         // response as empty can misreport an entire archive as exhausted.
         body.lines()
@@ -1068,7 +1083,7 @@ impl LichessClient {
             .header(reqwest::header::ACCEPT, "application/json"))
             .await?;
         const UNREADABLE: &str = "Lichess returned an unreadable game. Try again.";
-        let body = resp.bytes().await.context(UNREADABLE)?;
+        let body = body_within(self.request_timeout, resp.bytes()).await.context(UNREADABLE)?;
         // Direct struct decoding accepts positional arrays; an untyped map can collapse duplicate IDs.
         anyhow::ensure!(body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{'), "{UNREADABLE}");
         let export: GameExport = serde_json::from_slice(&body).context(UNREADABLE)?;
@@ -1090,7 +1105,7 @@ impl LichessClient {
             .and_then(|value| value.split(';').next());
         anyhow::ensure!(media_type.is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE)),
             "Lichess did not return PGN");
-        PgnExport::from_response(game_id, response.bytes().await?.to_vec())
+        PgnExport::from_response(game_id, body_within(self.request_timeout, response.bytes()).await?.to_vec())
     }
 
     pub async fn get_cloud_evaluation(&self, fen: &str) -> Result<Option<CloudEvaluation>> {
@@ -1116,7 +1131,7 @@ impl LichessClient {
             }
             return Err(error_from_response("get_cloud_evaluation", resp).await);
         }
-        let evaluation = resp.json::<CloudEvaluation>().await
+        let evaluation = body_within(self.request_timeout, resp.json::<CloudEvaluation>()).await
             .context("Lichess returned an unreadable cloud evaluation. Try again.")?;
         // Lichess echoes the full FEN after replacing underscores and trimming.
         // A legal PV can fit another board, and comparing only pieces loses turn and rights.
@@ -1162,7 +1177,7 @@ impl LichessClient {
             }
             return Err(error_from_response("opening explorer", response).await);
         }
-        Ok(response.json().await?)
+        body_within(self.request_timeout, response.json()).await
     }
 
     async fn post_with_service_wait(&self, context: &str, path: &str) -> Result<()> {
@@ -1249,7 +1264,7 @@ impl LichessClient {
         let resp = self
             .send_with_service_wait("get_challenges", self.no_redirect_http.get(format!("{}/api/challenge", self.base_url)))
             .await?;
-        Ok(resp.json::<ChallengeListResponse>().await?)
+        body_within(self.request_timeout, resp.json::<ChallengeListResponse>()).await
     }
 
     pub async fn get_challenge_terms(&self, id: &str) -> Result<ChallengeTerms> {
@@ -1258,7 +1273,7 @@ impl LichessClient {
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "challenge", id, "show"]);
         let resp = self.send_with_service_wait("get_challenge_terms", self.no_redirect_http.get(url)).await?;
-        let detail = resp.json::<ChallengeDetails>().await?;
+        let detail = body_within(self.request_timeout, resp.json::<ChallengeDetails>()).await?;
         anyhow::ensure!(detail.id == id, "Lichess returned details for another challenge");
         Ok(detail.terms)
     }
@@ -1276,7 +1291,7 @@ impl LichessClient {
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "challenge", id, "show"]);
         let resp = self.send_with_service_wait("get_challenge_status", self.no_redirect_http.get(url)).await?;
-        let shown = resp.json::<Shown>().await?;
+        let shown = body_within(self.request_timeout, resp.json::<Shown>()).await?;
         anyhow::ensure!(shown.id == id, "Lichess returned another challenge");
         Ok(shown.status)
     }
@@ -1295,8 +1310,8 @@ impl LichessClient {
         let mut url = reqwest::Url::parse(&self.base_url)?;
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "tournament", id]);
-        let arena = self.send_with_service_wait("get_arena_berserkable", self.no_redirect_http.get(url)).await?
-            .json::<Arena>().await?;
+        let resp = self.send_with_service_wait("get_arena_berserkable", self.no_redirect_http.get(url)).await?;
+        let arena = body_within(self.request_timeout, resp.json::<Arena>()).await?;
         anyhow::ensure!(arena.id == id, "Lichess returned another tournament");
         Ok(arena.berserkable)
     }
@@ -1385,7 +1400,7 @@ impl LichessClient {
                 self.no_redirect_http.post(format!("{}/api/board/seek", self.base_url))
                     .form(&form))
             .await?;
-        Ok(resp.json::<PostedSeek>().await?.id)
+        Ok(body_within(self.request_timeout, resp.json::<PostedSeek>()).await?.id)
     }
 
     /// Unlike `create_seek`, `/api/challenge/{username}` does NOT long-poll by
@@ -1466,7 +1481,7 @@ impl LichessClient {
             .send_with_service_wait("challenge_ai", self.no_redirect_http.post(format!("{}/api/challenge/ai", self.base_url))
                 .form(&form))
             .await?;
-        Ok(resp.json::<CreatedGame>().await?.id)
+        Ok(body_within(self.request_timeout, resp.json::<CreatedGame>()).await?.id)
     }
 
     /// Confirmed against lichess-org/api's ChallengeOpenJson.yaml: unlike
@@ -1491,7 +1506,7 @@ impl LichessClient {
             .send_with_service_wait("create_open_challenge", self.no_redirect_http.post(format!("{}/api/challenge/open", self.base_url))
                 .form(&form))
             .await?;
-        Ok(resp.json::<ChallengeOpenJson>().await?)
+        body_within(self.request_timeout, resp.json::<ChallengeOpenJson>()).await
     }
 
     /// The Board API's stream of one of the player's games.
@@ -1828,6 +1843,16 @@ mod tests {
         task.await.unwrap();
         observed.await.expect("HTTP peer must have accepted the request");
         result.expect("stream setup should finish before the observation deadline").err().unwrap()
+    }
+
+    // reqwest's own timeout stands still while the tablet sleeps: a body
+    // read is bounded by the wake timer too.
+    #[tokio::test]
+    async fn a_body_read_ends_at_its_wait() {
+        let read = std::future::pending::<std::result::Result<(), reqwest::Error>>();
+        let error = body_within(Duration::from_millis(50), read).await.unwrap_err();
+        assert_eq!(error.to_string(), "timed out reading Lichess's response");
+        assert_eq!(body_within(Duration::from_millis(50), async { Ok::<_, anyhow::Error>(7) }).await.unwrap(), 7);
     }
 
     #[tokio::test]

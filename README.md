@@ -325,10 +325,14 @@ Notable properties:
   is played by the backend's stateless `MakeAnalysisMove` (which also names
   the captured piece), never by QML and never through `MoveRequestGate`.
   Only Confirm sends the move.
-- One-shot requests have a 20-second deadline. Event and game streams reconnect
-  after 30 seconds without a line or keepalive, so a half-open TCP connection
-  cannot silently freeze the board. A stream lost to the tablet sleeping
-  reconnects at once on wake; only streams that fail while awake back off.
+- One-shot requests have a 20-second deadline. Event and game streams
+  reconnect after 30 seconds without a line or keepalive, so a half-open TCP
+  connection cannot silently freeze the board. A stream lost to the tablet
+  sleeping reconnects at once on wake, and a sleep spent waiting to reconnect
+  starts the backoff over; only streams that fail while awake back off.
+  Deadlines count the sleep too: a board stream slept on past its 30 seconds
+  is reopened at the wake, and a response body is read within the deadline
+  even across a sleep.
 
 ---
 

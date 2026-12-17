@@ -122,24 +122,35 @@ const BOARD_RAPID_MIN_ESTIMATE_SECONDS: u64 = 480;
 struct StreamReconnectDelay {
     next: Duration,
     maximum: Duration,
+    // The last attempt's end, on the monotonic clock and on the boot clock.
+    last_attempt: Option<(Instant, Instant)>,
 }
 
 impl StreamReconnectDelay {
     fn new(maximum: Duration) -> Self {
-        Self { next: INITIAL_RECONNECT_DELAY, maximum }
+        Self { next: INITIAL_RECONNECT_DELAY, maximum, last_attempt: None }
     }
 
     fn after_attempt(&mut self, received_for: Duration) -> Duration {
         // A fixed delay retries dead streams too quickly. Resetting at HTTP
         // 200 does the same when the server closes before delivering events.
-        let delay = if received_for >= STREAM_IDLE_TIMEOUT {
+        // A sleep since the last attempt (in its wait, or in the attempt that
+        // failed at the wake, before the Wi-Fi was back) starts over too: a
+        // long outage before it would otherwise leave the next try at the cap.
+        let delay = if received_for >= STREAM_IDLE_TIMEOUT || self.last_attempt.is_some_and(slept_since) {
             INITIAL_RECONNECT_DELAY
         } else {
             self.next
         };
         self.next = (delay * 2).min(self.maximum);
+        self.last_attempt = Some((Instant::now(), crate::boot_clock::now()));
         delay
     }
+}
+
+/// More boot-clock time than monotonic time since then: the tablet slept.
+fn slept_since((at, by_boot_clock): (Instant, Instant)) -> bool {
+    crate::boot_clock::now().saturating_duration_since(by_boot_clock) >= at.elapsed() + SLEEP_NOTICED
 }
 
 /// What a stream delivered, for the reconnect backoff.
@@ -170,9 +181,7 @@ impl StreamDelivery {
     /// up to the cap late.
     fn received_for(&self) -> Duration {
         match self.last_line {
-            Some((at, by_boot_clock))
-                if crate::boot_clock::now().saturating_duration_since(by_boot_clock) >= at.elapsed() + SLEEP_NOTICED =>
-                self.received_for.max(STREAM_IDLE_TIMEOUT),
+            Some(line) if slept_since(line) => self.received_for.max(STREAM_IDLE_TIMEOUT),
             _ => self.received_for,
         }
     }
@@ -308,6 +317,7 @@ struct GameStream {
 }
 
 // An idle timeout restarts on keepalives. Applying deltas before gameFull would reuse a previous connection's board.
+// Its deadlines are on the boot clock.
 enum GameStreamReadiness {
     AwaitingSnapshot(Instant),
     Ready(Option<Instant>),
@@ -8489,17 +8499,23 @@ fn spawn_game_stream(
             if let Ok(mut lines) = response {
                 let connected_at = Instant::now();
                 delivery = StreamDelivery::connected();
-                let mut readiness = GameStreamReadiness::AwaitingSnapshot(connected_at + STREAM_IDLE_TIMEOUT);
+                // On the boot clock, as are the deadlines below: a sleep counts
+                // toward each, so a stream the tablet slept on is reopened at
+                // the wake rather than trusted for another wait.
+                let connected_by_boot_clock = crate::boot_clock::now();
+                let mut readiness = GameStreamReadiness::AwaitingSnapshot(connected_by_boot_clock + STREAM_IDLE_TIMEOUT);
+                // Kept from the last line: nothing else on this loop restarts it.
+                let mut idle_deadline = connected_by_boot_clock + STREAM_IDLE_TIMEOUT;
                 let mut opponent_departure = None;
                 let mut departure_expiry: Option<Instant> = None;
                 awaiting_final_position |= account.home_games.has_finished(&game_id);
-                let mut final_deadline = awaiting_final_position.then_some(connected_at + FINAL_POSITION_REFRESH_INTERVAL);
+                let mut final_deadline = awaiting_final_position.then_some(connected_by_boot_clock + FINAL_POSITION_REFRESH_INTERVAL);
                 loop {
                     // Give the existing stream time to deliver its last frame.
                     // Reopening immediately drops that frame, and keepalives
                     // alone can keep a stale position open indefinitely.
-                    let now = Instant::now();
-                    let mut timeout = readiness.read_timeout(now);
+                    let now = crate::boot_clock::now();
+                    let mut timeout = readiness.read_timeout(now).min(idle_deadline.saturating_duration_since(now));
                     if let Some(deadline) = final_deadline {
                         timeout = timeout.min(deadline.saturating_duration_since(now));
                     }
@@ -8512,7 +8528,7 @@ fn spawn_game_stream(
                                 || session_handle.lock().await.as_ref().is_some_and(GameSession::awaiting_final_position)
                             {
                                 awaiting_final_position = true;
-                                final_deadline = Some(Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
+                                final_deadline = Some(crate::boot_clock::now() + FINAL_POSITION_REFRESH_INTERVAL);
                             }
                             continue;
                         }
@@ -8534,6 +8550,7 @@ fn spawn_game_stream(
                     };
                     let Ok(Some(line)) = read else { break };
                     delivery.line(connected_at);
+                    idle_deadline = crate::boot_clock::now() + STREAM_IDLE_TIMEOUT;
                     // Any line, a keep-alive too, shows a move whose answer
                     // was lost would have come by now.
                     if let Some(s) = session_handle.lock().await.as_mut().filter(|s| s.game_id == game_id && s.move_outcome_unseen()) {
@@ -8543,7 +8560,7 @@ fn spawn_game_stream(
                     // A board frame not read may hold a move: unless a readable
                     // one follows, a fresh snapshot shows it.
                     if parsed.is_none() && is_board_frame(&line) {
-                        readiness.schedule_resync(Instant::now());
+                        readiness.schedule_resync(crate::boot_clock::now());
                     }
                     if let Some(msg) = parsed {
                             let mut request_statuses = false;
@@ -8552,7 +8569,7 @@ fn spawn_game_stream(
                             let board_msg = match msg {
                                 GameStreamMessage::Full(full) if full.id != game_id => {
                                     log::warn!("game stream {game_id} received a snapshot for a different game");
-                                    readiness.schedule_resync(Instant::now());
+                                    readiness.schedule_resync(crate::boot_clock::now());
                                     None
                                 }
                                 // A finished game can send only one Full snapshot
@@ -8584,7 +8601,7 @@ fn spawn_game_stream(
                                         .expect("home game list lock poisoned").paired_event(&game_id);
                                     match GameSession::from_game_full(&full, &account.player_id) {
                                         Ok((mut s, _)) => {
-                                            readiness.accept_state(full.state.awaiting_start(), Instant::now());
+                                            readiness.accept_state(full.state.awaiting_start(), crate::boot_clock::now());
                                             s.from_seek = from_seek;
                                             s.paired_event = paired_event;
                                             s.takeback_preference = account.home_games.takeback_preference();
@@ -8615,7 +8632,7 @@ fn spawn_game_stream(
                                             }
                                             s.opponent_departure = opponent_departure;
                                             if !is_over && awaiting_final_position {
-                                                final_deadline.get_or_insert_with(|| Instant::now() + FINAL_POSITION_REFRESH_INTERVAL);
+                                                final_deadline.get_or_insert_with(|| crate::boot_clock::now() + FINAL_POSITION_REFRESH_INTERVAL);
                                                 s.wait_for_final_position();
                                             }
                                             // Under the board lock, so an answer to a request
@@ -8676,7 +8693,7 @@ fn spawn_game_stream(
                                         let fallback = is_over.then(|| outcome(&state.status, state.winner));
                                         let result = match s.apply_stream_update(state) {
                                             Ok(Some(msg)) => {
-                                                readiness.accept_state(awaiting_start, Instant::now());
+                                                readiness.accept_state(awaiting_start, crate::boot_clock::now());
                                                 // An opponent's move ends their departure.
                                                 if s.opponent_departure.is_none() {
                                                     (opponent_departure, departure_expiry) = (None, None);
@@ -8698,7 +8715,7 @@ fn spawn_game_stream(
                                             stream_finished = true;
                                             *guard = None;
                                         } else if result.is_none() {
-                                            readiness.schedule_resync(Instant::now());
+                                            readiness.schedule_resync(crate::boot_clock::now());
                                         }
                                         result
                                     }
@@ -8862,6 +8879,15 @@ mod stream_watchdog_tests {
         );
         assert_eq!(reconnect.after_attempt(STREAM_IDLE_TIMEOUT), Duration::from_secs(1));
         assert_eq!(reconnect.after_attempt(Duration::ZERO), Duration::from_secs(2));
+        // At the cap after a long outage, the tablet sleeps in the wait; the
+        // try at the wake fails before the Wi-Fi is back. The next is soon.
+        for _ in 0..4 {
+            reconnect.after_attempt(Duration::ZERO);
+        }
+        let (at, by_boot_clock) = reconnect.last_attempt.unwrap();
+        reconnect.last_attempt = Some((at, by_boot_clock.checked_sub(super::SLEEP_NOTICED * 3).unwrap()));
+        assert_eq!(reconnect.after_attempt(Duration::ZERO), Duration::from_secs(1));
+        assert_eq!(reconnect.after_attempt(Duration::ZERO), Duration::from_secs(2), "no sleep since: backing off again");
     }
 
     #[test]
