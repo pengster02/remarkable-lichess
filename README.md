@@ -792,6 +792,7 @@ frontend/
 scripts/
   connect-lichess.sh   Save a token and start the emulator
   run-local.sh         Start the emulator
+  standin-lichess.py   Stand in for Lichess in the emulator's signed-in screens
   build-rm.sh          Cross-compile and stage dist/
   arm-smoke.py         Run the aarch64 backend under qemu before deploying
   deploy.sh            Stage-and-swap deploy over SSH
