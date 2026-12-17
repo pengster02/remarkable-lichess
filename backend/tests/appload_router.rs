@@ -71,6 +71,7 @@ fn main() {
             a_start_in_seconds_reaches_lichess_in_its_own_units,
             a_chat_limit_holds_the_presets_until_it_runs,
             a_computer_game_whose_answer_was_lost_is_found,
+            an_accept_whose_answer_was_lost_is_settled,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
@@ -2143,7 +2144,8 @@ fn resume_as_other_account(lichess: &mock_lichess::MockLichess, frontend: &mut F
 /// game: the account stream's announcement of a game at the requested level
 /// opens it, rather than a retry starting a second one. A game against
 /// another level, or one announced before the request, is not taken for it.
-/// Without an announcement the player is pointed to Home, not told to retry.
+/// Without an announcement the player is pointed to Home, not told to retry,
+/// as for a correspondence seek whose answer was lost.
 #[cfg(feature = "test-endpoint")]
 fn a_computer_game_whose_answer_was_lost_is_found() {
     const AI: &str = "POST /api/challenge/ai";
@@ -2178,6 +2180,14 @@ fn a_computer_game_whose_answer_was_lost_is_found() {
     assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
         "Lichess didn't answer. If the game started, it is on Home.");
     assert_eq!(lichess.requests().iter().filter(|request| *request == AI).count(), 2, "{:#?}", lichess.requests());
+    // A correspondence seek is one POST too: lost, it may be posted, so the
+    // player is not told to post it again.
+    lichess.hang_up("POST /api/board/seek");
+    frontend.send(json!({"type": "CreateSeek", "days": 3, "rated": false, "request_id": 9322}));
+    let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == 9322;
+    let replies = frontend.read_until("the lost seek", |replies| replies.iter().any(failed));
+    assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
+        "Lichess didn't answer. The seek may be posted; a game it pairs shows on Home.");
     drop((frontend, lichess));
 }
 
@@ -2316,6 +2326,57 @@ fn a_computer_game_takes_back_but_offers_no_draw() {
     let replies = frontend.read_until("the move after the lost takeback", |replies| answered(replies, 76));
     let refusal = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 76)).unwrap();
     assert_eq!(refusal["reason"], "Wait for the takeback to reach the board.", "{refusal}");
+}
+
+/// The answer to accepting a challenge is lost. Where the game started (the
+/// account stream announces it), the accept counts, rather than leave a
+/// retry to find the challenge gone. Where nothing is announced, Lichess's
+/// status of the challenge settles it: accepted counts too, still open fails.
+#[cfg(feature = "test-endpoint")]
+fn an_accept_whose_answer_was_lost_is_settled() {
+    let (lichess, mut frontend) = signed_in("lost-accept");
+    let challenge = |id: &str| json!({
+        "id": id, "url": format!("https://lichess.org/{id}"), "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "rapid",
+        "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+        "color": "random", "finalColor": "white", "perf": {"name": "Rapid"}, "direction": "in",
+    });
+    let ids = ["la000001", "la000002", "la000003"];
+    lichess.route("GET /api/challenge", 200, json!({"in": ids.map(challenge), "out": []}));
+    for id in ids {
+        lichess.push("/api/stream/event", json!({"type": "challenge", "challenge": challenge(id)}));
+        lichess.hang_up(&format!("POST /api/challenge/{id}/accept"));
+    }
+    frontend.read_until("the challenges on Home", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && reply["challenges"].as_array().is_some_and(|list| list.len() == 3))
+    });
+    let answered = |id: &'static str, request_id: u64| move |reply: &Value| reply["request_id"] == request_id &&
+        (reply["type"] == "ChallengeAccepted" || reply["type"] == "ChallengeActionFailed") &&
+        (reply["game_id"] == id || reply["challenge_id"] == id);
+    // Announced: accepted.
+    frontend.send(json!({"type": "AcceptChallenge", "id": ids[0], "request_id": 9330}));
+    lichess.wait_for_request(&format!("POST /api/challenge/{}/accept", ids[0]));
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": ids[0], "gameId": ids[0], "fullId": "la000001abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "friend", "speed": "rapid", "rated": false, "status": {"id": 20, "name": "started"},
+        "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let replies = frontend.read_until("the announced accept", |replies| replies.iter().any(answered(ids[0], 9330)));
+    assert_eq!(replies.into_iter().find(answered(ids[0], 9330)).unwrap()["type"], "ChallengeAccepted");
+    // Not announced, but Lichess shows it accepted: accepted.
+    lichess.route(&format!("GET /api/challenge/{}/show", ids[1]), 200, json!({"id": ids[1], "status": "accepted"}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": ids[1], "request_id": 9331}));
+    let replies = frontend.read_until("the accept Lichess shows", |replies| replies.iter().any(answered(ids[1], 9331)));
+    assert_eq!(replies.into_iter().find(answered(ids[1], 9331)).unwrap()["type"], "ChallengeAccepted");
+    // Still open on Lichess: the accept failed.
+    lichess.route(&format!("GET /api/challenge/{}/show", ids[2]), 200, json!({"id": ids[2], "status": "created"}));
+    frontend.send(json!({"type": "AcceptChallenge", "id": ids[2], "request_id": 9332}));
+    let replies = frontend.read_until("the accept that did not go", |replies| replies.iter().any(answered(ids[2], 9332)));
+    assert_eq!(replies.into_iter().find(answered(ids[2], 9332)).unwrap()["type"], "ChallengeActionFailed");
+    drop((frontend, lichess));
 }
 
 /// A friend's challenge arrives on the account stream; the player accepts it

@@ -173,40 +173,41 @@ ends, as on a real wake. The scenarios:
   the opponent's day (the board says how long until it is offered, and a board
   asked for once that wait passes offers it), a game against Stockfish (a lost
   answer to its creation settled by the account stream's announcement of the
-  game, never by a second game; a move and a takeback never post together, and
-  a move waits until the board shows an answered takeback, or one whose answer
-  was lost), draw offers, takebacks that follow the account's preference (read
-  again after a failed read, at once if the account stream comes back
-  meanwhile, so one failure does not cost a rated board its takebacks for the
-  whole sign-in, and whenever the account stream is back after an outage, as
-  after every wake, so a preference changed on Lichess reaches a sign-in kept
-  for weeks; settings are seeded from the first read only), abort, time gifts
-  (one refused for want of the token's challenge:write scope) and a second
-  action while one posts, resigning, an arena berserk and an arena without one
-  (read once per arena, also when the board opens, as the account stream may
-  never announce the game), a Swiss game's mandatory rules and the clock
-  Lichess starts at its missed first-move deadline, a clock started with no
-  frame by a bulk pairing or an organizer (read from the playing list on the
-  account's turn, against the clock Lichess holds, so a 0+N clock and time
-  added before the start count), a board opened before the account stream
-  announces its game taking the event or seek that paired it from Home's read
-  of the playing list too, as lila keeps only the last 32 announcements of the
-  connect burst, a challenge's own rules (read from Lichess's game stream for
-  a board no challenge list named, once, or again at its next start when
-  refused), a refused draw claim (and none offered or posted when the opponent
-  leaves a noEarlyDraw game before ply 60, where Lichess takes only the win
-  claim), chat (our own preset echoed by the game stream counts as sent, and
-  after a 429 every preset is held on the tablet for the wait, which the
-  refusal names, then posts again) and a claimed win (sent a second after a
-  countdown of 0, which Lichess rounds down, and a claim refused once the
-  opponent is back), leaving a board (a rested draw offer stays rested on
-  return), switching between two games, a Chess960 game that offers and posts
-  castling as king-takes-rook, even from e1, and whose Rematch is a Chess960
-  challenge, the refusal of a variant with other rules (Crazyhouse, and Atomic
-  for a new challenge), a starting position the board cannot replay, and a
-  90-second start (which a 1½-minute game's Rematch will use once New game
-  offers such starts) sent as clock.limit=90 to a challenge and as time=1.5 to
-  a seek, while a start Lichess does not offer is refused on the tablet.
+  game, never by a second game, and a lost correspondence seek is not posted
+  again; a move and a takeback never post together, and a move waits until the
+  board shows an answered takeback, or one whose answer was lost), draw
+  offers, takebacks that follow the account's preference (read again after a
+  failed read, at once if the account stream comes back meanwhile, so one
+  failure does not cost a rated board its takebacks for the whole sign-in, and
+  whenever the account stream is back after an outage, as after every wake, so
+  a preference changed on Lichess reaches a sign-in kept for weeks; settings
+  are seeded from the first read only), abort, time gifts (one refused for
+  want of the token's challenge:write scope) and a second action while one
+  posts, resigning, an arena berserk and an arena without one (read once per
+  arena, also when the board opens, as the account stream may never announce
+  the game), a Swiss game's mandatory rules and the clock Lichess starts at
+  its missed first-move deadline, a clock started with no frame by a bulk
+  pairing or an organizer (read from the playing list on the account's turn,
+  against the clock Lichess holds, so a 0+N clock and time added before the
+  start count), a board opened before the account stream announces its game
+  taking the event or seek that paired it from Home's read of the playing list
+  too, as lila keeps only the last 32 announcements of the connect burst, a
+  challenge's own rules (read from Lichess's game stream for a board no
+  challenge list named, once, or again at its next start when refused), a
+  refused draw claim (and none offered or posted when the opponent leaves a
+  noEarlyDraw game before ply 60, where Lichess takes only the win claim),
+  chat (our own preset echoed by the game stream counts as sent, and after a
+  429 every preset is held on the tablet for the wait, which the refusal
+  names, then posts again) and a claimed win (sent a second after a countdown
+  of 0, which Lichess rounds down, and a claim refused once the opponent is
+  back), leaving a board (a rested draw offer stays rested on return),
+  switching between two games, a Chess960 game that offers and posts castling
+  as king-takes-rook, even from e1, and whose Rematch is a Chess960 challenge,
+  the refusal of a variant with other rules (Crazyhouse, and Atomic for a new
+  challenge), a starting position the board cannot replay, and a 90-second
+  start (which a 1½-minute game's Rematch will use once New game offers such
+  starts) sent as clock.limit=90 to a challenge and as time=1.5 to a seek,
+  while a start Lichess does not offer is refused on the tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for the game stream to show the
@@ -236,51 +237,52 @@ ends, as on a real wake. The scenarios:
   open challenge links (one refused to a token without challenge:write told
   why, and a link or computer game Lichess made after its request was left
   withdrawn), a challenge withdrawn while accepting or while listed or
-  accepted on the phone, an opponent's rematch offer (listed, withdrawn and
-  accepted, and refused when it is a Blitz rematch of a pool game, read from
-  Lichess first when the tablet never saw that game paired, while a stored
-  rematch challenge, which Lichess joins as a friend game, plays at Blitz),
-  rating changes after a rated finish, an invitation Lichess no longer has
-  (accepting fails, declining succeeds, unless it was accepted on the phone,
-  which is said), a sent challenge Lichess cancels without a word on its
-  stream (noticed within a minute), invitations checked before accepting
-  (terms gone, unreadable or too vague included, and a limit on reading them
-  that leaves declining open), declines that say why in both directions, a
-  real-time challenge the player stops waiting for withdrawn (tried again, and
-  listed on Home, when Lichess cannot be reached; a correspondence one is left
-  open for Lichess's two weeks), challenges the account sent listed on Home
-  and withdrawn from there (a real-time one whose connection dropped kept
-  there, though Lichess lists it no more, and withdrawn by the tablet once
-  Lichess can be reached, also when Home listed it before the drop (the
-  account stream announces the challenger's own challenge) and with a token
-  that cannot read challenges (the games in progress then show whether it was
-  accepted, and New game points a correspondence one lost with such a token at
-  lichess.org rather than Home), and after the app is closed and started again
-  within those three hours (kept in the config folder's lost-challenges.json
-  for the account's next sign-in, also after a refused token, and tried once
-  more before a sign-out or switch revokes the token or the app exits, or as
-  soon as the account stream is back after an outage, while an earlier
-  sign-in's withdrawal finishing later shows Home nothing), unless the friend
-  has accepted it, one Lichess no longer has counts as withdrawn, one whose
-  game has started is left to it, since a cancel would abort that game, even
-  before the account stream says so (Lichess is asked where it stands first),
-  and New game's wait for one withdrawn says so), a token without challenge
-  permission (rematch offers still listed from the stream, after a reload too,
-  and dropped after Lichess forgets them), real-time and correspondence seeks
-  (a real-time one cancelled, or left unended, is withdrawn at once with
-  DELETE /api/board/seek, which a pool could otherwise still pair until lila
-  noticed the hang-up, and the next waits for that cancel, which withdraws any
-  seek of the account, and is not posted if left while it waits; a sign-out or
-  switch revokes the old token once its own withdrawals are answered, not held
-  by a seek the next sign-in opens), and game creation that waits out
-  maintenance and rate limits (counting the time the tablet slept), even
-  across a reload or answered after a sign-out (a challenge's limit is its
-  account's own, and a correspondence seek is outside the real-time seek
-  limit), and a seek refused for a playban or a game on, shown in Lichess's
-  words with the sign-in kept, or for a seek still open from another app, or
-  the tablet's own just cancelled one Lichess is still closing (lila's one
-  seek per account, a 429 that holds neither the next seek nor a computer
-  game).
+  accepted on the phone, an accept whose answer was lost (settled by the
+  game's announcement or by Lichess's status of the challenge), an opponent's
+  rematch offer (listed, withdrawn and accepted, and refused when it is a
+  Blitz rematch of a pool game, read from Lichess first when the tablet never
+  saw that game paired, while a stored rematch challenge, which Lichess joins
+  as a friend game, plays at Blitz), rating changes after a rated finish, an
+  invitation Lichess no longer has (accepting fails, declining succeeds,
+  unless it was accepted on the phone, which is said), a sent challenge
+  Lichess cancels without a word on its stream (noticed within a minute),
+  invitations checked before accepting (terms gone, unreadable or too vague
+  included, and a limit on reading them that leaves declining open), declines
+  that say why in both directions, a real-time challenge the player stops
+  waiting for withdrawn (tried again, and listed on Home, when Lichess cannot
+  be reached; a correspondence one is left open for Lichess's two weeks),
+  challenges the account sent listed on Home and withdrawn from there (a
+  real-time one whose connection dropped kept there, though Lichess lists it
+  no more, and withdrawn by the tablet once Lichess can be reached, also when
+  Home listed it before the drop (the account stream announces the
+  challenger's own challenge) and with a token that cannot read challenges
+  (the games in progress then show whether it was accepted, and New game
+  points a correspondence one lost with such a token at lichess.org rather
+  than Home), and after the app is closed and started again within those three
+  hours (kept in the config folder's lost-challenges.json for the account's
+  next sign-in, also after a refused token, and tried once more before a
+  sign-out or switch revokes the token or the app exits, or as soon as the
+  account stream is back after an outage, while an earlier sign-in's
+  withdrawal finishing later shows Home nothing), unless the friend has
+  accepted it, one Lichess no longer has counts as withdrawn, one whose game
+  has started is left to it, since a cancel would abort that game, even before
+  the account stream says so (Lichess is asked where it stands first), and New
+  game's wait for one withdrawn says so), a token without challenge permission
+  (rematch offers still listed from the stream, after a reload too, and
+  dropped after Lichess forgets them), real-time and correspondence seeks (a
+  real-time one cancelled, or left unended, is withdrawn at once with DELETE
+  /api/board/seek, which a pool could otherwise still pair until lila noticed
+  the hang-up, and the next waits for that cancel, which withdraws any seek of
+  the account, and is not posted if left while it waits; a sign-out or switch
+  revokes the old token once its own withdrawals are answered, not held by a
+  seek the next sign-in opens), and game creation that waits out maintenance
+  and rate limits (counting the time the tablet slept), even across a reload
+  or answered after a sign-out (a challenge's limit is its account's own, and
+  a correspondence seek is outside the real-time seek limit), and a seek
+  refused for a playban or a game on, shown in Lichess's words with the
+  sign-in kept, or for a seek still open from another app, or the tablet's own
+  just cancelled one Lichess is still closing (lila's one seek per account, a
+  429 that holds neither the next seek nor a computer game).
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent
