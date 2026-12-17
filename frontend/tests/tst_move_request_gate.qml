@@ -57,6 +57,24 @@ TestCase {
         compare(gate.pending, null)
     }
 
+    function test_noGameOrNothingPendingDoesNothing() {
+        // Without a game a move goes nowhere, and holds nothing.
+        gate.gameId = ""
+        verify(!gate.submit("e2", "e4", null, 6, 1))
+        compare(submitSpy.count, 0)
+        compare(gate.pending, null)
+        // A one-letter id is still a game.
+        gate.gameId = "g"
+        verify(gate.submit("e2", "e4", null, 7, 1))
+        compare(submitSpy.count, 1)
+        gate.clear()
+        // A board frame with nothing pending releases nothing: the board
+        // leaves its premove and preview alone.
+        verify(!gate.resolve("g", 7))
+        verify(!gate.resolve("g2", null))
+        verify(!gate.matches("g", 7))
+    }
+
     function test_gameChangeClearsStaleMove() {
         gate.submit("e2", "e4", null, 3)
         verify(gate.resolve("g2", null))

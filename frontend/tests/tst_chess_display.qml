@@ -75,6 +75,9 @@ TestCase {
         // The first move stays, even when nothing fits; the row's own elide
         // is left to cut it.
         compare(display.judgmentText(blunder, 35, start, within(0)), "Blunder. Best: 18. Nxg6 …")
+        // Nor does a later move that would fit alone take the first one's place.
+        compare(display.judgmentText(blunder, 35, start, within("Blunder. Best: hxg6".length)),
+                "Blunder. Best: 18. Nxg6 …")
         // A one-move line has no tail to drop.
         var single = {judgment: "Mistake", best_line: ["d4"]}
         compare(display.judgmentText(single, 17, start, within(0)), "Mistake. Best: 9. d4")
@@ -88,6 +91,20 @@ TestCase {
                 "Opponent's accuracy: 72% \u00b7 1 inaccuracy, 0 mistakes, 2 blunders \u00b7 Average centipawn loss 63")
         compare(display.playerAnalysisLabel(summary, true, true),
                 "Your accuracy: 72% \u00b7 Average centipawn loss 63")
+    }
+
+    function test_aSummaryWithOnlyCountsStillNamesItsAccuracy() {
+        // One count without an accuracy still leads with the accuracy it lacks.
+        compare(display.playerAnalysisLabel({blunders: 1}, false), "Accuracy n/a \u00b7 1 blunder")
+        compare(display.playerAnalysisLabel({mistakes: 2, blunders: 0}, true),
+                "Your accuracy: n/a \u00b7 2 mistakes, 0 blunders")
+        // Nothing usable reads as nothing at all.
+        compare(display.playerAnalysisLabel({accuracy: 101, blunders: -1, acpl: 1.5}, true), "")
+        compare(display.playerAnalysisLabel({}, false), "")
+        compare(display.playerAnalysisLabel(null, true), "")
+        // Accuracy alone, and the short form leaves out inaccuracies and the loss.
+        compare(display.playerAnalysisLabel({accuracy: 0}, false), "Accuracy 0%")
+        compare(display.playerAnalysisLabel({accuracy: 90, inaccuracies: 3, acpl: 12}, false), "Accuracy 90%")
     }
 
     function pieceMap(fen) {
@@ -121,7 +138,13 @@ TestCase {
             {tag: "Chess960 O-O-O both moving", before: "4k3/8/8/8/8/8/8/RK5R w HA - 0 1", after: "4k3/8/8/8/8/8/8/2KR3R b - - 1 1", chess960: true, squares: ["b1", "a1"]},
             {tag: "Chess960 O-O-O king stays on c1", before: "4k3/8/8/8/8/8/8/R1K4R w HA - 0 1", after: "4k3/8/8/8/8/8/8/2KR3R b - - 1 1", chess960: true, squares: ["c1", "a1"]},
             {tag: "a king step beside its rook", before: "4k3/8/8/8/8/8/8/5R1K w - - 0 1", after: "4k3/8/8/8/8/8/8/5RK1 b - - 1 1", chess960: true, squares: ["h1", "g1"]},
-            {tag: "a rook along the back rank", before: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1", after: "4k3/8/8/8/8/8/8/3RK3 b - - 1 1", chess960: false, squares: ["a1", "d1"]}
+            {tag: "a rook along the back rank", before: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1", after: "4k3/8/8/8/8/8/8/3RK3 b - - 1 1", chess960: false, squares: ["a1", "d1"]},
+            // Several plies at once (a board that reconnects) mark nothing
+            // unless they read as one move.
+            {tag: "plies at once, the moved piece since taken", before: "k7/8/8/8/8/8/8/R3K3 w - - 0 1", after: "8/k7/8/8/8/8/8/4K3 w - - 0 2", chess960: false, squares: []},
+            {tag: "plies at once, the king off its rank", before: "4k3/8/8/8/8/8/8/4K2R w - - 0 1", after: "4k3/8/8/8/8/7R/5K2/8 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, a rook moved and a knight taken", before: "4k3/8/8/8/8/8/8/1N2K2R w - - 0 1", after: "4k3/8/8/8/8/8/8/4KR2 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, the rook taken and its square refilled", before: "4k3/8/8/8/8/8/8/4K2R w - - 0 1", after: "4k3/8/8/8/8/8/8/3K3N w - - 0 3", chess960: false, squares: []}
         ]
     }
 
@@ -170,12 +193,81 @@ TestCase {
         compare(display.moveRows([], [], [], initialFen).length, 0)
     }
 
+    // A real-time clock reads minutes and seconds, with hours ahead of them
+    // from an hour on; time run out reads 0:00, never a negative.
+    function test_clocksReadMinutesAndSecondsAndHoursFromAnHour() {
+        compare(display.formatClock(0), "0:00")
+        compare(display.formatClock(999), "0:00")
+        compare(display.formatClock(-5000), "0:00")
+        compare(display.formatClock(9999), "0:09")
+        compare(display.formatClock(10000), "0:10")
+        compare(display.formatClock(60000), "1:00")
+        compare(display.formatClock(600000), "10:00")
+        compare(display.formatClock(3599999), "59:59")
+        compare(display.formatClock(3600000), "1:00:00")
+        compare(display.formatClock(3609000), "1:00:09")
+        compare(display.formatClock(3610000), "1:00:10")
+        compare(display.formatClock(3660000), "1:01:00")
+        compare(display.formatClock(4200000), "1:10:00")
+    }
+
+    // A correspondence clock reads its two largest units, rounded down:
+    // days and hours from a day, hours and minutes from an hour, minutes
+    // under an hour, and under a minute "<1m".
+    function test_correspondenceClocksReadTheirTwoLargestUnits() {
+        compare(display.formatCorrespondenceClock(0), "0m")
+        compare(display.formatCorrespondenceClock(1), "<1m")
+        compare(display.formatCorrespondenceClock(59999), "<1m")
+        compare(display.formatCorrespondenceClock(60000), "1m")
+        compare(display.formatCorrespondenceClock(3599999), "59m")
+        compare(display.formatCorrespondenceClock(3600000), "1h 0m")
+        compare(display.formatCorrespondenceClock(3660000), "1h 1m")
+        compare(display.formatCorrespondenceClock(86399999), "23h 59m")
+        compare(display.formatCorrespondenceClock(86400000), "1d 0h")
+        compare(display.formatCorrespondenceClock(90000000), "1d 1h")
+        compare(display.formatCorrespondenceClock(172800000), "2d 0h")
+        compare(display.formatCorrespondenceClock(279000000), "3d 5h")
+    }
+
+    // The next wake of a correspondence clock is when its label next
+    // changes: each second under a minute, at the next minute under a day
+    // and at the next hour from one, counted in whole seconds.
+    function test_correspondenceClocksWakeWhenTheirLabelNextChanges() {
+        compare(display.nextCorrespondenceTickMs(1), 1000)
+        compare(display.nextCorrespondenceTickMs(59000), 59000)
+        compare(display.nextCorrespondenceTickMs(59001), 60000)
+        compare(display.nextCorrespondenceTickMs(60000), 1000)
+        compare(display.nextCorrespondenceTickMs(61000), 2000)
+        compare(display.nextCorrespondenceTickMs(119999), 60000)
+        compare(display.nextCorrespondenceTickMs(86399999), 60000)
+        compare(display.nextCorrespondenceTickMs(86400000), 1000)
+        compare(display.nextCorrespondenceTickMs(86400000 + 1800500), 1801000)
+    }
+
     function test_ratingChangesUseATrueMinusSign() {
         compare(display.ratingChangeLabel(7), "+7")
         compare(display.ratingChangeLabel(-12), "\u221212")
         compare(display.ratingChangeLabel(0), "\u00b10")
         compare(display.ratingChangeLabel(null), "")
         compare(display.ratingChangeLabel(undefined), "")
+        compare(display.ratingChangeLabel(1), "+1")
+        compare(display.ratingChangeLabel(NaN), "")
+        compare(display.ratingChangeLabel(Infinity), "")
+        compare(display.ratingChangeLabel("7"), "")
+    }
+
+    // A move with no analysis or clock beside it reads plainly; a ply past
+    // the moves has no entry.
+    function test_moveEntriesWithoutAnalysisOrClocks() {
+        var entry = display.moveEntry(["e4", "e5"], null, null, 1)
+        compare(entry.san, "e5")
+        compare(entry.glyph, "")
+        compare(entry.clockLabel, "")
+        compare(entry.judgment, null)
+        compare(entry.fenIndex, 2)
+        compare(display.moveEntry(["e4"], [600000], [], 0).clockLabel, "10:00")
+        compare(display.moveEntry(["e4"], [], [], 1), null)
+        compare(display.moveEntry(null, [], [], 0), null)
     }
 
     function test_moveEntriesSplitTheJudgmentGlyph() {
@@ -229,6 +321,52 @@ TestCase {
         compare(display.resultLabel("win"), "Win")
         compare(display.resultLabel("noStart"), "First move deadline missed")
         compare(display.resultLabel("futureFinishReason"), "Future Finish Reason")
+        compare(display.terminationLabel(null), "Unknown")
+        compare(display.terminationLabel(undefined), "Unknown")
+        compare(display.terminationLabel(""), "Unknown")
+        compare(display.terminationLabel("x"), "X")
+        compare(display.terminationLabel("round2Draw"), "Round2 Draw")
+        compare(display.terminationLabel("some_new-reason"), "Some new reason")
+        compare(display.terminationLabel("Already worded"), "Already worded")
+    }
+
+    // A game's result as the player's own: a win or a loss for a side the
+    // player had, the result as given otherwise.
+    function test_resultsReadForTheSidePlayed() {
+        compare(display.resultForSide("white", "white"), "win")
+        compare(display.resultForSide("white", "black"), "loss")
+        compare(display.resultForSide("black", "black"), "win")
+        compare(display.resultForSide("black", "white"), "loss")
+        compare(display.resultForSide("draw", "white"), "draw")
+        compare(display.resultForSide("white", null), "white")
+        compare(display.resultForSide("white", "spectator"), "white")
+        verify(display.resultForSide(null, "white") === "")
+        verify(display.resultForSide(undefined, "black") === "")
+    }
+
+    // An archive's details keep only text that says something and a date a
+    // clock can show.
+    function test_archiveDetailsKeepOnlyUsableFields() {
+        var date = 1795500619000
+        compare(display.archiveDetailsFields(null), null)
+        compare(display.archiveDetailsFields({}), null)
+        compare(display.archiveDetailsFields({variant: "chess960", speed: " ", opening_name: 5, created_at_ms: date}),
+                {variant: "chess960", created_at_ms: date})
+        compare(display.archiveDetailsFields({speed: "blitz", created_at_ms: 1.5}), {speed: "blitz"})
+        compare(display.archiveDetailsFields({created_at_ms: 1e20}), null)
+    }
+
+    function test_archiveDetailsNameModeSpeedVariantFinishOpeningAndDate() {
+        var date = 1795500619000
+        var longDate = Qt.formatDate(new Date(date), "dddd, d MMMM yyyy")
+        compare(display.archiveDetailsLabel({rated: true, speed: "blitz", variant: "chess960", result: "white",
+                                             termination: "mate", opening_name: "Ruy Lopez: Closed",
+                                             created_at_ms: date}),
+                "Rated · Blitz · Chess960 · Checkmate · Ruy Lopez: Closed · " + longDate)
+        compare(display.archiveDetailsLabel({rated: false}), "Casual")
+        compare(display.archiveDetailsLabel({rated: true}), "Rated")
+        compare(display.archiveDetailsLabel({}), "")
+        compare(display.archiveDetailsLabel(null), "")
     }
 
     function test_drawDetailsKeepOnlyDistinctTerminationReasons() {
@@ -245,6 +383,130 @@ TestCase {
         compare(display.archiveTerminationLabel("draw", "Draw by agreement"), "Draw by agreement")
         compare(display.archiveTerminationLabel("loss", "White left the game"), "White left the game")
         compare(display.archiveTerminationLabel("win", "Black didn't move"), "Black didn't move")
+    }
+
+    // The board's history from BoardState: a full history, or one move
+    // appended to the history already held, as the backend sends them.
+    readonly property string startFen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    readonly property string afterD5: "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    readonly property string afterExd5: "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2"
+
+    function fullHistory(changes) {
+        return Object.assign({type: "BoardState", game_id: "g1", position_id: 4, fen: afterD5,
+                              position_history: [startFen, afterE4, afterD5], move_history: ["e4", "d5"],
+                              capture_history: [], in_check: false}, changes || {})
+    }
+
+    function appendedMove(changes) {
+        return Object.assign({type: "BoardState", game_id: "g1", position_id: 5, previous_position_id: 4,
+                              fen: afterExd5, appended_move: "exd5", appended_capture: "bP"}, changes || {})
+    }
+
+    function test_aBoardsStartIsItsFirstPositionOrTheOmittedStart() {
+        compare(display.boardInitialFen(fullHistory()), startFen)
+        compare(display.boardInitialFen(fullHistory({position_history: [startFen]})), startFen)
+        compare(display.boardInitialFen(fullHistory({position_history: []})), null)
+        compare(display.boardInitialFen(fullHistory({position_history: ["", afterE4]})), null)
+        compare(display.boardInitialFen(fullHistory({position_history: [5, afterE4]})), null)
+        compare(display.boardInitialFen(fullHistory({type: "GameState"})), null)
+        // A history left out names its start apart, and only as text.
+        compare(display.boardInitialFen({type: "BoardState", omitted_history_initial_fen: startFen}), startFen)
+        compare(display.boardInitialFen({type: "BoardState", omitted_history_initial_fen: 7}), null)
+        compare(display.boardInitialFen({type: "BoardState", omitted_history_initial_fen: ""}), null)
+        compare(display.boardInitialFen({type: "BoardState"}), null)
+        compare(display.omittedBoardHistoryStart({omitted_history_initial_fen: startFen}), startFen)
+        compare(display.omittedBoardHistoryStart({omitted_history_initial_fen: 7}), null)
+    }
+
+    function test_onlyAFinishedBoardStateCarriesItsLinesHash() {
+        var outcome = {result: "white", reason: "Resignation"}
+        compare(display.terminalBoardLineHash({type: "BoardState", outcome: outcome, terminal_line_hash: "line"}), "line")
+        compare(display.terminalBoardLineHash({type: "BoardState", terminal_line_hash: "line"}), null)
+        compare(display.terminalBoardLineHash({type: "BoardState", outcome: null, terminal_line_hash: "line"}), null)
+        compare(display.terminalBoardLineHash({type: "BoardState", outcome: outcome, terminal_line_hash: 5}), null)
+        compare(display.terminalBoardLineHash({type: "BoardState", outcome: outcome}), null)
+        compare(display.terminalBoardLineHash({type: "GameState", outcome: outcome, terminal_line_hash: "line"}), null)
+    }
+
+    function test_aFullHistoryRunsFromItsStartToTheShownPosition() {
+        verify(display.hasFullBoardHistory(fullHistory()))
+        verify(display.hasFullBoardHistory(fullHistory({position_history: [startFen], move_history: [], fen: startFen})))
+        verify(!display.hasFullBoardHistory(fullHistory({move_history: undefined})))
+        verify(!display.hasFullBoardHistory(fullHistory({position_history: undefined})))
+        // The last position must be the one shown, and one more than the moves.
+        verify(!display.hasFullBoardHistory(fullHistory({fen: afterE4})))
+        verify(!display.hasFullBoardHistory(fullHistory({move_history: ["e4"]})))
+        verify(!display.hasFullBoardHistory(fullHistory({move_history: ["e4", "d5", "exd5"]})))
+        // Nor is a history whose start cannot be read full.
+        verify(!display.hasFullBoardHistory(fullHistory({position_history: ["", afterE4, afterD5]})))
+    }
+
+    function test_aMoveExtendsOnlyTheHistoryItFollows() {
+        verify(display.extendsBoardHistory(4, afterD5, appendedMove()))
+        // Without the previous id, the next id must follow on.
+        verify(display.extendsBoardHistory(4, afterD5, appendedMove({previous_position_id: undefined})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({previous_position_id: undefined, position_id: 6})))
+        // With it, the ids may skip, but must name this position.
+        verify(display.extendsBoardHistory(4, afterD5, appendedMove({position_id: 7})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({previous_position_id: 3})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({position_id: 4})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({position_id: 3})))
+        // A move needs its own text and a new position.
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({appended_move: ""})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({appended_move: 7})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({fen: afterD5})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({fen: ""})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({fen: 5})))
+        // A message carrying any history of its own replaces, never extends.
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({position_history: [startFen]})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({move_history: ["e4"]})))
+        // Both ids must be whole numbers.
+        verify(!display.extendsBoardHistory(4.5, afterD5, appendedMove({previous_position_id: 4.5})))
+        verify(!display.extendsBoardHistory(null, afterD5, appendedMove({previous_position_id: null, position_id: 1})))
+        verify(!display.extendsBoardHistory(4, afterD5, appendedMove({position_id: 5.5})))
+        // The same position sent again, with no move, still follows.
+        var again = {type: "BoardState", game_id: "g1", position_id: 4, fen: afterD5}
+        verify(display.extendsBoardHistory(4, afterD5, again))
+        verify(!display.extendsBoardHistory(4, afterD5, Object.assign({}, again, {fen: afterE4})))
+        verify(!display.extendsBoardHistory(4, afterD5, Object.assign({}, again, {position_id: 5})))
+    }
+
+    function test_theHeldHistoryTakesAFullOneOrOneMoreMove() {
+        var held = display.boardHistoryAfter(null, fullHistory())
+        compare(held, {game_id: "g1", position_id: 4, fen: afterD5,
+                       position_history: [startFen, afterE4, afterD5], move_history: ["e4", "d5"],
+                       capture_history: [], initial_in_check: false})
+        compare(display.boardHistoryAfter(null, fullHistory({capture_history: undefined})).capture_history, null)
+
+        var next = display.boardHistoryAfter(held, appendedMove())
+        compare(next, {game_id: "g1", position_id: 5, fen: afterExd5,
+                       position_history: [startFen, afterE4, afterD5, afterExd5],
+                       move_history: ["e4", "d5", "exd5"],
+                       capture_history: [{ply: 3, piece: "bP"}], initial_in_check: false})
+        compare(held.move_history.length, 2, "the held history is left as it was")
+        compare(display.boardHistoryAfter(held, appendedMove({appended_capture: null})).capture_history, [])
+        // A history that never had captures gains none.
+        var uncounted = display.boardHistoryAfter(null, fullHistory({capture_history: null}))
+        compare(display.boardHistoryAfter(uncounted, appendedMove()).capture_history, null)
+        // The same position again keeps the history held.
+        compare(display.boardHistoryAfter(held, {type: "BoardState", game_id: "g1", position_id: 4, fen: afterD5}), held)
+        // Nothing to extend, another game, or a move that does not follow.
+        compare(display.boardHistoryAfter(null, appendedMove()), null)
+        compare(display.boardHistoryAfter(held, appendedMove({game_id: "g2"})), null)
+        compare(display.boardHistoryAfter(held, appendedMove({previous_position_id: 3})), null)
+    }
+
+    function test_aStartInCheckIsSentOrReadFromAnEmptyHistory() {
+        var inCheck = "4k3/8/8/8/8/8/8/4K2r w - - 0 1"
+        var empty = {position_history: [inCheck], move_history: [], fen: inCheck, in_check: true}
+        compare(display.boardHistoryAfter(null, fullHistory(empty)).initial_in_check, true)
+        compare(display.boardHistoryAfter(null, fullHistory(Object.assign({}, empty, {in_check: false}))).initial_in_check, false)
+        compare(display.boardHistoryAfter(null, fullHistory({in_check: true})).initial_in_check, false,
+                "a check now is not the start's once a move is made")
+        // What the backend sends wins over what the shown position says.
+        compare(display.boardHistoryAfter(null, fullHistory({initial_in_check: true})).initial_in_check, true)
+        compare(display.boardHistoryAfter(null, fullHistory(Object.assign({}, empty, {initial_in_check: false}))).initial_in_check, false)
     }
 
     function test_opponentLabelRequiresASeatOrLegacyName() {
