@@ -138,9 +138,16 @@ Rectangle {
         {minutes: 5, increment: 3}, {minutes: 10, increment: 0}, {minutes: 10, increment: 5},
         {minutes: 15, increment: 10}, {minutes: 30, increment: 0}, {minutes: 30, increment: 20}
     ]
-    // Whole-number subsets of Lichess's custom-game slider values.
-    readonly property var minuteSteps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
-        18, 19, 20, 25, 30, 35, 40, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]
+    // Lichess's custom-game slider values (lila setup/timeControl.ts), with
+    // the ¼, ½, ¾ and 1.5 starts below two minutes.
+    readonly property var minuteSteps: [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+        14, 15, 16, 17, 18, 19, 20, 25, 30, 35, 40, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]
+    // The starting times Lichess takes besides whole minutes, 15, 30, 45 and
+    // 90 s (lila ApiConfig.clockLimitSeconds, HookConfig.validateTime),
+    // written as Lichess writes them (scalachess Clock.Config.limitString).
+    readonly property var secondsStarts: [
+        {seconds: 15, text: "¼"}, {seconds: 30, text: "½"}, {seconds: 45, text: "¾"}, {seconds: 90, text: "1.5"}
+    ]
     readonly property var incrementSteps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
         18, 19, 20, 25, 30, 35, 40, 45, 60, 90, 120, 150, 180]
     // The API's `days` choices for seeks and challenges alike.
@@ -153,7 +160,7 @@ Rectangle {
     ]
     readonly property Item minutesField: minutesStepper.field
     readonly property Item incrementField: incrementStepper.field
-    readonly property var clockMinutes: wholeNumber(minutesStepper.text)
+    readonly property var clockMinutes: clockMinutesFromText(minutesStepper.text)
     readonly property var clockIncrement: wholeNumber(incrementStepper.text)
     readonly property var clockDays: wholeNumber(daysStepper.text)
     readonly property bool keyboardActive: minutesField.activeFocus ||
@@ -380,8 +387,8 @@ Rectangle {
         var saved = SeekMemory.recall()
         if (saved) {
             if (modeOptions.some(function(option) { return option.id === saved.mode })) mode = saved.mode
-            if (isClockValue(saved.minutes) && isClockValue(saved.increment)) {
-                minutesStepper.text = String(saved.minutes)
+            if (isClockMinutes(saved.minutes) && isClockValue(saved.increment)) {
+                minutesStepper.text = minutesText(saved.minutes)
                 incrementStepper.text = String(saved.increment)
             }
             customClock = saved.customClock === true
@@ -443,6 +450,38 @@ Rectangle {
         return /^\d+$/.test(trimmed) ? Number(trimmed) : NaN
     }
 
+    // Whole minutes, or one of the seconds starts as written or typed (½,
+    // 0.5, .5): NaN for anything else.
+    function clockMinutesFromText(text) {
+        var trimmed = String(text).trim()
+        if (/^\d+$/.test(trimmed)) return Number(trimmed)
+        var decimal = /^\d*\.\d+$/.test(trimmed) ? Number(trimmed) * 60 : NaN
+        for (var i = 0; i < secondsStarts.length; ++i) {
+            if (trimmed === secondsStarts[i].text || decimal === secondsStarts[i].seconds)
+                return secondsStarts[i].seconds / 60
+        }
+        return NaN
+    }
+
+    function minutesText(minutes) {
+        for (var i = 0; i < secondsStarts.length; ++i) {
+            if (minutes * 60 === secondsStarts[i].seconds) return secondsStarts[i].text
+        }
+        return String(minutes)
+    }
+
+    function isClockMinutes(value) {
+        return isClockValue(value) || (typeof value === "number" &&
+            secondsStarts.some(function(start) { return value * 60 === start.seconds }))
+    }
+
+    // The clock as a creation message names it: a seconds start goes as
+    // limit_seconds with minutes 0, as the backend takes it.
+    function clockFields(minutes, increment) {
+        return minutes === Math.floor(minutes) ? {minutes: minutes, increment: increment}
+            : {minutes: 0, limit_seconds: Math.round(minutes * 60), increment: increment}
+    }
+
     function estimatedClockSeconds(minutes, increment) {
         return minutes * 60 + increment * 40
     }
@@ -465,7 +504,7 @@ Rectangle {
 
     function clockDescription(minutes, increment) {
         var speed = speedName(minutes, increment)
-        return minutes + "+" + increment + (speed ? " " + speed : "")
+        return minutesText(minutes) + "+" + increment + (speed ? " " + speed : "")
     }
 
     function daysDescription(days) {
@@ -475,7 +514,7 @@ Rectangle {
     // What the chosen time control sends: the clock, or days per move with
     // the clock left out, as the API asks for correspondence.
     function timeControlFields() {
-        return correspondenceActive ? {days: clockDays} : {minutes: clockMinutes, increment: clockIncrement}
+        return correspondenceActive ? {days: clockDays} : clockFields(clockMinutes, clockIncrement)
     }
 
     function timeControlDescription() {
@@ -491,7 +530,10 @@ Rectangle {
             return daySteps.indexOf(clockDays) === -1 ? "Choose 1, 2, 3, 5, 7, 10 or 14 days per move." : ""
         var minutes = clockMinutes
         var increment = clockIncrement
-        if (isNaN(minutes)) return "Minutes must be a whole number."
+        if (isNaN(minutes)) {
+            return /^\s*\d*[.,]\d+\s*$/.test(minutesStepper.text)
+                ? "Minutes must be whole, or ¼, ½, ¾ or 1.5." : "Minutes must be a whole number."
+        }
         if (minutes < 0 || minutes > 180) return "Minutes must be between 0 and 180."
         if (isNaN(increment)) return "Increment must be a whole number."
         if (increment < 0 || increment > limits.maximumIncrement)
@@ -594,9 +636,8 @@ Rectangle {
         pendingAction = "seek"
         backendSender(withRatingRange(Object.assign({
             type: "CreateSeek",
-            request_id: matchRequestId,
-            minutes: minutes,
-            increment: increment,
+            request_id: matchRequestId
+        }, clockFields(minutes, increment), {
             rated: seekPreferences.rated,
             color: seekPreferences.color
         }, variantFields()), range))
@@ -852,7 +893,12 @@ Rectangle {
         if (!request || !showingSetup) return
         var kind = request.kind
         var days = daySteps.indexOf(request.days) !== -1 ? request.days : 0
-        if (!days && !(isClockValue(request.minutes) && isClockValue(request.increment))) return
+        // Whole minutes come as minutes, a 15, 30, 45 or 90 s start as
+        // limit_seconds (the backend's RematchTerms).
+        var minutes = typeof request.limit_seconds !== "number" ? (isClockValue(request.minutes) ? request.minutes : NaN)
+            : secondsStarts.some(function(start) { return start.seconds === request.limit_seconds })
+            ? request.limit_seconds / 60 : NaN
+        if (!days && !(!isNaN(minutes) && isClockValue(request.increment))) return
         if (kind === "challenge" ? typeof request.username !== "string" || request.username.length === 0
                 : kind === "computer" ? !(request.level >= 1 && request.level <= 8)
                 : kind !== "seek") return
@@ -862,7 +908,7 @@ Rectangle {
         if (days > 0) {
             daysStepper.text = String(days)
         } else {
-            minutesStepper.text = String(request.minutes)
+            minutesStepper.text = minutesText(minutes)
             incrementStepper.text = String(request.increment)
         }
         // The variant first: changing it drops the start set below.
@@ -908,9 +954,8 @@ Rectangle {
         pendingAction = "open"
         backendSender(Object.assign({
             type: "CreateOpenChallenge",
-            request_id: matchRequestId,
-            minutes: clockMinutes,
-            increment: clockIncrement,
+            request_id: matchRequestId
+        }, clockFields(clockMinutes, clockIncrement), {
             rated: rated
         }, variantFields()))
     }
@@ -1245,6 +1290,8 @@ Rectangle {
                     label: "Minutes per side"
                     fieldName: "minutesField"
                     steps: seekScreen.minuteSteps
+                    parseValue: seekScreen.clockMinutesFromText
+                    formatValue: seekScreen.minutesText
                     maximum: 180
                     text: "10"
                     onTextChanged: seekScreen.formError = ""

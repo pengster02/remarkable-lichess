@@ -17,7 +17,11 @@ Column {
     property bool typingAllowed: true
     property alias text: input.text
     property alias field: input
-    readonly property var value: wholeNumber(input.text)
+    // How the field's text reads as a step and a step is written, for a
+    // stepper whose steps are not all whole numbers (New game's ½ minute).
+    property var parseValue: function(text) { return stepper.wholeNumber(text) }
+    property var formatValue: function(value) { return String(value) }
+    readonly property var value: stepper.parseValue(input.text)
     // Typing or stepping, as opposed to a preset writing the value.
     signal userEdited()
 
@@ -44,7 +48,7 @@ Column {
     function step(direction) {
         var next = nextValue(direction)
         if (isNaN(next)) return
-        input.text = String(next)
+        input.text = stepper.formatValue(next)
         stepper.userEdited()
     }
 

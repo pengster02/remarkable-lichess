@@ -840,6 +840,12 @@ Minimum emulator smoke test:
   lines; when the POST's answer was lost but Lichess took the line, the
   backend's `ChatFailed` is followed by a `ChatSent` from the stream's echo,
   which marks it sent and takes back the failure if it was that preset's.
+  After a 429, or a 503 naming a wait, the backend holds the account's chat
+  and its `ChatFailed` carries `retry_after_ms`. main.qml's `chatCooldown`
+  then holds every preset on every board, while moves and game actions go
+  on. A board with no failure of its own says "Chat paused · Lichess is
+  limiting chat. Try again shortly.", and the result's band says "Paused".
+  A failure the wait named goes when the wait runs; any other stays.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -1591,8 +1597,14 @@ Minimum emulator smoke test:
   `lobby`/`pool` games at Rapid or slower; `gameFull` has no `source`, so
   `HomeGameList` records it from the playing list and `gameStart`, and a board
   opened before either takes it from that `gameStart`. No terms are
-  sent for arena, Swiss or simul games (`paired_event`), unlimited or
-  part-minute clocks, or an unverified side.
+  sent for arena, Swiss or simul games (`paired_event`), unlimited clocks,
+  a part-minute start other than 15, 30, 45 or 90 s, or an unverified side.
+  Those four starts come as `limit_seconds` in place of `minutes`, once
+  `REMATCH_STARTS_IN_SECONDS` (`backend/src/game/session.rs`) is on; until
+  then they get no terms either. New game sends them the same way, as
+  `limit_seconds` with `minutes` 0. Its minute steps take ¼, ½, ¾ and 1.5
+  below two minutes, as lila's custom setup does, and its summaries write
+  them as Lichess does ("1.5+3 Blitz").
 - `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`
   marks an event game. `gameFull` names an arena (`tournamentId`) but never a
   Swiss, so the backend takes the event from the playing list and `gameStart`;
@@ -1777,10 +1789,18 @@ or draw can be claimed, an opponent who offers a draw or a takeback at given
 plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
 player chat: the player's lines echoed on the board stream as lila echoes
 them, and lines the opponent says at given plies (`OPPONENT_SAYS`).
+With `NO_GAME` it starts with no game, and New game makes one:
+- A real-time seek is held open and paired after `PAIR_AFTER` seconds (2 by
+  default) unless withdrawn.
+- A correspondence seek is only posted.
+- A game against the computer starts at once, and a takeback there goes
+  back at once, as lila's does.
+- A challenge is listed, then accepted or declined as `CHALLENGE_ANSWER`
+  says; the accepted game takes the challenge's ID, as on lila.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
-game actions and chat lines treated the same way (`ACTION_FAILS`,
-`CHAT_FAILS`), and a board stream cut
+game actions, chat lines and New game's requests treated the same way
+(`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`), and a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
@@ -1872,8 +1892,47 @@ found no QML warning:
   echo names the preset that failed. One answered 429 cut its reason to
   "Lichess is limiting requests. Wait before tryi…" on every canvas; the
   caption now takes a second line. A Hello tapped again just after that
-  429 went to Lichess: the backend holds moves and game actions for
-  Lichess's minute after a 429, and chat not yet.
+  429 went to Lichess, as the backend then held moves and game actions for
+  Lichess's minute after a 429 but not chat.
+- Once the backend held chat too (93468c5), a Hello answered 429 read "Not
+  sent · Lichess is limiting chat. Wait before trying again." and every
+  preset dimmed. Good luck tapped during the minute sent nothing. When the
+  minute ran, the caption went back to "Say to Opp", and Good luck then went
+  with one POST.
+
+A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
+
+- Find an opponent showed "Waiting for an opponent… 10+0 Rapid · Casual ·
+  Random color", and the board opened on the pairing. Cancel sent the
+  seek's withdrawal, the form came back, and no game started.
+- A computer game at level 5 opened against "Stockfish level 5". Game
+  actions offered Take back move with no draw offer, and the takeback went
+  straight back to the start.
+- A challenge showed "Challenge sent, waiting for a reply…", then opened the
+  board on the challenge's ID once accepted. A declined one brought the form
+  back with Lichess's reason. A withdrawn one sent its cancel, and nothing
+  started.
+- A correspondence seek left Home saying it was posted for 3 days a move,
+  with Dismiss.
+- With `CREATE_FAILS`, a seek answered 429 read "Lichess is limiting seeks
+  and computer games. Try again shortly." A challenge hung up on read "The
+  connection to Lichess failed. Try again." A computer game hung up on but
+  started once read the same, and New game stayed on its form while Lichess
+  started the game a second later, so trying again would start a second one.
+  With the backend's lost-answer search (5afd4da), a level-5 game hung up on
+  but started a second later (`CREATE_FAILS=lost`) opened its board against
+  "Stockfish level 5" with no failure shown. One hung up on with no game
+  (`drop`) read "Lichess didn't answer. If the game started, it is on Home."
+  after 5 s, with Start offered again.
+- Starts in seconds: a challenge set to 1.5 minutes + 3 showed "1.5" and "3"
+  as a Custom Blitz with the Blitz rating, and went as `clock.limit` 90 with
+  increment 3. Declined, its form came back still at 1.5 + 3. A computer game
+  at ½ + 5 went as 30 + 5. A seek at 1.5 + 10 was posted as `time=1.5`,
+  waited as "1.5+10 Rapid · Casual · Random color", and Cancel withdrew it.
+
+The small box over the account name at the top right of every emulator
+shot belongs to the emulator, not the app: it stays with the app's top bar
+hidden, and the bar drawn alone shows only the dot and the name.
 
 A test-endpoint backend drops a departure notice that is not refreshed
 within 4 s. A stand-in that resends at lila's 5 s tick therefore shows each

@@ -21,6 +21,9 @@ QtObject {
     // A human opponent and your own seat: an AI has no one to read the chat,
     // and only the two players write in the player room.
     property bool available: false
+    // A wait Lichess asked chat to keep (main.qml's chatCooldown): no preset
+    // goes until it runs.
+    property bool paused: false
     signal sendRequested(var message)
 
     readonly property var startPresets: ["Hello", "Good luck", "Have fun!", "You too!"]
@@ -35,6 +38,8 @@ QtObject {
     // Lichess's echo of that same preset, which shows it went after all.
     property string failure: ""
     property string failedPreset: ""
+    // The failure was the wait's, and goes when the wait runs.
+    property bool failureWaits: false
 
     onGameIdChanged: {
         chat.clearLine()
@@ -43,6 +48,7 @@ QtObject {
         chat.restoreSent()
     }
     onMemoryChanged: chat.restoreSent()
+    onPausedChanged: if (!chat.paused && chat.failureWaits) chat.clearFailure()
 
     function restoreSent() {
         if (!chat.memory || chat.gameId.length === 0) return
@@ -58,7 +64,7 @@ QtObject {
     }
 
     function canSend(preset) {
-        return chat.available && chat.gameId.length > 0 && chat.stateOf(preset) === ""
+        return chat.available && !chat.paused && chat.gameId.length > 0 && chat.stateOf(preset) === ""
     }
 
     function send(preset) {
@@ -80,6 +86,7 @@ QtObject {
     function clearFailure() {
         chat.failure = ""
         chat.failedPreset = ""
+        chat.failureWaits = false
     }
 
     function clearLine() {
@@ -106,6 +113,7 @@ QtObject {
             chat.setState(msg.text, "")
             chat.failure = msg.message || "Not sent"
             chat.failedPreset = msg.text
+            chat.failureWaits = msg.retry_after_ms > 0
         } else {
             return false
         }

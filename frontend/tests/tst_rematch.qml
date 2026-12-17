@@ -178,6 +178,30 @@ TestCase {
                  return {type: "ChallengeAi", request_id: id, level: 4, minutes: 10, increment: 0, color: "white",
                          variant: "chess960"}
              }},
+            // A 15, 30, 45 or 90 s start comes as limit_seconds and goes as
+            // limit_seconds with minutes 0, written as Lichess writes it.
+            {tag: "friend, a 90 s start",
+             request: {kind: "challenge", username: "Rival", limit_seconds: 90, increment: 3, rated: true,
+                       color: "black"},
+             mode: "challenge", summary: "Rival · 1.5+3 Blitz · Rated · Black",
+             expected: function(id) {
+                 return {type: "CreateChallenge", request_id: id, username: "Rival", minutes: 0, limit_seconds: 90,
+                         increment: 3, rated: true, color: "black"}
+             }},
+            {tag: "computer, a 30 s start",
+             request: {kind: "computer", level: 2, limit_seconds: 30, increment: 5, color: "white"},
+             mode: "computer",
+             expected: function(id) {
+                 return {type: "ChallengeAi", request_id: id, level: 2, minutes: 0, limit_seconds: 30, increment: 5,
+                         color: "white"}
+             }},
+            {tag: "new opponent, a 90 s start",
+             request: {kind: "seek", limit_seconds: 90, increment: 10, rated: true},
+             mode: "seek", summary: "1.5+10 Rapid · Rated · Random color",
+             expected: function(id) {
+                 return {type: "CreateSeek", request_id: id, minutes: 0, limit_seconds: 90, increment: 10,
+                         rated: true, color: "random"}
+             }},
             // lila's New opponent seeks the game's variant again (hookLike).
             {tag: "new opponent, Chess960",
              request: {kind: "seek", minutes: 10, increment: 5, rated: true, variant: "chess960"},
@@ -243,6 +267,8 @@ TestCase {
             {tag: "no opponent", request: {kind: "challenge", username: "", minutes: 5, increment: 3, color: "black"}},
             {tag: "no level", request: {kind: "computer", level: 9, minutes: 5, increment: 3, color: "black"}},
             {tag: "half minutes", request: {kind: "seek", minutes: 1.5, increment: 0, rated: false}},
+            {tag: "a start Lichess does not take",
+             request: {kind: "challenge", username: "Rival", limit_seconds: 20, increment: 3, color: "black"}},
             {tag: "no clock", request: {kind: "seek", rated: false}},
             {tag: "unknown kind", request: {kind: "tournament", minutes: 5, increment: 3}}
         ]
@@ -581,6 +607,37 @@ TestCase {
                                                                    expected)))
         verify(!SeekMemory.hasQueuedGame())
         findChild(app, "screenLoader").item.cancelWaiting()
+    }
+
+    // A game that started at 15, 30, 45 or 90 s (lila's API challenges and
+    // board seeks take them) is replayed at that start: its terms carry
+    // limit_seconds in place of minutes.
+    function test_aSecondsStartIsReplayed_data() {
+        return [
+            {tag: "rematch", button: "rematchButton", type: "CreateChallenge",
+             expected: {username: "Rival", minutes: 0, limit_seconds: 90, increment: 10, rated: true, color: "black"}},
+            {tag: "new opponent", button: "newOpponentButton", type: "CreateSeek",
+             expected: {minutes: 0, limit_seconds: 90, increment: 10, rated: true, color: "random"}}
+        ]
+    }
+
+    function test_aSecondsStartIsReplayed(data) {
+        openApp()
+        endpoint.reply(finished({username: "Rival", limit_seconds: 90, increment: 10, rated: true, color: "black",
+                                 new_opponent: true}))
+        var button = resultButton(data.button)
+        verify(button.visible)
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(button, button.width / 2, button.height / 2)
+        tryVerify(function() { return screenSource().indexOf("SeekScreen.qml") >= 0 })
+        tryVerify(function() { return sentOfType(data.type).length === 1 })
+        var sent = sentOfType(data.type)[0]
+        compare(JSON.stringify(sent), JSON.stringify(Object.assign({type: data.type, request_id: sent.request_id},
+                                                                   data.expected)))
+        var seek = findChild(app, "screenLoader").item
+        compare(findChild(seek, "minutesField").text, "1.5")
+        verify(findChild(seek, "matchSummary").text.indexOf("1.5+10 Rapid") >= 0)
+        seek.cancelWaiting()
     }
 
     // A Chess960 game's result card replays Chess960: Rematch from its

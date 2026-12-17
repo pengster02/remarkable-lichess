@@ -17,7 +17,8 @@ As on Lichess:
   declines it.
 - A takeback proposal is answered after a pause from TAKEBACK_ANSWERS
   (comma-separated yes/no, default "no,yes", then no). An accepted one goes
-  back to before the player's last move, as lila's Rewind does.
+  back to before the player's last move, as lila's Rewind does; against the
+  computer (below) it goes back at once.
 - Resigning ends the game (status resign), and so does aborting before each
   side has moved (status aborted). Opp accepts no draw, and offers one only
   as OPPONENT_OFFERS below says.
@@ -47,6 +48,19 @@ As on Lichess:
   with the move that brings the game to that ply; ply 0 as the board first
   opens.
 
+- With NO_GAME set, the account has no game until New game makes one, as
+  on lila: a real-time seek (POST /api/board/seek) is held open and paired
+  PAIR_AFTER seconds later (default 2), with gameStart on the event stream,
+  unless the app withdraws it (DELETE /api/board/seek) or hangs up first; a
+  correspondence seek (days) answers its id and is never joined. A computer
+  game (POST /api/challenge/ai) starts at once against Stockfish at the
+  level asked. A challenge to any username (keepAliveStream) is listed as
+  sent and answered after PAIR_AFTER seconds as CHALLENGE_ANSWER says
+  (accept, the default, or decline), unless the app cancels it first.
+  Whatever was asked, the game is 10+0 and unrated, with the player White;
+  it is StandIn1, or an accepted challenge's ID, as lila gives a challenge's
+  game the challenge's ID.
+
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
   player's first legal moves, one entry each. An HTTP status answers the move
@@ -60,6 +74,10 @@ Faults, to see how the app takes them:
   one is carried out a second after the hang-up, if it still can be.
 - CHAT_FAILS does the same to the player's first chat lines; a "lost" one
   is still echoed on the stream a second after the hang-up.
+- CREATE_FAILS does the same to New game's first requests under NO_GAME
+  (seeks, challenges and computer games). A "lost" seek or computer game
+  starts the game a second after the hang-up; a lost challenge is still
+  listed as sent, and answered as CHALLENGE_ANSWER says after PAIR_AFTER.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -82,15 +100,16 @@ import chess
 
 # Lichess game IDs are eight characters; the backend refuses any other.
 GAME = "StandIn1"
-BOARD_STREAM = f"/api/board/game/stream/{GAME}"
-PUBLIC_STREAM = f"/api/stream/game/{GAME}"
+# The streams open to the game, by kind: its board stream
+# (/api/board/game/stream/ID) and its public one (/api/stream/game/ID).
+BOARD_STREAM = "board stream"
+PUBLIC_STREAM = "public stream"
 EVENT_STREAM = "/api/stream/event"
 PERF = {"games": 40, "rating": 1500, "rd": 60, "prog": 10, "prov": False}
 ROUTES = {
     "GET /api/account": {"id": "me", "username": "Me", "perfs": {
         "bullet": dict(PERF, rating=1410), "blitz": dict(PERF, rating=1532), "rapid": dict(PERF, rating=1605),
         "classical": dict(PERF, rating=1650), "correspondence": dict(PERF, rating=1700)}},
-    "GET /api/challenge": {"in": [], "out": []},
     "GET /api/users/status": [],
     "GET /api/account/preferences": {"prefs": {"takeback": 3, "moretime": 2, "autoQueen": 2, "premove": True,
                                                "submitMove": 0, "confirmResign": 1}, "language": "en-GB"},
@@ -152,6 +171,7 @@ class Game:
         self.move_failures = failures(environ, "MOVE_FAILS")
         self.action_failures = failures(environ, "ACTION_FAILS")
         self.chat_failures = failures(environ, "CHAT_FAILS")
+        self.create_failures = failures(environ, "CREATE_FAILS")
         drop = environ.get("DROP_STREAM_AFTER")
         self.drop_after = float(drop) if drop else None
         self.sayings = {}
@@ -161,6 +181,21 @@ class Game:
                 self.sayings[int(ply)] = text.strip()
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
         self.random = random.Random(7)
+        self.started = not environ.get("NO_GAME")
+        # An accepted challenge's game takes the challenge's ID, as on lila.
+        self.id = GAME
+        self.source = "friend"
+        self.ai_level = None
+        self.pair_after = float(environ.get("PAIR_AFTER") or 2)
+        self.challenge_answer = environ.get("CHALLENGE_ANSWER") or "accept"
+        if self.challenge_answer not in ("accept", "decline"):
+            raise ValueError(f"CHALLENGE_ANSWER: {self.challenge_answer} is neither accept nor decline")
+        # The challenges the player sent that wait for an answer, and those
+        # the player withdrew (by id), and whether the seek was withdrawn.
+        self.outgoing = []
+        self.withdrawn = set()
+        self.challenges_sent = 0
+        self.seek_withdrawn = threading.Event()
 
     # Lines, as the Board API streams them.
     def state_line(self):
@@ -172,12 +207,15 @@ class Game:
         return line
 
     def game_full(self):
-        return {"type": "gameFull", "id": GAME, "rated": False, "variant": {"key": "standard", "name": "Standard"},
+        return {"type": "gameFull", "id": self.id, "rated": False, "variant": {"key": "standard", "name": "Standard"},
                 "speed": "rapid", "perf": {"name": "Rapid"}, "createdAt": 1_700_000_000_000,
                 "clock": {"initial": 600_000, "increment": 0},
-                "white": {"id": "me", "name": "Me", "rating": 1605},
-                "black": {"id": "opp", "name": "Opp", "rating": 1580},
+                "white": {"id": "me", "name": "Me", "rating": 1605}, "black": self.opponent(),
                 "initialFen": "startpos", "state": self.state_line()}
+
+    def opponent(self):
+        """Black as gameFull names it: Opp, or the computer at its level."""
+        return {"aiLevel": self.ai_level} if self.ai_level else {"id": "opp", "name": "Opp", "rating": 1580}
 
     def export(self):
         board = chess.Board()
@@ -186,28 +224,54 @@ class Game:
             move = chess.Move.from_uci(uci)
             sans.append(board.san(move))
             board.push(move)
-        game = {"id": GAME, "rated": False, "variant": "standard", "speed": "rapid", "perf": "rapid",
-                "createdAt": 1_700_000_000_000, "status": self.status, "source": "friend",
-                "players": {"white": {"user": {"name": "Me", "id": "me"}, "rating": 1605},
-                            "black": {"user": {"name": "Opp", "id": "opp"}, "rating": 1580}},
+        black = ({"aiLevel": self.ai_level} if self.ai_level
+                 else {"user": {"name": "Opp", "id": "opp"}, "rating": 1580})
+        game = {"id": self.id, "rated": False, "variant": "standard", "speed": "rapid", "perf": "rapid",
+                "createdAt": 1_700_000_000_000, "status": self.status, "source": self.source,
+                "players": {"white": {"user": {"name": "Me", "id": "me"}, "rating": 1605}, "black": black},
                 "moves": " ".join(sans), "clock": {"initial": 600, "increment": 0, "totalTime": 600}}
         if self.winner:
             game["winner"] = self.winner
         return game
 
     def public_game(self):
-        return {"id": GAME, "rated": False, "variant": {"key": "standard"}, "speed": "rapid", "perf": "rapid",
-                "source": "friend", "status": {"id": 20, "name": "started"}, "rules": self.rules}
+        return {"id": self.id, "rated": False, "variant": {"key": "standard"}, "speed": "rapid", "perf": "rapid",
+                "source": self.source, "status": {"id": 20, "name": "started"}, "rules": self.rules}
 
     def playing(self):
-        if self.status != "started":
+        if not self.started or self.status != "started":
             return {"nowPlaying": []}
-        return {"nowPlaying": [{
-            "gameId": GAME, "fullId": GAME + "abcd", "color": "white", "fen": self.board.fen(),
+        return {"nowPlaying": [self.listed()]}
+
+    def listed(self):
+        """The game as nowPlaying and gameStart list it."""
+        opponent = ({"id": None, "username": f"A.I. level {self.ai_level}", "ai": self.ai_level} if self.ai_level
+                    else {"id": "opp", "username": "Opp", "rating": 1580})
+        return {
+            "gameId": self.id, "fullId": self.id + "abcd", "color": "white", "fen": self.board.fen(),
             "hasMoved": bool(self.moves), "isMyTurn": self.board.turn == chess.WHITE,
             "lastMove": self.moves[-1] if self.moves else "", "perf": "rapid", "speed": "rapid", "rated": False,
-            "secondsLeft": 590, "source": "friend", "variant": {"key": "standard", "name": "Standard"},
-            "opponent": {"id": "opp", "username": "Opp", "rating": 1580}}]}
+            "secondsLeft": 590, "source": self.source, "variant": {"key": "standard", "name": "Standard"},
+            "opponent": opponent}
+
+    def start(self, source, ai_level=None, game_id=GAME):
+        """Starts the game as New game asked, announced on the event stream."""
+        with self.lock:
+            self.started, self.source, self.ai_level, self.id = True, source, ai_level, game_id
+            self.push(EVENT_STREAM, {"type": "gameStart", "game": dict(
+                self.listed(), id=self.id, compat={"board": True, "bot": False},
+                status={"id": 20, "name": "started"})})
+        print(f"game starts from {source}" + (f" against level {ai_level}" if ai_level else ""), flush=True)
+
+    def challenge(self, username):
+        """A challenge from the player, as lila's challenge JSON."""
+        self.challenges_sent += 1
+        return {"id": f"Chal{self.challenges_sent:04d}", "url": "http://127.0.0.1/challenge",
+                "status": "created", "challenger": {"id": "me", "name": "Me", "rating": 1605},
+                "destUser": {"id": username.lower(), "name": username, "rating": 1580},
+                "variant": {"key": "standard", "name": "Standard"}, "rated": False, "speed": "rapid",
+                "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
+                "color": "white", "finalColor": "white", "perf": {"name": "Rapid"}}
 
     def push(self, path, line):
         data = (json.dumps(line) + "\n").encode()
@@ -287,6 +351,12 @@ class Game:
         if command in ("takeback/yes", "takeback/true"):
             if not self.moves:
                 return "No move to take back", None
+            if self.ai_level:
+                # lila's Takebacker asks the computer nothing: back to the
+                # player's turn at once.
+                self.take_back()
+                print(f"taken back against the computer; moves now {' '.join(self.moves) or '-'}", flush=True)
+                return None, None
             self.flags["wtakeback"] = True
             return None, lambda: threading.Thread(target=self.answer_takeback, daemon=True).start()
         if command in ("takeback/no", "takeback/false"):
@@ -376,6 +446,13 @@ class Game:
             time.sleep(self.gone_every)
             left = max(0, round(left - self.gone_every))
 
+    def take_back(self):
+        """Back to before the player's last move, Opp's reply included."""
+        count = 2 if self.board.turn == chess.WHITE and len(self.moves) >= 2 else 1
+        for _ in range(count):
+            self.board.pop()
+            self.moves.pop()
+
     def answer_takeback(self):
         time.sleep(self.answer_after)
         with self.lock:
@@ -384,11 +461,7 @@ class Game:
             answer = self.answers.pop(0) if self.answers else "no"
             self.flags["wtakeback"] = False
             if answer == "yes":
-                # Back to before the player's last move, Opp's reply included.
-                count = 2 if self.board.turn == chess.WHITE and len(self.moves) >= 2 else 1
-                for _ in range(count):
-                    self.board.pop()
-                    self.moves.pop()
+                self.take_back()
             self.push_state()
         print(f"opponent answers takeback {answer}; moves now {' '.join(self.moves) or '-'}", flush=True)
 
@@ -468,13 +541,124 @@ class Handler(BaseHTTPRequestHandler):
             with game.lock:
                 game.streams[path].remove(write)
 
+    def hold(self, first, withdrawn, settle, abandon):
+        """Holds a long poll open as lila holds a seek or a challenge's
+        keepAliveStream: first (if any), then an empty line now and then for
+        PAIR_AFTER seconds, unless withdrawn() turns true first. settle(gone)
+        then gives the last lines before the end, gone saying whether it was
+        withdrawn; abandon() runs instead if the app hung up."""
+        self.send_response(200)
+        self.send_header("content-type", "application/x-ndjson")
+        self.send_header("transfer-encoding", "chunked")
+        self.end_headers()
+
+        def write(data):
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+            self.wfile.flush()
+
+        try:
+            if first is not None:
+                write((json.dumps(first) + "\n").encode())
+            deadline = time.monotonic() + self.game.pair_after
+            while time.monotonic() < deadline and not withdrawn():
+                time.sleep(0.25)
+                write(b"\n")
+            for line in settle(withdrawn()):
+                write((json.dumps(line) + "\n").encode())
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except OSError:
+            print(f"{self.path} hung up on", flush=True)
+            abandon()
+        return None
+
+    def new_game(self, key, form):
+        """Answers POST /api/board/seek, /api/challenge/ai or
+        /api/challenge/USER; False for any other route."""
+        game = self.game
+        parts = key.split(" ", 1)[1].split("/")
+        user = parts[3] if len(parts) == 4 and parts[1:3] == ["api", "challenge"] else None
+        if key != "POST /api/board/seek" and user is None:
+            return False
+        with game.lock:
+            started = game.started
+        if started:
+            # One game per run: a second would need another ID.
+            return not self.refuse("This stand-in plays one game per run; start it again with NO_GAME")
+        if key == "POST /api/board/seek":
+            if "days" in form:
+                print(f"correspondence seek posted for {form['days'][0]} days", flush=True)
+                return not self.reply(200, {"id": "Seek0001"})
+            if game.create_failures:
+                return not self.fail(game.create_failures.pop(0), "seek", lambda: game.start("lobby"))
+            game.seek_withdrawn.clear()
+            print(f"seek posted for {form.get('time', ['?'])[0]}+{form.get('increment', ['?'])[0]}", flush=True)
+
+            def pair(withdrawn):
+                if withdrawn:
+                    print("seek withdrawn", flush=True)
+                else:
+                    game.start("lobby")
+                return []
+            return not self.hold(None, game.seek_withdrawn.is_set, pair, lambda: None)
+        # The clock as posted (clock.limit in seconds), or days, for the log.
+        terms = (f"{form['clock.limit'][0]}+{form.get('clock.increment', ['0'])[0]}" if "clock.limit" in form
+                 else f"{form['days'][0]} days" if "days" in form else "no clock")
+        if user == "ai":
+            level = int(form.get("level", ["1"])[0])
+            print(f"computer game asked for at level {level}, {terms}", flush=True)
+            if game.create_failures:
+                return not self.fail(game.create_failures.pop(0), "computer game", lambda: game.start("ai", level))
+            game.start("ai", level)
+            return not self.reply(201, {
+                "id": game.id, "fullId": game.id + "abcd", "variant": {"key": "standard", "name": "Standard"},
+                "speed": "rapid", "perf": "rapid", "rated": False, "fen": chess.STARTING_FEN, "turns": 0,
+                "source": "ai", "status": {"id": 20, "name": "started"}, "createdAt": 1_700_000_000_000,
+                "player": "white"})
+        if user == "open":
+            return not self.reply(404, {"error": "Not found"})
+        failure = game.create_failures.pop(0) if game.create_failures else None
+        if failure is not None and failure != "lost":
+            return not self.fail(failure, "challenge", lambda: None)
+        with game.lock:
+            challenge = game.challenge(user)
+            game.outgoing.append(challenge)
+            game.push(EVENT_STREAM, {"type": "challenge", "challenge": challenge})
+        print(f"challenge {challenge['id']} sent to {user}, {terms}", flush=True)
+
+        def drop():
+            with game.lock:
+                if challenge in game.outgoing:
+                    game.outgoing.remove(challenge)
+
+        def answer(withdrawn):
+            drop()
+            if withdrawn:
+                return [{"done": "canceled"}]
+            print(f"{user} answers {challenge['id']}: {game.challenge_answer}", flush=True)
+            if game.challenge_answer == "accept":
+                game.start("friend", game_id=challenge["id"])
+                return [{"done": "accepted"}]
+            with game.lock:
+                game.push(EVENT_STREAM, {"type": "challengeDeclined", "challenge": dict(
+                    challenge, status="declined", declineReason="I'm not accepting challenges at the moment.",
+                    declineReasonKey="generic")})
+            return [{"done": "declined"}]
+        if failure == "lost":
+            # Lichess holds the challenge; only its answer to the app is lost.
+            print("challenge hung up on unanswered", flush=True)
+            threading.Timer(game.pair_after, lambda: challenge["id"] in game.withdrawn or answer(False)).start()
+            self.hang_up()
+            return True
+        return not self.hold(challenge, lambda: challenge["id"] in game.withdrawn, answer, drop)
+
     def handle_any(self):
         game = self.game
         length = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(length) if length else b""
         path = self.path.split("?")[0]
         key = f"{self.command} {path}"
-        action = f"POST /api/board/game/{GAME}/"
+        action = f"POST /api/board/game/{game.id}/"
         if key == "POST /api/token/test":
             token = body.decode().strip()
             return self.reply(200, {token: {"userId": "me", "scopes":
@@ -484,17 +668,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, game.playing())
         if key == f"GET {EVENT_STREAM}":
             return self.stream(EVENT_STREAM)
-        if key == f"GET {BOARD_STREAM}":
+        if key == f"GET /api/board/game/stream/{game.id}":
             with game.lock:
                 first = game.game_full()
             return self.stream(BOARD_STREAM, first)
-        if key == f"GET {PUBLIC_STREAM}":
+        if key == f"GET /api/stream/game/{game.id}":
             with game.lock:
                 first = game.public_game()
             return self.stream(PUBLIC_STREAM, first)
-        if key == f"GET /game/export/{GAME}":
+        if key == f"GET /game/export/{game.id}":
             with game.lock:
                 return self.reply(200, game.export())
+        if key == "GET /api/challenge":
+            with game.lock:
+                return self.reply(200, {"in": [], "out": list(game.outgoing)})
+        if key == "DELETE /api/board/seek":
+            game.seek_withdrawn.set()
+            return self.reply(200, {"ok": True})
+        parts = path.split("/")
+        if self.command == "POST" and len(parts) == 5 and parts[1:3] == ["api", "challenge"] and parts[4] == "cancel":
+            with game.lock:
+                sent = [challenge for challenge in game.outgoing if challenge["id"] == parts[3]]
+                if not sent:
+                    return self.reply(404, {"error": "Not found"})
+                game.withdrawn.add(parts[3])
+                game.outgoing.remove(sent[0])
+                game.push(EVENT_STREAM, {"type": "challengeCanceled", "challenge": dict(sent[0], status="canceled")})
+            print(f"challenge {parts[3]} canceled", flush=True)
+            return self.reply(200, {"ok": True})
+        if self.command == "POST" and self.new_game(key, urllib.parse.parse_qs(body.decode())):
+            return None
         if not key.startswith(action):
             return self.reply(200, ROUTES[key]) if key in ROUTES else self.reply(404, {"error": "Not found"})
 
