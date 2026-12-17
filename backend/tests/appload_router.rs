@@ -91,6 +91,7 @@ fn main() {
             a_board_opened_mid_game_shows_a_line_said_as_the_game_ended,
             a_line_after_only_lichess_notices_still_shows,
             a_limited_chat_read_is_waited_out_after_the_end,
+            a_limited_chat_read_as_a_board_opened_is_made_after_the_wait,
             a_computer_game_whose_answer_was_lost_is_found,
             a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
@@ -3392,6 +3393,46 @@ fn a_limited_chat_read_is_waited_out_after_the_end() {
     lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}, {"text": "gg", "user": "opp"}]));
     let said = |reply: &Value| reply["type"] == "ChatLine" && reply["text"] == "gg";
     frontend.read_until("the line after the wait", |replies| replies.iter().any(said));
+    drop((frontend, lichess));
+}
+
+/// The read as a board opened mid-game, held off by Lichess, is made once
+/// the wait it named runs out: the game ending after it then still tells
+/// the greeting said before the board opened from the line said at the end.
+#[cfg(feature = "test-endpoint")]
+fn a_limited_chat_read_as_a_board_opened_is_made_after_the_wait() {
+    const CHAT: &str = "GET /api/board/game/g1/chat";
+    let (lichess, mut frontend) = signed_in_with("chat-open-read-limit", |lichess| {
+        lichess.route_with_headers(CHAT, 503, json!({"error": "Service unavailable"}), &[("retry-after", "2")]);
+    });
+    let opened = ["e2e4", "e7e5", "g1f3"];
+    let mut board = resume(&lichess, &mut frontend, &opened, human());
+    lichess.wait_for_request(CHAT);
+    let limited_at = Instant::now();
+    let reads = || lichess.requests().iter().filter(|request| *request == CHAT).count();
+    lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}]));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reads() < 2 {
+        assert!(Instant::now() < deadline, "the read as the board opened was not made again: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let waited = limited_at.elapsed();
+    assert!(waited >= Duration::from_millis(1_500), "read again within the wait");
+    assert!(waited < Duration::from_millis(4_500), "read again {waited:?} after a 2 s wait");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(reads(), 2, "read once after the wait: {:#?}", lichess.requests());
+    lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}, {"text": "gg", "user": "opp"}]));
+    let finished = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    lichess.push(GAME, game_state(&finished, "resign", Some("white")));
+    board.read(&mut frontend, "the finished board", finished.len());
+    let line = |reply: &Value| reply["type"] == "ChatLine";
+    let replies = frontend.read_until("the line said as the game ended", |replies| replies.iter().any(line));
+    let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(lines[0]["text"], "gg", "{lines:#?}");
+    let settle = Instant::now() + Duration::from_millis(300);
+    let replies = frontend.read_until("no further line", |_| Instant::now() >= settle);
+    assert!(!replies.iter().any(line), "{replies:#?}");
     drop((frontend, lichess));
 }
 

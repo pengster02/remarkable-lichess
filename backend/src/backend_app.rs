@@ -384,6 +384,10 @@ const LICHESS_CHAT_USER: &str = "lichess";
 
 /// How long the end waits for a mid-game board's read as it opened.
 const CHAT_BEFORE_BOARD_WAIT: Duration = Duration::from_secs(2);
+// The reads of the chat as a board opened mid-game, and the pause between
+// two when Lichess named no wait.
+const CHAT_BEFORE_BOARD_TRIES: usize = 3;
+const CHAT_BEFORE_BOARD_RETRY: Duration = Duration::from_secs(5);
 
 /// How many of the game stream's latest player-room lines are kept to find
 /// where they end in the first chat read.
@@ -407,6 +411,35 @@ struct AfterGameChatRead {
     before_board: Option<Vec<BoardChatLine>>,
     // The account's wait on chat reads (AccountGames::chat_read_wait).
     read_wait: HeaderRetryCooldown,
+}
+
+/// The chat as a board opened mid-game, which tells the lines said before
+/// it from those after it at the end. A read that has to wait out the
+/// account's limit, or that failed on the way, is made once the wait runs
+/// out (or a few seconds later): a game that ends after it still has it,
+/// where giving up would leave nothing at the end to take as new. Lichess
+/// refusing the token or the game ends the reads; so does the game's end,
+/// which drops the task.
+async fn read_chat_before_board(
+    client: LichessClient,
+    game_id: String,
+    read_wait: HeaderRetryCooldown,
+) -> Option<Vec<BoardChatLine>> {
+    for attempt in 0..CHAT_BEFORE_BOARD_TRIES {
+        let pause = if attempt == 0 { Duration::ZERO } else { CHAT_BEFORE_BOARD_RETRY };
+        crate::wake_timer::sleep(read_wait.remaining().unwrap_or(pause)).await;
+        match client.game_chat(&game_id).await {
+            Ok(lines) => return Some(lines),
+            Err(error) => {
+                log::info!("game {game_id}'s chat unread as the board opened: {error}");
+                read_wait.start_wait(&error);
+                if is_auth_rejection(&error) || lichess_not_found(&error) || lichess_bad_request(&error) {
+                    return None;
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Shows the opponent's chat lines the game stream did not, as it closed at
@@ -9361,16 +9394,8 @@ fn spawn_game_stream(
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
                                             let read_wait = &account.home_games.chat_read_wait;
                                             if !is_over && s.has_player_chat() && chat_from_start == Some(false)
-                                                && chat_before_board.is_empty() && read_wait.remaining().is_none() {
-                                                let (client, game_id, read_wait) = (client.clone(), game_id.clone(), read_wait.clone());
-                                                chat_before_board.spawn(async move {
-                                                    client.game_chat(&game_id).await
-                                                        .inspect_err(|error| {
-                                                            log::info!("game {game_id}'s chat unread as the board opened: {error}");
-                                                            read_wait.start_wait(error);
-                                                        })
-                                                        .ok()
-                                                });
+                                                && chat_before_board.is_empty() {
+                                                chat_before_board.spawn(read_chat_before_board(client.clone(), game_id.clone(), read_wait.clone()));
                                             }
                                             let fresh = !guard.as_ref().is_some_and(|session| session.game_id == s.game_id);
                                             if let Some(previous) = guard.as_mut().filter(|session| {
