@@ -2056,13 +2056,13 @@ no QML warning:
   the card read "Draw by agreement" and "Opp: Draw?", then "Opp: gg" after
   the read; lila's "Black offers draw" and "Draw offer accepted" never
   showed, from the stream or from the reads.
-- Open: with the board stream cut 0.3 s before Opp resigned
+- With the board stream cut 0.3 s before Opp resigned
   (`REPLY_AFTER=8 DROP_STREAM_AFTER=12.3`), the backend learned the end
-  from its reconnect a second later. "gg", typed 0.4 s after the end, was
-  already in its first read and counted as shown, so it never appeared.
-  "anyone?" at 12 s did. The first read's lines stand for what the stream
-  showed, which holds only when the stream itself delivered the end; this
-  was reported to the backend.
+  from its reconnect a second later. Before e4719f2, "gg", typed 0.4 s
+  after the end, was already in the first read and counted as shown, so it
+  never appeared. Since the reads start after the stream's own last lines,
+  the card read "Opp: gg" by 6 s after the move and "Opp: anyone?" after
+  the 12 s line, with no QML warning.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
