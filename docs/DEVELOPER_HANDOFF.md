@@ -1993,6 +1993,12 @@ QML warning:
   "Lichess is limiting moves", and a move tried during the minute's wait
   was not sent. The next was refused as "Move rejected: Lichess is having
   trouble. Try again shortly.", with no wait, and the one after was played.
+- With `MOVE_FAILS=503:8`, maintenance naming an 8 s wait in Retry-After,
+  e4 came back to its square under "Lichess move submission is temporarily
+  unavailable". d4, tried 2 s later, was not sent and the board stayed as
+  it was. Tried again after the wait, d4 went out and was played. With
+  `503:5`, e4 itself went out and was played once the 5 s had passed, and
+  Opp replied. No QML warning.
 - With `MOVE_FAILS=drop,lost`, the board said "Checking whether e4 was
   played…" after each hang-up. The dropped move, never streamed, came back
   after the board's 5 s wait as "e4 wasn't played. The connection to Lichess
