@@ -65,6 +65,7 @@ fn main() {
             an_account_slept_on_catches_up_at_the_wake,
             a_sleep_while_reconnecting_starts_the_backoff_over,
             a_seek_slept_on_is_withdrawn_at_the_wake,
+            a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_back_in_holds_the_next_move_behind_one_on_its_way,
@@ -940,6 +941,37 @@ fn a_seek_slept_on_is_withdrawn_at_the_wake() {
         replies.iter().any(|reply| reply["type"] == "SeekEnded" && reply["request_id"] == 140)
     });
     lichess.wait_for_request(CANCEL_SEEK);
+    assert!(woke.elapsed() < Duration::from_secs(3), "withdrawn {:?} after the wake", woke.elapsed());
+    drop((frontend, lichess));
+}
+
+/// The tablet sleeps while a friend's real-time challenge waits for an
+/// answer, past the challenge stream's idle time: the connection lila kept
+/// it by is gone. At the wake the player is told, and the challenge is
+/// withdrawn, as nobody is at the board to play it.
+#[cfg(feature = "test-endpoint")]
+fn a_challenge_slept_on_is_withdrawn_at_the_wake() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const SHOW: &str = "GET /api/challenge/sc000001/show";
+    const CANCEL: &str = "POST /api/challenge/sc000001/cancel";
+    let (lichess, mut frontend) = signed_in("slept-challenge");
+    lichess.route(SHOW, 200, json!({"id": "sc000001", "status": "created"}));
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9298,
+    }));
+    lichess.push(FRIEND, json!({"id": "sc000001", "url": "https://lichess.org/sc000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "sc000001")
+    });
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 90_000}));
+    let woke = Instant::now();
+    let lost = |reply: &Value| reply["type"] == "ChallengeResolved" && reply["game_id"] == "sc000001";
+    let replies = frontend.read_until("the challenge lost to the sleep", |replies| replies.iter().any(lost));
+    assert_eq!(replies.into_iter().find(lost).unwrap()["connection_lost"], true);
+    lichess.wait_for_request(CANCEL);
     assert!(woke.elapsed() < Duration::from_secs(3), "withdrawn {:?} after the wake", woke.elapsed());
     drop((frontend, lichess));
 }
