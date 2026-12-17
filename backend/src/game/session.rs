@@ -3849,6 +3849,33 @@ mod tests {
         assert!(reconnected.try_move("g1", "f3", None).is_ok());
     }
 
+    // lila's order when the opponent moves over our proposal: the move's
+    // frame keeps our flag (Game.applyMove), then MovePlayer declines it in
+    // a frame of its own. One decline, counted once, on the second frame.
+    #[test]
+    fn a_takeback_declined_by_a_move_counts_once_on_its_own_frame() {
+        let mut full = sample_full("e2e4 e7e5 g1f3 b8c6");
+        full.rated = false;
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let frame = |moves: &str, wtakeback: bool| serde_json::from_value::<GameState>(serde_json::json!({
+            "moves": moves, "wtime": 590000, "btime": 590000, "winc": 0, "binc": 0, "status": "started",
+            "wtakeback": wtakeback,
+        })).unwrap();
+        let takeback = |board: BackendMessage| match board {
+            BackendMessage::BoardState { can_offer_takeback, takeback_available_in_ms, .. } =>
+                (can_offer_takeback, takeback_available_in_ms.map(|ms| ms.div_ceil(1000))),
+            _ => panic!("expected BoardState"),
+        };
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6 f1c4", true)).unwrap();
+        assert_eq!(takeback(session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6 f1c4 g8f6", true)).unwrap()), (false, None),
+            "still standing on the move's own frame, so no wait yet");
+        assert_eq!(takeback(session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6 f1c4 g8f6", false)).unwrap()), (false, Some(10)));
+        // The next decline is the second: 40 s.
+        session.takeback_declines.last = session.takeback_declines.last.map(|last| last - Duration::from_secs(10));
+        session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6 f1c4 g8f6", true)).unwrap();
+        assert_eq!(takeback(session.apply_state_update(frame("e2e4 e7e5 g1f3 b8c6 f1c4 g8f6", false)).unwrap()), (false, Some(40)));
+    }
+
     #[test]
     fn a_declined_takeback_waits_as_lichess_does() {
         let mut full = sample_full("e2e4 e7e5 g1f3 b8c6");
