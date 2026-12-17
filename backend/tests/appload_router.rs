@@ -62,6 +62,10 @@ fn main() {
             a_signed_in_game_is_played_to_the_end,
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_board_slept_on_is_reopened_at_the_wake,
+            an_account_slept_on_catches_up_at_the_wake,
+            a_sleep_while_reconnecting_starts_the_backoff_over,
+            a_seek_slept_on_is_withdrawn_at_the_wake,
+            a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_back_in_holds_the_next_move_behind_one_on_its_way,
@@ -798,7 +802,7 @@ fn a_board_slept_on_is_reopened_at_the_wake() {
     frontend.read_until("the departure", |replies| {
         replies.iter().any(|reply| reply["type"] == "OpponentGone" && reply["gone"] == true)
     });
-    let opens = || lichess.requests().iter().filter(|request| **request == format!("GET {GAME}")).count();
+    let opens = || count_opens(&lichess);
     assert_eq!(opens(), 1, "{:#?}", lichess.requests());
     // A first sleep, short of the idle time, outlasts the departure: it
     // lapses at the brief wake, and the stream is kept.
@@ -822,6 +826,154 @@ fn a_board_slept_on_is_reopened_at_the_wake() {
     board.read(&mut frontend, "the board after the wake", moves.len());
     assert_eq!(board.sans, ["e4", "e5"]);
     assert_eq!(board.last["game_stream_connected"], true, "{}", board.last);
+    // A short sleep keeps the stream, and the clock running on our turn
+    // counts it: the board shows the time gone by asleep as spent.
+    let before = board.last["white_time_ms"].as_u64().unwrap();
+    assert_eq!(board.last["main_clock_paused"], false, "{}", board.last);
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 10_000}));
+    frontend.send(json!({"type": "RequestBoardSnapshot", "game_id": "g1"}));
+    let snapshot = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "g1";
+    let replies = frontend.read_until("the board after a short sleep", |replies| replies.iter().any(snapshot));
+    let after = replies.into_iter().rfind(snapshot).unwrap();
+    let spent = before - after["white_time_ms"].as_u64().unwrap();
+    assert!((10_000..12_000).contains(&spent), "{spent} ms spent in a 10 s sleep: {after}");
+    assert_eq!(opens(), 2, "{:#?}", lichess.requests());
+}
+
+#[cfg(feature = "test-endpoint")]
+fn count_opens(lichess: &mock_lichess::MockLichess) -> usize {
+    lichess.requests().iter().filter(|request| **request == format!("GET {GAME}")).count()
+}
+
+/// The tablet sleeps on Home past the account stream's idle time; a friend
+/// challenged and a game started meanwhile. At the wake the stream is opened
+/// again at once, the game it repeats is announced, and the challenges and
+/// the account's preferences are read again.
+#[cfg(feature = "test-endpoint")]
+fn an_account_slept_on_catches_up_at_the_wake() {
+    const EVENTS: &str = "/api/stream/event";
+    const PREFERENCES: &str = "GET /api/account/preferences";
+    let (lichess, mut frontend) = signed_in("slept-account");
+    lichess.wait_for_request(PREFERENCES);
+    let count = |what: &str| lichess.requests().iter().filter(|request| *request == what).count();
+    assert_eq!(count(&format!("GET {EVENTS}")), 1, "{:#?}", lichess.requests());
+    let challenge = json!({
+        "id": "c9", "url": "https://lichess.org/c9", "status": "created",
+        "challenger": {"id": "opp", "name": "Opp", "rating": 1500}, "destUser": {"id": "me", "name": "Me", "rating": 1500},
+        "variant": {"key": "standard", "name": "Standard"}, "rated": false, "speed": "correspondence",
+        "timeControl": {"type": "correspondence", "daysPerTurn": 3}, "color": "random", "finalColor": "black",
+        "perf": {"name": "Correspondence"}, "direction": "in",
+    });
+    lichess.route("GET /api/challenge", 200, json!({"in": [challenge], "out": []}));
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 40_000}));
+    let woke = Instant::now();
+    let deadline = woke + Duration::from_secs(10);
+    while count(&format!("GET {EVENTS}")) < 2 {
+        assert!(Instant::now() < deadline, "the account stream slept on was kept: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(woke.elapsed() < Duration::from_secs(3), "reopened {:?} after the wake", woke.elapsed());
+    lichess.push(EVENTS, json!({"type": "gameStart", "game": {
+        "id": "g2", "gameId": "g2", "fullId": "g2abcd", "color": "black", "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "e2e4", "source": "friend", "speed": "correspondence", "rated": false,
+        "status": {"id": 20, "name": "started"}, "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 259_200,
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
+    }}));
+    let listed = |reply: &Value| reply["type"] == "PendingChallenges" && reply["challenges"][0]["id"] == "c9";
+    let started = |reply: &Value| reply["type"] == "GameStarted" && reply["game_id"] == "g2";
+    frontend.read_until("the caught-up account", |replies| {
+        has_type(replies, "AccountEventsResumed") && replies.iter().any(started) && replies.iter().any(listed)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count(PREFERENCES) < 2 {
+        assert!(Instant::now() < deadline, "the preferences were not read again: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Lichess is out of reach long enough for the account stream's reconnect
+/// delay to grow, then the tablet sleeps in that wait. The try at the wake
+/// fails, as the Wi-Fi is not back yet; the next comes a second later, not
+/// after the grown delay, so events are back moments after the Wi-Fi is.
+#[cfg(feature = "test-endpoint")]
+fn a_sleep_while_reconnecting_starts_the_backoff_over() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, frontend) = signed_in("slept-backoff");
+    let opened = || lichess.requests().iter().filter(|request| **request == format!("GET {EVENTS}")).count();
+    let wait_for = |count: usize, within: Duration| {
+        let deadline = Instant::now() + within;
+        while opened() < count {
+            assert!(Instant::now() < deadline, "try {count} of the event stream did not come: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for(1, Duration::from_secs(5));
+    // The stream ends, then each try is refused at once, after waits of 1,
+    // 2 and 4 s: the wait after the fourth is 8 s.
+    lichess.end_stream(EVENTS, 500, json!({"error": "Internal error"}));
+    wait_for(4, Duration::from_secs(20));
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 60_000}));
+    wait_for(5, Duration::from_secs(3));
+    lichess.stream(EVENTS);
+    let back = Instant::now();
+    wait_for(6, Duration::from_secs(5));
+    assert!(back.elapsed() < Duration::from_millis(2_500), "the backoff went on after the sleep: {:?}", back.elapsed());
+    drop((frontend, lichess));
+}
+
+/// The tablet sleeps with a real-time seek open: lila dropped the seek's
+/// connection meanwhile, though a pool may still pair it until lila notices.
+/// At the wake the seek ends and is withdrawn at once.
+#[cfg(feature = "test-endpoint")]
+fn a_seek_slept_on_is_withdrawn_at_the_wake() {
+    const SEEK: &str = "POST /api/board/seek";
+    const CANCEL_SEEK: &str = "DELETE /api/board/seek";
+    let (lichess, mut frontend) = signed_in("slept-seek");
+    lichess.stream(SEEK);
+    lichess.route(CANCEL_SEEK, 204, json!({}));
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 140}));
+    frontend.read_until("the open seek", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == 140)
+    });
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 45_000}));
+    let woke = Instant::now();
+    frontend.read_until("the seek ended at the wake", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SeekEnded" && reply["request_id"] == 140)
+    });
+    lichess.wait_for_request(CANCEL_SEEK);
+    assert!(woke.elapsed() < Duration::from_secs(3), "withdrawn {:?} after the wake", woke.elapsed());
+    drop((frontend, lichess));
+}
+
+/// The tablet sleeps while a friend's real-time challenge waits for an
+/// answer, past the challenge stream's idle time: the connection lila kept
+/// it by is gone. At the wake the player is told, and the challenge is
+/// withdrawn, as nobody is at the board to play it.
+#[cfg(feature = "test-endpoint")]
+fn a_challenge_slept_on_is_withdrawn_at_the_wake() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const SHOW: &str = "GET /api/challenge/sc000001/show";
+    const CANCEL: &str = "POST /api/challenge/sc000001/cancel";
+    let (lichess, mut frontend) = signed_in("slept-challenge");
+    lichess.route(SHOW, 200, json!({"id": "sc000001", "status": "created"}));
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9298,
+    }));
+    lichess.push(FRIEND, json!({"id": "sc000001", "url": "https://lichess.org/sc000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "sc000001")
+    });
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 90_000}));
+    let woke = Instant::now();
+    let lost = |reply: &Value| reply["type"] == "ChallengeResolved" && reply["game_id"] == "sc000001";
+    let replies = frontend.read_until("the challenge lost to the sleep", |replies| replies.iter().any(lost));
+    assert_eq!(replies.into_iter().find(lost).unwrap()["connection_lost"], true);
+    lichess.wait_for_request(CANCEL);
+    assert!(woke.elapsed() < Duration::from_secs(3), "withdrawn {:?} after the wake", woke.elapsed());
+    drop((frontend, lichess));
 }
 
 /// Wi-Fi drops after a move is posted and before Lichess echoes it; the
@@ -1508,6 +1660,55 @@ fn a_lost_challenge_is_tried_again_once_lichess_is_back() {
         assert!(released.elapsed() < Duration::from_secs(4), "the wake was lost, waited out 8 s: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
+
+    // Out of reach, then asleep past Lichess's three hours: lila has let the
+    // challenge go, so at the wake none is withdrawn, and Home's next read
+    // drops the row it kept.
+    const SHOW3: &str = "GET /api/challenge/lw000003/show";
+    const CANCEL3: &str = "POST /api/challenge/lw000003/cancel";
+    lichess.route(SHOW3, 502, json!({}));
+    lichess.route(CANCEL3, 200, json!({"ok": true}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9297,
+    }));
+    lichess.push(FRIEND, json!({"id": "lw000003", "url": "https://lichess.org/lw000003", "status": "created"}));
+    frontend.read_until("the third waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "lw000003")
+    });
+    lichess.close(FRIEND);
+    lichess.wait_for_request(SHOW3);
+    let kept = |reply: &Value| reply["type"] == "PendingChallenges"
+        && reply["outgoing"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == "lw000003"));
+    let read = |reply: &Value| reply["type"] == "PendingChallenges" && reply.get("cached").is_none();
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let replies = frontend.read_until("the lost row on Home", |replies| replies.iter().any(read));
+    assert!(kept(replies.iter().rfind(|reply| read(reply)).unwrap()), "{replies:#?}");
+    let kept_file = frontend.config_dir().join("lost-challenges.json");
+    let saved = || std::fs::read_to_string(&kept_file).unwrap_or_default().contains("lw000003");
+    assert!(saved(), "kept for a restart while it is tried");
+    let tries = lichess.requests().iter().filter(|request| request.starts_with(SHOW3)).count();
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 4 * 60 * 60 * 1000}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lichess.requests().iter().filter(|request| request.starts_with(SHOW3)).count() == tries {
+        assert!(Instant::now() < deadline, "no try at the wake: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let replies = frontend.read_until("Home after the long sleep", |replies| replies.iter().any(read));
+    assert!(!kept(replies.iter().rfind(|reply| read(reply)).unwrap()), "{replies:#?}");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while saved() {
+        assert!(Instant::now() < deadline, "still kept for a restart past its lifetime");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!lichess.requests().iter().any(|request| request == CANCEL3), "{:#?}", lichess.requests());
+    let tried = lichess.requests().iter().filter(|request| request.starts_with(SHOW3)).count();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(SHOW3)).count(), tried,
+        "tries go on past the lifetime: {:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 
@@ -2165,6 +2366,21 @@ fn a_rate_limited_move_says_to_wait_and_is_not_retried() {
     assert!(refusals[0].get("held").is_none(), "Lichess refused the first: {}", refusals[0]);
     assert_eq!(refusals[1]["held"], true, "the tablet held the second: {}", refusals[1]);
     assert_eq!(lichess.requests().iter().filter(|request| *request == RESIGN).count(), 1, "{:#?}", lichess.requests());
+
+    // The tablet sleeps through both waits, which count the time asleep:
+    // the move goes at the wake.
+    lichess.route("POST /api/board/game/g1/move/g1f3", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 125_000}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 94,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let answered = |reply: &Value| reply["type"] == "MoveSubmitted" || (reply["type"] == "MoveRejected" && reply["request_id"] == 94);
+    let replies = frontend.read_until("the move after the sleep", |replies| replies.iter().any(answered));
+    let answer = replies.into_iter().find(answered).unwrap();
+    assert_eq!(answer["type"], "MoveSubmitted", "{answer}");
+    lichess.wait_for_request("POST /api/board/game/g1/move/g1f3");
+    assert_eq!(lichess.requests().iter().filter(|request| request.contains("/move/")).count(), 2, "{:#?}", lichess.requests());
 }
 
 /// A real-time seek stays open at Lichess while the tablet waits. One is
@@ -3678,6 +3894,9 @@ fn an_account_stream_wait_holds_only_that_account() {
     reach(1, "the event stream was never opened");
     lichess.end_stream(EVENTS, 429, json!({}));
     reach(2, "the stream was not retried");
+    // The refusal is answered at once, but the backend records its wait on
+    // reading it, which nothing reports: a sign-out first would drop it.
+    std::thread::sleep(Duration::from_millis(500));
     let limited = opened();
 
     lichess.stream(EVENTS);
