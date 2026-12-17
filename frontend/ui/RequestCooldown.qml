@@ -1,9 +1,10 @@
 import QtQuick 2.5
 
 // A wait Lichess asked for. Each wait reported is a count of its own (a Qt
-// timer), which runs its duration of time awake from when it came, as the
-// backend's waits do, and no clock change moves it. The wait lasts until the
-// last count runs out. retryAt is when that is, read on the wall clock; it is
+// timer), which runs its duration from when it came. Time asleep counts
+// toward it, as it does for the backend's waits (see the watch below); a
+// clock set back does not stretch it. The wait lasts until the last count
+// runs out. retryAt is when that is, read on the wall clock; it is
 // written from outside too, which starts over with one count to that time.
 // `running` changes only when a wait starts or ends, never as a count
 // restarts, since screens clear prompts and errors when it changes. A handler
@@ -36,6 +37,23 @@ QtObject {
     // Counts one show() from the next, so that a handler of a change it makes
     // that shows the counts again leaves the rest of the earlier one undone.
     property int showing: 0
+
+    // The backend's waits run on the boot clock, which counts suspend, but
+    // Qt's timers stand still in it: a count alone would hold its wait for
+    // the rest of its time awake after waking, long after the backend's had
+    // ended. While a wait runs, a watch compares the wall clock with the
+    // time its own ticks took; the clock running ahead reads as sleep, and
+    // each count then ends at its deadline on the wall clock. A clock set
+    // forward reads the same and ends a wait early by as much: the backend
+    // still holds its own and answers a request sent meanwhile with the time
+    // it has left. A clock set back is left to the counts.
+    property double watchedAt: 0
+    property Timer wakeWatch: Timer {
+        repeat: true
+        running: cooldown.running
+        onRunningChanged: if (running) cooldown.rewatch(cooldown.wallClock())
+        onTriggered: cooldown.watch()
+    }
 
     property Component countComponent: Component {
         Timer {
@@ -96,22 +114,23 @@ QtObject {
         return count.anchor + count.left - Math.max(0, count.anchor - now)
     }
 
-    // The most time awake the wait can have left: each count had `left` when
-    // it was read, and only time awake since shortens it. A wait shown
+    // The most time the wait can have left: each count had `left` when it
+    // was read, and only time gone by since shortens it. A wait shown
     // elsewhere for this long from now ends no earlier than this one, whatever
-    // the clock did meanwhile, sleep included; a deadline on the wall clock
-    // can read early after sleep and late after a set-back.
+    // the clock did meanwhile; a deadline on the wall clock can read early
+    // after a clock set forward and late after a set-back.
     function longestLeft() {
         return cooldown.counts.reduce(function(longest, count) {
             return Math.max(longest, count.left)
         }, 0)
     }
 
-    // The time awake the wait still has as far as the wall clock can tell:
-    // each count's `left` less the time since it was read. A clock behind the
+    // The time the wait still has as far as the wall clock can tell: each
+    // count's `left` less the time since it was read. A clock behind the
     // time a count was read went back by an amount nothing here knows, so
-    // then none is known: 0. Sleep reads as time gone by, so this can fall
-    // short of the wait, never exceed it.
+    // then none is known: 0. Sleep reads as time gone by, as it is for the
+    // wait; a clock set forward reads the same, so this can fall short of
+    // the wait, never exceed it.
     function knownLeft() {
         var now = cooldown.wallClock()
         var known = 0
@@ -121,6 +140,45 @@ QtObject {
             known = Math.max(known, count.left - (now - count.anchor))
         }
         return known
+    }
+
+    function watch() {
+        var now = cooldown.wallClock()
+        var ahead = now - cooldown.watchedAt - cooldown.wakeWatch.interval
+        // A watch tick a little late is still time gone by, which the
+        // deadlines below already count, so a small margin is enough.
+        if (ahead > 1000) cooldown.slept(now)
+        cooldown.rewatch(now)
+    }
+
+    // The watch looks again after a thirtieth of the longest the wait can
+    // have left, every 2 s at most and 15 s at least: soon after waking for
+    // the wait it guards, without waking the app needlessly through a long
+    // one (Lichess's Retry-After can name an hour).
+    function rewatch(now) {
+        cooldown.watchedAt = now
+        cooldown.wakeWatch.interval = Math.max(2000, Math.min(15000, Math.round(cooldown.longestLeft() / 30)))
+    }
+
+    // Time asleep has gone by: each count ends at its deadline on the wall
+    // clock. A count read on a clock ahead of this one keeps its own time
+    // awake, as a clock set back since leaves nothing to go by.
+    function slept(now) {
+        var had = cooldown.counts.length > 0
+        cooldown.counts.slice().forEach(function(count) {
+            if (now <= count.anchor) return
+            var left = count.anchor + count.left - now
+            if (left > 0) {
+                count.left = left
+                count.anchor = now
+                count.restart()
+            } else {
+                cooldown.drop(count)
+            }
+        })
+        var ended = had && cooldown.counts.length === 0
+        cooldown.show()
+        if (ended) cooldown.expired()
     }
 
     function tick(count) {

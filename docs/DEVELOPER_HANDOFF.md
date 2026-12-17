@@ -1460,6 +1460,23 @@ Minimum emulator smoke test:
   clock (`wake_timer::sleep_until` and `timeout_at`), so a sleep between
   working out the time left and arming the timer is not lost; in router
   scenarios a simulated sleep counts toward the deadline wherever it falls.
+- The screen's own waits (`RequestCooldown`, which hold a button for the
+  time a Lichess refusal named) count the sleep too, as the backend's do.
+  Qt's timers stand still in suspend, so while a wait runs a watch
+  compares the wall clock with the time its own ticks took; when the clock
+  has run ahead, each count ends at its deadline on the wall clock. The
+  watch looks after a thirtieth of the time left, every 2 s at most and
+  15 s at least, so a long wait does not wake the app every 2 s. A button
+  held for a 429's minute when the tablet went to sleep is free within two
+  seconds of waking, as the backend's wait is, not a minute awake later. A clock set forward reads the same and ends a wait early by
+  as much: the backend still holds its own and answers a tap meanwhile with
+  the time it has left, which the screen then shows. A clock set back is
+  left to the counts, so it never stretches a wait. In the emulator, with
+  libfaketime moving only the app's wall clock (its monotonic and boot
+  clocks untouched), ten minutes forward during a cloud evaluation's 120 s
+  maintenance wait turned "Cloud eval paused" into "try again" within four
+  seconds; the tap then sent nothing to Lichess, since the backend's wait
+  still ran, and the button read "paused" again.
 - Move notation is directly tappable and automatically reveals the current move.
 - Clock chips use a fixed shared width so both player bars remain aligned when
   a clock changes from two-digit to one-digit minutes; a clock of an hour or
