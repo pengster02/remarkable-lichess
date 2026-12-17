@@ -78,9 +78,16 @@ As on Lichess:
   A sent challenge is listed with the terms asked, as lila lists it (its
   timeControl, "show" such as "1.5+3", and speed). Whatever was asked, the
   game is unrated, with the player White, on the CLOCK below; it is
-  StandIn1, or an accepted challenge's ID, as lila gives a challenge's game
-  the challenge's ID. It plays one game per run: once one has started, a
-  second request (a Rematch, say) is refused, and the log shows its terms.
+  StandIn1 (StandIn2 for the run's second game, and so on), or an accepted
+  challenge's ID, as lila gives a challenge's game the challenge's ID. It plays one game at a time, and one per run unless
+  GAMES says how many: a request while a game is on, or once they are all
+  played, is refused, and the log shows its terms. Once a game is over, the
+  next request (a Rematch, say) starts the next game, which plays as the
+  settings below say from its start, an hour after the last began. The game
+  over keeps its routes under its ID, as lila keeps any game over: its
+  chat, read and written (a line Opp types after its end stays in its
+  room), its export, its board stream (its gameFull, then the end), its
+  public stream, and its row in the history, newest first.
 - CLOCK (start+increment in seconds, default 600+0, such as 90+3, or days
   per move, such as 3d) is the game's clock, with its speed, wherever
   Lichess shows them. A correspondence game's clock runs from the start,
@@ -123,8 +130,9 @@ As on Lichess:
   "stay" leaves the challenge until the player answers it, and a number of
   seconds has Opp withdraw it that long after the start (challengeCanceled).
   As on lila it is listed (GET /api/challenge) and sent as the event stream
-  opens. Accepting it starts the game on its ID (under NO_GAME; otherwise
-  it is refused, one game per run), and declining logs the reason given.
+  opens. Accepting it starts the game on its ID (under NO_GAME, or once a
+  game is over with GAMES leaving another; otherwise it is refused), and
+  declining logs the reason given.
 
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
@@ -172,6 +180,9 @@ import chess
 
 # Lichess game IDs are eight characters; the backend refuses any other.
 GAME = "StandIn1"
+# lila's chess.Status IDs for the ends a game here can have.
+STATUS_IDS = {"aborted": 25, "mate": 30, "resign": 31, "stalemate": 32, "timeout": 33, "draw": 34,
+              "outoftime": 35}
 # The streams open to the game, by kind: its board stream
 # (/api/board/game/stream/ID) and its public one (/api/stream/game/ID).
 BOARD_STREAM = "board stream"
@@ -392,31 +403,19 @@ class Game:
         if environ.get("VARIANT") not in (None, "", "chess960"):
             raise ValueError(f"VARIANT: {environ.get('VARIANT')} is not chess960")
         self.initial_fen = environ.get("FEN") or (chess.STARTING_FEN if self.chess960 else None)
-        self.board = self.start_board()
-        if self.initial_fen and (self.board.turn != chess.WHITE or not self.board.is_valid()):
+        board = self.start_board()
+        if self.initial_fen and (board.turn != chess.WHITE or not board.is_valid()):
             raise ValueError(f"FEN: {self.initial_fen} is no legal position with White to move")
-        if self.chess960 and self.board.chess960_pos() is None:
+        if self.chess960 and board.chess960_pos() is None:
             raise ValueError(f"FEN: {self.initial_fen} is no Chess960 starting position")
-        self.moves = []
-        self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
-        self.status = "started"
-        self.winner = None
-        self.departed = False
+        self.environ = environ
         self.reply_after = float(environ.get("REPLY_AFTER") or 1.5)
         self.answer_after = float(environ.get("ANSWER_AFTER") or 2.5)
-        self.answers = [answer.strip() for answer in (environ.get("TAKEBACK_ANSWERS") or "no,yes").split(",")]
         leaves = environ.get("OPPONENT_LEAVES")
         self.leaves_after = int(leaves) if leaves else None
         self.claim_in = int(environ.get("CLAIM_IN") or 6)
         self.gone_every = float(environ.get("GONE_EVERY") or 3)
         self.rules = [rule for rule in (environ.get("RULES") or "").split(",") if rule]
-        self.offers = {}
-        for offer in (environ.get("OPPONENT_OFFERS") or "").split(","):
-            if offer.strip():
-                ply, kind = offer.strip().split(":")
-                if kind not in ("draw", "takeback"):
-                    raise ValueError(f"OPPONENT_OFFERS: {kind} is neither draw nor takeback")
-                self.offers[int(ply)] = kind
         self.move_failures = failures(environ, "MOVE_FAILS")
         self.action_failures = failures(environ, "ACTION_FAILS")
         self.chat_failures = failures(environ, "CHAT_FAILS")
@@ -428,25 +427,18 @@ class Game:
         self.explorer_empty = environ.get("EXPLORER") == "none"
         drop = environ.get("DROP_STREAM_AFTER")
         self.drop_after = float(drop) if drop else None
-        self.sayings = {}
-        for saying in (environ.get("OPPONENT_SAYS") or "").split(";"):
-            if saying.strip():
-                ply, text = saying.split(":", 1)
-                self.sayings[int(ply)] = text.strip()
-        # Opp's lines typed after the end, each so many seconds after it.
-        self.sayings_after = []
-        for saying in (environ.get("OPPONENT_SAYS_AFTER") or "").split(";"):
-            if saying.strip():
-                seconds, text = saying.split(":", 1)
-                self.sayings_after.append((float(seconds), text.strip()))
-        # The player room as lila keeps it: {"text", "user"} with the
-        # author's user ID, oldest first.
-        self.chat_log = []
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
         # Each open board stream's writer -> what ends it.
         self.board_ends = {}
         self.random = random.Random(7)
         self.started = not environ.get("NO_GAME")
+        # The games still to play after this one (GAMES), and those over,
+        # by ID, as lila keeps them; each game begins an hour after the last.
+        self.games_left = int(environ.get("GAMES") or 1) - 1
+        if self.games_left < 0:
+            raise ValueError(f"GAMES: {environ.get('GAMES')} is no number of games")
+        self.past = {}
+        self.created_at = 1_700_000_000_000
         # An accepted challenge's game takes the challenge's ID, as on lila.
         self.id = GAME
         self.source = "friend"
@@ -466,13 +458,10 @@ class Game:
                                                          "clock.increment": [str(self.increment)]})
             # Ten seconds used, as if a move or two had gone by.
             start_ms = self.limit * 1000 - min(10_000, self.limit * 100)
-        # Each side's time as of the start of its turn, and when the clock
-        # of the side to move started (None while the clocks stand).
-        self.times = {chess.WHITE: start_ms, chess.BLACK: start_ms}
-        self.turn_began = None
+        self.start_ms = start_ms
+        self.fresh()
         if self.days and self.started:
             self.start_turn()
-        self.scripted = [move.strip() for move in (environ.get("OPPONENT_MOVES") or "").split(",") if move.strip()]
         resigns = environ.get("OPPONENT_RESIGNS")
         self.resigns_at = int(resigns) if resigns else None
         self.challenge_answer = environ.get("CHALLENGE_ANSWER") or "accept"
@@ -491,6 +480,64 @@ class Game:
             withdrawal.daemon = True
             withdrawal.start()
         self.seek_withdrawn = threading.Event()
+
+    def fresh(self):
+        """A game's own state as it begins (lock held): the board, the
+        clocks, the player room, and what Opp says and offers at which ply."""
+        environ = self.environ
+        self.board = self.start_board()
+        self.moves = []
+        self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
+        self.status = "started"
+        self.winner = None
+        self.departed = False
+        self.answers = [answer.strip() for answer in (environ.get("TAKEBACK_ANSWERS") or "no,yes").split(",")]
+        self.offers = {}
+        for offer in (environ.get("OPPONENT_OFFERS") or "").split(","):
+            if offer.strip():
+                ply, kind = offer.strip().split(":")
+                if kind not in ("draw", "takeback"):
+                    raise ValueError(f"OPPONENT_OFFERS: {kind} is neither draw nor takeback")
+                self.offers[int(ply)] = kind
+        self.sayings = {}
+        for saying in (environ.get("OPPONENT_SAYS") or "").split(";"):
+            if saying.strip():
+                ply, text = saying.split(":", 1)
+                self.sayings[int(ply)] = text.strip()
+        # Opp's lines typed after the end, each so many seconds after it.
+        self.sayings_after = []
+        for saying in (environ.get("OPPONENT_SAYS_AFTER") or "").split(";"):
+            if saying.strip():
+                seconds, text = saying.split(":", 1)
+                self.sayings_after.append((float(seconds), text.strip()))
+        # The player room as lila keeps it: {"text", "user"} with the
+        # author's user ID, oldest first.
+        self.chat_log = []
+        # Each side's time as of the start of its turn, and when the clock
+        # of the side to move started (None while the clocks stand).
+        self.times = {chess.WHITE: self.start_ms, chess.BLACK: self.start_ms}
+        self.turn_began = None
+        self.scripted = [move.strip() for move in (environ.get("OPPONENT_MOVES") or "").split(",") if move.strip()]
+
+    def can_start(self):
+        """Whether another game can start now (lock held): none has, or the
+        last is over and GAMES leaves one to play."""
+        return not self.started or (self.status != "started" and self.games_left > 0)
+
+    def roll_over(self):
+        """Keeps the game that is over as lila keeps it, under its ID, and
+        readies the next (lock held)."""
+        self.past[self.id] = {
+            "full": self.game_full(), "export": self.export(), "row": self.history_row(),
+            "chat_log": self.chat_log,
+            "public": dict(self.public_game(), status={"id": STATUS_IDS.get(self.status, 30), "name": self.status})}
+        self.games_left -= 1
+        self.created_at += 3_600_000
+        # Its streams are its own: what the next game sends reaches none.
+        self.streams[BOARD_STREAM] = []
+        self.streams[PUBLIC_STREAM] = []
+        self.board_ends = {}
+        self.fresh()
 
     def start_board(self):
         # A Chess960 board lists and takes a castle as the king onto its rook.
@@ -521,7 +568,7 @@ class Game:
 
     def game_full(self):
         return {"type": "gameFull", "id": self.id, "rated": False, "variant": self.variant(),
-                "speed": self.speed, "perf": {"name": PERF_NAMES[self.speed]}, "createdAt": 1_700_000_000_000,
+                "speed": self.speed, "perf": {"name": PERF_NAMES[self.speed]}, "createdAt": self.created_at,
                 **self.terms(self.limit and {"initial": self.limit * 1000, "increment": self.increment * 1000}),
                 "white": {"id": "me", "name": "Me", "rating": 1605}, "black": self.opponent(),
                 "initialFen": self.initial_fen or "startpos", "state": self.state_line()}
@@ -540,7 +587,7 @@ class Game:
         black = ({"aiLevel": self.ai_level} if self.ai_level
                  else {"user": {"name": "Opp", "id": "opp"}, "rating": 1580})
         game = {"id": self.id, "rated": False, "variant": self.variant()["key"], "speed": self.speed, "perf": self.speed,
-                "createdAt": 1_700_000_000_000, "status": self.status, "source": self.source,
+                "createdAt": self.created_at, "status": self.status, "source": self.source,
                 "players": {"white": {"user": {"name": "Me", "id": "me"}, "rating": 1605}, "black": black},
                 "moves": " ".join(sans), **self.terms(self.limit and {
                     "initial": self.limit, "increment": self.increment,
@@ -554,16 +601,19 @@ class Game:
     def history(self, query):
         """The account's finished games for GET /api/games/user (lock held),
         as lila's ndjson export lists them, its filters applied."""
-        if not self.started or self.status == "started":
-            return []
-        row = dict(self.export(), lastMoveAt=1_700_000_000_000 + 60_000 * max(1, len(self.moves)),
-                   lastFen=self.board.fen())
+        rows = [] if not self.started or self.status == "started" else [self.history_row()]
+        rows += [past["row"] for past in reversed(list(self.past.values()))]
         wanted = {"rated": "false", "color": "white"}
         if any(key in query and query[key][0] != value for key, value in wanted.items()):
             return []
-        if "until" in query and int(query["until"][0]) <= row["createdAt"]:
-            return []
-        return [row]
+        if "until" in query:
+            rows = [row for row in rows if row["createdAt"] < int(query["until"][0])]
+        return rows
+
+    def history_row(self):
+        """The game over as the history lists it (lock held)."""
+        return dict(self.export(), lastMoveAt=self.created_at + 60_000 * max(1, len(self.moves)),
+                    lastFen=self.board.fen())
 
     def public_game(self):
         return {"id": self.id, "rated": False, "variant": {"key": self.variant()["key"]}, "speed": self.speed,
@@ -586,9 +636,14 @@ class Game:
             "secondsLeft": self.time_left(chess.WHITE) // 1000, "source": self.source, "variant": self.variant(),
             "opponent": opponent}
 
-    def start(self, source, ai_level=None, game_id=GAME):
-        """Starts the game as New game asked, announced on the event stream."""
+    def start(self, source, ai_level=None, game_id=None):
+        """Starts the game as New game asked, announced on the event stream:
+        on the ID given (an accepted challenge's), or StandIn and its number
+        in the run, so no two games share one."""
         with self.lock:
+            if self.started:
+                self.roll_over()
+            game_id = game_id or f"StandIn{len(self.past) + 1}"
             self.started, self.source, self.ai_level, self.id = True, source, ai_level, game_id
             if self.days:
                 self.start_turn()
@@ -670,12 +725,18 @@ class Game:
         self.keep_line("lichess", text)
         self.push(BOARD_STREAM, self.chat_line("lichess", text))
 
-    def say_after(self, text):
+    def say_after(self, text, game_id):
         """Opp's line typed after the end: kept, as lila's chat goes on, but
-        no board stream is open to show it."""
+        no board stream is open to show it; in its own game's room, if
+        another game has begun since."""
         with self.lock:
-            self.opp_says(text)
-        print(f"Opp says {text!r} after the end", flush=True)
+            if game_id == self.id:
+                self.opp_says(text)
+            else:
+                past = self.past[game_id]["chat_log"]
+                past.append({"text": text, "user": "opp"})
+                del past[:-CHAT_KEPT]
+        print(f"Opp says {text!r} after the end of {game_id}", flush=True)
 
     def say(self, text, room):
         """The player's chat line, echoed on the board stream as lila does,
@@ -701,7 +762,7 @@ class Game:
         self.winner = winner
         self.charge(increment=False)
         for seconds, text in self.sayings_after:
-            later = threading.Timer(seconds, self.say_after, (text,))
+            later = threading.Timer(seconds, self.say_after, (text, self.id))
             later.daemon = True
             later.start()
         self.sayings_after = []
@@ -1114,7 +1175,7 @@ class Handler(BaseHTTPRequestHandler):
         if key != "POST /api/board/seek" and user is None:
             return False
         with game.lock:
-            started = game.started
+            started = not game.can_start()
         # The clock as posted, for the log: clock.limit in seconds for a
         # challenge, time in minutes for a seek, or days; and the position
         # asked for, if any.
@@ -1124,10 +1185,10 @@ class Handler(BaseHTTPRequestHandler):
         if "fen" in form:
             terms += f" from {form['fen'][0]}"
         if started:
-            # One game per run: a second would need another ID. The log
-            # still shows what was asked, such as a Rematch's terms.
-            print(f"{key} refused, one game per run: {terms}", flush=True)
-            return not self.refuse("This stand-in plays one game per run; start it again with NO_GAME")
+            # One game at a time, and GAMES of them per run. The log still
+            # shows what was asked, such as a Rematch's terms.
+            print(f"{key} refused, one game at a time and GAMES per run: {terms}", flush=True)
+            return not self.refuse("This stand-in plays one game at a time, GAMES per run; start it again with NO_GAME or more GAMES")
         if key == "POST /api/board/seek":
             if "days" in form:
                 def post():
@@ -1158,7 +1219,7 @@ class Handler(BaseHTTPRequestHandler):
             return not self.reply(201, {
                 "id": game.id, "fullId": game.id + "abcd", "variant": game.variant(),
                 "speed": game.speed, "perf": game.speed, "rated": False, "fen": game.start_board().fen(), "turns": 0,
-                "source": "ai", "status": {"id": 20, "name": "started"}, "createdAt": 1_700_000_000_000,
+                "source": "ai", "status": {"id": 20, "name": "started"}, "createdAt": game.created_at,
                 "player": "white"})
         if user == "open":
             return not self.reply(404, {"error": "Not found"})
@@ -1206,20 +1267,53 @@ class Handler(BaseHTTPRequestHandler):
         game = self.game
         with game.lock:
             challenge = game.incoming if game.incoming and game.incoming["id"] == challenge_id else None
-            refused = challenge is not None and answer == "accept" and game.started
+            refused = challenge is not None and answer == "accept" and not game.can_start()
             if challenge is not None and not refused:
                 game.incoming = None
         if challenge is None:
             return self.reply(404, {"error": "Not found"})
         if refused:
-            print(f"accepting {challenge_id} refused, one game per run", flush=True)
-            return self.refuse("This stand-in plays one game per run; start it again with NO_GAME")
+            print(f"accepting {challenge_id} refused, one game at a time and GAMES per run", flush=True)
+            return self.refuse("This stand-in plays one game at a time, GAMES per run; start it again with NO_GAME or more GAMES")
         if answer == "decline":
             print(f"challenge {challenge_id} declined: {form.get('reason', ['generic'])[0]}", flush=True)
         else:
             print(f"challenge {challenge_id} accepted", flush=True)
             game.start("friend", game_id=challenge_id)
         return self.reply(200, {"ok": True})
+
+    def past_game(self, key, path, body):
+        """Answers a route of a game over that another has followed, as lila
+        answers it for any game over; False for any other route."""
+        game = self.game
+        parts = path.split("/")
+        with game.lock:
+            ids = [part for part in parts if part in game.past]
+            if not ids:
+                return False
+            past = game.past[ids[0]]
+            if key == f"GET /api/board/game/stream/{ids[0]}":
+                # As lila's for a game over: its gameFull, then the end.
+                self.reply_lines([past["full"]])
+            elif key == f"GET /api/board/game/{ids[0]}/chat":
+                self.reply(200, list(past["chat_log"]))
+            elif key == f"GET /api/stream/game/{ids[0]}":
+                self.reply_lines([past["public"]])
+            elif key == f"GET /game/export/{ids[0]}":
+                self.reply(200, past["export"])
+            elif key == f"POST /api/board/game/{ids[0]}/chat":
+                # Lichess takes chat after the game, as the flood rule lets it.
+                form = urllib.parse.parse_qs(body.decode())
+                text = form.get("text", [""])[0]
+                if form.get("room", [""])[0] == "player" and text.strip() and game.flood.allow(text):
+                    past["chat_log"].append({"text": text, "user": "me"})
+                    del past["chat_log"][:-CHAT_KEPT]
+                self.reply(200, {"ok": True})
+            elif key.startswith(f"POST /api/board/game/{ids[0]}/"):
+                self.refuse("Not your turn, or game already over")
+            else:
+                return False
+        return True
 
     def handle_any(self):
         game = self.game
@@ -1290,6 +1384,8 @@ class Handler(BaseHTTPRequestHandler):
                 and parts[4] in ("accept", "decline")):
             return self.answer_incoming(parts[3], parts[4], urllib.parse.parse_qs(body.decode()))
         if self.command == "POST" and self.new_game(key, urllib.parse.parse_qs(body.decode())):
+            return None
+        if self.past_game(key, path, body):
             return None
         if not key.startswith(action):
             return self.reply(200, ROUTES[key]) if key in ROUTES else self.reply(404, {"error": "Not found"})

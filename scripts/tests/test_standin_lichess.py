@@ -873,6 +873,78 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.history(f"&until={row['createdAt']}"), [], "until is exclusive")
         self.assertEqual(len(self.history("&color=white&rated=false")), 1)
 
+    def test_with_games_the_next_request_starts_the_next_and_the_one_over_keeps_its_routes(self):
+        # GAMES plays that many in a run: once a game is over, the next
+        # request (a Rematch, say) starts the next, and the one over keeps
+        # its routes under its ID, as lila keeps any game over.
+        self.start(GAMES="2", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1", OPPONENT_SAYS_AFTER="1.5:gg")
+        events = self.open_stream("/api/stream/event")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        say = lambda game_id, text: self.request("POST", f"/api/board/game/{game_id}/chat",
+                                                 urllib.parse.urlencode({"room": "player", "text": text}).encode())
+        say("StandIn1", "Good game")
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "false", "keepAliveStream": "true"})
+        challenge = json.loads(sent.readline())
+        self.assertEqual(self.lines(sent), [{"done": "accepted"}])
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual(start["id"], challenge["id"])
+        self.assertEqual(self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]["gameId"],
+                         challenge["id"])
+
+        # Opp's line typed after the first game's end, once the next has
+        # begun, is in the first game's room, and no other.
+        chat = lambda game_id: [(line["user"], line["text"])
+                                for line in self.request("GET", f"/api/board/game/{game_id}/chat")[1]]
+        self.assertEqual(chat("StandIn1"), [("me", "Good game")], "the next game began before Opp's line")
+        deadline = time.monotonic() + WAIT
+        while time.monotonic() < deadline and len(chat("StandIn1")) < 2:
+            time.sleep(0.05)
+        self.assertEqual(chat("StandIn1"), [("me", "Good game"), ("opp", "gg")])
+        self.assertEqual(chat(challenge["id"]), [])
+        say("StandIn1", "Thanks")
+        self.assertEqual(chat("StandIn1")[-1], ("me", "Thanks"), "lila takes chat after the end")
+
+        # Its board stream sends its gameFull and ends; its export and
+        # public stream are its own; a move on it is refused.
+        old = self.open_stream("/api/board/game/stream/StandIn1")
+        full = json.loads(old.readline())
+        self.assertEqual((full["id"], full["state"]["status"], full["state"]["moves"]), ("StandIn1", "resign", "e2e4"))
+        self.assertEqual(old.read().strip(), b"")
+        export = self.request("GET", "/game/export/StandIn1")[1]
+        self.assertEqual((export["id"], export["status"], export["moves"]), ("StandIn1", "resign", "e4"))
+        public = json.loads(self.open_stream("/api/stream/game/StandIn1").readline())
+        self.assertEqual((public["id"], public["status"]["name"]), ("StandIn1", "resign"))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/d2d4")[0], 400)
+
+        # The next plays from its start, on its own streams.
+        board = self.open_stream(f"/api/board/game/stream/{challenge['id']}")
+        fresh = json.loads(board.readline())
+        self.assertEqual((fresh["id"], fresh["state"]["moves"], fresh["state"]["status"]),
+                         (challenge["id"], "", "started"))
+        self.assertEqual(fresh["createdAt"] - full["createdAt"], 3_600_000, "an hour after the last began")
+        self.request("POST", f"/api/board/game/{challenge['id']}/move/d2d4")
+        self.read_until(board, lambda line: line.get("status") == "resign")
+        self.assertEqual([(row["id"], row["moves"]) for row in self.history()],
+                         [(challenge["id"], "d4"), ("StandIn1", "e4")], "newest first")
+        self.assertEqual([row["id"] for row in self.history(f"&until={fresh['createdAt']}")], ["StandIn1"])
+
+        # Both are played: a third is refused.
+        status, refused = self.request("POST", "/api/challenge/ai", b"level=1")
+        self.assertEqual(status, 400)
+        self.assertIn("GAMES", refused["error"])
+
+    def test_a_second_seek_game_takes_the_next_number(self):
+        self.start(NO_GAME="1", GAMES="2", OPPONENT_RESIGNS="1")
+        self.assertEqual(self.request("POST", "/api/challenge/ai", b"level=1")[1]["id"], "StandIn1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        self.assertEqual(self.request("POST", "/api/challenge/ai", b"level=2")[1]["id"], "StandIn2")
+        self.assertEqual(self.request("GET", "/game/export/StandIn1")[1]["players"]["black"], {"aiLevel": 1})
+        self.assertEqual(self.request("GET", "/game/export/StandIn2")[1]["players"]["black"], {"aiLevel": 2})
+
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
