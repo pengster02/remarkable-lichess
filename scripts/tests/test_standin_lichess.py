@@ -431,6 +431,48 @@ class StandinLichessTest(unittest.TestCase):
         start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
         self.assertEqual(start["id"], sent[0]["id"])
 
+    def test_an_incoming_challenge_is_listed_then_accepted(self):
+        self.start(NO_GAME="1", INCOMING="stay", CLOCK="180+2")
+        listed = self.request("GET", "/api/challenge")[1]["in"]
+        self.assertEqual(len(listed), 1)
+        challenge = listed[0]
+        self.assertEqual((challenge["challenger"]["name"], challenge["destUser"]["id"], challenge["finalColor"],
+                          challenge["direction"]), ("Opp", "me", "black", "in"), "Opp takes Black")
+        self.assertEqual((challenge["timeControl"]["show"], challenge["speed"]), ("3+2", "blitz"))
+        events = self.open_stream("/api/stream/event")
+        self.assertEqual(self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"], challenge,
+                         "the event stream sends it as it opens, as lila's does")
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept"), (200, {"ok": True}))
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual((start["id"], start["source"], start["color"]), (challenge["id"], "friend", "white"))
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [])
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept")[0], 404)
+        stream = self.open_stream(f"/api/board/game/stream/{challenge['id']}")
+        self.assertEqual(json.loads(stream.readline())["clock"], {"initial": 180_000, "increment": 2_000})
+
+    def test_an_incoming_challenge_is_declined_withdrawn_or_refused(self):
+        self.start(NO_GAME="1", INCOMING="stay")
+        challenge = self.request("GET", "/api/challenge")[1]["in"][0]
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/decline", b"reason=later"),
+                         (200, {"ok": True}))
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [])
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept")[0], 404)
+        self.assertFalse(self.game.started)
+
+        self.start(NO_GAME="1", INCOMING="0.3")
+        events = self.open_stream("/api/stream/event")
+        challenge = self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"]
+        canceled = self.read_until(events, lambda line: line.get("type") == "challengeCanceled")["challenge"]
+        self.assertEqual((canceled["id"], canceled["status"]), (challenge["id"], "canceled"))
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [])
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/decline")[0], 404)
+
+        self.start(INCOMING="stay")
+        challenge = self.request("GET", "/api/challenge")[1]["in"][0]
+        status, refused = self.request("POST", f"/api/challenge/{challenge['id']}/accept")
+        self.assertEqual(status, 400, "one game per run")
+        self.assertIn("NO_GAME", refused["error"])
+
     def test_the_game_runs_on_the_clock_asked(self):
         self.start(CLOCK="90+3")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

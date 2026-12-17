@@ -1803,6 +1803,10 @@ With `NO_GAME` it starts with no game, and New game makes one:
 Its game runs on `CLOCK` (`600+0` by default, `90+3` for 1.5+3), which sets
 the clock, speed and perf that `gameFull`, the stream and the playing list
 report.
+With `INCOMING`, Opp challenges the player on that clock, taking Black: the
+challenge is listed and sent as the event stream opens, as lila does, and
+stays (`stay`) or is withdrawn that many seconds after the start. Accepting
+it starts the game on its ID; declining logs the reason sent.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
 game actions, chat lines and New game's requests treated the same way
@@ -1951,6 +1955,13 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   level 3) read "Casual Blitz • 30 sec + 5 sec/move"; its Rematch went as
   `clock.limit` 30, increment 5, and the refusal opened Play the computer
   at level 3, ½ + 5, Black.
+- An incoming challenge (`INCOMING`, `CLOCK=180+2`) showed under Challenges
+  as "Opp 1580 · You play White · 3+2 · Casual · Standard" with Accept and
+  Decline. Decline sent one decline (reason `generic`: the backend names a
+  reason only for a challenge the board cannot play) and the row went.
+  Accept opened its board on the challenge's ID as "Casual Blitz • 3 min +
+  2 sec/move", White to move. Withdrawn by Opp while shown, the row went
+  once the cancel arrived and Home read the list again.
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.

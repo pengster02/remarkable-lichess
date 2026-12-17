@@ -65,6 +65,12 @@ As on Lichess:
   second request (a Rematch, say) is refused, and the log shows its terms.
 - CLOCK (start+increment in seconds, default 600+0, such as 90+3) is the
   game's clock, with its speed, wherever Lichess shows them.
+- INCOMING has Opp challenge the player on the CLOCK, Opp taking Black:
+  "stay" leaves the challenge until the player answers it, and a number of
+  seconds has Opp withdraw it that long after the start (challengeCanceled).
+  As on lila it is listed (GET /api/challenge) and sent as the event stream
+  opens. Accepting it starts the game on its ID (under NO_GAME; otherwise
+  it is refused, one game per run), and declining logs the reason given.
 
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
@@ -219,7 +225,8 @@ class Game:
         # The game's clock in seconds, start+increment as Lichess writes it.
         limit, _, increment = (environ.get("CLOCK") or "600+0").partition("+")
         self.limit, self.increment = int(limit), int(increment or 0)
-        self.speed = time_control({"clock.limit": [str(self.limit)], "clock.increment": [str(self.increment)]})[1]
+        self.clock_terms, self.speed = time_control({"clock.limit": [str(self.limit)],
+                                                     "clock.increment": [str(self.increment)]})
         # Ten seconds used, as if a move or two had gone by.
         self.remaining_ms = self.limit * 1000 - min(10_000, self.limit * 100)
         self.challenge_answer = environ.get("CHALLENGE_ANSWER") or "accept"
@@ -230,6 +237,13 @@ class Game:
         self.outgoing = []
         self.withdrawn = set()
         self.challenges_sent = 0
+        # Opp's challenge to the player while it waits for an answer.
+        incoming = environ.get("INCOMING") or ""
+        self.incoming = self.incoming_challenge() if incoming else None
+        if incoming and incoming != "stay":
+            withdrawal = threading.Timer(float(incoming), self.withdraw_incoming)
+            withdrawal.daemon = True
+            withdrawal.start()
         self.seek_withdrawn = threading.Event()
 
     # Lines, as the Board API streams them.
@@ -311,6 +325,24 @@ class Game:
                 "variant": {"key": "standard", "name": "Standard"}, "rated": False, "speed": speed,
                 "timeControl": terms, "color": "white", "finalColor": "white",
                 "perf": {"name": PERF_NAMES[speed]}}
+
+    def incoming_challenge(self):
+        """Opp's challenge to the player, as lila's challenge JSON, on the
+        game's clock, with Opp taking Black."""
+        return {"id": "Invite01", "url": "http://127.0.0.1/Invite01", "status": "created",
+                "challenger": {"id": "opp", "name": "Opp", "rating": 1580, "online": True},
+                "destUser": {"id": "me", "name": "Me", "rating": 1605, "online": True},
+                "variant": {"key": "standard", "name": "Standard"}, "rated": False, "speed": self.speed,
+                "timeControl": self.clock_terms, "color": "black", "finalColor": "black",
+                "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in"}
+
+    def withdraw_incoming(self):
+        with self.lock:
+            challenge, self.incoming = self.incoming, None
+            if challenge is None:
+                return
+            self.push(EVENT_STREAM, {"type": "challengeCanceled", "challenge": dict(challenge, status="canceled")})
+        print(f"Opp withdraws challenge {challenge['id']}", flush=True)
 
     def push(self, path, line):
         data = (json.dumps(line) + "\n").encode()
@@ -557,6 +589,8 @@ class Handler(BaseHTTPRequestHandler):
 
         with game.lock:
             game.streams[path].append(write)
+            if callable(first):
+                first = first()
             if first is not None:
                 write((json.dumps(first) + "\n").encode())
             # What Opp says at ply 0, it says as the board first opens.
@@ -700,6 +734,26 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return not self.hold(challenge, lambda: challenge["id"] in game.withdrawn, answer, drop)
 
+    def answer_incoming(self, challenge_id, answer, form):
+        """The player's accept or decline of Opp's challenge."""
+        game = self.game
+        with game.lock:
+            challenge = game.incoming if game.incoming and game.incoming["id"] == challenge_id else None
+            refused = challenge is not None and answer == "accept" and game.started
+            if challenge is not None and not refused:
+                game.incoming = None
+        if challenge is None:
+            return self.reply(404, {"error": "Not found"})
+        if refused:
+            print(f"accepting {challenge_id} refused, one game per run", flush=True)
+            return self.refuse("This stand-in plays one game per run; start it again with NO_GAME")
+        if answer == "decline":
+            print(f"challenge {challenge_id} declined: {form.get('reason', ['generic'])[0]}", flush=True)
+        else:
+            print(f"challenge {challenge_id} accepted", flush=True)
+            game.start("friend", game_id=challenge_id)
+        return self.reply(200, {"ok": True})
+
     def handle_any(self):
         game = self.game
         length = int(self.headers.get("content-length") or 0)
@@ -715,7 +769,9 @@ class Handler(BaseHTTPRequestHandler):
             with game.lock:
                 return self.reply(200, game.playing())
         if key == f"GET {EVENT_STREAM}":
-            return self.stream(EVENT_STREAM)
+            # As lila's opens, with the challenges waiting for the player.
+            return self.stream(EVENT_STREAM, lambda: game.incoming and {
+                "type": "challenge", "challenge": game.incoming, "compat": {"bot": False, "board": True}})
         if key == f"GET /api/board/game/stream/{game.id}":
             with game.lock:
                 first = game.game_full()
@@ -729,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, game.export())
         if key == "GET /api/challenge":
             with game.lock:
-                return self.reply(200, {"in": [], "out": list(game.outgoing)})
+                return self.reply(200, {"in": [game.incoming] if game.incoming else [], "out": list(game.outgoing)})
         if key == "DELETE /api/board/seek":
             game.seek_withdrawn.set()
             return self.reply(200, {"ok": True})
@@ -744,6 +800,9 @@ class Handler(BaseHTTPRequestHandler):
                 game.push(EVENT_STREAM, {"type": "challengeCanceled", "challenge": dict(sent[0], status="canceled")})
             print(f"challenge {parts[3]} canceled", flush=True)
             return self.reply(200, {"ok": True})
+        if (self.command == "POST" and len(parts) == 5 and parts[1:3] == ["api", "challenge"]
+                and parts[4] in ("accept", "decline")):
+            return self.answer_incoming(parts[3], parts[4], urllib.parse.parse_qs(body.decode()))
         if self.command == "POST" and self.new_game(key, urllib.parse.parse_qs(body.decode())):
             return None
         if not key.startswith(action):
