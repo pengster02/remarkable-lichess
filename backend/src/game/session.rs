@@ -247,12 +247,13 @@ fn you<'a>(full: &'a GameFull, your_color: &str) -> &'a crate::lichess::models::
 
 // The same game again with the sides swapped, as lila's ChallengeMaker builds
 // a rematch: clock or days, mode, From Position start. None where the account's
-// side is a guess, for arena games (no rematch there), and where New game's
-// form, which a rematch fills, cannot carry the time control: unlimited games,
-// and clocks that are not whole minutes. The challenge API takes both (no clock
-// and no days; a 15, 30, 45 or 90 s limit), but the form offers neither, so
-// the app creates no such game either. The opponent is left out where lila
-// refuses the increment (above 180 s), which no Lichess game has.
+// side is a guess, for arena games (no rematch there), and where the API
+// cannot carry the time control: unlimited games (no clock and no days, which
+// the challenge API takes but New game's form, which a rematch fills, does
+// not offer), and starting times lila's API forms refuse. A 15, 30, 45 or 90 s
+// start goes as `limit_seconds` (lila ApiConfig.clockLimitSeconds,
+// HookConfig.validateTime). The opponent is left out where lila refuses the
+// increment (above 180 s), which no Lichess game has.
 // lila's absolute ply of a start position: (fullmove - 1) × 2, plus one
 // with Black to move. The standard start is ply 0.
 fn start_ply(initial_fen: &str) -> usize {
@@ -267,13 +268,22 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
     if full.tournament_id.is_some() {
         return None;
     }
-    let (minutes, increment, days) = match (&full.clock, full.days_per_turn) {
+    let (minutes, limit_seconds, increment, days) = match (&full.clock, full.days_per_turn) {
         (Some(clock), _) if clock.initial % 60_000 == 0 && clock.increment % 1_000 == 0 => (
             Some(u32::try_from(clock.initial / 60_000).ok()?),
+            None,
             Some(u32::try_from(clock.increment / 1_000).ok()?),
             None,
         ),
-        (None, Some(days)) if CORRESPONDENCE_DAYS.contains(&days) => (None, None, Some(days)),
+        // lila ApiConfig.clockLimitSeconds: the starting times under a
+        // minute (and 90 s) its API challenges take besides whole minutes.
+        (Some(clock), _) if [15_000, 30_000, 45_000, 90_000].contains(&clock.initial) && clock.increment % 1_000 == 0 => (
+            None,
+            Some(u32::try_from(clock.initial / 1_000).ok()?),
+            Some(u32::try_from(clock.increment / 1_000).ok()?),
+            None,
+        ),
+        (None, Some(days)) if CORRESPONDENCE_DAYS.contains(&days) => (None, None, None, Some(days)),
         _ => return None,
     };
     let opponent = opponent(full, your_color);
@@ -298,6 +308,7 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
         username,
         level: opponent.ai_level.filter(|_| challengeable),
         minutes,
+        limit_seconds,
         increment,
         days,
         rated: false,
@@ -4814,6 +4825,24 @@ mod rematch_tests {
         assert_eq!((terms.get("fen"), &terms["variant"]), (None, &json!("chess960")), "{terms}");
     }
 
+    // lila's API takes a 15, 30, 45 or 90 s start (ApiConfig.clockLimitSeconds,
+    // HookConfig.validateTime), which goes as seconds in place of minutes.
+    #[test]
+    fn a_start_under_whole_minutes_is_repeated_in_seconds() {
+        assert_eq!(rematch(&finished(json!({"clock": {"initial": 90000, "increment": 3000}})), false),
+            json!({"username": "Bob", "limit_seconds": 90, "increment": 3, "rated": true, "color": "black"}));
+        for (initial, seconds) in [(15_000, 15), (30_000, 30), (45_000, 45)] {
+            let full = finished(json!({"clock": {"initial": initial, "increment": 10_000}, "black": {"aiLevel": 2}, "rated": false}));
+            assert_eq!(rematch(&full, false),
+                json!({"level": 2, "limit_seconds": seconds, "increment": 10, "rated": false, "color": "black"}));
+        }
+        // A seek takes the same starts, so a new opponent is offered too.
+        assert_eq!(rematch(&finished(json!({"clock": {"initial": 90000, "increment": 10000}})), true),
+            json!({"username": "Bob", "limit_seconds": 90, "increment": 10, "rated": true, "color": "black", "new_opponent": true}));
+        // A minute is a whole minute.
+        assert_eq!(rematch(&finished(json!({"clock": {"initial": 60000, "increment": 3000}})), false)["minutes"], json!(1));
+    }
+
     #[test]
     fn games_the_challenge_form_cannot_repeat_offer_nothing() {
         for changes in [
@@ -4821,8 +4850,11 @@ mod rematch_tests {
             json!({"tournamentId": "arena001"}),
             // Unlimited time: no clock and no days.
             json!({"speed": "correspondence", "clock": null}),
-            // Clocks that are not whole minutes and whole seconds.
-            json!({"clock": {"initial": 90000, "increment": 5000}}),
+            // Clocks lila's API forms would refuse: a start that is neither
+            // whole minutes nor 15, 30, 45 or 90 s, or a part-second increment.
+            json!({"clock": {"initial": 20000, "increment": 5000}}),
+            json!({"clock": {"initial": 150000, "increment": 5000}}),
+            json!({"clock": {"initial": 90500, "increment": 5000}}),
             json!({"clock": {"initial": 600000, "increment": 500}}),
             // An anonymous opponent cannot be challenged.
             json!({"black": {"name": "Anonymous"}}),

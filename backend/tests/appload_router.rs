@@ -68,6 +68,7 @@ fn main() {
             a_sleep_while_reconnecting_starts_the_backoff_over,
             a_seek_slept_on_is_withdrawn_at_the_wake,
             a_challenge_slept_on_is_withdrawn_at_the_wake,
+            a_start_in_seconds_reaches_lichess_in_its_own_units,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
@@ -1019,6 +1020,50 @@ fn a_seek_slept_on_is_withdrawn_at_the_wake() {
     });
     lichess.wait_for_request(CANCEL_SEEK);
     assert!(woke.elapsed() < Duration::from_secs(3), "withdrawn {:?} after the wake", woke.elapsed());
+    drop((frontend, lichess));
+}
+
+/// A Rematch of a 1½-minute game (or a New game with such a start) sends
+/// the start in seconds: a challenge takes it as clock.limit, a seek as a
+/// fraction of a minute (lila ApiConfig.clockLimitSeconds,
+/// HookConfig.validateTime). A start Lichess does not offer is refused on
+/// the tablet.
+#[cfg(feature = "test-endpoint")]
+fn a_start_in_seconds_reaches_lichess_in_its_own_units() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const SEEK: &str = "POST /api/board/seek";
+    let (lichess, mut frontend) = signed_in("start-in-seconds");
+    lichess.stream(FRIEND);
+    lichess.stream(SEEK);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 0, "limit_seconds": 90, "increment": 3,
+        "rated": true, "color": "white", "request_id": 9310,
+    }));
+    lichess.push(FRIEND, json!({"id": "ss000001", "url": "https://lichess.org/ss000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["request_id"] == 9310)
+    });
+    let body = lichess.body_of(FRIEND).unwrap_or_default();
+    assert!(body.contains("clock.limit=90&clock.increment=3"), "{body}");
+    frontend.send(json!({"type": "CancelMatch", "request_id": 9310}));
+    frontend.send(json!({
+        "type": "CreateSeek", "limit_seconds": 90, "increment": 10, "rated": false, "color": "random", "request_id": 9311,
+    }));
+    frontend.read_until("the open seek", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == 9311)
+    });
+    let body = lichess.body_of(SEEK).unwrap_or_default();
+    assert!(body.contains("time=1.5&increment=10"), "{body}");
+    frontend.send(json!({"type": "CancelMatch", "request_id": 9311}));
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "limit_seconds": 20, "increment": 5,
+        "rated": false, "color": "white", "request_id": 9312,
+    }));
+    let refused = |reply: &Value| reply["type"] == "ChallengeCreateFailed" && reply["request_id"] == 9312;
+    let replies = frontend.read_until("the refused start", |replies| replies.iter().any(refused));
+    assert_eq!(replies.into_iter().find(refused).unwrap()["message"], "Choose 15, 30, 45 or 90 seconds, or whole minutes.");
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(FRIEND)).count(), 1,
+        "{:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 

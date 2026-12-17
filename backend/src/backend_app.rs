@@ -117,6 +117,9 @@ pub fn fit_replies_to_appload_socket() {
 const MOVE_RATE_LIMIT_MESSAGE: &str = "Lichess is limiting moves. Wait before trying again.";
 const GAME_ACTION_RATE_LIMIT_MESSAGE: &str = "Lichess is limiting game actions. Wait before trying again.";
 const BOARD_BLITZ_MIN_ESTIMATE_SECONDS: u64 = 180;
+// The starting times under a minute that lila's API challenge forms take
+// (ApiConfig.clockLimitSeconds), which a whole number of minutes cannot name.
+const SUB_MINUTE_CLOCK_LIMITS: [u32; 4] = [15, 30, 45, 90];
 const BOARD_RAPID_MIN_ESTIMATE_SECONDS: u64 = 480;
 
 struct StreamReconnectDelay {
@@ -1341,6 +1344,8 @@ impl MatchKind {
 struct MatchRequest {
     kind: MatchKind,
     minutes: u32,
+    // A 15, 30, 45 or 90 s starting time in place of `minutes`.
+    limit_seconds: Option<u32>,
     increment: u32,
     // Correspondence days per move, sent instead of the clock.
     days: Option<u32>,
@@ -1376,8 +1381,12 @@ impl MatchRequest {
     fn clock(&self) -> GameClock {
         match self.days {
             Some(days) => GameClock::Correspondence { days },
-            None => GameClock::RealTime { minutes: self.minutes, increment: self.increment },
+            None => GameClock::RealTime { limit_seconds: self.clock_limit_seconds(), increment: self.increment },
         }
+    }
+
+    fn clock_limit_seconds(&self) -> u32 {
+        self.limit_seconds.unwrap_or(self.minutes * 60)
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -1395,7 +1404,7 @@ impl MatchRequest {
                 return Err("Choose 1, 2, 3, 5, 7, 10 or 14 days per move.");
             }
             // The specs say the clock must be omitted with `days`.
-            if self.minutes != 0 || self.increment != 0 {
+            if self.minutes != 0 || self.increment != 0 || self.limit_seconds.is_some() {
                 return Err("Choose a clock or days per move, not both.");
             }
             // The seek spec offers `color` only for real-time seeks.
@@ -1406,7 +1415,16 @@ impl MatchRequest {
             if self.minutes > 180 || self.increment > crate::game::session::MAX_INCREMENT_SECONDS {
                 return Err("Time control is outside the allowed range.");
             }
-            if self.minutes == 0 && self.increment == 0 {
+            if let Some(seconds) = self.limit_seconds {
+                if self.minutes != 0 {
+                    return Err("Choose the starting time in minutes or seconds, not both.");
+                }
+                // lila ApiConfig.clockLimitSeconds: whole minutes go in `minutes`.
+                if !SUB_MINUTE_CLOCK_LIMITS.contains(&seconds) {
+                    return Err("Choose 15, 30, 45 or 90 seconds, or whole minutes.");
+                }
+            }
+            if self.clock_limit_seconds() == 0 && self.increment == 0 {
                 return Err("Choose some starting time or an increment.");
             }
         }
@@ -1459,7 +1477,7 @@ impl MatchRequest {
             }
         }
         if self.days.is_none() &&
-                board_clock_estimate_seconds(60 * u64::from(self.minutes), self.increment) < min_estimate {
+                board_clock_estimate_seconds(u64::from(self.clock_limit_seconds()), self.increment) < min_estimate {
             return Err(speed_error);
         }
         Ok(())
@@ -1514,7 +1532,7 @@ mod match_clock_tests {
             (open, 2, 1, 2, "Blitz"),
             (computer, 0, 4, 5, "Blitz"),
         ] {
-            let mut request = MatchRequest { kind, minutes, increment: below, days: None, variant: None, request_id: Some(1) };
+            let mut request = MatchRequest { kind, minutes, limit_seconds: None, increment: below, days: None, variant: None, request_id: Some(1) };
             assert!(request.validate().unwrap_err().contains(speed));
             request.increment = valid;
             assert_eq!(request.validate(), Ok(()));
@@ -1527,7 +1545,7 @@ mod match_clock_tests {
     fn real_time_clocks_stay_within_lichess_limits() {
         let seek = || MatchKind::Seek { rated: false, color: "random".into(), rating_range: None };
         let direct = || MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into(), fen: None };
-        let request = |kind, minutes, increment| MatchRequest { kind, minutes, increment, days: None, variant: None, request_id: Some(1) };
+        let request = |kind, minutes, increment| MatchRequest { kind, minutes, limit_seconds: None, increment, days: None, variant: None, request_id: Some(1) };
         for (kind, minutes, increment, expected) in [
             (seek(), 180, 180, Ok(())),
             (seek(), 181, 0, Err("Time control is outside the allowed range.")),
@@ -1544,8 +1562,38 @@ mod match_clock_tests {
         assert_eq!(computer("purple").validate(), Err("Choose White, Black, or Random."));
     }
 
+    // lila ApiConfig.clockLimitSeconds and HookConfig.validateTime: 15, 30,
+    // 45 and 90 s besides whole minutes, for challenges and seeks alike.
+    #[test]
+    fn a_start_in_seconds_takes_only_the_ones_lichess_offers() {
+        let direct = || MatchKind::Direct { username: "opponent".into(), rated: false, color: "black".into(), fen: None };
+        let seek = || MatchKind::Seek { rated: false, color: "random".into(), rating_range: None };
+        let request = |kind, minutes, seconds, increment| MatchRequest {
+            kind, minutes, limit_seconds: Some(seconds), increment, days: None, variant: None, request_id: Some(1),
+        };
+        let blitz = request(direct(), 0, 90, 3);
+        assert_eq!(blitz.validate(), Ok(()));
+        assert_eq!(blitz.clock(), GameClock::RealTime { limit_seconds: 90, increment: 3 });
+        for seconds in SUB_MINUTE_CLOCK_LIMITS {
+            assert_eq!(request(direct(), 0, seconds, 5).validate(), Ok(()), "{seconds}");
+        }
+        // 15 + 40 × 4 = 175 s is Bullet; a seek needs Rapid.
+        assert!(request(direct(), 0, 15, 4).validate().unwrap_err().contains("Blitz"));
+        assert!(request(seek(), 0, 90, 9).validate().unwrap_err().contains("Rapid"));
+        assert_eq!(request(seek(), 0, 90, 10).validate(), Ok(()));
+        for seconds in [0, 20, 60, 120, 600] {
+            assert_eq!(request(direct(), 0, seconds, 10).validate(),
+                Err("Choose 15, 30, 45 or 90 seconds, or whole minutes."), "{seconds}");
+        }
+        assert_eq!(request(direct(), 1, 30, 10).validate(),
+            Err("Choose the starting time in minutes or seconds, not both."));
+        let mut by_days = request(direct(), 0, 30, 0);
+        by_days.days = Some(3);
+        assert_eq!(by_days.validate(), Err("Choose a clock or days per move, not both."));
+    }
+
     fn correspondence(kind: MatchKind, days: u32) -> MatchRequest {
-        MatchRequest { kind, minutes: 0, increment: 0, days: Some(days), variant: None, request_id: Some(1) }
+        MatchRequest { kind, minutes: 0, limit_seconds: None, increment: 0, days: Some(days), variant: None, request_id: Some(1) }
     }
 
     fn every_correspondence_kind() -> [MatchKind; 3] {
@@ -1587,9 +1635,9 @@ mod match_clock_tests {
         }
         let real_time = MatchRequest {
             kind: MatchKind::Computer { level: 3, color: "white".into(), fen: None },
-            minutes: 5, increment: 3, days: None, variant: None, request_id: None,
+            minutes: 5, limit_seconds: None, increment: 3, days: None, variant: None, request_id: None,
         };
-        assert_eq!(real_time.clock(), GameClock::RealTime { minutes: 5, increment: 3 });
+        assert_eq!(real_time.clock(), GameClock::RealTime { limit_seconds: 300, increment: 3 });
     }
 
     // A seek's color is real-time only; a challenge keeps the chosen side.
@@ -1614,7 +1662,7 @@ mod match_clock_tests {
         assert!(correspondence(MatchKind::Seek { rated: false, color: "random".into(), rating_range: None }, 3).is_creation());
         let real_time = MatchRequest {
             kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
-            minutes: 10, increment: 0, days: None, variant: None, request_id: Some(1),
+            minutes: 10, limit_seconds: None, increment: 0, days: None, variant: None, request_id: Some(1),
         };
         assert!(!real_time.is_creation());
         assert!(!correspondence(MatchKind::Direct { username: "friend".into(), rated: false, color: "white".into(), fen: None }, 3)
@@ -1629,7 +1677,7 @@ mod match_clock_tests {
         const ODDS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1";
         let direct = |rated: bool, fen: &str| MatchRequest {
             kind: MatchKind::Direct { username: "friend".into(), rated, color: "black".into(), fen: Some(fen.into()) },
-            minutes: 10, increment: 0, days: None, variant: None, request_id: Some(1),
+            minutes: 10, limit_seconds: None, increment: 0, days: None, variant: None, request_id: Some(1),
         };
         assert_eq!(direct(false, ODDS).validate(), Ok(()));
         assert_eq!(direct(true, ODDS).validate(), Err("A game from a position cannot be rated."));
@@ -1658,7 +1706,7 @@ mod match_clock_tests {
         const ODDS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBQR w KQkq - 0 1";
         let direct = |rated: bool, fen: Option<&str>, days: Option<u32>, variant: &str| MatchRequest {
             kind: MatchKind::Direct { username: "friend".into(), rated, color: "black".into(), fen: fen.map(str::to_owned) },
-            minutes: if days.is_some() { 0 } else { 10 }, increment: 0, days, variant: Some(variant.into()), request_id: Some(1),
+            minutes: if days.is_some() { 0 } else { 10 }, limit_seconds: None, increment: 0, days, variant: Some(variant.into()), request_id: Some(1),
         };
         assert_eq!(direct(true, Some(START), None, "chess960").validate(), Ok(()));
         assert_eq!(direct(true, None, None, "chess960").validate(), Ok(()));
@@ -1685,7 +1733,7 @@ mod match_clock_tests {
     fn seek_in_range(days: Option<u32>, min: u32, max: u32) -> MatchRequest {
         MatchRequest {
             kind: MatchKind::Seek { rated: true, color: "random".into(), rating_range: Some(RatingRange { min, max }) },
-            minutes: if days.is_some() { 0 } else { 10 }, increment: 0, days, variant: None, request_id: Some(1),
+            minutes: if days.is_some() { 0 } else { 10 }, limit_seconds: None, increment: 0, days, variant: None, request_id: Some(1),
         }
     }
 
@@ -5689,7 +5737,7 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
 
 /// The row for a real-time challenge this tablet sent whose connection
 /// dropped, from what the request asked for.
-fn lost_challenge_row(kind: &MatchKind, minutes: u32, increment: u32, chess960: bool, id: &str, opponent: &str) -> OutgoingChallenge {
+fn lost_challenge_row(kind: &MatchKind, limit_seconds: u32, increment: u32, chess960: bool, id: &str, opponent: &str) -> OutgoingChallenge {
     let MatchKind::Direct { rated, color, fen, .. } = kind else { unreachable!("only a direct challenge is kept") };
     let variant = if fen.is_some() { "fromPosition" } else if chess960 { "chess960" } else { "standard" };
     OutgoingChallenge {
@@ -5701,7 +5749,7 @@ fn lost_challenge_row(kind: &MatchKind, minutes: u32, increment: u32, chess960: 
         open: false,
         your_color: Some(color.clone()).filter(|side| matches!(side.as_str(), "white" | "black" | "random")),
         initial_placement: fen.as_deref().and_then(thumbnail_placement),
-        limit_seconds: Some(minutes * 60),
+        limit_seconds: Some(limit_seconds),
         increment_seconds: Some(increment),
         time_control: crate::protocol::ChallengeTimeControlKind::Clock,
         days_per_turn: None,
@@ -8117,7 +8165,8 @@ async fn run_match_request(
     credential_rejected: Arc<AtomicBool>,
 ) {
     let MatchCompletion { creation_done, correspondence_post, challenge_declines, challenge_list, signed_in, config_dir } = completion;
-    let MatchRequest { minutes, increment, request_id, .. } = request;
+    let MatchRequest { increment, request_id, .. } = request;
+    let limit_seconds = request.clock_limit_seconds();
     let clock = request.clock();
     let chess960 = request.chess960();
     // The creation call runs in its own task and records any wait there, so
@@ -8148,7 +8197,7 @@ async fn run_match_request(
                         () = cooldowns.seek_hang_ups.cancels_sent() => {}
                         () = sender.closed() => return,
                     }
-                    client.create_seek(minutes, increment, *rated, color, *rating_range, chess960).await
+                    client.create_seek(limit_seconds, increment, *rated, color, *rating_range, chess960).await
                         .map(|lines| Created::Seek(OpenSeek {
                             lines, hang_ups: cooldowns.seek_hang_ups.clone(), account_id: cooldowns.account_id.clone(),
                             ended_by_lichess: false, client: client.clone(), out: out.take(),
@@ -8157,7 +8206,7 @@ async fn run_match_request(
                 (MatchKind::Direct { username, rated, color, fen }, days) => client
                     .create_challenge(username, clock, *rated, color, fen.as_deref(), chess960).await
                     .map(|(game_id, opponent_name, lines)| {
-                        let row = lost_challenge_row(&kind, minutes, increment, chess960, &game_id,
+                        let row = lost_challenge_row(&kind, limit_seconds, increment, chess960, &game_id,
                             opponent_name.as_deref().unwrap_or(username));
                         Created::Challenge(game_id.clone(), opponent_name, PendingChallenge {
                             lines, id: game_id, withdraw_with: days.is_none().then(|| Box::new((client.clone(), out.take(), row, hand_off))),
@@ -8166,7 +8215,7 @@ async fn run_match_request(
                 (MatchKind::Computer { level, color, fen }, _) => client
                     .challenge_ai(*level, clock, color, fen.as_deref(), chess960).await.map(Created::Computer),
                 (MatchKind::Open { rated }, _) => client
-                    .create_open_challenge(minutes, increment, *rated, chess960).await.map(Created::Open),
+                    .create_open_challenge(limit_seconds, increment, *rated, chess960).await.map(Created::Open),
             };
             let created = created.map_err(|error| {
                 let wait = if is_unauthorized(&error) { None } else { cooldowns.start_wait(&kind, days, &error) };
@@ -8229,7 +8278,7 @@ async fn run_match_request(
                 }
             };
             if resolution.is_none() && request.days.is_none() && challenge_list.is_some() {
-                let row = lost_challenge_row(&request.kind, request.minutes, request.increment, request.chess960(),
+                let row = lost_challenge_row(&request.kind, request.clock_limit_seconds(), request.increment, request.chess960(),
                     &game_id, opponent_name.as_deref().unwrap_or(username));
                 start_lost_withdrawal(client.clone(), row, hand_off);
             }
@@ -8339,7 +8388,7 @@ async fn read_challenge_result(mut challenge: PendingChallenge, created_at: Inst
     let resolution = tokio::select! {
         biased;
         resolution = read_challenge_lines(&mut challenge.lines, created_at) => resolution,
-        resolution = sent_challenge_settled_quietly(client, &id) => Some(resolution),
+        resolution = sent_challenge_settled_quietly(client, &id, created_at) => Some(resolution),
     };
     challenge.withdraw_with = None;
     resolution
@@ -8353,10 +8402,16 @@ const SENT_CHALLENGE_RECHECK: Duration = Duration::from_secs(60);
 /// from lichess.org cancels this one in its store (ChallengeRepo
 /// insertIfMissing), and expired or closed-account challenges are swept
 /// away. So its status is read now and then; a challenge Lichess no longer
-/// has counts as canceled.
-async fn sent_challenge_settled_quietly(client: &LichessClient, id: &str) -> ChallengeResolution {
+/// has counts as canceled. The reads are due by the boot clock from the
+/// challenge's creation, read before the player was told of it: a sleep
+/// that starts before this runs still counts.
+async fn sent_challenge_settled_quietly(client: &LichessClient, id: &str, created_at: Instant) -> ChallengeResolution {
+    let mut due = created_at;
     loop {
-        crate::wake_timer::sleep(SENT_CHALLENGE_RECHECK).await;
+        due += SENT_CHALLENGE_RECHECK;
+        crate::wake_timer::sleep_until(due).await;
+        // A sleep past several reads makes one, then waits a whole interval.
+        due = due.max(crate::boot_clock::now());
         match client.get_challenge_status(id).await {
             Ok(status) => match status.as_str() {
                 "accepted" => return ChallengeResolution::Accepted,
@@ -9290,20 +9345,26 @@ impl AppLoadBackend for LichessBackend {
                     self.leave_game_stream().await;
                 }
             }
-            FrontendMessage::CreateSeek { minutes, increment, days, rated, color, rating_range, variant, request_id } => {
+            FrontendMessage::CreateSeek {
+                minutes, limit_seconds, increment, days, rated, color, rating_range, variant, request_id,
+            } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Seek { rated, color, rating_range }, minutes, increment, days, variant, request_id,
+                    kind: MatchKind::Seek { rated, color, rating_range }, minutes, limit_seconds, increment, days,
+                    variant, request_id,
                 }).await;
             }
-            FrontendMessage::CreateChallenge { username, minutes, increment, days, rated, color, fen, variant, request_id } => {
+            FrontendMessage::CreateChallenge {
+                username, minutes, limit_seconds, increment, days, rated, color, fen, variant, request_id,
+            } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Direct { username, rated, color, fen }, minutes, increment, days, variant, request_id,
+                    kind: MatchKind::Direct { username, rated, color, fen }, minutes, limit_seconds, increment, days,
+                    variant, request_id,
                 }).await;
             }
-            FrontendMessage::ChallengeAi { level, minutes, increment, days, color, fen, variant, request_id } => {
+            FrontendMessage::ChallengeAi { level, minutes, limit_seconds, increment, days, color, fen, variant, request_id } => {
                 self.start_match_request(replier, MatchRequest {
                     kind: MatchKind::Computer { level, color: color.unwrap_or_else(|| "random".into()), fen },
-                    minutes, increment, days, variant, request_id,
+                    minutes, limit_seconds, increment, days, variant, request_id,
                 }).await;
             }
             FrontendMessage::CancelMatch { request_id } => self.release_match_request(request_id).await,
@@ -9442,9 +9503,9 @@ impl AppLoadBackend for LichessBackend {
             FrontendMessage::CancelPgnExport { request_id } => {
                 cancel_game_request(&mut self.pgn_export, request_id).await;
             }
-            FrontendMessage::CreateOpenChallenge { minutes, increment, rated, variant, request_id } => {
+            FrontendMessage::CreateOpenChallenge { minutes, limit_seconds, increment, rated, variant, request_id } => {
                 self.start_match_request(replier, MatchRequest {
-                    kind: MatchKind::Open { rated }, minutes, increment, days: None, variant, request_id,
+                    kind: MatchKind::Open { rated }, minutes, limit_seconds, increment, days: None, variant, request_id,
                 }).await;
             }
             FrontendMessage::RequestGameMoves {
@@ -10798,7 +10859,7 @@ mod correspondence_post_replay_tests {
     fn a_replayed_refusal_tells_the_wait_left_now() {
         let seek = MatchRequest {
             kind: MatchKind::Seek { rated: false, color: "random".into(), rating_range: None },
-            minutes: 0, increment: 0, days: Some(5), variant: None, request_id: Some(104),
+            minutes: 0, limit_seconds: None, increment: 0, days: Some(5), variant: None, request_id: Some(104),
         };
         let refused = |message: &str, retry_after_ms, wait_reason, held_routes| BackendMessage::SeekFailed {
             request_id: 104, message: message.into(), retry_after_ms, wait_reason, held_routes,

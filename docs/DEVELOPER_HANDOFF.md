@@ -200,8 +200,10 @@ ends, as on a real wake. The scenarios:
   offer stays rested on return), switching between two games, a Chess960 game
   that offers and posts castling as king-takes-rook, even from e1, and whose
   Rematch is a Chess960 challenge, the refusal of a variant with other rules
-  (Crazyhouse, and Atomic for a new challenge) and a starting position the
-  board cannot replay.
+  (Crazyhouse, and Atomic for a new challenge), a starting position the board
+  cannot replay, and a 90-second start (for a 1½-minute game's Rematch) sent
+  as clock.limit=90 to a challenge and as time=1.5 to a seek, while a start
+  Lichess does not offer is refused on the tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for the game stream to show the
