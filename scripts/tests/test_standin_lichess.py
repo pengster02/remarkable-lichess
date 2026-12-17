@@ -504,6 +504,24 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual((ended["status"], ended["winner"], ended["wtime"]), ("outoftime", "black", 0))
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/g1f3")[0], 400)
 
+    def test_a_correspondence_game_gives_each_move_its_days(self):
+        self.start(CLOCK="3d")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        full = json.loads(stream.readline())
+        self.assertNotIn("clock", full)
+        self.assertEqual((full["daysPerTurn"], full["speed"], full["perf"]["name"]), (3, "correspondence", "Correspondence"))
+        self.assertAlmostEqual(full["state"]["wtime"], 259_200_000, delta=1_000)
+        time.sleep(0.3)
+        self.assertLess(self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]["secondsLeft"], 259_200,
+                        "lila's correspondence clock runs from the start")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        state = self.read_until(stream, self.played(1))
+        self.assertEqual((state["wtime"], state["winc"], state["binc"]), (259_200_000, 0, 0), "a move earns its days afresh")
+        self.assertAlmostEqual(state["btime"], 259_200_000, delta=1_000)
+        export = self.request("GET", "/game/export/StandIn1")[1]
+        self.assertEqual((export["daysPerTurn"], export["speed"]), (3, "correspondence"))
+        self.assertNotIn("clock", export)
+
     def test_the_opponent_plays_the_moves_given_and_resigns_at_the_ply_given(self):
         self.start(OPPONENT_MOVES="e7e5,b8c6,g8f6")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
