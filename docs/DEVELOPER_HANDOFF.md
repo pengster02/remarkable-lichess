@@ -2428,6 +2428,19 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   a8–d5 read "You won · Checkmate", and Review started on the fifteen
   queens with "1. Qa8d5#", disambiguated by the full square as standard
   SAN needs there.
+- The board's own tools mid-game (`REPLY_AFTER=1
+  OPPONENT_MOVES=e7e5,b8c6,g8f6,f8c5`). Moves listed "1. e4 e5 2. d3 Nc6
+  3. Be2 Nf6" with the last marked. Tapping 2. d3 showed that position,
+  read "Viewing 2. d3" and offered Return to live, while the player's clock
+  kept running. Moves shrank to its 96 px target there, and its label
+  still fit. A tap on Resign showed the in-place "Confirm resignation"
+  and sent nothing; reopened, Game actions read plain Resign again. Flip
+  board turned the ranks, files and clocks. Draw on board read "Drawing ·
+  tap or drag"; a drag drew the g1–f3 arrow and a tap ringed e5, where
+  they were made on the turned board, and sent no move. Game actions then
+  offered Stop drawing and Clear drawings. After Stop drawing, b1–c3
+  tapped on the turned board went out as `b1c3`, and the shapes were gone
+  once it and Opp's reply had landed. No QML warning.
 
 The small box over the account name at the top right of every emulator
 shot belongs to the emulator, not the app: it stays with the app's top bar
