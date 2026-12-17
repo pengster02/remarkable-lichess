@@ -1597,10 +1597,12 @@ Minimum emulator smoke test:
   opened before either takes it from that `gameStart`. No terms are
   sent for arena, Swiss or simul games (`paired_event`), unlimited clocks,
   a part-minute start other than 15, 30, 45 or 90 s, or an unverified side.
-  Those four starts come as `limit_seconds` in place of `minutes`. New game
-  sends them the same way, as `limit_seconds` with `minutes` 0. Its minute
-  steps take ¼, ½, ¾ and 1.5 below two minutes, as lila's custom setup
-  does, and its summaries write them as Lichess does ("1.5+3 Blitz").
+  Those four starts come as `limit_seconds` in place of `minutes`, once
+  `REMATCH_STARTS_IN_SECONDS` (`backend/src/game/session.rs`) is on; until
+  then they get no terms either. New game sends them the same way, as
+  `limit_seconds` with `minutes` 0. Its minute steps take ¼, ½, ¾ and 1.5
+  below two minutes, as lila's custom setup does, and its summaries write
+  them as Lichess does ("1.5+3 Blitz").
 - `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`
   marks an event game. `gameFull` names an arena (`tournamentId`) but never a
   Swiss, so the backend takes the event from the playing list and `gameStart`;
@@ -1913,11 +1915,22 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 - With `CREATE_FAILS`, a seek answered 429 read "Lichess is limiting seeks
   and computer games. Try again shortly." A challenge hung up on read "The
   connection to Lichess failed. Try again." A computer game hung up on but
-  started read the same, and New game stayed on its form while Lichess
-  started the game a second later: trying again would start a second one.
-  Neither message tells New game that the answer was lost, nor GameStarted
-  that its game is against the computer, so the frontend cannot pair them
-  yet.
+  started once read the same, and New game stayed on its form while Lichess
+  started the game a second later, so trying again would start a second one.
+  With the backend's lost-answer search (5afd4da), a level-5 game hung up on
+  but started a second later (`CREATE_FAILS=lost`) opened its board against
+  "Stockfish level 5" with no failure shown. One hung up on with no game
+  (`drop`) read "Lichess didn't answer. If the game started, it is on Home."
+  after 5 s, with Start offered again.
+- Starts in seconds: a challenge set to 1.5 minutes + 3 showed "1.5" and "3"
+  as a Custom Blitz with the Blitz rating, and went as `clock.limit` 90 with
+  increment 3. Declined, its form came back still at 1.5 + 3. A computer game
+  at ½ + 5 went as 30 + 5. A seek at 1.5 + 10 was posted as `time=1.5`,
+  waited as "1.5+10 Rapid · Casual · Random color", and Cancel withdrew it.
+
+The small box over the account name at the top right of every emulator
+shot belongs to the emulator, not the app: it stays with the app's top bar
+hidden, and the bar drawn alone shows only the dot and the name.
 
 A test-endpoint backend drops a departure notice that is not refreshed
 within 4 s. A stand-in that resends at lila's 5 s tick therefore shows each
