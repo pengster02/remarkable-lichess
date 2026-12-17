@@ -2755,6 +2755,9 @@ impl LichessBackend {
                 return;
             }
         };
+        // The code's five minutes run from when it is shown, on the boot
+        // clock: a sleep before the wait below begins counts too.
+        let expires_at = crate::boot_clock::now() + oauth::LOGIN_TIMEOUT;
         self.send(
             replier,
             &BackendMessage::LoginChallenge {
@@ -2774,7 +2777,7 @@ impl LichessBackend {
             let refused = |error: anyhow::Error| RetryWait::after_error(&error)
                 .map(SignInError::CredentialCoolingDown)
                 .unwrap_or_else(|| SignInError::Qr(error.to_string()));
-            let code = match crate::wake_timer::timeout(oauth::LOGIN_TIMEOUT, pending.wait_for_code()).await {
+            let code = match crate::wake_timer::timeout_at(expires_at, pending.wait_for_code()).await {
                 Ok(Ok(code)) => code,
                 Ok(Err(error)) => return Err(refused(error)),
                 Err(_) => return Err(SignInError::Qr("The sign-in code expired. Start again.".into())),

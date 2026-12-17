@@ -68,6 +68,7 @@ fn main() {
             a_sleep_while_reconnecting_starts_the_backoff_over,
             a_seek_slept_on_is_withdrawn_at_the_wake,
             a_challenge_slept_on_is_withdrawn_at_the_wake,
+            a_qr_code_slept_past_expires_at_the_wake,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_back_in_holds_the_next_move_behind_one_on_its_way,
@@ -4557,6 +4558,55 @@ fn phone_visits(redirect_uri: &str, query: &str) -> String {
     response
 }
 
+/// The QR code names the tablet's LAN address, found as the backend finds it.
+#[cfg(feature = "test-endpoint")]
+fn has_routable_address() -> bool {
+    std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| socket.connect("1.1.1.1:80").and_then(|()| socket.local_addr()))
+        .is_ok_and(|address| !address.ip().is_loopback() && !address.ip().is_unspecified())
+}
+
+/// The tablet sleeps on the QR code past its five minutes. At the wake the
+/// sign-in says the code expired, at once rather than five minutes later,
+/// and the tablet stops listening for the phone; nothing is traded.
+#[cfg(feature = "test-endpoint")]
+fn a_qr_code_slept_past_expires_at_the_wake() {
+    if !has_routable_address() {
+        println!("appload_router: slept QR code skipped, this machine has no routable address");
+        return;
+    }
+    let lichess = mock_lichess::MockLichess::start();
+    let url = lichess.url();
+    let mut frontend = Frontend::start_with("qr-slept", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url)]);
+    frontend.send_raw(NEW_COORDINATOR, "");
+    frontend.read_until("the signed-out screen", |replies| has_type(replies, "AuthenticationRequired"));
+    frontend.send(json!({"type": "StartLogin", "request_id": 501}));
+    let code = |reply: &Value| reply["type"] == "LoginChallenge" && reply["request_id"] == 501;
+    let replies = frontend.read_until("the sign-in code", |replies| replies.iter().any(code));
+    let challenge = replies.into_iter().find(code).unwrap();
+    let redirect = query_value(challenge["authorize_url"].as_str().unwrap(), "redirect_uri");
+    let address = redirect.trim_start_matches("http://").trim_end_matches('/').to_owned();
+    assert!(std::net::TcpStream::connect(&address).is_ok(), "the code listens at {address}");
+    // A sleep short of the five minutes leaves the code standing.
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 200_000}));
+    let failed = |reply: &Value| reply["type"] == "LoginFailed" && reply["request_id"] == 501;
+    let until = Instant::now() + Duration::from_millis(500);
+    let replies = frontend.read_until("the code after a short sleep", |_| Instant::now() >= until);
+    assert!(!replies.iter().any(failed), "the code outlived a short sleep: {replies:#?}");
+    assert!(std::net::TcpStream::connect(&address).is_ok(), "the code still listens at {address}");
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 101_000}));
+    let woke = Instant::now();
+    let replies = frontend.read_until("the expired code", |replies| replies.iter().any(failed));
+    assert!(woke.elapsed() < Duration::from_secs(3), "expired {:?} after the wake", woke.elapsed());
+    assert_eq!(replies.into_iter().find(failed).unwrap()["reason"], "The sign-in code expired. Start again.");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::net::TcpStream::connect(&address).is_ok() {
+        assert!(Instant::now() < deadline, "an expired code still listens at {address}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!lichess.requests().iter().any(|request| request == "POST /api/token"), "nothing to trade: {:#?}", lichess.requests());
+}
+
 /// Signing in with the QR code, the phone played by the test: a cancelled
 /// code stops listening; a sign-in declined on the phone and a code Lichess
 /// refuses are reported; a visit with the wrong state is turned away and
@@ -4566,11 +4616,7 @@ fn phone_visits(redirect_uri: &str, query: &str) -> String {
 #[cfg(feature = "test-endpoint")]
 fn a_qr_sign_in_from_the_phone() {
     const TOKEN: &str = "POST /api/token";
-    // The code names the tablet's LAN address, found as the backend finds it.
-    let routable = std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|socket| socket.connect("1.1.1.1:80").and_then(|()| socket.local_addr()))
-        .is_ok_and(|address| !address.ip().is_loopback() && !address.ip().is_unspecified());
-    if !routable {
+    if !has_routable_address() {
         println!("appload_router: QR sign-in skipped, this machine has no routable address");
         return;
     }
