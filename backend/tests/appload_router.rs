@@ -75,6 +75,7 @@ fn main() {
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
+            a_move_the_gateway_timed_out_is_settled_when_shown,
             a_challenge_canceled_quietly_is_noticed,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
@@ -4849,6 +4850,42 @@ fn a_move_slept_on_is_settled_at_the_wake() {
     board.read(&mut frontend, "the move Lichess played", 1);
     assert_eq!(board.sans, ["e4"]);
     assert_eq!(lichess.requests().iter().filter(|request| *request == MOVE).count(), 1, "{:#?}", lichess.requests());
+}
+
+/// The proxy in front of lila answers a move 504, having stopped waiting
+/// for lila, which may still play it: the move is reported as one whose
+/// outcome is unknown and the board settles it when Lichess shows it. A 502
+/// (lila was not there to take it) is a plain refusal.
+#[cfg(feature = "test-endpoint")]
+fn a_move_the_gateway_timed_out_is_settled_when_shown() {
+    const MOVE: &str = "POST /api/board/game/g1/move/e2e4";
+    let (lichess, mut frontend, mut board) = signed_in_board("gateway-move", &[], human());
+    let html = [("content-type", "text/html")];
+    lichess.route_raw(MOVE, 504, "<html>504 Gateway Time-out</html>".into(), &html);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e2", "to": "e4", "request_id": 1,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let answered = |id: u64| move |reply: &Value| reply["type"] == "MoveRejected" && reply["request_id"] == id;
+    let replies = frontend.read_until("the move the gateway lost", |replies| replies.iter().any(answered(1)));
+    let lost = replies.into_iter().find(answered(1)).unwrap();
+    assert_eq!((&lost["outcome_unknown"], &lost["reason"]), (&json!(true), &json!("Lichess didn't answer in time. Try again.")), "{lost}");
+    lichess.push(GAME, game_state(&["e2e4"], "started", None));
+    board.read(&mut frontend, "the move Lichess played", 1);
+    assert_eq!(board.sans, ["e4"]);
+    assert_eq!(lichess.requests().iter().filter(|request| *request == MOVE).count(), 1, "{:#?}", lichess.requests());
+
+    lichess.push(GAME, game_state(&["e2e4", "d7d5"], "started", None));
+    board.read(&mut frontend, "the opponent's reply", 2);
+    lichess.route_raw("POST /api/board/game/g1/move/e4d5", 502, "<html>502 Bad Gateway</html>".into(), &html);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e4", "to": "d5", "request_id": 2,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the move lila never took", |replies| replies.iter().any(answered(2)));
+    let refused = replies.into_iter().find(answered(2)).unwrap();
+    assert_eq!((refused.get("outcome_unknown"), &refused["reason"]),
+        (None, &json!("Lichess is having trouble. Try again shortly.")), "{refused}");
 }
 
 /// Lichess cancels a sent challenge in its store without a word on the

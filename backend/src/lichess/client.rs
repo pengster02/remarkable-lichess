@@ -296,6 +296,8 @@ pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
         }
         return match http.status.as_u16() {
             403 => "Lichess denied this request.".into(),
+            // The gateway stopped waiting for lila: the same as no answer.
+            504 => "Lichess didn't answer in time. Try again.".into(),
             404 => "Lichess couldn't find it.".into(),
             429 => "Lichess is limiting requests. Wait before trying again.".into(),
             500..=599 => "Lichess is having trouble. Try again shortly.".into(),
@@ -340,12 +342,16 @@ pub(crate) fn lichess_answered(error: &anyhow::Error) -> bool {
 }
 
 /// Whether a request may have reached Lichess though no answer came back: a
-/// timeout, a connection lost once the request was on its way, or a success
-/// reply cut off mid-body (its status came, its content did not). A connect
-/// error says it never left; an error status or a whole reply says Lichess
-/// answered.
+/// timeout, a connection lost once the request was on its way, a success
+/// reply cut off mid-body (its status came, its content did not), or a
+/// gateway timeout (504: the proxy in front of lila stopped waiting, while
+/// lila may still have done it). A connect error says it never left; any
+/// other error status or a whole reply says Lichess answered.
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn outcome_unknown(error: &anyhow::Error) -> bool {
+    if gateway_timed_out(error) {
+        return true;
+    }
     if lichess_answered(error) {
         return false;
     }
@@ -354,6 +360,12 @@ pub(crate) fn outcome_unknown(error: &anyhow::Error) -> bool {
             .is_some_and(|transport| !transport.is_connect() && (
                 transport.is_timeout() || transport.is_request() || transport.is_body() || transport.is_decode()
             ))
+}
+
+#[cfg(any(feature = "transport", test))]
+fn gateway_timed_out(error: &anyhow::Error) -> bool {
+    error.chain().filter_map(|cause| cause.downcast_ref::<HttpResponseError>())
+        .any(|error| error.status == reqwest::StatusCode::GATEWAY_TIMEOUT)
 }
 
 #[cfg(any(feature = "transport", test))]
@@ -1928,6 +1940,8 @@ mod tests {
              "Lichess is having trouble. Try again shortly."),
             (ResponseTemplate::new(500).set_body_string(r#"{"error":"Internal server error"}"#),
              "Lichess is having trouble. Try again shortly."),
+            (ResponseTemplate::new(504).insert_header("content-type", "text/html").set_body_string("<html>"),
+             "Lichess didn't answer in time. Try again."),
             (ResponseTemplate::new(429), "Lichess is limiting requests. Wait before trying again."),
         ];
         for (index, (response, expected)) in cases.into_iter().enumerate() {
@@ -2470,6 +2484,18 @@ mod tests {
         client.request_timeout = Duration::from_millis(20);
         assert!(outcome_unknown(&client.takeback("g1", true).await.unwrap_err()), "no answer in time");
         assert!(!outcome_unknown(&client.takeback("g2", true).await.unwrap_err()), "Lichess answered");
+
+        // The gateway gave up waiting for lila, which may have taken it; a
+        // bad gateway means lila was not there to take it.
+        for (game, status, unknown) in [("g3", 504, true), ("g4", 502, false)] {
+            Mock::given(method("POST")).and(path(format!("/api/board/game/{game}/takeback/true")))
+                .respond_with(ResponseTemplate::new(status).insert_header("content-type", "text/html")
+                    .set_body_string("<html>"))
+                .mount(&server).await;
+            let error = client.takeback(game, true).await.unwrap_err();
+            assert_eq!(outcome_unknown(&error), unknown, "{status}: {error:#}");
+            assert!(lichess_answered(&error), "the network reached Lichess: {error:#}");
+        }
 
         // The connection closes once the request has arrived.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
