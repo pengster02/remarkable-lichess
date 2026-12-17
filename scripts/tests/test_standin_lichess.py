@@ -419,6 +419,35 @@ class StandinLichessTest(unittest.TestCase):
         lines = self.request("GET", "/api/board/game/StandIn1/chat")[1]
         self.assertEqual((len(lines), lines[0]["text"], lines[-1]["text"]), (150, "line 50", "line 199"))
 
+    def test_lilas_system_lines_are_in_the_player_room(self):
+        # Messenger.system's persistent lines, from the "lichess" account, on
+        # the stream and in the chat read; a takeback offer's is volatile.
+        self.start(OPPONENT_OFFERS="2:draw,4:draw", TAKEBACK_ANSWERS="yes")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        system = lambda line: line.get("type") == "chatLine" and line["username"] == "lichess"
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertEqual(self.read_until(stream, system)["text"], "Black offers draw")
+        self.request("POST", "/api/board/game/StandIn1/draw/no")
+        self.assertEqual(self.read_until(stream, system)["text"], "White declines draw")
+        self.request("POST", "/api/board/game/StandIn1/draw/yes")
+        self.request("POST", "/api/board/game/StandIn1/draw/yes")
+        self.assertEqual(self.read_until(stream, system)["text"], "White offers draw", "said once")
+        self.request("POST", "/api/board/game/StandIn1/draw/no")
+        self.request("POST", "/api/board/game/StandIn1/takeback/yes")
+        self.assertEqual(self.read_until(stream, system)["text"], "Black accepts takeback")
+        # Back to the start; Opp's next offer comes with ply 4.
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/move/g1f3")
+        self.assertEqual(self.read_until(stream, system)["text"], "Black offers draw")
+        self.request("POST", "/api/board/game/StandIn1/draw/yes")
+        self.assertEqual(self.read_until(stream, system)["text"], "Draw offer accepted")
+        self.assertEqual(self.read_until(stream, lambda line: line.get("status") is not None)["status"], "draw")
+        self.assertEqual([line["text"] for line in self.request("GET", "/api/board/game/StandIn1/chat")[1]],
+                         ["Black offers draw", "White declines draw", "White offers draw",
+                          "Black accepts takeback", "Black offers draw", "Draw offer accepted"])
+
     def test_chat_lines_fail_as_moves_do(self):
         self.start(CHAT_FAILS="429,drop,lost")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
