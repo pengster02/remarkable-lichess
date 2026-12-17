@@ -1993,6 +1993,10 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   and offered Explore position but no time gift in Game actions. Resigned,
   History listed "Loss · White · Correspondence · 3 days · Casual · White
   resigned".
+- A board stream cut (`DROP_STREAM_AFTER=8`) while the player's 3 + 2 clock
+  ran: the board reopened its stream and the clock kept counting from
+  lila's live time (2:45, then 2:25 some twenty seconds later; above a
+  minute it redraws every 10 s, as `clockRefreshIntervalMs` sets).
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.
