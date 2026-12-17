@@ -470,63 +470,63 @@ boot clock moves on by the time slept, and every wake-timer wait it covers
 ends, as on a real wake. The scenarios:
 
 - Signing in: a QR sign-in from the phone, a QR code slept on past its five
-  minutes (expired at the wake, and no longer listened for), a move posted
-  just before a sleep (its outcome unknown at the wake, then settled by the
-  board), a pasted token and tokens Lichess refuses or grants to another
-  account, a BOT account (the Board API refuses bots) refused at sign-in, a
-  token Lichess has not confirmed yet, a QR token revoked when it goes unused
-  (one Lichess issues after a cancel included) or is replaced by another
-  sign-in, while a pasted one is left alone (so is one an older build saved
-  over a marked QR token: the mark holds a digest of its token), a QR token
-  whose mark cannot be written neither saved nor left live, a sign-out revoked
-  before the app closes, a token from a QR trade still under way when the app
-  closes revoked, a sign-out during a slow revocation after a reload and
-  another sign-in, a revocation that fails after a reload and another sign-in
-  reported at the next sign-out, a closed account's sign-out not told its
-  token is revoked (Lichess keeps it; only "No such token" counts), settings
-  kept across a restart, a first sign-in starting from the account's Lichess
-  preferences, an outage at start-up, a reload during the sign-in check, a
-  revoked token, a rate-limited sign-in or token check (another account still
-  signs in, a wait that holds one account says so and outlasts another
-  account's, a mistyped token is still refused, and a limit answered after a
-  sign-out or a cancelled sign-in still holds), storage that cannot be read or
-  written (at sign-out too), a copy of a token a crash left mid-save removed
-  at start-up (but not while another backend still holds the settings folder,
-  as its save may be in flight), the emulator's token-only sign-in while
-  Lichess is unreachable.
-- Playing: a game to mate and its rematch, moves refused on the tablet,
-  castling, a correspondence promotion and a gift that restarts the opponent's
-  day (the board says how long until it is offered, and a board asked for once
-  that wait passes offers it), a game against Stockfish (a move and a takeback
-  never post together, and a move waits until the board shows an answered
-  takeback, or one whose answer was lost), draw offers, takebacks that follow
-  the account's preference (read again after a failed read, at once if the
-  account stream comes back meanwhile, so one failure does not cost a rated
-  board its takebacks for the whole sign-in, and whenever the account stream
-  is back after an outage, as after every wake, so a preference changed on
-  Lichess reaches a sign-in kept for weeks; settings are seeded from the first
-  read only), abort, time gifts (one refused for want of the token's
-  challenge:write scope) and a second action while one posts, resigning, an
-  arena berserk and an arena without one (read once per arena, also when the
-  board opens, as the account stream may never announce the game), a Swiss
-  game's mandatory rules and the clock Lichess starts at its missed first-move
-  deadline, a clock started with no frame by a bulk pairing or an organizer
-  (read from the playing list on the account's turn, against the clock Lichess
-  holds, so a 0+N clock and time added before the start count), a board opened
-  before the account stream announces its game taking the event or seek that
-  paired it from Home's read of the playing list too, as lila keeps only the
-  last 32 announcements of the connect burst, a challenge's own rules (read
-  from Lichess's game stream for a board no challenge list named, once, or
-  again at its next start when refused), a refused draw claim (and none
-  offered or posted when the opponent leaves a noEarlyDraw game before ply 60,
-  where Lichess takes only the win claim), chat (our own preset echoed by the
-  game stream counts as sent) and a claimed win (sent a second after a
-  countdown of 0, which Lichess rounds down, and a claim refused once the
-  opponent is back), leaving a board (a rested draw offer stays rested on
-  return), switching between two games, a Chess960 game that offers and posts
-  castling as king-takes-rook, even from e1, and whose Rematch is a Chess960
-  challenge, the refusal of a variant with other rules (Crazyhouse, and Atomic
-  for a new challenge) and a starting position the board cannot replay.
+  minutes (expired at the wake, and no longer listened for), a pasted token
+  and tokens Lichess refuses or grants to another account, a BOT account (the
+  Board API refuses bots) refused at sign-in, a token Lichess has not
+  confirmed yet, a QR token revoked when it goes unused (one Lichess issues
+  after a cancel included) or is replaced by another sign-in, while a pasted
+  one is left alone (so is one an older build saved over a marked QR token:
+  the mark holds a digest of its token), a QR token whose mark cannot be
+  written neither saved nor left live, a sign-out revoked before the app
+  closes, a token from a QR trade still under way when the app closes revoked,
+  a sign-out during a slow revocation after a reload and another sign-in, a
+  revocation that fails after a reload and another sign-in reported at the
+  next sign-out, a closed account's sign-out not told its token is revoked
+  (Lichess keeps it; only "No such token" counts), settings kept across a
+  restart, a first sign-in starting from the account's Lichess preferences, an
+  outage at start-up, a reload during the sign-in check, a revoked token, a
+  rate-limited sign-in or token check (another account still signs in, a wait
+  that holds one account says so and outlasts another account's, a mistyped
+  token is still refused, and a limit answered after a sign-out or a cancelled
+  sign-in still holds), storage that cannot be read or written (at sign-out
+  too), a copy of a token a crash left mid-save removed at start-up (but not
+  while another backend still holds the settings folder, as its save may be in
+  flight), the emulator's token-only sign-in while Lichess is unreachable.
+- Playing: a game to mate and its rematch, moves refused on the tablet, a move
+  posted just before a sleep (its outcome unknown at the wake, then settled by
+  the board), castling, a correspondence promotion and a gift that restarts
+  the opponent's day (the board says how long until it is offered, and a board
+  asked for once that wait passes offers it), a game against Stockfish (a move
+  and a takeback never post together, and a move waits until the board shows
+  an answered takeback, or one whose answer was lost), draw offers, takebacks
+  that follow the account's preference (read again after a failed read, at
+  once if the account stream comes back meanwhile, so one failure does not
+  cost a rated board its takebacks for the whole sign-in, and whenever the
+  account stream is back after an outage, as after every wake, so a preference
+  changed on Lichess reaches a sign-in kept for weeks; settings are seeded
+  from the first read only), abort, time gifts (one refused for want of the
+  token's challenge:write scope) and a second action while one posts,
+  resigning, an arena berserk and an arena without one (read once per arena,
+  also when the board opens, as the account stream may never announce the
+  game), a Swiss game's mandatory rules and the clock Lichess starts at its
+  missed first-move deadline, a clock started with no frame by a bulk pairing
+  or an organizer (read from the playing list on the account's turn, against
+  the clock Lichess holds, so a 0+N clock and time added before the start
+  count), a board opened before the account stream announces its game taking
+  the event or seek that paired it from Home's read of the playing list too,
+  as lila keeps only the last 32 announcements of the connect burst, a
+  challenge's own rules (read from Lichess's game stream for a board no
+  challenge list named, once, or again at its next start when refused), a
+  refused draw claim (and none offered or posted when the opponent leaves a
+  noEarlyDraw game before ply 60, where Lichess takes only the win claim),
+  chat (our own preset echoed by the game stream counts as sent) and a claimed
+  win (sent a second after a countdown of 0, which Lichess rounds down, and a
+  claim refused once the opponent is back), leaving a board (a rested draw
+  offer stays rested on return), switching between two games, a Chess960 game
+  that offers and posts castling as king-takes-rook, even from e1, and whose
+  Rematch is a Chess960 challenge, the refusal of a variant with other rules
+  (Crazyhouse, and Atomic for a new challenge) and a starting position the
+  board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for the game stream to show the
