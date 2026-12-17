@@ -1005,6 +1005,13 @@ Minimum emulator smoke test:
   main.qml's `handleChallengeResponse` whichever screen shows by then) and
   no read listed it again meanwhile. An opponent's rematch offer does not count: lila makes it
   up for the event stream from its rematch cache, so the list never has it.
+  Nor does lila say reliably when one goes: `Rematcher.no` drops the offer
+  as it publishes `RematchCancel`, and `EventStream` looks the offer up only
+  afterwards, so `challengeCanceled` seldom follows, and a decline from
+  another device tells this account nothing. With no read for it, a
+  withdrawn offer stays on Home and the finished board until tapped (it then
+  goes as no longer available) or until its hour is up (lila's `Rematches`
+  keeps an offer an hour; the backend's `REMATCH_OFFER_LIFETIME` matches).
   An accept Lichess answers "not found" comes back with `gone: true`: that
   invitation (or rematch offer) is no longer Lichess's, so it leaves Home's
   list and the board's card at once, joins `resolvedChallengeIds` so that a
@@ -1555,10 +1562,11 @@ Minimum emulator smoke test:
   account with more games and challenges than that loses its most urgent
   games' announcements, on every reconnect too. Home's games and both
   challenge lists come from reads, and the playing list always carries
-  `source` (so the event and New opponent), so only two things still hang
-  on the burst alone: the arena Berserk read (a game it misses keeps
-  Berserk on offer, as a failed read does) and the event of a board already
-  open when the playing list is read.
+  `source` (so the event and New opponent), and a board asks for its
+  arena's Berserk rule from its own `gameFull` (`tournamentId`; lila's
+  board `gameFull` names no Swiss), so only one thing still hangs on the
+  burst alone: the Swiss event or seek origin of a board opened from Home's
+  cache before the first playing-list read answers.
   The board offers no chat presets there (lila
   `RoundGame.hasChat`; the backend refuses them too), and a board showing a
   finished event game opens a new start of the same kind of event
