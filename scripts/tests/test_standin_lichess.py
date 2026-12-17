@@ -370,6 +370,55 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual((full["type"], full["state"]["status"]), ("gameFull", "resign"))
         self.assertEqual(again.read().strip(), b"")
 
+    def test_a_line_at_the_ply_opps_move_ends_the_game_arrives_before_it(self):
+        # Opp mates with its second move and says "gg" at that ply: the line
+        # comes just before the final state, as the stream ends with it.
+        self.start(OPPONENT_MOVES="e7e5,d8h4", OPPONENT_SAYS="4:gg")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        self.request("POST", "/api/board/game/StandIn1/move/f2f3")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/move/g2g4")
+        said = self.read_until(stream, lambda line: line.get("type") == "chatLine")
+        self.assertEqual(said, {"type": "chatLine", "room": "player", "username": "Opp", "text": "gg"})
+        ended = json.loads(stream.readline())
+        self.assertEqual((ended["status"], ended["winner"], len(ended["moves"].split())), ("mate", "black", 4))
+        self.assertEqual(stream.read().strip(), b"", "the stream ends with the game")
+
+    def test_the_chat_read_finds_the_player_room_and_lines_typed_after_the_end(self):
+        # As lila's PlayApi chat read: the player room's lines, oldest first,
+        # each with its author's user ID; what Opp types after the end
+        # reaches only this read, as the stream has ended.
+        self.start(OPPONENT_SAYS="2:Good luck", OPPONENT_RESIGNS="3", OPPONENT_SAYS_AFTER="0.3:gg;0.6:Thanks")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        say = lambda room, text: self.request("POST", "/api/board/game/StandIn1/chat",
+                                              urllib.parse.urlencode({"room": room, "text": text}).encode())
+        say("player", "Hello")
+        say("spectator", "Hi all")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, lambda line: line.get("text") == "Good luck")
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        self.assertEqual(self.request("GET", "/api/board/game/StandIn1/chat"),
+                         (200, [{"text": "Hello", "user": "me"}, {"text": "Good luck", "user": "opp"}]),
+                         "the spectator room is not the player room")
+        say("player", "Good game")
+        deadline = time.monotonic() + WAIT
+        while time.monotonic() < deadline and len(self.request("GET", "/api/board/game/StandIn1/chat")[1]) < 5:
+            time.sleep(0.05)
+        self.assertEqual([(line["user"], line["text"]) for line in self.request("GET", "/api/board/game/StandIn1/chat")[1]],
+                         [("me", "Hello"), ("opp", "Good luck"), ("me", "Good game"), ("opp", "gg"), ("opp", "Thanks")])
+        self.assertEqual(stream.read().strip(), b"", "nothing after the end reached the stream")
+
+        # lila keeps the latest 150 lines.
+        game = self.game
+        with game.lock:
+            for number in range(200):
+                game.keep_line("Opp", f"line {number}")
+        lines = self.request("GET", "/api/board/game/StandIn1/chat")[1]
+        self.assertEqual((len(lines), lines[0]["text"], lines[-1]["text"]), (150, "line 50", "line 199"))
+
     def test_chat_lines_fail_as_moves_do(self):
         self.start(CHAT_FAILS="429,drop,lost")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

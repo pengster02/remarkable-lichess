@@ -3641,12 +3641,14 @@ Rectangle {
                 // The opponent's newest line. The status band that shows it
                 // during play holds the end presets while this card is up,
                 // so a "gg" typed as the game ended, or after, reads here:
-                // plain, on one elided line, in full ink. The card's dock
-                // has room for it, so the card does not move.
+                // plain, on one elided line, in full ink. Its line is kept
+                // from the start whenever the opponent can write (an empty
+                // Text is a line high), so a line arriving later neither
+                // grows the card nor moves it.
                 Text {
                     objectName: "gameOverChatLine"
                     width: parent.width
-                    visible: text.length > 0
+                    visible: gameChat.available || text.length > 0
                     text: gameChat.line
                     textFormat: Text.PlainText
                     maximumLineCount: 1

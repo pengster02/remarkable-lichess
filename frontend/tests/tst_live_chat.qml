@@ -610,6 +610,10 @@ TestCase {
         endpoint.finishGame("chat", "white", "Checkmate")
         compare(board.chatPresetGroup, "")
         verify(!findChild(board, "resultChatPresets").visible)
+        // Nor a line kept on the result card for what no one will say.
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null)
+        verify(!findChild(result.item, "gameOverChatLine").visible)
     }
 
     // The end presets take the status band beside the result card: the card
@@ -671,15 +675,18 @@ TestCase {
 
     // The end presets cover the status band while the result card shows,
     // so the opponent's line, said as the game ends or after it, reads on
-    // the card: one plain elided line in full ink, uncovered, with the card
-    // where it was and on one page, on every canvas. Show board hands the
-    // line back to the status band.
+    // the card: one plain elided line in full ink, uncovered, on one page,
+    // on every canvas, in a line the card kept for it, so the card neither
+    // moves nor grows, with a notice on it too. Show board hands the line
+    // back to the status band.
     function test_theOpponentsLineAtTheEndReadsOnTheResultCard_data() {
         var rows = []
         for (var size of [[954, 1696], [1404, 1872], [1620, 2160], [1696, 954], [1872, 1404], [2160, 1620]]) {
             for (var before of [true, false])
                 rows.push({tag: size[0] + "x" + size[1] + (before ? " before" : " after"),
                            width: size[0], height: size[1], before: before})
+            rows.push({tag: size[0] + "x" + size[1] + " after, with notices", width: size[0], height: size[1],
+                       before: false, notices: true})
         }
         return rows
     }
@@ -695,16 +702,21 @@ TestCase {
             compare(status.text, "Rival: gg")
         }
         endpoint.finishGame("chat", "black", "Resignation")
+        if (data.notices) board.finalPositionUnavailable = true
         var result = findChild(board, "gameOverLoader")
         verify(result.item !== null && waitForRendering(result.item))
         var shown = findChild(result.item, "gameOverChatLine")
         var cardTop = result.y
+        var panel = findChild(result.item, "dialogPanel")
+        var cardRect = rectIn(panel, board)
         var pages = findChild(result.item, "dialogPager").pageCount
         if (!data.before) {
-            verify(!shown.visible)
+            compare(shown.text, "")
+            verify(shown.visible && shown.height > 0, "the line is kept before anything is said")
             chatLine("gg")
         }
         verify(waitForRendering(result.item))
+        compare(rectIn(panel, board), cardRect)
         compare(shown.text, "Rival: gg")
         verify(shown.visible && !shown.truncated)
         compare(shown.textFormat, Text.PlainText)
@@ -734,7 +746,9 @@ TestCase {
         verify(shown.truncated)
         compare(shown.lineCount, 1)
         compare(result.y, cardTop)
+        compare(rectIn(panel, board), cardRect)
 
+        board.finalPositionUnavailable = false
         board.showGameOverDialog = false
         compare(status.text, "Rival: Thanks for the game, " + "that was a very close one ".repeat(6))
         testCase.width = 954

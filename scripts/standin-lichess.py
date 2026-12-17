@@ -48,10 +48,16 @@ As on Lichess:
   stream as lila does. OPPONENT_SAYS (PLY:text entries split by ";", such
   as "0:Hi there;2:Good luck") has Opp say a line with the move that brings
   the game to that ply; ply 0 as the board first opens; at the ply
-  OPPONENT_RESIGNS names, just before Opp resigns. A line lila's flood
+  OPPONENT_RESIGNS names, just before Opp resigns; at a ply whose move ends
+  the game, just before that move, as one said after it never arrives (see
+  below). A line lila's flood
   rule drops (security.Flood: a sixth within 10 s of the fifth before it,
   or one near either of the last two, presets aside) is answered ok and
-  never echoed, as lila answers and never publishes it.
+  never echoed, as lila answers and never publishes it. GET .../chat reads
+  the player room as lila keeps it (its latest 150 lines, each with its
+  author's user ID), and OPPONENT_SAYS_AFTER (SECONDS:text entries split by
+  ";", such as "1:gg;6:Thanks") has Opp type lines that many seconds after
+  the end, which only that read finds.
 
 - As lila's GameStateStream, the board stream ends with the game's final
   state, so a line said after the end (the player's chat is still taken)
@@ -180,6 +186,9 @@ ROUTES = {
 }
 # lila Game.rulePreventsDraw: noEarlyDraw holds until ply 60.
 EARLY_DRAW_PLIES = 60
+# The player room's lines lila keeps per game (ChatApi's push slices to the
+# latest 150), which GET .../chat reads.
+CHAT_KEPT = 150
 # How long after hanging up a "lost" move, action or chat line (MOVE_FAILS,
 # ACTION_FAILS, CHAT_FAILS) it is carried out: within the 5 s the board waits
 # for a move on the stream.
@@ -422,6 +431,15 @@ class Game:
             if saying.strip():
                 ply, text = saying.split(":", 1)
                 self.sayings[int(ply)] = text.strip()
+        # Opp's lines typed after the end, each so many seconds after it.
+        self.sayings_after = []
+        for saying in (environ.get("OPPONENT_SAYS_AFTER") or "").split(";"):
+            if saying.strip():
+                seconds, text = saying.split(":", 1)
+                self.sayings_after.append((float(seconds), text.strip()))
+        # The player room as lila keeps it: {"text", "user"} with the
+        # author's user ID, oldest first.
+        self.chat_log = []
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
         # Each open board stream's writer -> what ends it.
         self.board_ends = {}
@@ -632,12 +650,31 @@ class Game:
     def chat_line(username, text, room="player"):
         return {"type": "chatLine", "room": room, "username": username, "text": text}
 
+    def keep_line(self, username, text):
+        """A player-room line kept as lila's chat keeps it (lock held)."""
+        self.chat_log.append({"text": text, "user": username.lower()})
+        del self.chat_log[:-CHAT_KEPT]
+
+    def opp_says(self, text):
+        """Opp's line (lock held): kept, and shown on any open board stream."""
+        self.keep_line("Opp", text)
+        self.push(BOARD_STREAM, self.chat_line("Opp", text))
+
+    def say_after(self, text):
+        """Opp's line typed after the end: kept, as lila's chat goes on, but
+        no board stream is open to show it."""
+        with self.lock:
+            self.opp_says(text)
+        print(f"Opp says {text!r} after the end", flush=True)
+
     def say(self, text, room):
         """The player's chat line, echoed on the board stream as lila does,
         unless lila's flood rule drops it: then it is never published."""
         with self.lock:
             taken = self.flood.allow(text)
             if taken:
+                if room == "player":
+                    self.keep_line("Me", text)
                 self.push(BOARD_STREAM, self.chat_line("Me", text, room))
         if taken:
             print(f"player says {text!r} in the {room} room", flush=True)
@@ -653,6 +690,11 @@ class Game:
         self.status = status
         self.winner = winner
         self.charge(increment=False)
+        for seconds, text in self.sayings_after:
+            later = threading.Timer(seconds, self.say_after, (text,))
+            later.daemon = True
+            later.start()
+        self.sayings_after = []
 
     # The clocks (lock held).
     def time_left(self, color):
@@ -822,7 +864,7 @@ class Game:
                 # resigning; the stream then ends with the result.
                 saying = self.sayings.pop(len(self.moves), None)
                 if saying:
-                    self.push(BOARD_STREAM, self.chat_line("Opp", saying))
+                    self.opp_says(saying)
                 self.finish("resign", "white")
                 self.push_state()
                 print("opponent resigns" + (f" after saying {saying!r}" if saying else ""), flush=True)
@@ -841,10 +883,14 @@ class Game:
             offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
             if offer:
                 self.flags["b" + offer] = True
-            self.push_state()
             saying = self.sayings.pop(len(self.moves), None)
-            if saying:
-                self.push(BOARD_STREAM, self.chat_line("Opp", saying))
+            # A move that ends the game ends the stream with it, so its line
+            # goes first, typed just before the move; any other follows it.
+            if saying and self.status != "started":
+                self.opp_says(saying)
+            self.push_state()
+            if saying and self.status == "started":
+                self.opp_says(saying)
             leaving = self.leaves_after is not None and len(self.moves) >= self.leaves_after
         print(f"opponent plays {move.uci()}" + (f" and offers a {offer}" if offer else "") +
               (f" and says {saying!r}" if saying else ""), flush=True)
@@ -978,6 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
             # What Opp says at ply 0, it says as the board first opens.
             greeting = game.sayings.pop(0, None) if path == BOARD_STREAM else None
             if greeting:
+                game.keep_line("Opp", greeting)
                 write((json.dumps(game.chat_line("Opp", greeting)) + "\n").encode())
             if path == BOARD_STREAM and game.status != "started":
                 game.end_board_stream(write)
@@ -1181,6 +1228,10 @@ class Handler(BaseHTTPRequestHandler):
             with game.lock:
                 first = game.game_full()
             return self.stream(BOARD_STREAM, first)
+        if key == f"GET /api/board/game/{game.id}/chat":
+            # lila's PlayApi chat read: the player room's visible lines.
+            with game.lock:
+                return self.reply(200, list(game.chat_log))
         if key == f"GET /api/stream/game/{game.id}":
             with game.lock:
                 first = game.public_game()
