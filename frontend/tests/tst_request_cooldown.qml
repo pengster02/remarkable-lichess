@@ -104,6 +104,56 @@ TestCase {
         compare(expiredCount, 1)
     }
 
+    // The looks below are made by hand on a clock stood in for the time
+    // gone by, so that they run at once: nothing here lasts long enough for
+    // a count or the watch to tick on its own.
+
+    // A wait reported again between two looks, then the clock set back 10 s
+    // within the same look, then a look 1.5 s late (a sleep that short, or a
+    // busy screen): the second report still ends when the backend's does.
+    function test_aWaitReportedWithinTheLookOfASetBackEndsOnTime() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(600000))
+        compare(cooldown.wakeWatch.interval, 15000)
+        clockOffset = 1000
+        cooldown.extend(605000)
+        clockOffset = 1500 - 10000
+        clockOffset = 15000 - 10000
+        cooldown.watch()
+        // 31.5 s after the first report, the next look 1.5 s late.
+        clockOffset = 31500 - 10000
+        cooldown.watch()
+        var left = cooldown.retryAt - cooldown.wallClock()
+        // Reported 1 s in for 605 s: 574.5 s left, not 10 s more.
+        verify(Math.abs(left - 574500) < 300, String(left))
+    }
+
+    // A wait reported after a set-back, before the watch looked, keeps its
+    // deadline: the clock it was read on is the one the watch then reads.
+    function test_aWaitReportedAfterASetBackIsNotMovedBack() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(600000))
+        clockOffset = 1000 - 10000
+        cooldown.extend(700000)
+        var deadline = cooldown.retryAt
+        clockOffset = 15000 - 10000
+        cooldown.watch()
+        verify(Math.abs(cooldown.retryAt - deadline) < 100, String(cooldown.retryAt - deadline))
+    }
+
+    // Moving sampledAt (as the tests of capped counts do) keeps the count on
+    // the clock it was read on, so a set-back still moves it back.
+    function test_aCountWhoseStartMovedStillFollowsASetBack() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(60000))
+        var deadline = cooldown.retryAt
+        cooldown.sampledAt -= 10000
+        compare(cooldown.retryAt, deadline)
+        clockOffset = 2000 - 5000
+        cooldown.watch()
+        verify(Math.abs(cooldown.retryAt - (deadline - 5000)) < 100, String(cooldown.retryAt - deadline))
+    }
+
     // A screen too busy to look when the watch was due does not make the
     // next look come early, which would read as the clock going back.
     function test_aLateLookIsNotReadAsASetBack() {

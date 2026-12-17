@@ -3,7 +3,8 @@ import QtQuick 2.5
 // A wait Lichess asked for. Each wait reported is a count of its own (a Qt
 // timer), which runs its duration from when it came. Time asleep counts
 // toward it, as it does for the backend's waits (see the watch below); a
-// clock set back does not stretch it. The wait lasts until the last count
+// clock set back does not stretch it, unless it comes in the same look of
+// the watch as a sleep (see setBack). The wait lasts until the last count
 // runs out. retryAt is when that is, read on the wall clock; it is
 // written from outside too, which starts over with one count to that time.
 // `running` changes only when a wait starts or ends, never as a count
@@ -63,8 +64,8 @@ QtObject {
             // A count already due still ticks once: Qt never fires at 0.
             property double left: 0
             property double anchor: 0
-            // Whether the watch has looked since `anchor` was read: if so, it
-            // was read on the clock the watch last read.
+            // Whether the watch has looked since `anchor` was read on the
+            // clock it reads now: if so, that is the clock the watch last read.
             property bool seen: false
             property bool live: true
             running: count.live
@@ -92,7 +93,6 @@ QtObject {
         if (!count || cooldown.sampledAt === count.anchor) return
         count.left += count.anchor - cooldown.sampledAt
         count.anchor = cooldown.sampledAt
-        count.seen = false
     }
 
     onTriggered: if (cooldown.primary) cooldown.tick(cooldown.primary)
@@ -155,7 +155,7 @@ QtObject {
         var now = cooldown.wallClock()
         var ahead = now - cooldown.watchedAt - cooldown.wakeWatch.interval
         if (ahead > 1000) cooldown.slept(now)
-        else if (ahead < -1000) cooldown.setBack(ahead, now)
+        else if (ahead < -1000) cooldown.setBack(ahead)
         cooldown.rewatch(now)
         // Starting over sends `running` false and true again, which reads
         // the clock once more through onRunningChanged: no harm.
@@ -176,14 +176,21 @@ QtObject {
     }
 
     // The clock went back by `by` since the watch last looked. A count it
-    // saw then, or one read on a clock ahead of this one, was read before
-    // the set-back: it is moved back with the clock, so that its deadline
-    // reads true again and a sleep later ends it on time, not late. Any
-    // other count read since the watch looked may have been read on either
-    // side of the set-back, and is left to its own time awake.
-    function setBack(by, now) {
+    // saw then was read on the clock before the set-back: it moves back with
+    // the clock, so that its deadline reads true again and a sleep later
+    // ends the wait on time, not late. A count read since, at a time the
+    // clock still shows as after that look, may have been read on either
+    // side of the set-back: it moves back too, so that it can only end
+    // early (the cheap way, as the backend still holds its own wait), and
+    // by no more than the time between looks, as a set-back larger than
+    // that leaves it reading on one side of the look or the other. One read
+    // at a time before the look was read after the set-back, and stays.
+    // A set-back and a sleep in the same look show only as their
+    // difference (an NTP step on waking, say): the wait then ends late by
+    // the smaller of the two, which nothing here can tell apart.
+    function setBack(by) {
         cooldown.counts.forEach(function(count) {
-            if (count.seen || count.anchor > now) count.anchor += by
+            if (count.seen || count.anchor >= cooldown.watchedAt) count.anchor += by
         })
         cooldown.show()
     }

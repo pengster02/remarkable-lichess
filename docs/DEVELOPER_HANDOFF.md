@@ -1474,11 +1474,16 @@ Minimum emulator smoke test:
   15 s. A clock set forward reads the same and ends a wait early by as
   much: the backend still holds its own and answers a tap meanwhile with
   the time it has left, which the screen then shows. A clock set back
-  never stretches a wait: the counts keep their time awake, and once the
-  watch sees the clock behind, it moves back the deadlines it had seen, so
-  a sleep later still ends the wait when the backend's ends. (A count read
-  within the same look as the set-back may have been read on either side
-  of it; it is left to its time awake.) In the emulator, with
+  alone does not stretch a wait: the counts keep their time awake, and
+  once the watch sees the clock behind, it moves their deadlines back with
+  it, so a sleep later still ends the wait when the backend's ends. A
+  count read since the watch last looked may have been read on either side
+  of the set-back; it moves back too, so it can only end early, by no more
+  than the time between looks. A set-back and a sleep within the same look
+  (an NTP step just after waking, say) show only as their difference, and
+  the wait can then end late by the smaller of the two: a clock that
+  counts suspend, which QML does not have, would be needed to tell them
+  apart. In the emulator, with
   libfaketime moving only the app's wall clock (its monotonic and boot
   clocks untouched), ten minutes forward during a cloud evaluation's 120 s
   maintenance wait turned "Cloud eval paused" into "try again" within four
