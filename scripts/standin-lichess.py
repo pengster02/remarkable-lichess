@@ -49,15 +49,17 @@ As on Lichess:
   as "0:Hi there;2:Good luck") has Opp say a line with the move that brings
   the game to that ply; ply 0 as the board first opens; at the ply
   OPPONENT_RESIGNS names, just before Opp resigns; at a ply whose move ends
-  the game, just before that move, as one said after it never arrives (see
-  below). A line lila's flood
+  the game, just before that move, as the stream ends with it (see below).
+  A line lila's flood
   rule drops (security.Flood: a sixth within 10 s of the fifth before it,
   or one near either of the last two, presets aside) is answered ok and
   never echoed, as lila answers and never publishes it. GET .../chat reads
   the player room as lila keeps it (its latest 150 lines, each with its
   author's user ID), and OPPONENT_SAYS_AFTER (SECONDS:text entries split by
   ";", such as "1:gg;6:Thanks") has Opp type lines that many seconds after
-  the end, which only that read finds.
+  the end, which only that read finds. lila's persistent system lines
+  (from "lichess": a draw offered, declined or accepted, a takeback
+  accepted) are in the player room too, on the stream and in that read.
 
 - As lila's GameStateStream, the board stream ends with the game's final
   state, so a line said after the end (the player's chat is still taken)
@@ -660,6 +662,14 @@ class Game:
         self.keep_line("Opp", text)
         self.push(BOARD_STREAM, self.chat_line("Opp", text))
 
+    def system_says(self, text):
+        """lila's persistent system line (lock held): the "lichess" account's
+        line in the player room, kept and shown on the stream as any other
+        (Messenger.system; takeback offers and rematch lines are volatile and
+        go to the spectators' chat only)."""
+        self.keep_line("lichess", text)
+        self.push(BOARD_STREAM, self.chat_line("lichess", text))
+
     def say_after(self, text):
         """Opp's line typed after the end: kept, as lila's chat goes on, but
         no board stream is open to show it."""
@@ -771,6 +781,7 @@ class Game:
     def act(self, command):
         """Carries out a game action (lock held): returns (refusal, after)."""
         if command in ("draw/yes", "draw/true") and self.flags["bdraw"]:
+            self.system_says("Draw offer accepted")
             self.finish("draw")
             print("player accepts the draw", flush=True)
             return None, None
@@ -782,16 +793,21 @@ class Game:
                 self.finish("draw")
                 print("player claims threefold repetition", flush=True)
                 return None, None
+            if not self.flags["wdraw"]:
+                self.system_says("White offers draw")
             self.flags["wdraw"] = True
             return None, None
         if command in ("draw/no", "draw/false"):
             # lila's Drawer.no withdraws the player's own offer, or declines
-            # Opp's.
+            # Opp's, which it says in the chat.
+            if self.flags["bdraw"]:
+                self.system_says("White declines draw")
             self.flags["wdraw"] = self.flags["bdraw"] = False
             return None, None
         if command in ("takeback/yes", "takeback/true") and self.flags["btakeback"]:
             # Back over Opp's move, which Opp then plays again.
             self.flags["btakeback"] = False
+            self.system_says("White accepts takeback")
             self.board.pop()
             self.moves.pop()
             self.start_turn()
@@ -804,6 +820,7 @@ class Game:
                 # lila's Takebacker asks the computer nothing: back to the
                 # player's turn at once.
                 self.take_back()
+                self.system_says("Black accepts takeback")
                 print(f"taken back against the computer; moves now {' '.join(self.moves) or '-'}", flush=True)
                 return None, None
             self.flags["wtakeback"] = True
@@ -883,6 +900,8 @@ class Game:
             offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
             if offer:
                 self.flags["b" + offer] = True
+                if offer == "draw":
+                    self.system_says("Black offers draw")
             saying = self.sayings.pop(len(self.moves), None)
             # A move that ends the game ends the stream with it, so its line
             # goes first, typed just before the move; any other follows it.
@@ -932,6 +951,7 @@ class Game:
             self.flags["wtakeback"] = False
             if answer == "yes":
                 self.take_back()
+                self.system_says("Black accepts takeback")
             self.push_state()
         print(f"opponent answers takeback {answer}; moves now {' '.join(self.moves) or '-'}", flush=True)
 
