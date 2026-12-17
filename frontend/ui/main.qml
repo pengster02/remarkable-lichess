@@ -319,6 +319,10 @@ Rectangle {
     property var resolvedChallengeIds: []
     property bool challengeRetryPending: false
     property bool challengesLoading: false
+    // Lichess refused the account's last challenge read for want of
+    // challenge:read, so Home lists no challenges it sent: New game then
+    // points at lichess.org. Only a read clears it, not a replayed list.
+    property bool challengeListUnreadable: false
     // A remounted Home still needs the pending response. Page-local state permits
     // another POST, while always opening on acceptance can replace a later screen.
     property var pendingInvitation: null
@@ -1238,6 +1242,7 @@ Rectangle {
         root.resolvedChallengeIds = []
         root.challengeRetryPending = false
         root.challengesLoading = false
+        root.challengeListUnreadable = false
         root.pendingInvitation = null
         root.invitationFailure = ""
         root.rematchOffers = []
@@ -1536,6 +1541,7 @@ Rectangle {
                         root.challengesLoading = false
                     }
                     root.resolvedChallengeIds = []
+                    root.challengeListUnreadable = false
                     root.pendingInvitation = null
                     root.invitationFailure = ""
                     root.rematchOffers = []
@@ -1763,6 +1769,11 @@ Rectangle {
                 }
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {
                     challengeListCooldown.message = msg.message || ""
+                }
+                if (msg.type === "ChallengesLoadFailed" && msg.retryable === false) {
+                    root.challengeListUnreadable = true
+                } else if (msg.type === "PendingChallenges" && msg.cached !== true) {
+                    root.challengeListUnreadable = false
                 }
                 // Only challenges to a player answer with ChallengeCreateFailed,
                 // only seeks with SeekFailed; open links and computer games
@@ -2358,6 +2369,9 @@ Rectangle {
                 item.challengeCreationCoolingDown = Qt.binding(function() { return challengeCreationCooldown.running })
                 item.seeksAndComputerCoolingDown = Qt.binding(function() { return seeksAndComputerCooldown.running })
                 item.challengesAndLinksCoolingDown = Qt.binding(function() { return challengesAndLinksCooldown.running })
+            }
+            if (item.hasOwnProperty("challengeListUnreadable")) {
+                item.challengeListUnreadable = Qt.binding(function() { return root.challengeListUnreadable })
             }
             if (item.hasOwnProperty("speedRatings")) {
                 item.speedRatings = Qt.binding(function() { return root.speedRatings })

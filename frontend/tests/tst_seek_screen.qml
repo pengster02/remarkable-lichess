@@ -49,6 +49,7 @@ TestCase {
         seek.matchSummary = ""
         seek.clearWaiting()
         seek.seekEnded = false
+        seek.challengeListUnreadable = false
         seek.mode = "seek"
         seek.customClock = false
         seek.correspondence = false
@@ -2017,15 +2018,22 @@ TestCase {
 
     // After a lost connection the backend withdraws a real-time challenge
     // itself once Lichess can be reached; a correspondence one stays open,
-    // listed on Home. Either way leaving only stops waiting.
+    // listed on Home. Either way leaving only stops waiting. A token Lichess
+    // refuses challenge reads has no such row: lichess.org shows it then,
+    // while the real-time withdrawal needs no read.
     function test_aLostConnectionSaysWhatHappensToTheChallenge_data() {
-        return [{tag: "real time", correspondence: false,
-                 hint: "The challenge is withdrawn as soon as Lichess can be reached, unless your opponent accepted first."},
+        var realTime = "The challenge is withdrawn as soon as Lichess can be reached, unless your opponent accepted first."
+        return [{tag: "real time", correspondence: false, hint: realTime},
                 {tag: "correspondence", correspondence: true,
-                 hint: "If you stop waiting, your opponent may still accept. The challenge stays on Home, where you can withdraw it."}]
+                 hint: "If you stop waiting, your opponent may still accept. The challenge stays on Home, where you can withdraw it."},
+                {tag: "real time, challenges unreadable", correspondence: false, unreadable: true, hint: realTime},
+                {tag: "correspondence, challenges unreadable", correspondence: true, unreadable: true,
+                 hint: "If you stop waiting, your opponent may still accept. The challenge stays open on lichess.org, "
+                     + "where you can withdraw it."}]
     }
 
     function test_aLostConnectionSaysWhatHappensToTheChallenge(data) {
+        seek.challengeListUnreadable = !!data.unreadable
         seek.selectMode("challenge")
         findChild(seek, "usernameField").text = "Friend_1"
         if (data.correspondence) chooseDays()

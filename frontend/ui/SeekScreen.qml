@@ -60,6 +60,9 @@ Rectangle {
     // Whether the challenge waited on is by correspondence, captured at
     // submission: the hidden form can change underneath.
     property bool waitingChallengeByCorrespondence: false
+    // Lichess refuses this token's challenge reads (no challenge:read), so
+    // Home lists no challenges the account sent; set by main.qml.
+    property bool challengeListUnreadable: false
     // The backend withdraws a real-time challenge the player leaves before
     // Lichess settles it: lila would keep it acceptable as Offline for three
     // hours. A correspondence challenge stays open for Lichess's two weeks,
@@ -1548,17 +1551,19 @@ Rectangle {
                 width: parent.width
                 visible: seekScreen.canCancelMatch && seekScreen.trackingDirectChallenge
                 // A correspondence challenge stays open, and Home lists what
-                // the account sent. After a lost connection it may already
-                // have been taken; if not, the backend withdraws a real-time
-                // one once Lichess can be reached, and Home lists a
-                // correspondence one.
+                // the account sent, unless Lichess refuses the token's
+                // challenge reads: then only lichess.org shows it. After a
+                // lost connection it may already have been taken; if not,
+                // the backend withdraws a real-time one once Lichess can be
+                // reached, which needs no read.
                 text: seekScreen.leavingWithdrawsChallenge
                     ? "Cancelling withdraws the challenge on Lichess."
                     : seekScreen.challengeConnectionError && !seekScreen.waitingChallengeByCorrespondence
                     ? "The challenge is withdrawn as soon as Lichess can be reached, unless your opponent accepted first."
-                    : seekScreen.challengeConnectionError
-                    ? "If you stop waiting, your opponent may still accept. The challenge stays on Home, where you can withdraw it."
-                    : "If you stop waiting, the challenge stays on Home, where you can withdraw it."
+                    : (seekScreen.challengeConnectionError ? "If you stop waiting, your opponent may still accept. The challenge stays"
+                                                           : "If you stop waiting, the challenge stays")
+                      + (seekScreen.challengeListUnreadable ? " open on lichess.org, where you can withdraw it."
+                                                            : " on Home, where you can withdraw it.")
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
                 font.family: theme.fontFamily

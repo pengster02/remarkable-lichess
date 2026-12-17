@@ -11628,6 +11628,59 @@ TestCase {
         compare(home.actionError, "")
     }
 
+    // A token without challenge:read can still challenge (lila's apiCreate
+    // and apiCancel take board:play), but Home lists nothing it sent: New
+    // game sends the player to lichess.org for a correspondence challenge
+    // instead of a Home row that will not come. A list the backend replays
+    // after the refusal (the stream's rematch offers) proves nothing; a read
+    // does, and the next account starts unrefused.
+    function test_aTokenThatCannotReadChallengesIsNotSentToHome_data() {
+        return [{tag: "after a read", end: "read"},
+                {tag: "after a sign-out", end: "signOut"},
+                {tag: "another account", end: "switch"}]
+    }
+
+    function test_aTokenThatCannotReadChallengesIsNotSentToHome(data) {
+        var home = "If you stop waiting, the challenge stays on Home, where you can withdraw it."
+        var lichess = "If you stop waiting, the challenge stays open on lichess.org, where you can withdraw it."
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "ChallengesLoadFailed", retryable: false,
+                        message: "To see incoming challenges, sign in with a token that has Read challenges "
+                            + "(challenge:read) permission."})
+        endpoint.reply({type: "PendingChallenges", challenges: [{id: "rematch1", challenger: "Kite", rematch_of: "game0001"}],
+                        cached: true})
+        verify(app.challengeListUnreadable)
+
+        function waitOnACorrespondenceChallenge(gameId) {
+            app.navigateTo("SeekScreen.qml")
+            var seek = screen.item
+            seek.selectMode("challenge")
+            seek.correspondence = true
+            findChild(seek, "usernameField").text = "Friend_1"
+            seek.submitChallenge()
+            var create = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+            compare(create.type, "CreateChallenge")
+            endpoint.reply({type: "ChallengeCreated", game_id: gameId, request_id: create.request_id})
+            return findChild(seek, "stopWaitingHint")
+        }
+        var hint = waitOnACorrespondenceChallenge("corr0001")
+        compare(hint.text, lichess)
+        // A replayed list, as after a lost challenge connection, keeps it.
+        endpoint.reply({type: "PendingChallenges", challenges: [], cached: true})
+        compare(hint.text, lichess)
+
+        if (data.end === "read") {
+            endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: []})
+            compare(hint.text, home)
+        } else {
+            if (data.end === "signOut") endpoint.reply({type: "SignedOut", token_revoked: true})
+            endpoint.reply({type: "TokenVerified", username: data.end === "signOut" ? "player" : "other"})
+            verify(!app.challengeListUnreadable)
+            compare(waitOnACorrespondenceChallenge("corr0002").text, home)
+        }
+        verify(!app.challengeListUnreadable)
+    }
+
     // A withdrawal holds invitation answers back as another answer does; its
     // reply ends only it, and a list read before the cancel brings back the
     // sent row but leaves the invitation beside it.

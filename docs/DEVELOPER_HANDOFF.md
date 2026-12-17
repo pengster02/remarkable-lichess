@@ -1510,7 +1510,15 @@ Minimum emulator smoke test:
   have started: the hint says a real-time one is withdrawn once Lichess can
   be reached (the backend does it, reading its status first), and a
   correspondence one that the friend may still accept and Home lists it.
-  Once the account stream
+  For a token Lichess refuses challenge reads (lila's apiList and apiShow
+  take only `challenge:read`; create and cancel also take `board:play`)
+  Home lists nothing the account sent, so the correspondence hints send the
+  player to lichess.org instead (`challengeListUnreadable`, which main.qml
+  sets on a `ChallengesLoadFailed` with `retryable: false`, clears on a read
+  `PendingChallenges` (not one marked `cached`) and resets for a sign-out or
+  another account). For the same reason Home offers Retry again only after
+  a read: after a refusal the backend still replays the stream's rematch
+  offers, marked `cached`. Once the account stream
   has announced the challenge's game (`directGameStartIds`), leaving opens
   it instead and sends no `CancelMatch`: a cancel would abort it, or leave
   it unopened once the backend had read the accept.
