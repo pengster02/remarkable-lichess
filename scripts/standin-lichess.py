@@ -86,6 +86,12 @@ As on Lichess:
   initialFen with its moves in SAN from that position. Stalemate, bare
   kings and fifty moves without a capture or pawn move end it as lila does
   (stalemate; draw, no winner).
+- VARIANT=chess960 plays Chess960 instead, from FEN (a Chess960 starting
+  position, such as "qnrbbnkr/pppppppp/8/8/8/8/PPPPPPPP/QNRBBNKR w KQkq - 0
+  1"; by default the standard one, number 518), as lila does: the Chess960
+  variant with that initialFen, and each castle, either side's, as the
+  king onto its own rook (g1h1, O-O in the export), the only form lila
+  takes or sends in Chess960.
 - INCOMING has Opp challenge the player on the CLOCK, Opp taking Black:
   "stay" leaves the challenge until the player answers it, and a number of
   seconds has Opp withdraw it that long after the start (challengeCanceled).
@@ -208,12 +214,18 @@ class Game:
 
     def __init__(self, environ=os.environ):
         self.lock = threading.Lock()
-        # A game from a position (lila's fromPosition) when FEN is given.
-        # The player has White, so White moves first in it.
-        self.initial_fen = environ.get("FEN") or None
+        # A game from a position (lila's fromPosition) when FEN is given,
+        # or Chess960 from FEN's starting position. The player has White, so
+        # White moves first in it.
+        self.chess960 = environ.get("VARIANT") == "chess960"
+        if environ.get("VARIANT") not in (None, "", "chess960"):
+            raise ValueError(f"VARIANT: {environ.get('VARIANT')} is not chess960")
+        self.initial_fen = environ.get("FEN") or (chess.STARTING_FEN if self.chess960 else None)
         self.board = self.start_board()
         if self.initial_fen and (self.board.turn != chess.WHITE or not self.board.is_valid()):
             raise ValueError(f"FEN: {self.initial_fen} is no legal position with White to move")
+        if self.chess960 and self.board.chess960_pos() is None:
+            raise ValueError(f"FEN: {self.initial_fen} is no Chess960 starting position")
         self.moves = []
         self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
         self.status = "started"
@@ -294,10 +306,13 @@ class Game:
         self.seek_withdrawn = threading.Event()
 
     def start_board(self):
-        return chess.Board(self.initial_fen) if self.initial_fen else chess.Board()
+        # A Chess960 board lists and takes a castle as the king onto its rook.
+        return chess.Board(self.initial_fen or chess.STARTING_FEN, chess960=self.chess960)
 
     def variant(self):
         """The variant as lila's game and challenge JSON name it."""
+        if self.chess960:
+            return {"key": "chess960", "name": "Chess960"}
         if self.initial_fen:
             return {"key": "fromPosition", "name": "From Position"}
         return {"key": "standard", "name": "Standard"}
@@ -416,7 +431,7 @@ class Game:
                 "variant": self.variant(), "rated": False, "speed": self.speed,
                 "timeControl": self.clock_terms, "color": "black", "finalColor": "black",
                 "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in",
-                **({"initialFen": self.initial_fen} if self.initial_fen else {})}
+                **({"initialFen": self.initial_fen} if self.variant()["key"] == "fromPosition" else {})}
 
     def withdraw_incoming(self):
         with self.lock:
