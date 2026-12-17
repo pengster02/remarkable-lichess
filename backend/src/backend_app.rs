@@ -477,6 +477,11 @@ async fn follow_after_game_chat(
                 read_wait.start_wait(&error);
             }
         }
+        // The window counts the time the tablet slept: a read at a wake past
+        // it is the last.
+        if crate::boot_clock::now() >= window_end {
+            return;
+        }
         let Some(gap) = gaps.next() else { return };
         crate::wake_timer::sleep(gap).await;
     }
@@ -8432,9 +8437,17 @@ async fn next_stream_line_since(
     last_line: &mut Instant,
 ) -> Result<Option<String>, crate::wake_timer::TimedOut> {
     use futures_util::StreamExt;
-    let read = crate::wake_timer::timeout_at(*last_line + idle_timeout, lines.next()).await;
+    let deadline = *last_line + idle_timeout;
+    let read = crate::wake_timer::timeout_at(deadline, lines.next()).await;
     if matches!(read, Ok(Some(_))) {
-        *last_line = crate::boot_clock::now();
+        let now = crate::boot_clock::now();
+        // A line read only once its deadline passed (the tablet slept with it
+        // waiting) does not keep a stream that went quiet: the stream opens
+        // again, and what it says then is current.
+        if now >= deadline {
+            return Err(crate::wake_timer::TimedOut);
+        }
+        *last_line = now;
     }
     read
 }
@@ -9217,6 +9230,9 @@ fn spawn_game_stream(
                 let mut idle_deadline = requested_by_boot_clock + STREAM_IDLE_TIMEOUT;
                 let mut opponent_departure = None;
                 let mut departure_expiry: Option<Instant> = None;
+                // The connection or its last line with no sleep before it, on
+                // both clocks: a board frame after a sleep since is stale.
+                let mut awake_since = (Instant::now(), crate::boot_clock::now());
                 awaiting_final_position |= account.home_games.has_finished(&game_id);
                 // From the answer, not the request: the window is for the
                 // last frame to arrive, and slow headers must not spend it.
@@ -9260,6 +9276,20 @@ fn spawn_game_stream(
                         read = crate::wake_timer::timeout_at(read_deadline, futures_util::StreamExt::next(&mut lines)) => read,
                     };
                     let Ok(Some(line)) = read else { break };
+                    // A board frame after a sleep came before it, or was sent
+                    // again after it: stamped now, its clocks would read as
+                    // fresh, so a new snapshot sets them. (A keepalive after a
+                    // sleep leaves the mark, so the next frame still counts.)
+                    // Any line read only once the idle time ran out asleep was
+                    // waiting from before it, so no sign the stream lives on.
+                    let slept = slept_since(awake_since);
+                    if (slept && is_board_frame(&line)) || crate::boot_clock::now() >= idle_deadline {
+                        log::info!("game stream {game_id}: the tablet slept; opening it again");
+                        break;
+                    }
+                    if !slept {
+                        awake_since = (Instant::now(), crate::boot_clock::now());
+                    }
                     delivery.line(connected_at);
                     idle_deadline = crate::boot_clock::now() + STREAM_IDLE_TIMEOUT;
                     // Any line, a keep-alive too, shows a move whose answer

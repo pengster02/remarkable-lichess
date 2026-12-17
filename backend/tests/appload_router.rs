@@ -63,6 +63,7 @@ fn main() {
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_board_slept_on_is_reopened_at_the_wake,
             a_board_slept_on_before_its_answer_is_reopened,
+            a_board_frame_read_after_a_sleep_is_not_taken_as_fresh,
             an_account_slept_on_catches_up_at_the_wake,
             an_account_stream_slept_on_before_its_answer_is_reopened,
             a_sleep_while_reconnecting_starts_the_backoff_over,
@@ -891,6 +892,33 @@ fn a_board_slept_on_before_its_answer_is_reopened() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(woke.elapsed() < Duration::from_secs(3), "reopened {:?} after the wake", woke.elapsed());
+}
+
+/// A board frame read after a short sleep was sent before it, or again
+/// after it: its clocks are not taken as of the wake. The stream is opened
+/// again and the snapshot sets the board.
+#[cfg(feature = "test-endpoint")]
+fn a_board_frame_read_after_a_sleep_is_not_taken_as_fresh() {
+    let (lichess, mut frontend, mut board) = signed_in_board("frame-after-sleep", &["e2e4"], human());
+    assert_eq!(count_opens(&lichess), 1, "{:#?}", lichess.requests());
+    // Short of the idle time: only the frame after it reopens the stream.
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 10_000}));
+    frontend.send(json!({"type": "RequestHome", "request_id": 2}));
+    frontend.read_until("Home after the sleep", |replies| has_type(replies, "HomeState"));
+    let moves = ["e2e4", "e7e5"];
+    lichess.push(GAME, game_state(&moves, "started", None));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count_opens(&lichess) < 2 {
+        assert!(Instant::now() < deadline, "the frame after the sleep was taken: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut full = game_full(&moves, human());
+    full["state"]["wtime"] = json!(500_000);
+    lichess.push(GAME, full);
+    board.read(&mut frontend, "the board from the new snapshot", moves.len());
+    assert_eq!(board.sans, ["e4", "e5"]);
+    let white = board.last["white_time_ms"].as_u64().unwrap();
+    assert!(white <= 500_000, "the snapshot's clock, not the frame's: {}", board.last);
 }
 
 #[cfg(feature = "test-endpoint")]
@@ -5156,7 +5184,15 @@ fn a_move_slept_on_is_settled_at_the_wake() {
     assert!(woke.elapsed() < Duration::from_secs(3), "answered {:?} after the wake", woke.elapsed());
     let lost = replies.into_iter().find(answered).unwrap();
     assert_eq!((&lost["outcome_unknown"], &lost["reason"]), (&json!(true), &json!("Lichess didn't answer in time. Try again.")), "{lost}");
+    // The frame read after the sleep is not taken as of the wake: the
+    // stream is opened again, and its snapshot settles the move.
     lichess.push(GAME, game_state(&["e2e4"], "started", None));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count_opens(&lichess) < 2 {
+        assert!(Instant::now() < deadline, "the stream was not opened again: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.push(GAME, game_full(&["e2e4"], human()));
     board.read(&mut frontend, "the move Lichess played", 1);
     assert_eq!(board.sans, ["e4"]);
     assert_eq!(lichess.requests().iter().filter(|request| *request == MOVE).count(), 1, "{:#?}", lichess.requests());

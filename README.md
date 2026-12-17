@@ -331,11 +331,15 @@ Notable properties:
   sleeping reconnects at once on wake, and a sleep spent waiting to reconnect
   starts the backoff over; only streams that fail while awake back off.
   Deadlines count the sleep too: a stream slept on past its 30 seconds is
-  reopened at the wake, the 30 seconds before its first line counting from
-  the request (so a sleep before Lichess answered counts), and a response
-  body, a refusal's included, and the sign-in's token trade end within the
-  deadline even across a sleep (the player reads "Lichess didn't answer in
-  time. Try again.").
+  reopened at the wake, the 30 seconds before its first line counting from the
+  request (so a sleep before Lichess answered counts), and a response body, a
+  refusal's included, and the sign-in's token trade end within the deadline
+  even across a sleep (the player reads "Lichess didn't answer in time. Try
+  again."). A board frame read after a sleep, or any line read once the 30
+  seconds ran out asleep, reopens the stream, so a fresh snapshot sets the
+  clocks rather than a frame from before the sleep; pooled connections are
+  dropped after a sleep, so the first move at the wake does not go out on one
+  Lichess closed meanwhile.
 
 ---
 

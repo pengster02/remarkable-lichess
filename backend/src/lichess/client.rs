@@ -65,8 +65,8 @@ pub(crate) fn token_digest(token: &str) -> u64 {
 
 #[derive(Clone)]
 pub struct LichessClient {
-    http: reqwest::Client,
-    no_redirect_http: reqwest::Client,
+    // The pooled clients, rebuilt after the tablet slept (see `Pools`).
+    pools: std::sync::Arc<std::sync::Mutex<Pools>>,
     // Long-lived streams get a fresh connection each and never share a pool.
     // hyper can hand a connection back to its pool once a response's headers
     // are in, before the body ends. A one-shot request that took a streaming
@@ -79,6 +79,61 @@ pub struct LichessClient {
     explorer_url: String,
     token: String,
     request_timeout: std::time::Duration,
+}
+
+/// The one-shot clients and their connection pools. hyper ages a pooled
+/// connection on the monotonic clock, which stops while the tablet sleeps:
+/// after a sleep it would hand the next move a connection Lichess closed
+/// meanwhile, which then fails after the move went out, or hangs until the
+/// request's deadline. A sleep since the last request (the boot clock ahead
+/// of the monotonic one) drops both pools.
+struct Pools {
+    http: reqwest::Client,
+    no_redirect_http: reqwest::Client,
+    // (monotonic, boot clock) readings at the last request.
+    checked: (std::time::Instant, std::time::Instant),
+    generation: u64,
+}
+
+// A sleep shorter than this keeps the pools: the two clocks drift apart by
+// about a hundredth of a second at most while awake.
+const POOL_SLEEP_NOTICED: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl Pools {
+    fn new() -> Self {
+        Self {
+            http: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .user_agent(LICHESS_USER_AGENT)
+                .build()
+                .expect("reqwest client with a timeout always builds"),
+            // Token metadata carries the credential in the body. Header stripping
+            // cannot protect that body, and explorer reads need authentication.
+            no_redirect_http: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(LICHESS_USER_AGENT)
+                .build()
+                .expect("nonredirecting HTTP client always builds"),
+            checked: (std::time::Instant::now(), crate::boot_clock::now()),
+            generation: 0,
+        }
+    }
+
+    /// The clients for a request now, with fresh pools after a sleep.
+    fn current(&mut self) -> (reqwest::Client, reqwest::Client) {
+        let now = (std::time::Instant::now(), crate::boot_clock::now());
+        let awake = now.0.saturating_duration_since(self.checked.0);
+        let by_boot_clock = now.1.saturating_duration_since(self.checked.1);
+        if by_boot_clock >= awake + POOL_SLEEP_NOTICED {
+            log::info!("the tablet slept; dropping pooled Lichess connections");
+            let generation = self.generation + 1;
+            *self = Self::new();
+            self.generation = generation;
+        }
+        self.checked = now;
+        (self.http.clone(), self.no_redirect_http.clone())
+    }
 }
 
 const ONE_SHOT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -526,10 +581,15 @@ pub async fn is_reachable(base_url: &str) -> bool {
     else {
         return false;
     };
-    match http.head(base_url).send().await {
-        Ok(_) => true,
-        Err(e) => {
+    // The client's own timeout stops while the tablet sleeps.
+    match crate::wake_timer::timeout(std::time::Duration::from_secs(10), http.head(base_url).send()).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(e)) => {
             log::warn!("lichess reachability check failed: {e}");
+            false
+        }
+        Err(_) => {
+            log::warn!("lichess reachability check timed out");
             false
         }
     }
@@ -705,21 +765,8 @@ impl LichessClient {
         // here: create_seek/create_challenge/stream_lines deliberately hold
         // their connection open for minutes (or a whole game), so timing out
         // the full request would kill those by design, not just dead connects.
-        let http = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .user_agent(LICHESS_USER_AGENT)
-            .build()
-            .expect("reqwest client with a timeout always builds");
         Self {
-            http,
-            // Token metadata carries the credential in the body. Header stripping
-            // cannot protect that body, and explorer reads need authentication.
-            no_redirect_http: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent(LICHESS_USER_AGENT)
-                .build()
-                .expect("nonredirecting HTTP client always builds"),
+            pools: std::sync::Arc::new(std::sync::Mutex::new(Pools::new())),
             // A redirect could drop the bearer and make a valid account look unauthorized.
             stream_http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(15))
@@ -733,6 +780,14 @@ impl LichessClient {
             token,
             request_timeout: ONE_SHOT_REQUEST_TIMEOUT,
         }
+    }
+
+    fn http(&self) -> reqwest::Client {
+        self.pools.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).current().0
+    }
+
+    fn no_redirect_http(&self) -> reqwest::Client {
+        self.pools.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).current().1
     }
 
     fn bearer(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -853,7 +908,7 @@ impl LichessClient {
 
     pub async fn get_account(&self) -> Result<Account> {
         let resp = self
-            .send_with_service_wait("get_account", self.no_redirect_http.get(format!("{}/api/account", self.base_url)))
+            .send_with_service_wait("get_account", self.no_redirect_http().get(format!("{}/api/account", self.base_url)))
             .await?;
         body_within(self.request_timeout, resp.json::<Account>()).await
     }
@@ -864,7 +919,7 @@ impl LichessClient {
         let resp = self
             .send_with_service_wait(
                 "get_account_preferences",
-                self.no_redirect_http.get(format!("{}/api/account/preferences", self.base_url)),
+                self.no_redirect_http().get(format!("{}/api/account/preferences", self.base_url)),
             )
             .await?;
         Ok(body_within(self.request_timeout, resp.json::<AccountPreferencesReply>()).await?.prefs)
@@ -874,7 +929,7 @@ impl LichessClient {
     pub(crate) async fn get_token_grant(&self) -> Result<Option<TokenGrant>> {
         let resp = self.send_logged(
             "get_token_grant",
-            self.no_redirect_http.post(format!("{}/api/token/test", self.base_url))
+            self.no_redirect_http().post(format!("{}/api/token/test", self.base_url))
                 .header(reqwest::header::CONTENT_TYPE, "text/plain")
                 .body(self.token.clone()),
         ).await?;
@@ -904,7 +959,7 @@ impl LichessClient {
     /// the account is reopened. Redirects are refused: the credential must
     /// not travel to another host.
     pub async fn revoke_token(&self) -> Result<()> {
-        let request = self.bearer(self.no_redirect_http.delete(format!("{}/api/token", self.base_url)))
+        let request = self.bearer(self.no_redirect_http().delete(format!("{}/api/token", self.base_url)))
             .timeout(self.request_timeout.min(TOKEN_REVOKE_TIMEOUT));
         // reqwest's timeout stands still while the tablet sleeps.
         let send = self.send_with_logging("revoke_token", request);
@@ -934,7 +989,7 @@ impl LichessClient {
     /// with no cursor for the rest.
     pub async fn get_playing_list(&self) -> Result<PlayingResponse> {
         let resp = self
-            .send_with_service_wait("get_playing", self.no_redirect_http
+            .send_with_service_wait("get_playing", self.no_redirect_http()
                 .get(format!("{}/api/account/playing", self.base_url))
                 .query(&[("nb", PLAYING_LIST_LIMIT)]))
             .await?;
@@ -948,7 +1003,7 @@ impl LichessClient {
         let resp = self
             .send_logged(
                 "get_user_statuses",
-                self.http
+                self.http()
                     .get(format!("{}/api/users/status", self.base_url))
                     .query(&[("ids", user_ids.join(","))]),
             )
@@ -998,7 +1053,7 @@ impl LichessClient {
         if let Some(until_ms) = until_ms {
             query.push(("until".to_string(), until_ms.to_string()));
         }
-        let request = self.no_redirect_http
+        let request = self.no_redirect_http()
             .get(format!("{}/api/games/user/{}", self.base_url, username))
             .header("Accept", "application/x-ndjson")
             .query(&query);
@@ -1133,7 +1188,7 @@ impl LichessClient {
     /// Lichess offers extended export flags to authenticated requests.
     pub async fn export_game(&self, game_id: &str) -> Result<GameExport> {
         anyhow::ensure!(PgnGameId::is_valid(game_id), "This game does not have a valid Lichess ID.");
-        let resp = self.send_with_service_wait("export_game", self.no_redirect_http
+        let resp = self.send_with_service_wait("export_game", self.no_redirect_http()
             .get(format!("{}/game/export/{}", self.base_url, game_id))
             // lila defaults these to on only for a signed-in request
             // (PgnDump.requestPgnFlags with extended = ctx.isAuth): asked
@@ -1154,7 +1209,7 @@ impl LichessClient {
         // Raw PGN preserves Lichess annotations byte for byte. Rebuilding it
         // loses metadata, and pgnInJson adds bytes to every review load.
         const MEDIA_TYPE: &str = "application/x-chess-pgn";
-        let response = self.send_with_service_wait("export PGN", self.no_redirect_http
+        let response = self.send_with_service_wait("export PGN", self.no_redirect_http()
             .get(format!("{}/game/export/{}", self.base_url, game_id.as_str()))
             .header(reqwest::header::ACCEPT, MEDIA_TYPE)
             .query(&[("clocks", "true"), ("evals", "true"), ("opening", "true"), ("literate", "true")]))
@@ -1172,7 +1227,7 @@ impl LichessClient {
         // anonymous one 2 (controllers/Api.cloudEval). The lookup needs no
         // account, so a refused token falls back to asking anonymously.
         let request = |signed_in: bool| {
-            let request = self.no_redirect_http
+            let request = self.no_redirect_http()
                 .get(format!("{}/api/cloud-eval", self.base_url))
                 .query(&[("fen", fen), ("multiPv", "1")]);
             if signed_in { self.bearer(request) } else { request }
@@ -1215,7 +1270,7 @@ impl LichessClient {
         // Lichess's API spec lists OAuth2 on both databases since March 2026
         // ("The opening explorer now requires authentication"). The rated one
         // refuses anonymous reads; masters still answered them in December.
-        let mut request = self.bearer(self.no_redirect_http.get(format!("{base_url}/{route}")))
+        let mut request = self.bearer(self.no_redirect_http().get(format!("{base_url}/{route}")))
             .query(&[("fen", root_fen), ("moves", "12"), ("topGames", "0")]);
         if !play.is_empty() {
             request = request.query(&[("play", play.join(","))]);
@@ -1240,7 +1295,7 @@ impl LichessClient {
     }
 
     async fn post_with_service_wait(&self, context: &str, path: &str) -> Result<()> {
-        self.send_with_service_wait(context, self.no_redirect_http.post(format!("{}{path}", self.base_url)))
+        self.send_with_service_wait(context, self.no_redirect_http().post(format!("{}{path}", self.base_url)))
             .await.map(drop)
     }
 
@@ -1313,7 +1368,7 @@ impl LichessClient {
     /// keeps any other text, and the spectator room, out of reach.
     pub async fn write_player_chat(&self, game_id: &str, preset: ChatPreset) -> Result<()> {
         let game_id = lichess_id("chat", game_id)?;
-        self.send_with_service_wait("chat", self.no_redirect_http.post(format!("{}/api/board/game/{game_id}/chat", self.base_url))
+        self.send_with_service_wait("chat", self.no_redirect_http().post(format!("{}/api/board/game/{game_id}/chat", self.base_url))
             .form(&[("room", "player"), ("text", preset.text())]))
             .await.map(drop)
     }
@@ -1325,14 +1380,14 @@ impl LichessClient {
     pub async fn game_chat(&self, game_id: &str) -> Result<Vec<BoardChatLine>> {
         let game_id = lichess_id("game_chat", game_id)?;
         let resp = self.send_with_service_wait("game_chat",
-            self.no_redirect_http.get(format!("{}/api/board/game/{game_id}/chat", self.base_url))).await?;
+            self.no_redirect_http().get(format!("{}/api/board/game/{game_id}/chat", self.base_url))).await?;
         body_within(self.request_timeout, resp.json::<Vec<BoardChatLine>>()).await
     }
 
     /// GET /api/challenge: the challenges sent to the account and those it sent.
     pub async fn get_challenges(&self) -> Result<ChallengeListResponse> {
         let resp = self
-            .send_with_service_wait("get_challenges", self.no_redirect_http.get(format!("{}/api/challenge", self.base_url)))
+            .send_with_service_wait("get_challenges", self.no_redirect_http().get(format!("{}/api/challenge", self.base_url)))
             .await?;
         body_within(self.request_timeout, resp.json::<ChallengeListResponse>()).await
     }
@@ -1342,7 +1397,7 @@ impl LichessClient {
         let mut url = reqwest::Url::parse(&self.base_url)?;
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "challenge", id, "show"]);
-        let resp = self.send_with_service_wait("get_challenge_terms", self.no_redirect_http.get(url)).await?;
+        let resp = self.send_with_service_wait("get_challenge_terms", self.no_redirect_http().get(url)).await?;
         let detail = body_within(self.request_timeout, resp.json::<ChallengeDetails>()).await?;
         anyhow::ensure!(detail.id == id, "Lichess returned details for another challenge");
         Ok(detail.terms)
@@ -1360,7 +1415,7 @@ impl LichessClient {
         let mut url = reqwest::Url::parse(&self.base_url)?;
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "challenge", id, "show"]);
-        let resp = self.send_with_service_wait("get_challenge_status", self.no_redirect_http.get(url)).await?;
+        let resp = self.send_with_service_wait("get_challenge_status", self.no_redirect_http().get(url)).await?;
         let shown = body_within(self.request_timeout, resp.json::<Shown>()).await?;
         anyhow::ensure!(shown.id == id, "Lichess returned another challenge");
         Ok(shown.status)
@@ -1380,7 +1435,7 @@ impl LichessClient {
         let mut url = reqwest::Url::parse(&self.base_url)?;
         url.path_segments_mut().map_err(|_| anyhow!("Invalid Lichess URL"))?
             .pop_if_empty().extend(["api", "tournament", id]);
-        let resp = self.send_with_service_wait("get_arena_berserkable", self.no_redirect_http.get(url)).await?;
+        let resp = self.send_with_service_wait("get_arena_berserkable", self.no_redirect_http().get(url)).await?;
         let arena = body_within(self.request_timeout, resp.json::<Arena>()).await?;
         anyhow::ensure!(arena.id == id, "Lichess returned another tournament");
         Ok(arena.berserkable)
@@ -1395,7 +1450,7 @@ impl LichessClient {
     /// api-challenge-challengeId-decline.yaml); without one Lichess says "generic".
     pub async fn decline_challenge(&self, id: &str, reason: Option<DeclineReason>) -> Result<()> {
         let id = lichess_id("decline_challenge", id)?;
-        let request = self.no_redirect_http.post(format!("{}/api/challenge/{id}/decline", self.base_url));
+        let request = self.no_redirect_http().post(format!("{}/api/challenge/{id}/decline", self.base_url));
         let request = match reason {
             Some(reason) => request.form(&[("reason", reason.as_str())]),
             None => request,
@@ -1453,7 +1508,7 @@ impl LichessClient {
     /// only at lila's next keep-alive write, up to 10 s later, while a pool
     /// can still pair the seek.
     pub async fn cancel_seek(&self) -> Result<()> {
-        self.send_with_service_wait("cancel_seek", self.no_redirect_http.delete(format!("{}/api/board/seek", self.base_url)))
+        self.send_with_service_wait("cancel_seek", self.no_redirect_http().delete(format!("{}/api/board/seek", self.base_url)))
             .await.map(drop)
     }
 
@@ -1472,7 +1527,7 @@ impl LichessClient {
         form.extend(variant_form(chess960));
         let resp = self
             .send_with_service_wait("create_correspondence_seek",
-                self.no_redirect_http.post(format!("{}/api/board/seek", self.base_url))
+                self.no_redirect_http().post(format!("{}/api/board/seek", self.base_url))
                     .form(&form))
             .await?;
         Ok(body_within(self.request_timeout, resp.json::<PostedSeek>()).await?.id)
@@ -1553,7 +1608,7 @@ impl LichessClient {
         form.extend(start_position_form(fen));
         form.extend(variant_form(chess960));
         let resp = self
-            .send_with_service_wait("challenge_ai", self.no_redirect_http.post(format!("{}/api/challenge/ai", self.base_url))
+            .send_with_service_wait("challenge_ai", self.no_redirect_http().post(format!("{}/api/challenge/ai", self.base_url))
                 .form(&form))
             .await?;
         Ok(body_within(self.request_timeout, resp.json::<CreatedGame>()).await?.id)
@@ -1578,7 +1633,7 @@ impl LichessClient {
         ];
         form.extend(variant_form(chess960));
         let resp = self
-            .send_with_service_wait("create_open_challenge", self.no_redirect_http.post(format!("{}/api/challenge/open", self.base_url))
+            .send_with_service_wait("create_open_challenge", self.no_redirect_http().post(format!("{}/api/challenge/open", self.base_url))
                 .form(&form))
             .await?;
         body_within(self.request_timeout, resp.json::<ChallengeOpenJson>()).await
@@ -2306,6 +2361,21 @@ mod tests {
         assert_eq!(collected.len(), 2, "the over-long tail is dropped too");
         assert_eq!(collected[0], "next");
         assert_eq!(collected[1].len(), MAX_STREAM_LINE_BYTES, "a line at the cap is kept");
+    }
+
+    // A sleep (the boot clock ahead of the monotonic one) drops the pools;
+    // time awake keeps them.
+    #[test]
+    fn a_sleep_drops_the_pooled_connections() {
+        let mut pools = super::Pools::new();
+        pools.current();
+        assert_eq!(pools.generation, 0, "awake");
+        let (awake, boot) = pools.checked;
+        pools.checked = (awake, boot.checked_sub(std::time::Duration::from_secs(600)).unwrap());
+        pools.current();
+        assert_eq!(pools.generation, 1, "after ten minutes asleep");
+        pools.current();
+        assert_eq!(pools.generation, 1, "once per sleep");
     }
 
     #[tokio::test]
