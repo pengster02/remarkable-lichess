@@ -1742,6 +1742,15 @@ router harness's `signed_in` fixture serves (`backend/tests/appload_router.rs`):
 - `GET /api/account/preferences`
 - the event stream, and the game's board stream with a `POST` per move
 
+`scripts/standin-lichess.py PORT` serves them: one made-up account, which
+signs in with any token, and one game whose opponent answers each move. It
+also serves the game's JSON export, so Review opens on it. Its header lists
+what else it plays as lila does: draw offers, takeback answers,
+resigning and aborting, an opponent who leaves (`OPPONENT_LEAVES`) so a win
+or draw can be claimed, and game rules such as `noEarlyDraw` (`RULES`). It
+needs python-chess; `python3 -m unittest discover -s scripts/tests` tests it
+along with the tablet packaging.
+
 A pass on 2026-12-16 (Qt 6.4.2, current upstream AppLoad through
 `build-appload.sh`) found no warning from the app's QML:
 
@@ -1754,7 +1763,26 @@ A pass on 2026-12-16 (Qt 6.4.2, current upstream AppLoad through
   backing out sent nothing.
 - Stopping AppLoad ended the backend.
 
-The same day, `docker/local-pc`'s image built unchanged on Ubuntu 24.04. Its
+A pass on 2026-12-17 against that stand-in, with `OPPONENT_LEAVES=2`, found
+no QML warning either:
+
+- The opponent's departure showed once it was their turn, which is when lila
+  takes a claim: "Opponent left · claim in ~3s", then "you can claim victory".
+- Claim victory ended the game as "You won · Black left the game". Claim
+  draw, once confirmed, ended it as "Draw · Black left the game". Home then
+  listed no game.
+- With `RULES=noEarlyDraw`, Game actions offered neither a draw offer nor a
+  draw claim, only Claim victory.
+- Before any move, Game actions offered Abort, with no Resign. Once
+  confirmed, the game ended as "Aborted".
+- Review game opened the aborted game on its starting position, and the won
+  game with its moves and "Black left the game".
+
+A test-endpoint backend drops a departure notice that is not refreshed
+within 4 s. A stand-in that resends at lila's 5 s tick therefore shows each
+notice only when it is resent, so this stand-in resends every 3 s by default.
+
+On 2026-12-16, `docker/local-pc`'s image built unchanged on Ubuntu 24.04. Its
 entrypoint built AppLoad through `build-appload.sh`, built the backend and
 `resources.rcc`, staged the app and started AppLoad under Xvfb. The app
 launched on AppLoad's socket, the sign-in screen drew, and noVNC answered
