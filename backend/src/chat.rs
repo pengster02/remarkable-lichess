@@ -123,6 +123,36 @@ fn is_combining(c: char) -> bool {
     !matches!(c, '\u{FE0E}' | '\u{FE0F}') && unicode_normalization::char::is_combining_mark(c)
 }
 
+/// How many lines Lichess takes from one user in `FLOOD_WINDOW`: a sixth
+/// within 10 s of the fifth before it is dropped without a word (lila's
+/// Flood quickPost, per user across every chat), and its POST still
+/// answers ok, so the line would read as sent.
+const FLOOD_LINES: usize = 5;
+const FLOOD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// When the account's latest lines went to Lichess (boot clock), to keep
+/// the next one out of the flood window.
+#[derive(Clone, Default)]
+pub struct ChatPace(Arc<Mutex<std::collections::VecDeque<std::time::Instant>>>);
+
+impl ChatPace {
+    /// How long until a line would not be dropped as a flood.
+    pub fn wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let sent = self.0.lock().expect("chat pace lock poisoned");
+        let oldest = *sent.front().filter(|_| sent.len() >= FLOOD_LINES)?;
+        FLOOD_WINDOW.checked_sub(now.saturating_duration_since(oldest)).filter(|wait| !wait.is_zero())
+    }
+
+    /// A line on its way to Lichess.
+    pub fn note(&self, now: std::time::Instant) {
+        let mut sent = self.0.lock().expect("chat pace lock poisoned");
+        if sent.len() >= FLOOD_LINES {
+            sent.pop_front();
+        }
+        sent.push_back(now);
+    }
+}
+
 /// Presets already sent, or on their way, in the games that sent one most
 /// recently. Kept in the backend so a reloaded frontend cannot send one twice,
 /// and per game so going to another game (Next game, Back then Resume) and
@@ -292,6 +322,21 @@ mod tests {
         assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "rival", "\u{3164}\u{115F}\u{00AD}\u{061C}"), Some("rival")), None);
         let long = "é".repeat(500);
         assert_eq!(shown(&long).chars().count(), LINE_LIMIT);
+    }
+
+    #[test]
+    fn a_sixth_line_waits_out_the_flood_window() {
+        use std::time::Duration;
+        let pace = ChatPace::default();
+        let start = crate::boot_clock::now();
+        for second in 0..5 {
+            assert_eq!(pace.wait(start + Duration::from_secs(second)), None);
+            pace.note(start + Duration::from_secs(second));
+        }
+        assert_eq!(pace.wait(start + Duration::from_secs(4)), Some(Duration::from_secs(6)));
+        assert_eq!(pace.wait(start + Duration::from_secs(10)), None, "the window from the fifth line before has run");
+        pace.note(start + Duration::from_secs(10));
+        assert_eq!(pace.wait(start + Duration::from_secs(10)), Some(Duration::from_secs(1)));
     }
 
     #[test]

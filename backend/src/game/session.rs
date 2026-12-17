@@ -50,6 +50,9 @@ pub struct GameSession {
     // When the departure notice now held came: a claim follows it at once.
     departure_noticed_at: Option<Instant>,
     prior_moves_before_prediction: Option<String>,
+    // The opponent's draw offer and takeback proposal in frames dropped as
+    // older than our predicted move: what that move's own frame may decline.
+    offers_before_echo: (bool, bool),
     pending_move: Option<PendingMove>,
     pending_game_action: Option<PendingGameAction>,
     // A takeback offered or accepted, and answered, at this many plies:
@@ -466,8 +469,11 @@ fn game_details(full: &GameFull) -> String {
     }
     if let Some(clock) = &full.clock {
         let seconds = clock.initial / 1_000;
+        // Lichess writes 90 seconds as 1.5 minutes.
         let initial = if seconds >= 60 && seconds % 60 == 0 {
             format!("{} min", seconds / 60)
+        } else if seconds >= 60 && seconds % 60 == 30 {
+            format!("{}.5 min", seconds / 60)
         } else {
             format!("{seconds} sec")
         };
@@ -701,6 +707,7 @@ impl GameSession {
             opponent_departure: None,
             departure_noticed_at: None,
             prior_moves_before_prediction: None,
+            offers_before_echo: (false, false),
             pending_move: None,
             pending_game_action: None,
             takeback_sent: None,
@@ -1203,6 +1210,13 @@ impl GameSession {
         if state.status == "started" &&
             self.prior_moves_before_prediction.as_deref() == Some(state.moves.as_str())
         {
+            let (draw, takeback) = if self.your_color == "black" {
+                (state.wdraw, state.wtakeback)
+            } else {
+                (state.bdraw, state.btakeback)
+            };
+            self.offers_before_echo.0 |= draw;
+            self.offers_before_echo.1 |= takeback;
             return Ok(None);
         }
         self.apply_state_update(state).map(Some)
@@ -1311,13 +1325,18 @@ impl GameSession {
         // offer or proposal of theirs in it stood when the move landed, so
         // the move declined it (MovePlayer), although the frame that showed
         // it first matched the moves before the prediction and was dropped.
+        // One that came after the move is fresh, shown although the move's
+        // own frame was lost (lila's stream queue drops its oldest lines).
         if after_prediction && !moved {
             let to_move = self.position.turn();
             if to_move.fold_wb("white", "black") != self.your_color {
-                if to_move.fold_wb(state.wdraw, state.bdraw) {
+                let (draw_before, takeback_before) = self.offers_before_echo;
+                let draw_before = draw_before || to_move.fold_wb(self.state.wdraw, self.state.bdraw);
+                let takeback_before = takeback_before || to_move.fold_wb(self.state.wtakeback, self.state.btakeback);
+                if draw_before && to_move.fold_wb(state.wdraw, state.bdraw) {
                     self.lapsed_draw_offer = Some((self.state.moves.clone(), to_move));
                 }
-                if to_move.fold_wb(state.wtakeback, state.btakeback) {
+                if takeback_before && to_move.fold_wb(state.wtakeback, state.btakeback) {
                     self.lapsed_takeback_offer = Some((self.state.moves.clone(), to_move));
                 }
             }
@@ -1348,6 +1367,7 @@ impl GameSession {
         self.state_received_at = boot_clock::now();
         self.game_stream_connected = game_stream_connected;
         self.prior_moves_before_prediction = prior_moves_before_prediction;
+        self.offers_before_echo = (false, false);
         let history = match &delivery {
             Delivery::Append(san) => HistoryDelivery::Append { san, previous_position_id },
             Delivery::Full => HistoryDelivery::Full,
@@ -1999,6 +2019,20 @@ mod tests {
             };
             assert_eq!(outcome.result, "white");
             assert_eq!(outcome.rating_diff, None);
+        }
+    }
+
+    // As Lichess writes a clock: 90 seconds as 1.5 minutes, under a minute
+    // in seconds.
+    #[test]
+    fn a_part_minute_clock_reads_as_lichess_writes_it() {
+        let mut full = sample_full("e2e4");
+        for (initial, increment, text) in [(90_000, 0, "1.5 min + 0 sec/move"), (30_000, 1_000, "30 sec + 1 sec/move"),
+            (180_000, 2_000, "3 min + 2 sec/move")]
+        {
+            let clock = full.clock.as_mut().unwrap();
+            (clock.initial, clock.increment) = (initial, increment);
+            assert!(game_details(&full).ends_with(text), "{}", game_details(&full));
         }
     }
 
@@ -4376,6 +4410,26 @@ mod lichess_round_tests {
         moved.btakeback = true;
         session.apply_stream_update(moved).unwrap().unwrap();
         assert_eq!(flags(&session), (true, false));
+    }
+
+    // lila's stream queue drops its oldest lines when it backs up: when our
+    // move's own frame is lost, an offer made after the move comes first,
+    // and it shows, as our move declined nothing.
+    #[test]
+    fn an_offer_after_our_lost_moves_frame_shows() {
+        let flags = |session: &GameSession| match session.board_state() {
+            BackendMessage::BoardState { takeback_offered_by_opponent, draw_offered_by_opponent, .. } =>
+                (takeback_offered_by_opponent, draw_offered_by_opponent),
+            other => panic!("{other:?}"),
+        };
+        let (mut session, _) = GameSession::from_game_full(&standard("e2e4 e7e5"), "my-id").unwrap();
+        session.apply_accepted_move("e2e4 e7e5", "g1f3").unwrap().unwrap();
+        let mut offered = state("e2e4 e7e5 g1f3");
+        offered.bdraw = true;
+        offered.btakeback = true;
+        session.apply_stream_update(offered).unwrap().unwrap();
+        assert_eq!(flags(&session), (true, true));
+        session.validate_offer(GameAction::Draw, offer(&session, OfferIntent::Accept)).unwrap();
     }
 
     // Only the opponent's proposal our move declined is hidden, and only on

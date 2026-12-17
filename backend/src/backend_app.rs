@@ -1,4 +1,4 @@
-use crate::chat::{self, ChatPreset, PresetClaim, SentPresets};
+use crate::chat::{self, ChatPace, ChatPreset, PresetClaim, SentPresets};
 use crate::credentials;
 use crate::game::outcome::outcome;
 use crate::game::replay::{
@@ -2465,7 +2465,7 @@ pub struct LichessBackend {
     account_chat_presets: HashMap<String, SentPresets>,
     // Each account's game-action and chat waits, as Lichess limits each
     // user: another account signing in does not inherit them.
-    account_game_waits: HashMap<String, (HeaderRetryCooldown, HeaderRetryCooldown)>,
+    account_game_waits: HashMap<String, (HeaderRetryCooldown, HeaderRetryCooldown, ChatPace)>,
     account_stream: Option<AccountStream>,
     // A task-local deadline is lost on replacement. A shared limit across stream
     // families could block a Board connection when only account events were limited.
@@ -2546,6 +2546,9 @@ pub struct LichessBackend {
     game_action_cooldown: HeaderRetryCooldown,
     // A wait Lichess asked player chat to keep.
     chat_cooldown: HeaderRetryCooldown,
+    // When the account's latest chat lines went out, to keep a line out of
+    // Lichess's flood window, where it would be dropped unseen.
+    chat_pace: ChatPace,
     game_stream: Option<GameStream>,
     // Chat presets already sent in the newest game that sent one. Outside the
     // stream, so leaving and reopening a board cannot send a preset twice.
@@ -2619,6 +2622,7 @@ impl LichessBackend {
             signed_in: SignedInAccount::default(),
             game_action_cooldown: HeaderRetryCooldown::default(),
             chat_cooldown: HeaderRetryCooldown::default(),
+            chat_pace: ChatPace::default(),
             game_stream: None,
             chat_presets: SentPresets::default(),
             write_lock: Arc::new(std::sync::Mutex::new(())),
@@ -2733,7 +2737,8 @@ impl LichessBackend {
         // The account's own log: a reply still on its way for another
         // account settles that account's log, not this one.
         self.chat_presets = self.account_chat_presets.entry(my_id.clone()).or_default().clone();
-        (self.game_action_cooldown, self.chat_cooldown) = self.account_game_waits.entry(my_id.clone()).or_default().clone();
+        (self.game_action_cooldown, self.chat_cooldown, self.chat_pace) =
+            self.account_game_waits.entry(my_id.clone()).or_default().clone();
         self.client = Some(client);
         self.signed_in.set(Some(my_id.clone()));
         self.my_id = Some(my_id);
@@ -4079,9 +4084,16 @@ impl LichessBackend {
             .zip(self.account_stream.as_ref().map(|account| account.credential_rejected.clone()));
         let attached = self.game_stream.as_ref()
             .map(|stream| (stream.game_id.as_str(), stream.player_chat.load(Ordering::Relaxed)));
-        let wait = self.chat_cooldown.remaining_with_reason();
+        // Lichess's flood rule drops a line its POST still answers ok: held
+        // here as a limit, as the line would be.
+        let now = crate::boot_clock::now();
+        let flood = self.chat_pace.wait(now).map(|wait| (wait, ReadWaitReason::RateLimited));
+        let wait = self.chat_cooldown.remaining_with_reason().into_iter().chain(flood).max_by_key(|(wait, _)| *wait);
         let preset = match admit_chat(&game_id, &text, account.is_some(), attached, wait, &self.chat_presets) {
-            Ok(preset) => preset,
+            Ok(preset) => {
+                self.chat_pace.note(now);
+                preset
+            }
             Err(refusal) => {
                 if let Some(reply) = refusal.reply(&game_id, &text) {
                     self.send(replier, &reply);
