@@ -1832,15 +1832,23 @@ castle going king onto rook, as lila takes and sends it. A New game or
 Rematch request's position is logged with its terms.
 Once its game is over it is the account's history (`/api/games/user`,
 ndjson, with the rated, color and until filters), so History and Review
-can be opened on it.
+can be opened on it. Review's lookups answer too, under the backend's
+test base URL: cloud evaluations (`/api/cloud-eval`, a made-up six-ply
+line scored by the position's material, or mate, with the FEN echoed as
+lila echoes it; `CLOUD_EVAL=none` finds none, a number N none past move
+N) and both explorer databases (`/explorer/masters`, `/explorer/lichess`,
+with `play` and `variant`: up to twelve moves with made-up counts that
+shrink with each ply, castles king onto rook, and the opening named for a
+few well-known positions; `EXPLORER=none` has no games anywhere).
 With `INCOMING`, Opp challenges the player on that clock, taking Black: the
 challenge is listed and sent as the event stream opens, as lila does, and
 stays (`stay`) or is withdrawn that many seconds after the start. Accepting
 it starts the game on its ID; declining logs the reason sent.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
-game actions, chat lines and New game's requests treated the same way
-(`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`; `gateway` answers 504 as the
+game actions, chat lines, New game's requests and Review's lookups treated
+the same way (`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`, `LOOKUP_FAILS`;
+`gateway` answers 504 as the
 proxy in front of lila does, then carries the request out all the same),
 and a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
@@ -2069,6 +2077,23 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   stepping back to a castle, and Review, marked the rook's own move (h1
   and f1) where the live board had marked the king and its rook; both now
   mark g1 and h1, as lila's UCI names the castle.
+- Review's lookups against the stand-in's: Cloud eval on the start read
+  "Cloud +0.2 · best 1. d4" with its arrow; stepping on cleared it, and the
+  next tap read "Cloud −0.2 · best 1… d5". Opening explorer (Masters) on
+  1. e4 read "B00 · King's Pawn Game", 499,876 games, twelve moves with
+  their bars (a share's label only where it fits), and Lichess rated
+  asked again with `recentGames=0`; Try on d5 opened Explore with "1… d5"
+  as the candidate line. A cloud evaluation answered 429 read "Lichess is
+  limiting cloud evaluations. Try again shortly." with the button held as
+  "Cloud eval paused" for lila's minute (a tap then sent nothing), then
+  "try again"; a 500 read "Could not load cloud evaluation. Try again.",
+  and past the cloud's moves the button read "Cloud eval not cached". In a
+  Chess960 review the explorer asked the Lichess database only
+  (`variant=chess960`, no Masters choice); answered 429 it read "Lichess
+  limited opening statistics requests." with "Retry available shortly",
+  and the retry a minute later listed O-O first, whose Try played the
+  castle (king on g1, rook to f1). With no games anywhere it read "No
+  games found at this position."
 - A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
   504 in HTML and carries the request out a second later): e4 read
   "Checking whether e4 was played…", then showed once the stream had it,

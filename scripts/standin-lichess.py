@@ -92,6 +92,17 @@ As on Lichess:
   variant with that initialFen, and each castle, either side's, as the
   king onto its own rook (g1h1, O-O in the export), the only form lila
   takes or sends in Chess960.
+- Review's lookups answer as lila's do. GET /api/cloud-eval?fen= gives a
+  stand-in engine line (six plies of the moves below, scored by the
+  position's material from White's side with a fifth of a pawn to the side
+  to move, or mate when the line mates) with the FEN echoed;
+  CLOUD_EVAL=none answers 404 ("No cloud evaluation available for that
+  position") everywhere, and a number N only up to move N, as Lichess's
+  cloud holds the openings. GET /explorer/masters and /explorer/lichess
+  (fen, play, variant) list up to twelve moves with made-up white, draws
+  and black counts that shrink as the game goes on, each castle king onto
+  rook, and an opening name for a few well-known positions; EXPLORER=none
+  answers every position with no games.
 - INCOMING has Opp challenge the player on the CLOCK, Opp taking Black:
   "stay" leaves the challenge until the player answers it, and a number of
   seconds has Opp withdraw it that long after the start (challengeCanceled).
@@ -121,6 +132,8 @@ Faults, to see how the app takes them:
   computer game starts the game a second after the hang-up or 504; such a
   challenge is still listed as sent, and answered as CHALLENGE_ANSWER says
   after PAIR_AFTER.
+- LOOKUP_FAILS does the same to the first cloud evaluations and opening
+  explorer reads; a "lost" or "gateway" one is a read, so nothing follows.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -209,6 +222,101 @@ def failures(environ, name):
     return found
 
 
+PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
+# Positions the explorer names, by EPD, as lila's explorer names them.
+OPENINGS = {
+    "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -": ("B00", "King's Pawn Game"),
+    "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -": ("C20", "King's Pawn Game"),
+    "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -": ("C40", "King's Knight Opening"),
+    "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -": ("B20", "Sicilian Defense"),
+    "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq -": ("A40", "Queen's Pawn Game"),
+}
+EXPLORER_GAMES = {"masters": 2_000_000, "lichess": 500_000_000}
+
+
+def material(board):
+    """White's material lead in pawns."""
+    return sum(value * (len(board.pieces(piece, chess.WHITE)) - len(board.pieces(piece, chess.BLACK)))
+               for piece, value in PIECE_VALUES.items())
+
+
+def ranked_moves(board):
+    """The legal moves in a fixed order standing in for an engine's and the
+    games' preference: mates, then the biggest captures, checks, and moves
+    toward the centre (e4 and d4 lead from the start)."""
+    def key(move):
+        captured = board.piece_at(move.to_square)
+        gain = PIECE_VALUES.get(captured.piece_type, 0) if captured else (1 if board.is_en_passant(move) else 0)
+        board.push(move)
+        mate, check = board.is_checkmate(), board.is_check()
+        board.pop()
+        file, rank = chess.square_file(move.to_square), chess.square_rank(move.to_square)
+        centre = abs(file - 3.5) + abs(rank - 3.5)
+        return (not mate, -gain, not check, centre, move.uci())
+    return sorted(board.legal_moves, key=key)
+
+
+def cloud_eval(fen, up_to=None):
+    """lila's /api/cloud-eval (multiPv 1) for a FEN: (status, body). A line
+    of the ranked moves, scored by the position's material (centipawns from
+    White's side, 20 to the side to move) or as mate when the line mates.
+    up_to is the last move number the cloud holds (None for all, 0 for
+    none)."""
+    fen = fen.replace("_", " ").strip()
+    missing = (404, {"error": "No cloud evaluation available for that position"})
+    try:
+        board = chess.Board(fen)
+    except ValueError:
+        return missing
+    if not board.is_valid() or board.is_game_over() or (up_to is not None and board.fullmove_number > up_to):
+        return missing
+    score = 100 * material(board) + (20 if board.turn == chess.WHITE else -20)
+    line = []
+    for _ in range(6):
+        if board.is_game_over():
+            break
+        move = ranked_moves(board)[0]
+        line.append(move.uci())
+        board.push(move)
+    pv = {"moves": " ".join(line)}
+    if board.is_checkmate():
+        moves = (len(line) + 1) // 2
+        pv["mate"] = moves if board.turn == chess.BLACK else -moves
+    else:
+        pv["cp"] = score
+    return 200, {"fen": fen, "knodes": 4096, "depth": 36, "pvs": [pv]}
+
+
+def explorer(database, query, empty=False):
+    """lila's opening explorer (/masters or /lichess) for fen plus play:
+    (status, body). Up to twelve of the ranked moves, the first in half the
+    games and each next in half as many, fewer games the later the
+    position; a castle is written king onto rook."""
+    fen = query.get("fen", [chess.STARTING_FEN])[0]
+    chess960 = query.get("variant", ["standard"])[0] == "chess960"
+    try:
+        board = chess.Board(fen, chess960=chess960)
+        for uci in filter(None, query.get("play", [""])[0].split(",")):
+            board.push(board.parse_uci(uci))
+    except ValueError as error:
+        return 400, {"error": f"Invalid position: {error}"}
+    total = 0 if empty else EXPLORER_GAMES[database] // 4 ** ((board.fullmove_number - 1) * 2 + (board.turn == chess.BLACK))
+    draw_share = 0.45 if database == "masters" else 0.08
+    moves = []
+    for index, move in enumerate(ranked_moves(board)[:12]):
+        games = total >> (index + 1)
+        if games == 0:
+            break
+        white = int(games * (0.30 + 0.04 * (index % 4)))
+        draws = int(games * draw_share)
+        moves.append({"uci": board.uci(move, chess960=True), "san": board.san(move), "averageRating": 2400 - 10 * index,
+                      "white": white, "draws": draws, "black": games - white - draws, "game": None, "opening": None})
+    eco = OPENINGS.get(board.epd())
+    return 200, {"white": sum(move["white"] for move in moves), "draws": sum(move["draws"] for move in moves),
+                 "black": sum(move["black"] for move in moves), "moves": moves, "topGames": [],
+                 "opening": {"eco": eco[0], "name": eco[1]} if eco else None}
+
+
 class Game:
     """The one game's state, its open streams and the opponent's behaviour."""
 
@@ -250,6 +358,10 @@ class Game:
         self.action_failures = failures(environ, "ACTION_FAILS")
         self.chat_failures = failures(environ, "CHAT_FAILS")
         self.create_failures = failures(environ, "CREATE_FAILS")
+        self.lookup_failures = failures(environ, "LOOKUP_FAILS")
+        cloud = environ.get("CLOUD_EVAL") or "all"
+        self.cloud_up_to = None if cloud == "all" else 0 if cloud == "none" else int(cloud)
+        self.explorer_empty = environ.get("EXPLORER") == "none"
         drop = environ.get("DROP_STREAM_AFTER")
         self.drop_after = float(drop) if drop else None
         self.sayings = {}
@@ -983,6 +1095,13 @@ class Handler(BaseHTTPRequestHandler):
         if key == f"GET /game/export/{game.id}":
             with game.lock:
                 return self.reply(200, game.export())
+        if key in ("GET /api/cloud-eval", "GET /explorer/masters", "GET /explorer/lichess"):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if game.lookup_failures:
+                return self.fail(game.lookup_failures.pop(0), path, lambda: None)
+            if path == "/api/cloud-eval":
+                return self.reply(*cloud_eval(query.get("fen", [""])[0], game.cloud_up_to))
+            return self.reply(*explorer(path.rsplit("/", 1)[1], query, game.explorer_empty))
         if key == "GET /api/challenge":
             with game.lock:
                 return self.reply(200, {"in": [game.incoming] if game.incoming else [], "out": list(game.outgoing)})
