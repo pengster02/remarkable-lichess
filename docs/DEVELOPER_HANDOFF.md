@@ -840,7 +840,13 @@ Minimum emulator smoke test:
   plies have been played since the game's start, lila's `steps.length < 6`
   (the strip slot holds the recent moves); end presets take the blank status
   band beside the result card, above the result dock and behind the same
-  `TapGuard`, so the card is not changed. A surface too short for the card
+  `TapGuard`, so the card keeps its rows. The opponent's line that band
+  held moves onto the card under the result while the card shows
+  (`gameOverChatLine`: one plain elided line, within the dock's room, so the
+  card does not move) and back to the band on Show board. lila's board
+  stream ends with the game's final state (GameStateStream's `onGameOver`),
+  so a line the opponent types before the end shows there, and one typed
+  after it never arrives. A surface too short for the card
   below that band (beside the board, a dock over both cards) shows none
   there, as they would cover the card; Actions still has them. A preset
   that failed frees itself, and Actions' caption says why on up to two
@@ -1805,7 +1811,9 @@ resigning and aborting, an opponent who leaves (`OPPONENT_LEAVES`) so a win
 or draw can be claimed, an opponent who offers a draw or a takeback at given
 plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
 player chat: the player's lines echoed on the board stream as lila echoes
-them, and lines the opponent says at given plies (`OPPONENT_SAYS`).
+them, and lines the opponent says at given plies (`OPPONENT_SAYS`). As
+lila's does, the board stream ends with the game's final state, and one
+opened on a finished game sends its `gameFull` and ends.
 With `NO_GAME` it starts with no game, and New game makes one:
 - A real-time seek is held open and paired after `PAIR_AFTER` seconds (2 by
   default) unless withdrawn.
@@ -1950,6 +1958,24 @@ found no QML warning:
   preset dimmed. Good luck tapped during the minute sent nothing. When the
   minute ran, the caption went back to "Say to Opp", and Good luck then went
   with one POST.
+
+A pass on 2026-12-17 at the end of a game, with `OPPONENT_SAYS=3:gg
+OPPONENT_RESIGNS=3` and the stand-in ending the board stream with the final
+state as lila does, found no QML warning:
+
+- Before the card change, Opp's "gg" just before it resigned went to the
+  status band, which the end presets then covered: it showed nowhere. The
+  card now reads "You won · Black resigned" over "Opp: gg".
+- The backend opened the board stream once and did not reconnect after it
+  ended with the game; the board stayed as it was for 45 s.
+- Good game, sent after the end, was taken and showed its check, with no
+  echo on the ended stream. Show board put "You won · Black resigned" and
+  "Opp: gg" back on the status band.
+- An e2 tap sent in the same instant as the tap on Home's game row reached
+  the board before its first BoardState, while it read "Loading game…"
+  over an empty board, and did nothing; the e4 tap after it then had no
+  piece picked. This was an earlier pass's lost tap: the board takes no
+  move until it has a position.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 

@@ -341,8 +341,34 @@ class StandinLichessTest(unittest.TestCase):
         self.request("POST", "/api/board/game/StandIn1/move/e2e4")
         self.assertEqual(self.read_until(stream, chat)["text"], "Good luck, have fun")
         self.request("POST", "/api/board/game/StandIn1/resign")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/chat", body)[0], 200, "after the game too")
+        self.assertEqual(stream.read().strip(), b"", "lila's stream ended with the game: no echo")
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/chat", b"room=player&text=")[0], 400)
+
+    def test_the_board_stream_ends_with_the_games_final_state(self):
+        # As lila's GameStateStream: Opp's "gg" before it resigns arrives,
+        # then the final state, then the stream ends; the player's chat is
+        # still taken after the end, but nothing reaches a stream.
+        self.start(OPPONENT_SAYS="3:gg", OPPONENT_RESIGNS="3")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        said = self.read_until(stream, lambda line: line.get("type") == "chatLine")
+        self.assertEqual(said, {"type": "chatLine", "room": "player", "username": "Opp", "text": "gg"})
+        ended = json.loads(stream.readline())
+        self.assertEqual((ended["status"], ended["winner"]), ("resign", "white"))
+        self.assertEqual(stream.read().strip(), b"", "the stream ends with the game")
+        body = urllib.parse.urlencode({"room": "player", "text": "Good game"}).encode()
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/chat", body)[0], 200)
+
+        # Opened on the finished game: its gameFull, which holds the result, then the end.
+        again = self.open_stream("/api/board/game/stream/StandIn1")
+        full = json.loads(again.readline())
+        self.assertEqual((full["type"], full["state"]["status"]), ("gameFull", "resign"))
+        self.assertEqual(again.read().strip(), b"")
 
     def test_chat_lines_fail_as_moves_do(self):
         self.start(CHAT_FAILS="429,drop,lost")

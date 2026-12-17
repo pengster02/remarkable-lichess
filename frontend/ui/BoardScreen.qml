@@ -2350,12 +2350,13 @@ Rectangle {
                     color: theme.textMuted
                 }
                 // Someone else's words: plain text on one elided line, in
-                // full ink because the opponent is talking to you.
+                // full ink because the opponent is talking to you. The
+                // result card shows the line while it is up.
                 Text {
                     id: chatLineText
                     objectName: "chatLineText"
                     anchors.fill: parent
-                    text: finalPositionNoticeText.text.length > 0 ? "" : gameChat.line
+                    text: finalPositionNoticeText.text.length > 0 || gameOverLoader.active ? "" : gameChat.line
                     textFormat: Text.PlainText
                     maximumLineCount: 1
                     font.family: theme.fontFamily
@@ -3635,6 +3636,23 @@ Rectangle {
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontLarge
                     font.bold: true
+                    color: theme.text
+                }
+                // The opponent's newest line. The status band that shows it
+                // during play holds the end presets while this card is up,
+                // so a "gg" typed as the game ended, or after, reads here:
+                // plain, on one elided line, in full ink. The card's dock
+                // has room for it, so the card does not move.
+                Text {
+                    objectName: "gameOverChatLine"
+                    width: parent.width
+                    visible: text.length > 0
+                    text: gameChat.line
+                    textFormat: Text.PlainText
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSmall
                     color: theme.text
                 }
                 Text {
