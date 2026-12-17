@@ -365,12 +365,22 @@ fn new_chat_lines<'a>(seen: &[BoardChatLine], lines: &'a [BoardChatLine]) -> &'a
 /// Where the game stream's own player-room lines end in a chat read: the
 /// longest run of the stream's latest lines found in the read, at its latest
 /// place. None when no line matches.
+/// Lichess's own lines are left out on both sides: the stream shows notices
+/// Lichess never keeps ("Black + 15 seconds", a takeback proposed), which a
+/// read cannot have.
 fn after_stream_lines(shown: &[BoardChatLine], lines: &[BoardChatLine]) -> Option<usize> {
-    (1..=shown.len().min(lines.len())).rev().find_map(|run| {
+    let said = |line: &&BoardChatLine| line.user != LICHESS_CHAT_USER;
+    let shown: Vec<&BoardChatLine> = shown.iter().filter(said).collect();
+    let (at, read): (Vec<usize>, Vec<&BoardChatLine>) =
+        lines.iter().enumerate().filter(|(_, line)| said(line)).unzip();
+    (1..=shown.len().min(read.len())).rev().find_map(|run| {
         let tail = &shown[shown.len() - run..];
-        lines.windows(run).rposition(|window| window == tail).map(|start| start + run)
+        read.windows(run).rposition(|window| window == tail).map(|start| at[start + run - 1] + 1)
     })
 }
+
+/// Who Lichess's own notices in a game chat are from.
+const LICHESS_CHAT_USER: &str = "lichess";
 
 /// How many of the game stream's latest player-room lines are kept to find
 /// where they end in the first chat read.
@@ -387,6 +397,9 @@ struct AfterGameChatRead {
     credential_rejected: Arc<AtomicBool>,
     // The game stream's latest player-room lines, user IDs lowercased.
     shown: Vec<BoardChatLine>,
+    // Whether the stream was there from the start, so no line came before
+    // it: one opened mid-game cannot tell earlier lines from new ones.
+    from_start: bool,
 }
 
 /// Shows the opponent's chat lines the game stream did not, as it closed at
@@ -399,18 +412,21 @@ async fn follow_after_game_chat(
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
 ) {
-    let AfterGameChatRead { client, game_id, opponent_id, opponent_name, player_id, presets, credential_rejected, shown } = read;
+    let AfterGameChatRead {
+        client, game_id, opponent_id, opponent_name, player_id, presets, credential_rejected, shown, from_start,
+    } = read;
     let mut seen: Option<Vec<BoardChatLine>> = None;
     let mut gaps = AFTER_GAME_CHAT_GAPS.into_iter();
     loop {
         match client.game_chat(&game_id).await {
             Ok(lines) => {
                 // The first read: what follows the stream's own lines, or all
-                // of it when the stream showed none. With no line of the
-                // stream's there (lines deleted), nothing is taken as new.
+                // of it when the stream showed none from the start. With no
+                // line of the stream's there (lines deleted, or a board opened
+                // mid-game), nothing is taken as new.
                 let new_from = match &seen {
                     Some(seen) => lines.len() - new_chat_lines(seen, &lines).len(),
-                    None if shown.is_empty() => 0,
+                    None if shown.is_empty() && from_start => 0,
                     None => after_stream_lines(&shown, &lines).unwrap_or(lines.len()),
                 };
                 for (index, line) in lines.iter().enumerate() {
@@ -2492,7 +2508,6 @@ async fn settle_chat(
     preset: ChatPreset,
     presets: &SentPresets,
     cooldown: &HeaderRetryCooldown,
-    still_signed_in: impl FnOnce() -> bool,
     pace: Option<(&ChatPace, Instant)>,
 ) -> Option<BackendMessage> {
     let result = client.write_player_chat(&game_id, preset).await;
@@ -2506,8 +2521,10 @@ async fn settle_chat(
     }
     let text = preset.text().to_owned();
     // The wait holds the next preset even when the stream showed this one.
+    // It is the posting account's own, kept for it through a switch or a
+    // sign-out.
     let wait = match &result {
-        Err(error) if !is_unauthorized(error) => still_signed_in().then(|| cooldown.start_wait(error)).flatten(),
+        Err(error) if !is_unauthorized(error) => cooldown.start_wait(error),
         _ => None,
     };
     match result {
@@ -2879,8 +2896,12 @@ impl LichessBackend {
         self.send(replier, &BackendMessage::TokenVerified {
             username, request_id: request.request_id,
         });
-        // An account signing back in finds its own challenge wait again.
+        // An account signing back in finds its own challenge and board
+        // action waits again.
         self.send_challenge_wait(replier);
+        if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
+            self.send(replier, &game_action_wait(remaining, reason));
+        }
         let seed = self.settings_seed(request.method);
         self.spawn_account_stream(replier.clone(), ratings, seed);
     }
@@ -4275,13 +4296,12 @@ impl LichessBackend {
         // Not tied to the board: a preset tapped just before leaving still
         // goes, within the one-shot request deadline.
         tokio::spawn(async move {
-            let posted_by = || signed_in.is(account_id.as_deref());
-            match settle_chat(&client, game_id, preset, &presets, &cooldown, posted_by, Some((&pace, now))).await {
+            match settle_chat(&client, game_id, preset, &presets, &cooldown, Some((&pace, now))).await {
                 // The answer settles the account's own log either way; on
                 // screen it would be filed under another account signed in since.
-                Some(reply) => if signed_in.is(account_id.as_deref()) {
-                    send_locked(&replier, &write_lock, &reply);
-                },
+                Some(reply) => {
+                    signed_in.send_while(account_id.as_deref(), &replier, &write_lock, &reply);
+                }
                 None => report_account_rejection(&replier, &credential_rejected),
             }
         });
@@ -4402,10 +4422,11 @@ impl LichessBackend {
                     return Err(GameActionFailure::CoolingDown(remaining, reason, true));
                 }
                 post(client, game_id.clone()).await.map_err(|error| {
-                    let still_signed_in = signed_in.is(account_id.as_deref());
-                    if let Some((remaining, reason)) = still_signed_in.then(|| cooldown.start_wait(&error)).flatten() {
+                    // The account's own wait, kept for it through a switch
+                    // or a sign-out; shown only while it is signed in.
+                    if let Some((remaining, reason)) = cooldown.start_wait(&error) {
                         // Record and publish before the Board can settle this action.
-                        send_locked(&replier, &write_lock, &game_action_wait(remaining, reason));
+                        signed_in.send_while(account_id.as_deref(), &replier, &write_lock, &game_action_wait(remaining, reason));
                         GameActionFailure::CoolingDown(remaining, reason, false)
                     } else {
                         GameActionFailure::Rejected(error)
@@ -5884,8 +5905,8 @@ fn start_lost_withdrawal(client: LichessClient, row: OutgoingChallenge, hand_off
     let kept = {
         let mut kept_list = list.lock().expect("challenge list lock poisoned");
         let Some(challenges) = kept_list.remember_sent(row, lost_at) else { return };
-        if !kept_list.read_denied && !kept_list.retired && signed_in.is(account_id.as_deref()) {
-            send_locked(&replier, &write_lock, &kept_list.pending_message(challenges, true));
+        if !kept_list.read_denied && !kept_list.retired {
+            signed_in.send_while(account_id.as_deref(), &replier, &write_lock, &kept_list.pending_message(challenges, true));
         }
         kept_list.remembered.last().map(|(kept, _)| kept.clone())
     };
@@ -6005,9 +6026,9 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
     let still_kept = || list.lock().expect("challenge list lock poisoned").remembered.iter().any(|(sent, _)| sent.id == id);
     let settle = || {
         let mut list = list.lock().expect("challenge list lock poisoned");
-        if list.resolve(&id) && !list.retired && signed_in.is(account_id.as_deref()) {
+        if list.resolve(&id) && !list.retired {
             let challenges = list.snapshot.clone().unwrap_or_default();
-            send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
+            signed_in.send_while(account_id.as_deref(), &replier, &write_lock, &list.pending_message(challenges, true));
         }
     };
     loop {
@@ -8207,7 +8228,8 @@ async fn submit_move(
         let rejection = response.err().map(|error| {
             if let Some((remaining, reason)) = still_signed_in.then(|| cooldown.start_wait(&error)).flatten() {
                 // The Board can settle the move or close before this reply takes the session lock.
-                send_locked(&replier, &write_lock, &move_submission_wait(remaining, reason));
+                let account_id = memories.as_ref().map(|(account_id, _)| account_id.as_str());
+                signed_in.send_while(account_id, &replier, &write_lock, &move_submission_wait(remaining, reason));
                 move_cooling_down(&game_id, request_id, remaining, reason, false)
             } else {
                 BackendMessage::MoveRejected {
@@ -8281,6 +8303,23 @@ impl SignedInAccount {
 
     fn is(&self, account_id: Option<&str>) -> bool {
         account_id.is_some() && self.0.lock().expect("signed-in account lock poisoned").as_deref() == account_id
+    }
+
+    /// Sends `msg` only while `account_id` is signed in, decided under the
+    /// write lock: the sign-in or sign-out that replaces it is announced
+    /// after, so the screen files the reply under the account it is for.
+    fn send_while(
+        &self, account_id: Option<&str>, replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sync::Mutex<()>>,
+        msg: &BackendMessage,
+    ) -> bool {
+        debug_assert!(!matches!(msg, BackendMessage::BoardState { .. }), "use send_board_update_locked for BoardState");
+        let json = serde_json::to_string(msg).expect("BackendMessage always serializes");
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let signed_in = self.is(account_id);
+        if signed_in {
+            let _ = replier.send_message(MSG_TYPE_BACKEND_TO_FRONTEND, &json);
+        }
+        signed_in
     }
 }
 
@@ -9067,6 +9106,8 @@ fn spawn_game_stream(
         // The player room's latest lines as the stream showed them, across
         // its reconnects, so the chat read after the end starts after them.
         let mut stream_chat: Vec<BoardChatLine> = Vec::new();
+        // Whether the first snapshot was of a game not yet under way.
+        let mut chat_from_start: Option<bool> = None;
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
         let mut awaiting_final_position = false;
@@ -9199,6 +9240,7 @@ fn spawn_game_stream(
                                 GameStreamMessage::Full(mut full) => {
                                     let is_over = full.state.is_terminal();
                                     watched_live |= !is_over;
+                                    chat_from_start.get_or_insert(full.state.moves.split_whitespace().count() < 2);
                                     if is_over {
                                         // Reconcile before deriving either Board reply. Filtering
                                         // just the delta or just the UI leaves conflicting mode.
@@ -9431,7 +9473,7 @@ fn spawn_game_stream(
             let read = AfterGameChatRead {
                 client, game_id, opponent_id, opponent_name, player_id: account.player_id.clone(),
                 presets: account.chat_presets.clone(), credential_rejected: account.credential_rejected.clone(),
-                shown: stream_chat,
+                shown: stream_chat, from_start: chat_from_start.unwrap_or(false),
             };
             chat_after_end.start(follow_after_game_chat(read, replier, write_lock));
         }
@@ -9729,7 +9771,9 @@ impl AppLoadBackend for LichessBackend {
             if let Some((remaining, reason)) = self.move_submission_cooldown.remaining_with_reason() {
                 self.send(replier, &move_submission_wait(remaining, reason));
             }
-            if let Some((remaining, reason)) = self.game_action_cooldown.remaining_with_reason() {
+            // The account's own: a screen signed out cannot tell whose it is.
+            let action_wait = self.client.as_ref().and(self.game_action_cooldown.remaining_with_reason());
+            if let Some((remaining, reason)) = action_wait {
                 self.send(replier, &game_action_wait(remaining, reason));
             }
             let history_wait = self.history_retry_after.lock().await.as_ref().and_then(RetryWait::remaining);
@@ -11603,6 +11647,12 @@ mod chat_tests {
         assert_eq!(after(&["old", "gl"], &["gl", "gg"]), Some(1), "older lines dropped from the read");
         assert_eq!(after(&["gl"], &["x"]), None);
         assert_eq!(after(&[], &["x"]), None);
+        // A notice the stream showed and Lichess never kept, and one it kept.
+        let by = |user: &str, text: &str| super::BoardChatLine { text: text.into(), user: user.into() };
+        let shown = [by("opp", "hi"), by("lichess", "Black + 15 seconds")];
+        let read = [by("opp", "hi"), by("lichess", "White offers draw"), by("opp", "gg")];
+        assert_eq!(super::after_stream_lines(&shown, &read), Some(1), "a notice the read lacks");
+        assert_eq!(super::after_stream_lines(&shown[1..], &read), None, "only notices shown");
     }
 
     fn stream_line(json: &str) -> ChatLine {
@@ -11697,14 +11747,14 @@ mod chat_tests {
         let wp = ChatPreset::parse("Well played").unwrap();
 
         assert_eq!(admit_chat("g1", "Well played", true, Some(("g1", true)), None, &presets), Ok(wp));
-        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &HeaderRetryCooldown::default(), || true, None).await,
+        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &HeaderRetryCooldown::default(), None).await,
             Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Well played".into() }));
         assert_eq!(presets.claim("g1", wp), PresetClaim::Sent);
         let body = String::from_utf8(server.received_requests().await.unwrap()[0].body.clone()).unwrap();
         assert_eq!(body, "room=player&text=Well+played");
 
         assert_eq!(admit_chat("g2", "Well played", true, Some(("g2", true)), None, &presets), Ok(wp));
-        match settle_chat(&client, "g2".into(), wp, &presets, &HeaderRetryCooldown::default(), || true, None).await {
+        match settle_chat(&client, "g2".into(), wp, &presets, &HeaderRetryCooldown::default(), None).await {
             Some(BackendMessage::ChatFailed { game_id, text, message, retry_after_ms: None, wait_reason: None }) => {
                 assert_eq!((game_id.as_str(), text.as_str()), ("g2", "Well played"));
                 assert_eq!(message, "Not your game");
@@ -11714,19 +11764,19 @@ mod chat_tests {
         assert_eq!(presets.claim("g2", wp), PresetClaim::Post, "a failed preset can be tried again");
         // Unless the game stream showed it posted while the answer was lost.
         assert!(!presets.confirm("g2", wp));
-        assert_eq!(settle_chat(&client, "g2".into(), wp, &presets, &HeaderRetryCooldown::default(), || true, None).await,
+        assert_eq!(settle_chat(&client, "g2".into(), wp, &presets, &HeaderRetryCooldown::default(), None).await,
             Some(BackendMessage::ChatSent { game_id: "g2".into(), text: "Well played".into() }));
         assert_eq!(presets.claim("g2", wp), PresetClaim::Sent);
 
         // A refused credential signs the account out instead of answering.
         assert_eq!(admit_chat("g3", "Well played", true, Some(("g3", true)), None, &presets), Ok(wp));
-        assert_eq!(settle_chat(&client, "g3".into(), wp, &presets, &HeaderRetryCooldown::default(), || true, None).await, None);
+        assert_eq!(settle_chat(&client, "g3".into(), wp, &presets, &HeaderRetryCooldown::default(), None).await, None);
 
         // A limit reads as words on the board, not as a URL and a status
         // line, and starts a wait that holds every preset until it runs.
         let cooldown = HeaderRetryCooldown::default();
         assert_eq!(admit_chat("g4", "Well played", true, Some(("g4", true)), None, &presets), Ok(wp));
-        match settle_chat(&client, "g4".into(), wp, &presets, &cooldown, || true, None).await {
+        match settle_chat(&client, "g4".into(), wp, &presets, &cooldown, None).await {
             Some(BackendMessage::ChatFailed { game_id, text, message, retry_after_ms: Some(wait), wait_reason: None }) => {
                 assert_eq!((game_id.as_str(), text.as_str(), message.as_str()), ("g4", "Well played", CHAT_RATE_LIMIT_MESSAGE));
                 assert!((59_000..=60_000).contains(&wait), "{wait}");
@@ -11764,26 +11814,26 @@ mod chat_tests {
         let (presets, cooldown) = (SentPresets::default(), HeaderRetryCooldown::default());
         let wp = admit_chat("g1", "Well played", true, Some(("g1", true)), None, &presets).unwrap();
         assert!(!presets.confirm("g1", wp));
-        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &cooldown, || true, None).await,
+        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &cooldown, None).await,
             Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Well played".into() }));
         assert!(matches!(cooldown.remaining_with_reason(), Some((_, ReadWaitReason::RateLimited))));
     }
 
-    // A wait Lichess asked of an account signed out meanwhile is not kept
-    // for the next one.
+    // A wait Lichess asked of an account signed out meanwhile is its own:
+    // kept for its next sign-in, on the handle only it uses.
     #[tokio::test]
-    async fn a_limit_answered_after_a_sign_out_starts_no_wait() {
+    async fn a_limit_answered_after_a_sign_out_is_kept_for_its_account() {
         let server = MockServer::start().await;
         Mock::given(method("POST")).and(path("/api/board/game/g1/chat"))
             .respond_with(ResponseTemplate::new(429)).expect(1).mount(&server).await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let (presets, cooldown) = (SentPresets::default(), HeaderRetryCooldown::default());
         let wp = admit_chat("g1", "Well played", true, Some(("g1", true)), None, &presets).unwrap();
-        match settle_chat(&client, "g1".into(), wp, &presets, &cooldown, || false, None).await {
-            Some(BackendMessage::ChatFailed { retry_after_ms: None, wait_reason: None, .. }) => {}
-            other => panic!("expected a plain ChatFailed, got {other:?}"),
+        match settle_chat(&client, "g1".into(), wp, &presets, &cooldown, None).await {
+            Some(BackendMessage::ChatFailed { retry_after_ms: Some(_), .. }) => {}
+            other => panic!("expected a ChatFailed with the wait, got {other:?}"),
         }
-        assert!(cooldown.remaining().is_none());
+        assert!(cooldown.remaining().is_some());
     }
 }
 

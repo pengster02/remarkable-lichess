@@ -74,6 +74,7 @@ fn main() {
             a_chat_limit_stays_with_its_account,
             a_sixth_chat_line_waits_out_the_flood_window,
             the_opponents_chat_after_the_end_still_shows,
+            a_board_opened_mid_game_does_not_show_old_chat_again,
             a_computer_game_whose_answer_was_lost_is_found,
             a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
@@ -2169,6 +2170,21 @@ fn switching_accounts_keeps_a_left_action_s_limit_to_its_account() {
     let replies = frontend.read_until("the other account's offer", |replies| answered(replies, 9253));
     let answer = replies.iter().find(|reply| answered(std::slice::from_ref(reply), 9253)).unwrap();
     assert_eq!(answer["type"], "GameActionCompleted", "the first account's limit holds this one: {answer}");
+
+    // Back to the first account: its wait is announced again, after the
+    // sign-in names the account it is for.
+    lichess.route("POST /api/token/test", 200, json!({"lip_me": {"userId": "me", "scopes": "board:play"}}));
+    lichess.route("GET /api/account", 200, json!({"id": "me", "username": "Me", "perfs": {}}));
+    frontend.send(json!({"type": "SaveToken", "token": "lip_me", "request_id": 9254}));
+    frontend.read_until("the pasted token", |replies| has_type(replies, "SignInReady"));
+    frontend.send(json!({"type": "CompleteSignIn", "request_id": 9254}));
+    let replies = frontend.read_until("the first account's wait", |replies| {
+        has_type(replies, "TokenVerified") && has_type(replies, "GameActionCooldown")
+    });
+    let verified = replies.iter().position(|reply| reply["type"] == "TokenVerified").unwrap();
+    let wait = replies.iter().position(|reply| reply["type"] == "GameActionCooldown").unwrap();
+    assert!(verified < wait, "{replies:#?}");
+    assert!(replies[wait]["retry_after_ms"].as_u64().is_some_and(|ms| ms > 30_000), "{replies:#?}");
 }
 
 /// Pastes another account's token and completes the sign-in over the one open.
@@ -3294,6 +3310,28 @@ fn the_opponents_chat_after_the_end_still_shows() {
         {"text": "Good game", "user": "opp"},
     ]));
     let replies = frontend.read_until("the line said after", |replies| replies.iter().any(line));
+    let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(lines[0]["text"], "Good game", "{lines:#?}");
+    drop((frontend, lichess));
+}
+
+/// A board opened mid-game has not seen the lines said before it: the first
+/// chat read after the end is taken as shown, and only lines after it are
+/// new, so the opponent's old greeting is not shown again.
+#[cfg(feature = "test-endpoint")]
+fn a_board_opened_mid_game_does_not_show_old_chat_again() {
+    const CHAT: &str = "GET /api/board/game/g1/chat";
+    let opened = ["e2e4", "e7e5", "g1f3"];
+    let (lichess, mut frontend, mut board) = signed_in_board("chat-mid-game", &opened, human());
+    lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}]));
+    let finished = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    lichess.push(GAME, game_state(&finished, "resign", Some("white")));
+    board.read(&mut frontend, "the finished board", finished.len());
+    lichess.wait_for_request(CHAT);
+    lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}, {"text": "Good game", "user": "opp"}]));
+    let line = |reply: &Value| reply["type"] == "ChatLine";
+    let replies = frontend.read_until("the line said after the end", |replies| replies.iter().any(line));
     let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert_eq!(lines[0]["text"], "Good game", "{lines:#?}");

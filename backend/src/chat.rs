@@ -15,6 +15,7 @@
 use crate::lichess::models::{ChatLine, ChatRoom};
 use crate::protocol::BackendMessage;
 use std::collections::BTreeMap;
+use unicode_normalization::char::canonical_combining_class;
 use std::sync::{Arc, Mutex};
 
 /// Offered from the game's start until your second move.
@@ -25,8 +26,13 @@ pub const END_PRESETS: [&str; 3] = ["Good game", "Well played", "Thank you"];
 /// lila's `Line.textMaxSize`: Lichess accepts no longer line, so a longer one
 /// on the stream is cut to this length rather than shown in full.
 const LINE_LIMIT: usize = 140;
-// Combining marks kept on one character (see one_line).
+// Combining marks kept on one character (see one_line): those that stack
+// above or below it, and all of them, vowel signs and spacing marks too.
 const MAX_STACKED_MARKS: usize = 3;
+const MAX_MARKS: usize = 6;
+// The canonical combining class of a virama, which a joiner follows to
+// make a half form or a conjunct.
+const VIRAMA: u8 = 9;
 
 /// The only text the app writes to a Lichess chat. It can only be made from
 /// the preset lists, so no other text can reach the chat request.
@@ -80,12 +86,15 @@ pub fn own_preset(line: &ChatLine, player_id: &str) -> Option<ChatPreset> {
 /// those is empty. Combining marks stacked on one character, which would
 /// paint above and below the line's slot, keep the first three: pointed
 /// Hebrew's dagesh, shin dot and vowel, the most a common script stacks.
+/// Vowel signs and spacing marks, which take their own place in the word
+/// (Burmese "town" carries four on its first letter), are not a stack; a
+/// character keeps six marks in all.
 /// The joiners words and emoji need (ZWNJ, ZWJ, text and emoji presentation)
 /// keep where they join something: right after a visible character that is
-/// not a mark, and not twice running. They neither count toward a stack nor
-/// end one.
+/// not a mark, or after a virama (Sinhala's "Sri", Devanagari's half forms),
+/// and not twice running. They neither count toward a stack nor end one.
 fn one_line(text: &str) -> Option<String> {
-    let mut stacked = 0;
+    let (mut stacked, mut marks) = (0, 0);
     let mut last: Option<char> = None;
     let visible = text.chars()
         .filter(|c| !matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
@@ -96,15 +105,16 @@ fn one_line(text: &str) -> Option<String> {
         .filter(|&c| {
             if matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') {
                 let joins = last.is_some_and(|previous| previous != c && !previous.is_whitespace() &&
-                    !previous.is_control() && !is_combining(previous));
+                    !previous.is_control() && (!is_combining(previous) || canonical_combining_class(previous) == VIRAMA));
                 if joins {
                     last = Some(c);
                 }
                 return joins;
             }
             let combining = is_combining(c);
-            stacked = if combining { stacked + 1 } else { 0 };
-            let kept = stacked <= MAX_STACKED_MARKS;
+            marks = if combining { marks + 1 } else { 0 };
+            stacked = if !combining { 0 } else if canonical_combining_class(c) != 0 { stacked + 1 } else { stacked };
+            let kept = stacked <= MAX_STACKED_MARKS && marks <= MAX_MARKS;
             if kept {
                 last = Some(c);
             }
@@ -329,6 +339,18 @@ mod tests {
         assert_eq!(shown("\u{2764}\u{FE0F}\u{200D}\u{1F525} gg"), "\u{2764}\u{FE0F}\u{200D}\u{1F525} gg");
         assert_eq!(shown("\u{200D}a\u{200D}\u{200D}b \u{FE0F}c"), "a\u{200D}b c");
         assert_eq!(shown(&format!("a{}b", "\u{0301}\u{200D}".repeat(40))), "a\u{0301}\u{0301}\u{0301}b");
+        // A joiner after a virama makes a conjunct or half form: Sinhala's
+        // "Sri", Devanagari's eyelash ra and a half ka with ZWNJ.
+        assert_eq!(shown("\u{0DC1}\u{0DCA}\u{200D}\u{0DBB}\u{0DD3}"), "\u{0DC1}\u{0DCA}\u{200D}\u{0DBB}\u{0DD3}");
+        assert_eq!(shown("\u{0930}\u{094D}\u{200D}\u{092F}"), "\u{0930}\u{094D}\u{200D}\u{092F}");
+        assert_eq!(shown("\u{0915}\u{094D}\u{200C}\u{0937}"), "\u{0915}\u{094D}\u{200C}\u{0937}");
+        assert_eq!(shown("\u{0915}\u{094D}\u{200D}\u{200D}\u{0937}"), "\u{0915}\u{094D}\u{200D}\u{0937}");
+        // Vowel signs and spacing marks are not a stack: Burmese "town"
+        // keeps its four; a run of them keeps six.
+        assert_eq!(shown("\u{1019}\u{103C}\u{102D}\u{102F}\u{1037}"), "\u{1019}\u{103C}\u{102D}\u{102F}\u{1037}");
+        assert_eq!(shown(&format!("\u{0915}{}", "\u{0940}".repeat(50))), format!("\u{0915}{}", "\u{0940}".repeat(6)));
+        assert_eq!(shown(&format!("a{}", "\u{0E31}\u{0301}".repeat(50))),
+            "a\u{0E31}\u{0301}\u{0E31}\u{0301}\u{0E31}\u{0301}");
         assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "rival", "\u{200D}\u{FE0F}\u{200C}"), Some("rival")), None);
         assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "rival", "\u{3164}\u{115F}\u{00AD}\u{061C}"), Some("rival")), None);
         let long = "é".repeat(500);
